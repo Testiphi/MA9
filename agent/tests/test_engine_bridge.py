@@ -35,14 +35,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class EngineBridgeTests(unittest.TestCase):
-    def test_gray_switch_defaults_multiplayer_on_daily_off_and_honors_overrides(self):
+    def test_gray_switch_defaults_race_engines_on_and_honors_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop(ENGINE_GRAY_ENV, None)
                 self.assertTrue(gray_engine_enabled(root, mode="multiplayer"))
                 self.assertTrue(gray_engine_enabled(root, mode="daily_loot"))
-                self.assertFalse(gray_engine_enabled(root, mode="daily_events"))
+                self.assertTrue(gray_engine_enabled(root, mode="daily_events"))
 
                 cfg = root / ENGINE_GRAY_REL
                 cfg.parent.mkdir(parents=True, exist_ok=True)

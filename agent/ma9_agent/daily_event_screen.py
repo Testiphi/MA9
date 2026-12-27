@@ -744,7 +744,7 @@ def ticket_cost(frame, directory, detail=False):
                 # Check the numeral in the exact template scale used for this match.
                 box = (99, 12, 118, 42) if detail else (32, 5, 49, 30)
                 a, b, r, d = (round(v * scale) for v in box)
-                padded = (crop[y-1:y+h+1, x-1:x+w+1] if tall and x and y else None)
+                padded = (crop[y-1:y+h+1, x-1:x+w+1] if (tall or layout.is_ultrawide) and x and y else None)
                 if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded, detail=detail, hub=not detail):
                     found.add(n)
     return found.pop() if len(found) == 1 else None

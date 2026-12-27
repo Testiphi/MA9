@@ -22,6 +22,7 @@ import numpy as np
 from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
 from ..mp_control import touch_swipe
+from ..race_limits import android_round_limit
 from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
@@ -108,6 +109,8 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
         ok, reason = False, "blue_tokens_dropped"
     elif c_delta is not None and c_delta < 0:
         ok, reason = False, "coins_dropped"
+    elif before is None or after is None:
+        ok, reason = False, "wallet_unobserved"
     elif cost not in allowed_costs:
         ok, reason = False, "unexpected_ticket_cost"
     elif t0 is not None and t1 is not None:
@@ -117,7 +120,7 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
         elif t1 > hi:
             ok, reason = False, "unexpected_ticket_increase"
     else:
-        reason = "wallet_reconciled_tickets_unobserved"
+        ok, reason = False, "tickets_unobserved"
 
     return TicketReconciliation(
         mode=mode, ok=ok, reason=reason,
@@ -540,34 +543,49 @@ def run_android_daily_event_task(
     """Run Android ``daily_events`` / ``daily_condition`` via pure engine and format result."""
     if opts.get("refill"):
         raise ValueError("state engine daily events never buy or refill tickets")
+    limit = android_round_limit(opts)
     ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
-        preview=not live, max_rounds=1, wait_when_parked=False, hours=0.5,
+        preview=not live, max_rounds=limit, wait_when_parked=False,
+        hours=6.0 if limit is None else max(0.5, limit * 0.35), strict_rounds=True, retry_refused=False,
         conflict=conflict, daily_options=d_opts, daily_event_arg=ev_arg, emit_log=session._emit_log,
     )
     elapsed = time.monotonic() - started
     recs = [r.to_dict() for r in (summary.loot_meta.get("reconciliations") or ()) if hasattr(r, "to_dict")]
+    if len(recs) == 1:
+        recs[0]["coins"] = summary.booked_coins
+    else:
+        for rec, facts in zip(recs, summary.settled_facts):
+            rec["coins"] = facts.get("coins")
     payload = {
         "engine": "state_machine", "status_code": summary.status_code, "terminal": summary.terminal,
+        "event": ev, "mode": "race" if live else "preview", "session": summary.session,
+        "race_in_flight": summary.race_in_flight,
         "rounds_settled": summary.booked_rounds, "coins_earned": summary.booked_coins,
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
     }
     if summary.report.status == "stopped":
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
-    if summary.terminal in ("empty", "closed", "missing") or (
-        summary.terminal == "goal" and summary.booked_rounds == 0 and live
-    ):
-        return result_cls(True, task_id, "skipped", f"{label} · 无可用车辆/票油或已满目标，跳过（0 发车）",
+    term = summary.terminal
+    clean = summary.report.status == "finished" and not summary.race_in_flight
+    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
+        reason = ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
+                  else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
+                  else "没有可用车辆或燃油")
+        return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)
+    if clean and not live and term == "preview" and summary.starts_sent == 0:
+        return result_cls(True, task_id, "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
+    if (clean and live and term in ("round_limit", "empty", "closed", "goal")
+            and summary.starts_sent == summary.booked_rounds == len(recs) > 0
+            and all(row["ok"] is True for row in recs)):
+        return result_cls(True, task_id, "completed",
+                          f"{label} · 已核对 {summary.booked_rounds} 局，金币 +{summary.booked_coins}",
                           None, elapsed, payload)
-    if summary.ok:
-        text = (f"{label} · 已核账结算 {summary.booked_rounds} 局（金币 +{summary.booked_coins}）"
-                if live else f"{label} · 状态机预演完成，未发车")
-        return result_cls(True, task_id, "completed", text, None, elapsed, payload)
     reason = summary.report.reason or summary.status_code
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
     if starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"):

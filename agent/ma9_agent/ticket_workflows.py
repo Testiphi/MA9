@@ -82,7 +82,9 @@ def run_ticket_task(context, root, argv, family):
             from .engine.bridge import gray_engine_enabled, run_desktop_daily
             if (family in ("daily_loot", "daily_events")
                     and getattr(options, "mode", "") in ("preview", "race")
-                    and not getattr(options, "refill", False)
+                    and not any(getattr(options, flag, False) for flag in (
+                        "refill", "claim_old", "retry_close", "wait_recovery", "available_only",
+                    ))
                     and gray_engine_enabled(root, mode=family)):
                 return not stopping(context) and run_desktop_daily(context, root, family, options)
             if (family == "daily_loot" and options.mode == "race" and options.rounds == 10

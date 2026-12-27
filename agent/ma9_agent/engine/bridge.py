@@ -24,6 +24,7 @@ from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from ..player_workflow import gui_line
+from ..race_limits import android_round_limit
 from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report
 from .chart import Outcome
@@ -46,7 +47,7 @@ from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .loot_cycle_bridge import build_bridged_loot_job, run_android_loot_task
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
-from .recovery import HOUR, ladders
+from .recovery import HOUR, Fault, FaultError, ladders
 
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
@@ -202,7 +203,7 @@ class _BoundedJob:
     """Wrap an engine job to stop cleanly at ``max_rounds`` or terminal single-run outcomes."""
 
     def __init__(self, inner: Any, ledger, *, max_rounds: int | None, wait_when_parked: bool,
-                 mirror: _StatusMirror):
+                 mirror: _StatusMirror, strict_rounds: bool = False):
         self.inner = inner
         self.name = inner.name
         self._ledger = ledger
@@ -212,6 +213,7 @@ class _BoundedJob:
         self.max_rounds = max_rounds
         self.wait_when_parked = wait_when_parked
         self.mirror = mirror
+        self.strict_rounds = strict_rounds
         self.history: list[Outcome] = []
         self.terminal_result: str = ""
         self.terminal_facts: dict[str, Any] = {}
@@ -241,6 +243,13 @@ class _BoundedJob:
             return outcome
         self.terminal_result = outcome.result
         self.terminal_facts = dict(outcome.facts or {})
+        if self.strict_rounds:
+            if outcome.result == "uncredited":
+                raise FaultError(Fault.WALLET, "有一局未能核对结算，已停机")
+            if outcome.result == "round" and (self.name == "classic" or self.name.startswith("series.")):
+                post = outcome.facts.get("post_lobby") or {}
+                if not post.get("league") or type(post.get("rating")) is not int:
+                    raise FaultError(Fault.TRANSIENT, "赛后评级未确认，已停机")
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
@@ -266,6 +275,9 @@ class BridgeSummary:
     engine_dir: str = "debug/engine"
     port_error: dict[str, Any] = field(default_factory=dict)
     loot_meta: dict[str, Any] = field(default_factory=dict)
+    settled_facts: tuple[Mapping[str, Any], ...] = ()
+    race_in_flight: bool = False
+    session: str = ""
 
 
 def _build_mode_job(
@@ -337,13 +349,16 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         daily_options: Mapping[str, Any] | None = None, daily_event_arg: str | None = None,
                         allow_weak: bool = True, cycle: Any = None, require_post_lobby: bool = False,
                         on_loot_progress: Callable[..., Any] | None = None,
-                        emit_log: Callable[[str], None] | None = None) -> BridgeSummary:
+                        emit_log: Callable[[str], None] | None = None,
+                        strict_rounds: bool = False) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
                            goal_text="预演（不发车）" if preview else f"目标 {max_rounds or '持续'} 局")
     host = Host(context, bundle_root, log=mirror.on_journal_line, modes=(mode_key,))
-    starts_before = len(host.ledger.entries)
+    starts_before = max(host.ledger.entries, default=0)
+    if strict_rounds and host.ledger.in_flight:
+        raise RuntimeError("有一局尚未核对结算，未开始新任务")
     if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
         strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261", data_root=data_root)
     else:
@@ -358,8 +373,14 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         cycle=cycle, require_post_lobby=require_post_lobby, on_loot_progress=on_loot_progress,
     )
 
+    if strict_rounds and not preview and host.start_tap_wrapper is None:
+        def send_once(send: Callable[[], bool]) -> bool:
+            context.event_start_attempted = True
+            return send()
+
+        host.start_tap_wrapper = send_once
     bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
-                          wait_when_parked=wait_when_parked, mirror=mirror)
+                          wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds)
     store_name = "preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json")
     store = host.folder / store_name
     if not preview and not wait_when_parked and not host.ledger.in_flight:
@@ -371,7 +392,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         ladders=ladders(conflict=conflict, retry_refused=retry_refused),
         journal=host.journal,
     )
-    mirror.log("状态机引擎灰度接管 · " + ("零发车预演" if preview else "实战事务模式"))
+    mirror.log("正在预演，不发车" if preview else "开始比赛任务，每局结算后核对余额")
     report = campaign.run(seconds=max(0.1, float(hours)) * HOUR)
     new_starts = [
         e for eid, e in host.ledger.entries.items()
@@ -393,6 +414,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
         port_error=dict(getattr(port, "last_error_facts", None) or {}),
         loot_meta=loot_meta,
+        settled_facts=tuple(row.facts for row in bounded.history if row.result == "round"),
+        race_in_flight=host.ledger.in_flight,
+        session=f"engine-{time.time_ns()}",
     )
 
 
@@ -547,14 +571,17 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         over_cap = opts.get("continue_after_milestone") is True or opts.get("stop_rule") == "none"
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap)
         sel_opts = {"allow_lower_league_fallback": False, "allow_rank_fallback": False, "auto_enable_td": live}
+        max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
-            preview=not live, max_rounds=1, wait_when_parked=False, hours=0.5, goal=goal,
+            preview=not live, max_rounds=max_rounds, wait_when_parked=False,
+            hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35), goal=goal,
+            strict_rounds=cycle is None, retry_refused=cycle is not None,
             use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=False,
             selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log,
         )
         return format_android_mp_result(
-            session, ev, label, live=live, started=started, summary=summary,
+            session, ev, label, live=live, started=started, summary=summary, max_rounds=max_rounds,
             port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,
             evidence_fn=selection_evidence, result_cls=result_cls,
         )

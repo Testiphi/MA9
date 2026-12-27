@@ -436,7 +436,7 @@ class DisplayCast(TestCase):
                     old = screen._ticket_digit(f, f[y:y+h, x:x+w], ref, (99, 12, 118, 42))
                     if count == 2:
                         self.assertFalse(old)
-                    expected = count if old or height > 730 else None
+                    expected = count if old or height > 730 or width == 1600 else None
                     self.assertEqual(screen.ticket_cost(f, IMAGES, True), expected)
                     np.testing.assert_array_equal(f, before)
                     for mode in ("missing", "offset", "damaged"):

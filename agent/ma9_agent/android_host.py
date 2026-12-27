@@ -879,111 +879,9 @@ class AndroidHostSession:
         )
 
     def _run_gauntlet(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
-        from .gauntlet_daily_fsm import GauntletDailyPolicy, run_gauntlet_daily_loop
-        from .gauntlet_runtime_hooks import build_default_gauntlet_hooks
-        from .mp_workflows import _series_catalog
-        from .navigation import recover_navigation
+        from .android_gauntlet import run_android_gauntlet
 
-        tid = "gauntlet"
-        mode = opts.get("mode", "preview")
-        if (mode not in ("preview", "race") or opts.get("event", "ranked") != "ranked"
-                or type(opts.get("rounds", 1)) is not int or opts.get("rounds", 1) != 1
-                or any(opts.get(k) for k in ("refill", "refresh", "allow_coin_refresh", "refresh_per_attack",
-                                             "allow_ticket_fill", "allow_submit_qualification", "daily_blue_tickets",
-                                             "allow_auto_select_fallback", "prefer_revenge", "defense_only"))):
-            raise ValueError("擂台只允许已进组核对或现有券单场进攻")
-        live = mode == "race"
-        if live and not self.port.supports_multitouch:
-            return AndroidTaskResult(False, tid, "shizuku_required", "实车需要 Shizuku 多指授权",
-                                     "shizuku_required", time.monotonic()-started)
-        if self._stop_fn():
-            raise RuntimeError("stop")
-        if self._probe_live_account_conflict():
-            raise AccountConflictInterruption("concurrent_login_detected")
-        bundle, data = self.storage.bundle_root, self.storage.data_root
-        policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
-                                     inspect_only=not live, allow_start_race=live, one_race=live,
-                                     prefer_revenge=False, max_steps=28, daily_coin_refresh_limit=0,
-                                     max_coin_refresh_cost=0, allow_strategy_statuses=("verified_live", "scouted"))
-        log = self.storage.debug_dir / "gauntlet" / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
-        log.mkdir(parents=True)
-
-        def skip_garage(reason, message):
-            record = dict(mode=mode, session=log.name, phase="skipped", reason=reason, screen=None,
-                          races=[], refreshes=0, starts_race=False)
-            with (log / "events.jsonl").open("x", encoding="utf8") as out:
-                out.write(json.dumps(dict(event="summary", **record), ensure_ascii=False) + "\n")
-            self._emit_log("[擂台日常] " + message)
-            return AndroidTaskResult(True, tid, "skipped", message, elapsed_s=time.monotonic()-started,
-                                     report=dict(event="ranked", **record))
-
-        hooks = {}
-        if live and not (data / "config/garage.json").is_file():
-            return skip_garage("missing_garage", "未找到端侧核验车库，未刷新或扣券")
-        catalog = _series_catalog(self.context, bundle)
-        strategy = json.loads((bundle / "data/generated/duel_mea_strategy.json").read_bytes())
-        if live:
-            hooks = build_default_gauntlet_hooks(
-                bundle, data_root=data, strategy_data=strategy, strategy_catalog=catalog,
-                mixed_defense=False, allow_auto_select_fallback=False,
-                allowed_strategy_statuses=policy.allow_strategy_statuses, check_stopping=self._stop_fn)
-            if hooks["owned_count"] < 5:
-                return skip_garage("insufficient_cars", "端侧已确认车辆不足 5 辆，未刷新或扣券")
-        self._emit_log("[擂台日常] " + ("现有券进攻 1 场，不刷新" if live else "预演，停在挑战扣券前"))
-        if not recover_navigation(self.context, bundle, "gauntlet", startup="stop", menu_only=True):
-            if self._probe_live_account_conflict():
-                raise AccountConflictInterruption("concurrent_login_detected")
-            raise RuntimeError("擂台入口未确认，保留当前画面")
-        summary = run_gauntlet_daily_loop(
-            self.context, policy, strategy_data=strategy, strategy_catalog=catalog,
-            attack_lineup_hook=hooks.get("attack_lineup_hook"), race_runner_hook=hooks.get("race_runner_hook"),
-            owned_count=hooks.get("owned_count"), budget_root=data / "config", evidence_dir=log / "guards")
-        races = list(hooks["race_state"].summaries) if live else []
-        record = dict(mode=mode, session=log.name, phase=summary.status, reason=summary.stop_reason,
-                      screen=summary.last_screen, blue_before=summary.blue_tokens_baseline,
-                      blue_after=summary.blue_tokens_latest, refreshes=summary.coin_refreshes_used,
-                      races=races)
-        with (log / "events.jsonl").open("w", encoding="utf8") as out:
-            for step in summary.history:
-                out.write(json.dumps(step, ensure_ascii=False, default=str) + "\n")
-            out.write(json.dumps(dict(event="summary", **record), ensure_ascii=False, default=str) + "\n")
-        record["event"] = "ranked"
-        if self._stop_fn() or summary.status == "stopped":
-            raise RuntimeError("stop")
-        if summary.status.startswith("stop_") and self._probe_live_account_conflict():
-            raise AccountConflictInterruption("concurrent_login_detected")
-        debit = [step.get("receipt") for step in summary.history if step.get("action") == "challenge_opponent"]
-        if summary.coin_refreshes_used or any(step.get("action") in (
-                "refresh_opponents", "ticket_fill", "daily_blue_tickets") for step in summary.history):
-            raise RuntimeError("擂台守卫发现未授权操作")
-        if not debit and not races and summary.status == "stop_event_ended":
-            status, text = "skipped", "右侧赛事已结束，未领取、刷新或扣券"
-        elif not debit and not races and summary.status == "stop_unranked":
-            status, text = "skipped", "尚未取得擂台排名，未进入资格赛、刷新或扣券"
-        elif not debit and not races and summary.status in ("stop_no_tickets", "stop_daily_done", "stop_saved_tickets"):
-            status, text = "skipped", "无可用挑战或已完成，未扣券"
-        elif (not live and not debit and not races and summary.last_screen == "challenge_opponents"
-              and summary.stop_reason == "opponent_challenge_blocked_by_policy"):
-            status, text = "completed", "预演完成，停在挑战前，未扣券"
-        elif (live and summary.stop_reason == "race_breakpoint" and len(debit) == len(races) == 1
-              and isinstance(debit[0], list) and len(debit[0]) == 2
-              and all(type(value) is int and value >= 0 for value in debit[0])
-              and debit[0][0] == debit[0][1]+1
-              and races[0].get("verified") is True and type(races[0].get("race_slot")) is int
-              and races[0]["race_slot"] == 1
-              and summary.blue_token_readings >= 2 and type(summary.blue_tokens_latest) is int
-              and type(summary.blue_tokens_baseline) is int and summary.blue_tokens_latest >= summary.blue_tokens_baseline):
-            record["ticket_debit"] = debit[0]
-            status, text = "completed", "已核验结算 1 局 · 本轮消耗 1 张已有挑战券，保留后续场次"
-            from .webhook_notifier import RoutineSessionSnapshot
-            snapshot = RoutineSessionSnapshot.load(data)
-            snapshot.bump(task="擂台日常", gauntlet_matches=1)
-            snapshot.save(data)
-        else:
-            return AndroidTaskResult(False, tid, "safety_stopped", "擂台安全停机 · " + summary.stop_reason,
-                                     summary.stop_reason, time.monotonic()-started, report=record)
-        self._emit_log("[擂台日常] " + text)
-        return AndroidTaskResult(True, tid, status, text, elapsed_s=time.monotonic()-started, report=record)
+        return run_android_gauntlet(self, opts, started)
 
     def _resume_classic_pack(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         from .pack_recovery import find_latest_pending_classic_pack, recover_original_classic_pack
@@ -1038,10 +936,14 @@ class AndroidHostSession:
         if (mode == "settle" and event == "classic" and type(opts.get("rounds")) is int
                 and opts["rounds"] == 0 and not any(opts.get(k) for k in forbidden)):
             return self._resume_classic_pack(opts, started)
-        if (mode not in ("preview", "race") or not isinstance(event, str) or event not in options
-                or type(opts.get("rounds", 1)) is not int or opts.get("rounds", 1) != 1
-                or any(opts.get(k) for k in forbidden)):
-            raise ValueError("多人游戏仅允许预演或现有燃油 1 局")
+        from .race_limits import android_round_limit
+
+        limit = android_round_limit(opts)
+        if not isinstance(event, str) or event not in options or any(opts.get(k) for k in forbidden):
+            raise ValueError("多人游戏仅允许使用现有免费燃油")
+        if (getattr(self.context, "basic_cycle", None) is not None
+                or opts.get("full_milestone_trial") is True) and limit != 1:
+            raise ValueError("轮转与满分核验每次只处理一局")
         live = mode == "race"
         if live and not self._can_live_drive(opts):
             return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
@@ -1159,124 +1061,41 @@ class AndroidHostSession:
                                  elapsed_s=time.monotonic()-started, report=report)
 
     def _run_ticket_event(self, tid: str, opts: dict[str, Any], started: float) -> AndroidTaskResult:
-        from types import SimpleNamespace
-        from .daily_events import DailyEvents
-        from .daily_condition_event import DailyConditionEventSession
+        from .daily_event_tickets import Refill
+        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
+        from .race_limits import android_round_limit
 
-        from .season_special import SpecialEventSession, WeekendRampageSession
         season = tid == "season_events"
-        group = "赛季特赛" if season else "每日赛事"
         mode = opts.get("mode", "preview")
         event = opts.get("event", "special" if season else "D")
-        if (tid == "daily_events" and event in ("hunt", *"DCBAS") and mode == "settle"
-                and type(opts.get("rounds")) is int and opts["rounds"] == 0
-                and not any(opts.get(k) for k in ("refill", "claim_old", "retry_close", "wait_recovery", "auto"))):
+        forbidden = ("refill", "claim_old", "retry_close", "wait_recovery", "auto", "backfill",
+                     "wait_minutes", "refresh", "allow_weak", "idle_recovery")
+        if any(opts.get(key) for key in forbidden):
+            raise ValueError("赛事仅允许使用现有免费票油")
+        if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
+                and type(opts.get("rounds")) is int and opts["rounds"] == 0):
             return self._resume_daily_reward(started, event)
+        android_round_limit(opts)
         choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "condition")
-        if (mode not in ("preview", "race") or event not in choices
-                or any(opts.get(k) for k in ("refill", "claim_old", "retry_close", "wait_recovery"))
-                or type(opts.get("rounds", 1)) is not int or opts.get("rounds", 1) != 1):
-            raise ValueError(f"{group}仅允许预演或现有票油 1 局")
-        race = mode == "race"
-        if race and not self._can_live_drive(opts):
+        if not isinstance(event, str) or event not in choices:
+            raise ValueError("请选择支持的赛事")
+        if mode == "race" and not self._can_live_drive(opts):
             return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
                                      "shizuku_required", time.monotonic() - started)
-        klass, folder_name, label = {
-            "special": (SpecialEventSession, "special_event", "特殊赛事"),
-            "rampage": (WeekendRampageSession, "weekend_rampage", "周末爆冲"),
-            "condition": (DailyConditionEventSession, "daily_condition", "条件赛事"),
-            "hunt": (DailyEvents, "daily_events", "寻车"),
-        }.get(event, (DailyEvents, "daily_events", event + "级杯"))
-        stage = opts.get("stage") if event == "special" else None
-        if stage is not None and (type(stage) is not int or not 1 <= stage <= 25):
-            raise ValueError("阶段应在 1 至 25 之间")
         if self._stop_fn():
             raise RuntimeError("stop")
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
-        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
-        if not season:
-            from .daily_event_tickets import Refill
-
-            if not gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_events"):
-                return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
-                                         "engine_disabled", time.monotonic() - started)
-            if any(Refill(self.storage.data_root, False).pending()):
-                raise RuntimeError("存在待核对的补票记录，未继续")
-            return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
-        args = SimpleNamespace(event=event if klass is DailyEvents else "hunt", mode=mode, rounds=int(race),
-                               preview_car=not race, kind=event if season else folder_name,
-                               refill=False, refill_limit=0, auto=False, backfill=False, wait_minutes=0,
-                               stage=stage, car=None, event_keyword=None, stop_file=None, evidence=False)
-        folder = self.storage.debug_dir / folder_name
-        log = folder / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
-        log.mkdir(parents=True)
-        session = klass(self.context, self.storage.data_root, log, args)
-        self._emit_log(f"[{group}] {label} · " + ("现有票油实车 1 局" if race else "预演，不发车"))
-        try:
-            if any(session.refill.pending()):
-                raise RuntimeError("存在待核对的补票记录，未继续")
-            if season:
-                from .navigation import recover_navigation
-                from .season_entry import is_mp_weekend_showdown
-                from .daily_loot import Loot
-                Loot.read(session)
-                if is_mp_weekend_showdown(session.rows, frame=session.frame):
-                    raise RuntimeError("当前为多人周末对决，未进入赛季特赛")
-                if not recover_navigation(self.context, self.storage.bundle_root, "main",
-                                          startup="stop", menu_only=True, checkpoint=session.check):
-                    raise RuntimeError("赛季入口未确认，保留当前画面")
-            session.play()
-        except Exception as exc:
-            session.record("stopped", reason=str(exc), frame=session.n)
-            if session.n and not self._stop_fn():
-                session.save()
-            raise
-        report = dict(mode=mode, event=event, session=log.name)
-        records = [json.loads(line) for line in (log / "events.jsonl").read_text(encoding="utf8").splitlines()]
-        receipts = [row for row in records if row.get("event") in ("receipt", "race_receipt")]
-        report["receipts"] = receipts
-        hubs = [row for row in records if row.get("event") == "hub"]
-        if hubs:
-            report.update(first_hub=hubs[0], last_hub=hubs[-1])
-        from dataclasses import asdict, is_dataclass
-        if is_dataclass(session.ready):
-            report["vehicle"] = asdict(session.ready)
+        if any(Refill(self.storage.data_root, False).pending()):
+            raise RuntimeError("存在待核对的补票记录，未继续")
         if season:
-            report["stage"] = dict(
-                featured_car=getattr(session, "featured_car", None), level=getattr(session, "level", None),
-                price=getattr(session, "stage_price", None) if session.ready else None,
-                unlimited_fuel=bool(getattr(session, "unlimited_fuel", False)),
-                progress=getattr(session, "percent", None),
-            )
-            for key in ("capture_preflight", "drive"):
-                row = next((r for r in records if r.get("event") == key), None)
-                if row:
-                    report[key] = row
-        settlement = _ticket_settlement(records, race=race, attempted=self.context.event_start_attempted)
-        if settlement is not None:
-            report["settlement"] = settlement
-        skipped = settlement is None if race else not session.ready
-        if skipped:
-            hint = "无可用目标或票油不足，跳过"
-            if any(row.get("message") == "指定车蓝币任务已全部完成" for row in records):
-                hint = "三栏目标均已完成，未发车"
-                report["skip_reason"] = "all_goals_completed"
-            summary = label + " · " + hint
-        else:
-            summary = label + (" · 已核验结算 1 局" if race else " · 预演完成，未发车")
-            if season and not race and "vehicle" in report:
-                car, stage = report["vehicle"], report["stage"]
-                fuel = "无限试驾" if stage["unlimited_fuel"] else f"油 {car['fuel']}/{car['capacity']}"
-                summary = (f"{label} · 阶段 {stage['level']} · {car['car']} · {fuel}"
-                           f" · 单场 {stage['price']} 票 · 预演未发车")
-            if settlement:
-                summary += f" · 金币 +{settlement['coins']} · 用 {settlement['tickets_used']} 票"
-                if settlement["time"]:
-                    summary += f" · 用时 {settlement['time']}"
-        self._emit_log(f"[{group}] " + summary)
-        return AndroidTaskResult(True, tid, "skipped" if skipped else "completed", summary,
-                                 elapsed_s=time.monotonic() - started, report=report)
+            from .android_season import run_android_season
+
+            return run_android_season(self, opts, started, AndroidTaskResult, _ticket_settlement)
+        if not gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_events"):
+            return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
+                                     "engine_disabled", time.monotonic() - started)
+        return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
 
     def _run_daily_loot(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         """Phase-2 pilot: 0-ticket daily car loot (``inspect`` / ``select`` dry-run / ``race``)."""
