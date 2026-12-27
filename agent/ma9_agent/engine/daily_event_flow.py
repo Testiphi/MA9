@@ -70,6 +70,7 @@ class _DailyRoundBase:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     hub_seen: bool = False
     gallery_sweeps: int = 0
+    event_identity: str | None = None
     ticket_cost: int = 1
     tickets_before: int | None = None
     selection: PickerResult | None = None
@@ -128,7 +129,7 @@ def _seek_gallery(run: Run) -> Any:
     memo = run.memo
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > 10 or not memo.port.seek_gallery():
-        return Finish("missing", dict(reason="daily_event_unavailable"))
+        return Fail(Fault.LOST, "daily_event_unavailable")
     return Go("approach")
 
 
@@ -144,13 +145,13 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     cards: tuple[ConditionCard, ...] = tuple(facts.get("cards") or ())
     plan = plan_condition_round(cards, stop_loss=memo.stop_loss, speed_only_cars=memo.speed_only_cars)
     memo.before_cards, memo.plan = cards, plan
+    memo.event_identity = facts.get("title")
     if plan.all_done:
         return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
-    cost = facts.get("ticket_cost") or memo.ticket_cost
-    tickets = facts.get("tickets")
-    if type(tickets) is int and tickets < cost:
+    cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
+    if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
         return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
-    memo.ticket_cost = cost
+    memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     if "选车" not in (now.read.controls if now.read else {}):
         return Wait("condition_hub_unready")
@@ -173,13 +174,12 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
         return Wait("hub_balance_unsteady")
     if facts.get("pending_count") == 0:
         return Finish("goal", dict(reason="hunt_packs_completed", car_title=car_title))
-    cost = facts.get("ticket_cost") or memo.ticket_cost
-    tickets = facts.get("tickets")
-    if type(tickets) is int and tickets < cost:
+    cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
+    if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
         return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
-    memo.ticket_cost = cost
+    memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
-    memo.car_title = car_title
+    memo.event_identity = memo.car_title = car_title
     if "选车" not in (now.read.controls if now.read else {}):
         return Wait("hunt_hub_unready")
     if run.inputs > 0 and run.watched < 2.2:
@@ -216,6 +216,7 @@ def at_cups_hub(run: Run, now: Any) -> Any:
         if not any(g.pending for g in goals):
             return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
         return Finish("empty", dict(reason="all_pending_cup_cars_skipped", grade=grade))
+    memo.event_identity = grade
     memo.grade, memo.before_goals, memo.pending_cars = grade, goals, pending
     memo.rotation_track, memo.ticket_cost = facts.get("rotation_track"), 1
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
@@ -265,13 +266,17 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
 def _at_ticketed_detail(run: Run, now: Any) -> Any:
     """Verify steady wallet, ticket cost & balance, TouchDrive ON, and chosen Car before launch."""
     memo, facts = run.memo, now.facts
+    if not memo.hub_seen or not memo.event_identity:
+        return Fail(Fault.LOST, "event_identity_unconfirmed")
     picked = memo.selection
     balance = run.purse.read(facts)
     price, tickets = facts.get("price"), facts.get("tickets")
     allowed_prices = (1,) if isinstance(memo, CupsRound) else (1, 2)
     if type(price) is not int or price not in allowed_prices:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
-    if type(tickets) is not int or tickets < price:
+    if type(tickets) is not int:
+        return Wait("ticket_meter_unreadable")
+    if tickets < price:
         return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, price=price))
     if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
@@ -282,7 +287,7 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
     doubt = car.doubt(chosen)
     if doubt == "another_car":
         return Fail(Fault.TRANSIENT, doubt)
-    if not facts.get("playable"):
+    if not facts.get("playable") or now.read is None or "票券发车" not in now.read.controls:
         return Wait("start_not_lit")
     if doubt:
         return Wait(doubt)
@@ -296,7 +301,7 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         "票券发车", Effect.START_RACE, then="drive",
         facts=dict(
             before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
-            vehicle_title=sel_facts.get("vehicle_title"), event_grade=getattr(memo, "grade", None),
+            vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity,
         ),
     )
 
@@ -344,11 +349,15 @@ def _check_ticket_reconcile(run: Run, now: Any) -> Any | None:
     t0, price = entry.facts.get("tickets"), entry.facts.get("price")
     if type(t0) is int and type(price) is int:
         run.memo.result["tickets_before"], run.memo.result["ticket_cost"] = t0, price
-    if now.page not in ("daily_cups_hub", "daily_hunt_hub", "condition_event_hub"):
-        return None
+    target = ("daily_cups_hub", "grade") if isinstance(run.memo, CupsRound) else (
+        ("daily_hunt_hub", "car_title") if isinstance(run.memo, HuntRound) else ("condition_event_hub", "title")
+    )
+    identity = entry.facts.get("event_identity") or run.memo.event_identity
+    if now.page != target[0] or not identity or now.facts.get(target[1]) != identity:
+        return Wait("waiting_return_to_event")
     after_t = now.facts.get("tickets")
     if type(after_t) is not int:
-        return None
+        return Wait("ticket_meter_unreadable")
     run.memo.result["tickets_after"] = after_t
     if type(t0) is int and type(price) is int:
         lo, hi = max(0, t0 - price), min(10, t0 - price + 1)
@@ -431,9 +440,10 @@ def _build_daily_event_chart(
         make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
             extra_on=dict(_EVENT_RESULTS, daily_gallery=_at_gallery,
-                          **{hub_page: go("hub"), "daily_event_garage": go("choose"), "loot_garage": go("choose")}),
+                          **{hub_page: go("hub"), "daily_event_garage": press("返回", Effect.BACK),
+                             "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"reveal", "matching", "loading", "race"}),
-            exits=F({"hub", "gallery_seek", "choose"}), extra_effects=SETTLE_EFFECTS,
+            exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS,
             budget=Budget(150, inputs=20),
         ),
         State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),

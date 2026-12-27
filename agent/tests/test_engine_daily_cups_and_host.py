@@ -628,15 +628,14 @@ class DailyEventHostAndBridgeIntegrationTests(unittest.TestCase):
             self.assertEqual(len(gw.ledger.entries), 0)
             self.assertEqual(picked.facts["vehicle_title"], "Glickenhaus 004C")
 
-    def test_bridge_routes_all_daily_modes_natively_and_keeps_gray_default_false(self):
-        # 1) Gray switch default MUST stay False for daily_events!
-        self.assertFalse(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
+    def test_bridge_routes_all_daily_modes_natively_and_respects_explicit_disable(self):
+        self.assertTrue(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop(ENGINE_GRAY_ENV, None)
-                self.assertFalse(gray_engine_enabled(root, mode="daily_events"))
-                self.assertTrue(gray_engine_enabled(root, params={"use_state_engine": True}, mode="daily_events"))
+                self.assertTrue(gray_engine_enabled(root, mode="daily_events"))
+                self.assertFalse(gray_engine_enabled(root, params={"use_state_engine": False}, mode="daily_events"))
 
             # 2) Route normalization covers cups / D-S / hunt / condition.
             self.assertEqual(resolve_daily_event_route("D"), ("daily.cups", "D级杯", "D"))

@@ -33,6 +33,7 @@ import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
+import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
@@ -120,11 +121,20 @@ class Ma9ForegroundService : Service() {
         fun taskLabelOf(taskId: String?, params: JSONObject? = null): String {
             val mode = params?.optString("mode", "") ?: ""
             val suffix = if (mode == "inspect") "（只读巡检）" else ""
+            val budget = when (params?.optInt("rounds", 1)) {
+                -1 -> "现有票油"
+                5 -> "5 局"
+                else -> "1 局"
+            }
             return when (taskId) {
                 "screen_probe" -> "页面自检"
                 "latency_probe" -> "延迟与多指校准"
                 "engine_preview" -> "新引擎预演（零发车）"
-                "gauntlet" -> if (mode == "race") "擂台日常（现有券首场）" else "擂台日常（预演）"
+                "gauntlet" -> when {
+                    params?.optString("event") == "qualifier" -> "擂台资格赛"
+                    mode == "race" -> "擂台（${params?.optInt("rounds", 1)} 券）"
+                    else -> "擂台（预演）"
+                }
                 "basic_cycle" -> when {
                     mode == "race" && (params?.optInt("target_races", 0) ?: 0) > 0 ->
                         "三项轮转（满 ${params?.optInt("target_races")} 局停）"
@@ -140,14 +150,14 @@ class Ma9ForegroundService : Service() {
                         else -> "多人游戏"
                     }
                     event + when (mode) {
-                        "race" -> "（实车 1 局）"
+                        "race" -> "（$budget）"
                         "settle" -> "（仅续卡包）"
                         else -> "（预演）"
                     }
                 }
-                "season_events" -> if (mode == "race") "赛季特赛（实车 1 局）" else "赛季特赛（预演）"
+                "season_events" -> if (mode == "race") "赛季特赛（$budget）" else "赛季特赛（预演）"
                 "daily_events" -> when (mode) {
-                    "race" -> "每日赛事（实车 1 局）"
+                    "race" -> "每日赛事（$budget）"
                     "settle" -> "每日赛事（仅续结算）"
                     else -> "每日赛事（预演）"
                 }
@@ -794,6 +804,12 @@ class Ma9ForegroundService : Service() {
             broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
             return
         }
+        val qualifier = items.any { it.taskId == "gauntlet" && it.params.opt("event") == "qualifier" }
+        if (qualifier && (!fromOverlay || items.size != 1 || items[0].params.opt("mode") != "race" ||
+                    items[0].params.opt("rounds") != 1)) {
+            broadcastLog("[擂台] 请从任务页单独启动资格赛，结束后停在结果页")
+            return
+        }
         // Pre-flight validation across the whole queue before claiming the worker slot.
         for (item in items) {
             val lbl = taskLabelOf(item.taskId, item.params)
@@ -835,7 +851,7 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = if (cycleRequest == null) queueCopy else emptyList()
+        lastQueue = if (cycleRequest == null && !qualifier) queueCopy else emptyList()
         lastTaskId = if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size
@@ -971,10 +987,12 @@ class Ma9ForegroundService : Service() {
                             report.opt("rounds_requested") == (params.opt("rounds") ?: 1) &&
                             loot.observe(report.optJSONArray("sessions")?.opt(0),
                                 report.opt("rounds_settled"), report.opt("coins_earned"), report.opt("coins_per_hour"))
-                        live && item.taskId in setOf("daily_events", "season_events") ->
-                            ticketReportMatches(params, report, status)
-                        live && item.taskId in setOf("multiplayer", "gauntlet") ->
+                        report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
+                        recovering && item.taskId == "daily_events" -> ticketReportMatches(params, report, status)
+                        recovering && item.taskId == "multiplayer" ->
                             competitiveReportMatches(item.taskId, params, report, status)
+                        item.taskId in setOf("daily_events", "season_events", "multiplayer", "gauntlet") ->
+                            QueueResultProof.matches(item.taskId, params, report, status)
                         else -> true
                     }
                     val ok = policy.accept(
@@ -1023,11 +1041,22 @@ class Ma9ForegroundService : Service() {
                     if (status == "completed" && loot != null) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
                         item.taskId in setOf("daily_events", "season_events") && report != null) {
-                        overlayController.recordTicketResult(item.taskId, report)
+                        if (recovering) {
+                            overlayController.recordTicketResult(item.taskId, report)
+                        } else {
+                            QueueResultProof.ticketStats(item.taskId, report).forEach {
+                                overlayController.recordTicketResult(item.taskId, it)
+                            }
+                        }
                     }
                     if (status == "completed" && live &&
                         item.taskId in setOf("multiplayer", "gauntlet") && report != null) {
-                        overlayController.recordCompetitiveResult(item.taskId, report)
+                        when {
+                            recovering -> overlayController.recordCompetitiveResult(item.taskId, report)
+                            !qualifier -> QueueResultProof.competitiveStats(item.taskId, report).forEach {
+                                overlayController.recordCompetitiveResult(item.taskId, it)
+                            }
+                        }
                     }
                     if (rotation != null) {
                         val protection = rotation.callAttr("accept_json", result.toString()).toString()
@@ -1035,7 +1064,8 @@ class Ma9ForegroundService : Service() {
                     } else {
                         completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
                     }
-                    broadcastLog("[完成] $stepLabel · $summary")
+                    val outcome = if (status == "skipped") "跳过" else "完成"
+                    broadcastLog("[$outcome] $stepLabel · $summary")
                     lastStopReason = ""
                     finalDetail = if (queueCopy.size > 1) {
                         "队列完成（${completedSummaries.size}/${queueCopy.size}）：$summary"
@@ -1100,71 +1130,24 @@ class Ma9ForegroundService : Service() {
                 stats.opt("matches_completed") == 1 && stats.opt("balance_confidence") == "sampled" &&
                 stats.opt("blue_tokens_spent") == 0 && (stats.opt("coins_earned") as? Int ?: -1) >= 0
         }
-        if (params.opt("mode") != "race" || params.opt("rounds") != 1 || report == null ||
-            report.opt("mode") != "race" || report.opt("event") != params.opt("event")) return false
-        val series = params.opt("event") as? String ?: return false
-        val stats = report.optJSONObject("stats")
-        if (status == "skipped") {
-            return when (task) {
-                "multiplayer" -> series in setOf("classic", "trial", "weekend") &&
-                    (!report.has("stats") || stats?.opt("start_operations") == 0)
-                "gauntlet" -> series == "ranked" && !report.has("ticket_debit") &&
-                    (!report.has("races") || report.optJSONArray("races")?.length() == 0)
-                else -> false
-            }
-        }
-        val session = report.opt("session") as? String ?: return false
-        if (status != "completed" || session.isBlank()) return false
-        return when (task) {
-            "multiplayer" -> series in setOf("classic", "trial", "weekend") &&
-                stats != null && stats.opt("session_id") == session &&
-                stats.opt("start_operations") == 1 && stats.opt("matches_completed") == 1 &&
-                stats.opt("balance_confidence") == "sampled" && stats.opt("blue_tokens_spent") == 0 &&
-                (stats.opt("coins_earned") as? Int ?: -1) >= 0
-            "gauntlet" -> {
-                val races = report.optJSONArray("races") ?: return false
-                val row = races.optJSONObject(0) ?: return false
-                val debit = report.optJSONArray("ticket_debit") ?: return false
-                val before = debit.opt(0) as? Int ?: return false
-                val after = debit.opt(1) as? Int ?: return false
-                val blue = report.opt("blue_before") as? Int ?: return false
-                val balance = report.opt("blue_after") as? Int ?: return false
-                series == "ranked" && report.opt("refreshes") == 0 && blue >= 0 && balance >= blue &&
-                    races.length() == 1 && row.opt("verified") == true && row.opt("race_slot") == 1 &&
-                    debit.length() == 2 && before > 0 && after == before - 1
-            }
-            else -> false
-        }
+        return false
     }
 
     private fun ticketReportMatches(params: JSONObject, report: JSONObject?, status: String): Boolean {
-        val mode = params.optString("mode")
-        if (mode !in setOf("race", "settle") || report == null || report.opt("mode") != mode ||
-            report.opt("event") != params.opt("event") ||
-            (report.opt("session") as? String).isNullOrBlank()) return false
-        if (mode == "settle" && (status != "completed" || params.opt("rounds") != 0 ||
-                params.optString("event") !in setOf("hunt","D","C","B","A","S") || report.opt("resumed_from") != report.opt("session") ||
-                report.optJSONArray("receipts")?.optJSONObject(0)?.opt("resumed_from") != report.opt("session"))) return false
-        val stageEvent = when (params.opt("event")) {
-            "condition", "rampage", "special" -> true
-            "hunt", "D", "C", "B", "A", "S" -> false
-            else -> return false
-        }
+        val session = report?.opt("session") as? String ?: return false
+        if (params.opt("mode") != "settle" || params.opt("rounds") != 0 ||
+            params.opt("event") !in setOf("hunt", "D", "C", "B", "A", "S") ||
+            report.opt("mode") != "settle" || report.opt("event") != params.opt("event") ||
+            status != "completed" || session.isBlank() || report.opt("resumed_from") != session) return false
         val receipts = report.optJSONArray("receipts") ?: return false
-        if (status == "skipped") return receipts.length() == 0 && !report.has("settlement")
-        if (status != "completed" || receipts.length() != 1) return false
         val row = receipts.optJSONObject(0) ?: return false
         val settlement = report.optJSONObject("settlement") ?: return false
         val used = settlement.opt("tickets_used") as? Int ?: return false
         val left = settlement.opt("tickets_left") as? Int ?: return false
         val coins = settlement.opt("coins") as? Int ?: return false
-        if (used !in 0..2 || left !in 0..10 || coins < 0 || row.opt("coins") != coins) return false
-        return when (row.opt("event")) {
-            "race_receipt" -> !stageEvent && used > 0 &&
-                row.opt("tickets_used") == used && row.opt("tickets_left") == left
-            "receipt" -> stageEvent && row.opt("price") == used && row.opt("tickets") == left
-            else -> false
-        }
+        return receipts.length() == 1 && row.opt("resumed_from") == session &&
+            row.opt("event") == "race_receipt" && used in 1..2 && left in 0..10 && coins >= 0 &&
+            row.opt("tickets_used") == used && row.opt("tickets_left") == left && row.opt("coins") == coins
     }
 
     private fun publishState(state: HostRunState, detail: String) {

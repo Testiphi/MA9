@@ -101,30 +101,16 @@ def _parse_tickets_and_cost(
     obs: Observation,
     images: Path | None,
     read_line: Any = None,
+    read_part: Any = None,
 ) -> tuple[int | None, int | None]:
     """Read remaining daily event tickets (0..10) and single-race ticket cost (1..3)."""
-    layout = layout_of_frame(obs.frame)
     ev_dir = (images / "daily_events") if images is not None else None
-    left: int | None = None
-    if ev_dir is not None and ev_dir.is_dir():
-        line_fn = (lambda roi: read_line(obs.frame, roi)) if read_line is not None else None
-        left = screen.tickets(obs.frame, list(obs.rows), ev_dir, False, read_line=line_fn)
-    if left is None:
-        t_rect = layout.bounds_ltrb_to_canvas((1015, 76, 1265, 168), "right", v_anchor="top")
-        frac = screen.fraction(list(obs.rows), t_rect, maximum=10, minimum=0.70)
-        if frac is not None and 0 <= frac[0] <= 10:
-            left = frac[0]
-    cost: int | None = None
-    if ev_dir is not None and ev_dir.is_dir():
-        cost = screen.ticket_cost(obs.frame, ev_dir, False)
-    if cost is None:
-        play_rect = layout.bounds_ltrb_to_canvas((960, 610, 1250, 708), "right", v_anchor="bottom")
-        for _, _, txt in screen.region(list(obs.rows), play_rect, 0.70):
-            m = re.fullmatch(r"比赛[今令又A]?([1-3])", txt)
-            if m:
-                cost = int(m.group(1))
-                break
-    return left, cost
+    if ev_dir is None or not ev_dir.is_dir():
+        return None, None
+    line_fn = (lambda roi: read_line(obs.frame, roi)) if read_line is not None else None
+    part_fn = (lambda roi: read_part(obs.frame, roi)) if read_part is not None else None
+    left = screen.tickets(obs.frame, list(obs.rows), ev_dir, False, read_line=line_fn, reread=part_fn)
+    return left, screen.ticket_cost(obs.frame, ev_dir, False)
 
 
 def _has_trial_shields(frame: Any) -> bool:
@@ -151,6 +137,7 @@ def condition_event_hub(
     root: Path | None = None,
     data_root: Path | None = None,
     read_line: Any = None,
+    read_part: Any = None,
     vehicles: tuple[dict[str, Any], ...] = (),
 ) -> PageRead | None:
     """Declarative reader for Daily Condition Event hubs (e.g. PS Dragon dual-condition cards)."""
@@ -182,7 +169,7 @@ def condition_event_hub(
     if not controls and not cards:
         return None
 
-    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
+    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained_list: list[dict] = []
     if not pass_locked:
         explained_list.extend(_removed_rows(obs.rows, clean_rows))
@@ -216,6 +203,7 @@ def daily_hunt_hub(
     root: Path | None = None,
     data_root: Path | None = None,
     read_line: Any = None,
+    read_part: Any = None,
     vehicles: tuple[dict[str, Any], ...] = (),
 ) -> PageRead | None:
     """Declarative reader for Daily Car Hunt hubs (including Pass Hunt ``Nissan Z GT4``)."""
@@ -242,7 +230,7 @@ def daily_hunt_hub(
     if play is not None:
         controls["选车"] = play
     images = _event_images(root, data_root)
-    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
+    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained = () if pass_locked else tuple(_removed_rows(obs.rows, clean_rows))
     pending_count = sum(1 for done in badges.values() if not done) if badges else None
     badge_sig = tuple(sorted(badges.items()))
@@ -365,7 +353,7 @@ def daily_cups_hub(
         part_fn = (lambda roi: read_part(obs.frame, roi)) if read_part is not None else None
         goals = screen.cup_goals(obs.frame, list(obs.rows), ev_dir, veh, grade, reread=part_fn)
 
-    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
+    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained_rows: list[dict] = []
     if not pass_locked:
         explained_rows.extend(_cup_reward_explained(obs, ev_dir, ranking=ranking_tab, read_line=read_line))
@@ -488,13 +476,13 @@ def build_daily_events_page_pack(
     pages = (
         PageSpec(
             "condition_event_hub",
-            partial(condition_event_hub, root=root, data_root=data_root, read_line=read_line, vehicles=veh),
+            partial(condition_event_hub, root=root, data_root=data_root, read_line=read_line, read_part=read_part, vehicles=veh),
             covers=frozenset({"menu"}),
             rotating=True,
         ),
         PageSpec(
             "daily_hunt_hub",
-            partial(daily_hunt_hub, root=root, data_root=data_root, read_line=read_line, vehicles=veh),
+            partial(daily_hunt_hub, root=root, data_root=data_root, read_line=read_line, read_part=read_part, vehicles=veh),
             covers=frozenset({"menu"}),
             rotating=True,
         ),

@@ -21,7 +21,7 @@ from .resource_pack import override_status
 DEFAULT_GRAY_MODES: dict[str, bool] = {
     "multiplayer": True,
     "daily_loot": True,
-    "daily_events": False,
+    "daily_events": True,
 }
 
 MODE_LABELS_ZH: Mapping[str, str] = {

@@ -58,6 +58,10 @@ class OverlayConfigStore internal constructor(
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
         const val DEFAULT_CONFLICT_POLICY = "30m"
 
+        private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
+        val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
+        val GAUNTLET_OPTIONS = (1..5).associate { it.toString() to "${it} 券" }
+
         val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
 
         val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
@@ -94,20 +98,22 @@ class OverlayConfigStore internal constructor(
         fun presetCheckedTaskIds(preset: String): Set<String> = when (preset) {
             "harvest" -> setOf("free_rewards")
             "all_unlocked" -> setOf("free_rewards", "daily_loot")
+            "daily" -> setOf("free_rewards", "daily_loot", "daily_events")
+            "daily_multiplayer" -> setOf("free_rewards", "daily_loot", "daily_events", "multiplayer")
             else -> emptySet()
         }
 
         val BUSINESS_TASK_IDS = setOf("free_rewards", "daily_loot") + RACE_OPTIONS.keys
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
-            TaskSlot("free_rewards", "免费福利", "日常", unlocked = true),
-            TaskSlot("daily_loot", "车辆战利品", "0票试点", unlocked = true),
+            TaskSlot("free_rewards", "免费领取", "福利", unlocked = true),
+            TaskSlot("daily_loot", "车辆战利品", "战利品", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
-            TaskSlot("daily_events", "每日赛事", "限 1 局", unlocked = true),
-            TaskSlot("season_events", "赛季特赛", "限 1 局", unlocked = true),
-            TaskSlot("multiplayer", "多人游戏", "限 1 局", unlocked = true),
-            TaskSlot("gauntlet", "擂台日常", "已进组 · 首场", unlocked = true),
+            TaskSlot("daily_events", "寻车、杯赛、条件赛", "每日", unlocked = true),
+            TaskSlot("season_events", "赛季特赛", "每日", unlocked = true),
+            TaskSlot("multiplayer", "多人上、中、右", "多人", unlocked = true),
+            TaskSlot("gauntlet", "擂台", "多人", unlocked = true),
         )
 
         fun serializeQueue(items: List<QueuedTask>): String {
@@ -196,7 +202,11 @@ class OverlayConfigStore internal constructor(
         val choice = RACE_OPTIONS.getValue(taskId)
         require(value in choice.events)
         val update = prefs.edit().putString(choice.key, value)
-        if (raceEvent(taskId) != value) update.putString(choice.key + "_mode", "preview")
+        if (raceEvent(taskId) != value || taskId == "multiplayer" && multiplayerAllSeries) {
+            update.putString(choice.key + "_mode", "preview")
+            update.putInt(choice.key + "_rounds", 1)
+        }
+        if (taskId == "multiplayer") update.putBoolean(KEY_MP_ALL_SERIES, false)
         update.apply()
     }
 
@@ -205,6 +215,21 @@ class OverlayConfigStore internal constructor(
         val selected = prefs.getString(choice.key, null)
         if (selected != null && selected !in choice.events) return "preview"
         return if (prefs.getString(choice.key + "_mode", "") == "race") "race" else "preview"
+    }
+
+    val multiplayerAllSeries: Boolean
+        get() = prefs.getBoolean(KEY_MP_ALL_SERIES, false)
+
+    fun raceRounds(taskId: String): Int {
+        val key = RACE_OPTIONS.getValue(taskId).key + "_rounds"
+        val choices = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+        return (prefs.all[key] as? Int)?.takeIf { it.toString() in choices } ?: 1
+    }
+
+    fun selectRaceRounds(taskId: String, rounds: Int) {
+        val options = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+        require(rounds.toString() in options)
+        prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds).apply()
     }
 
     fun selectRaceMode(taskId: String, mode: String) {
@@ -309,6 +334,24 @@ class OverlayConfigStore internal constructor(
         }
 
     fun applyPreset(preset: String) {
+        if (preset in setOf("daily", "daily_multiplayer")) {
+            val enabled = presetCheckedTaskIds(preset)
+            for (slot in ALL_TASK_SLOTS) setTaskChecked(slot.taskId, slot.taskId in enabled)
+            freeRewardsMode = "claim"
+            dailyLootMode = "race"
+            dailyLootRounds = -1
+            skipLootCooldown = true
+            lootBudgetMinutes = 0
+            selectRaceEvent("daily_events", "hunt")
+            selectRaceMode("daily_events", "race")
+            selectRaceRounds("daily_events", -1)
+            selectRaceEvent("multiplayer", "classic")
+            selectRaceMode("multiplayer", if ("multiplayer" in enabled) "race" else "preview")
+            selectRaceRounds("multiplayer", -1)
+            mpContinueAfterMilestone = false
+            prefs.edit().putBoolean(KEY_MP_ALL_SERIES, "multiplayer" in enabled).apply()
+            return
+        }
         if (preset in setOf("harvest", "all_unlocked")) {
             for (id in RACE_OPTIONS.keys) setTaskChecked(id, false)
         }
@@ -358,8 +401,12 @@ class OverlayConfigStore internal constructor(
             .put("mode", treasureHuntMode)
             .put("account_conflict_policy", accountConflictPolicy)
         in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
-            .put("rounds", 1).put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
+            .put("rounds", if (raceMode(taskId) == "race") raceRounds(taskId) else 1)
+            .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
+                if (taskId == "gauntlet" && raceMode(taskId) == "race") {
+                    put("run_limit", raceRounds(taskId).toString())
+                }
                 if (taskId == "multiplayer" && raceMode(taskId) == "race") {
                     if (mpContinueAfterMilestone) {
                         put("continue_after_milestone", true)
@@ -390,7 +437,15 @@ class OverlayConfigStore internal constructor(
         for (slot in ALL_TASK_SLOTS) {
             if (!slot.unlocked) continue
             if (isTaskChecked(slot.taskId)) {
-                out.add(QueuedTask(slot.taskId, buildParamsFor(slot.taskId)))
+                if (slot.taskId == "multiplayer" && multiplayerAllSeries) {
+                    for (event in RACE_OPTIONS.getValue("multiplayer").events.keys) {
+                        val params = buildParamsFor("multiplayer").put("event", event)
+                        if (event != "classic") params.remove("reward_choices")
+                        out.add(QueuedTask("multiplayer", params))
+                    }
+                } else {
+                    out.add(QueuedTask(slot.taskId, buildParamsFor(slot.taskId)))
+                }
             }
         }
         return out
@@ -408,9 +463,13 @@ class OverlayConfigStore internal constructor(
             "$modeText · $scope"
         }
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
-        in RACE_OPTIONS -> RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId)) +
+        in RACE_OPTIONS -> (if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
+            else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
-            (if (raceMode(taskId) == "race") " · 实车 1 局" else " · 预演") +
+            (if (raceMode(taskId) == "race") {
+                val options = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+                " · " + options.getValue(raceRounds(taskId).toString())
+            } else " · 预演") +
             (if (taskId == "multiplayer" && raceMode(taskId) == "race" && mpContinueAfterMilestone) " · 满额续刷" else "")
         "daily_loot" -> {
             val m = when (dailyLootMode) {

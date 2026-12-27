@@ -116,6 +116,24 @@ class OverlayConfigStorePolicyTest {
     }
 
     @Test
+    fun racePresetsQueueDailyThenAllMultiplayerSeriesInOrder() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.applyPreset("daily")
+        val daily = store.buildCheckedQueue()
+        assertEquals(listOf("free_rewards", "daily_loot", "daily_events"), daily.map { it.taskId })
+        assertEquals("hunt", daily.last().params.getString("event"))
+        assertEquals(-1, daily.last().params.getInt("rounds"))
+        store.applyPreset("daily_multiplayer")
+        val full = store.buildCheckedQueue().drop(daily.size)
+        assertEquals(listOf("classic", "trial", "weekend"), full.map { it.params.getString("event") })
+        assertTrue(full.all { it.taskId == "multiplayer" && it.params.getInt("rounds") == -1 })
+        assertFalse(full.any { it.params.optBoolean("continue_after_milestone") })
+        store.selectRaceEvent("multiplayer", "trial")
+        assertEquals("preview", store.buildCheckedQueue().last().params.getString("mode"))
+        assertEquals("trial", store.buildCheckedQueue().last().params.getString("event"))
+    }
+
+    @Test
     fun freeRewardsDefaultsToShopOnlyAndFallsBackToShopOnlyWhenBlank() {
         assertFalse(OverlayConfigStore.DEFAULT_FREE_INCLUDE_DAILY)
 

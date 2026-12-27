@@ -78,7 +78,6 @@ internal class OverlayConsoleTabs(
     }
 
     companion object {
-        private val CORE_TASK_IDS = setOf("daily_loot", "multiplayer")
         private val QUEUE_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
     }
 
@@ -154,15 +153,15 @@ internal class OverlayConsoleTabs(
         }
         presetBar.addView(
             makePresetChip("一键日常") {
-                config.applyPreset("harvest")
+                config.applyPreset("daily")
                 ensureValidSelectedTask()
                 refreshTasksUi()
                 actions.onConfigMutated()
             },
         )
         presetBar.addView(
-            makePresetChip("日常+战利品") {
-                config.applyPreset("all_unlocked")
+            makePresetChip("日常+多人刷分") {
+                config.applyPreset("daily_multiplayer")
                 ensureValidSelectedTask()
                 refreshTasksUi()
                 actions.onConfigMutated()
@@ -266,62 +265,26 @@ internal class OverlayConsoleTabs(
         ensureValidSelectedTask()
         listHost.removeAllViews()
 
-        val allActive = OverlayConfigStore.ALL_TASK_SLOTS.filter { it.unlocked && it.taskId in QUEUE_TASK_IDS }
-        val coreSlots = allActive.filter { it.taskId in CORE_TASK_IDS }.sortedBy { if (it.taskId == "daily_loot") 0 else 1 }
-        val expSlots = allActive.filter { it.taskId !in CORE_TASK_IDS }
-        val activeSlots = coreSlots + expSlots
+        val activeSlots = OverlayConfigStore.ALL_TASK_SLOTS.filter { it.unlocked && it.taskId in QUEUE_TASK_IDS }
         val lockedSlots = OverlayConfigStore.ALL_TASK_SLOTS.filter { !it.unlocked }
         val selectedId = config.selectedTaskId
 
         // Compute execution sequence indices (1, 2, 3) for checked tasks
         var orderSeq = 0
         val seqMap = mutableMapOf<String, Int>()
-        for (slot in allActive) {
+        for (slot in activeSlots) {
             if (config.isTaskChecked(slot.taskId)) {
-                orderSeq++
-                seqMap[slot.taskId] = orderSeq
+                seqMap[slot.taskId] = orderSeq + 1
+                orderSeq += if (slot.taskId == "multiplayer" && config.multiplayerAllSeries) 3 else 1
             }
         }
 
-        val showExp = prefs.showExperimentalTasks || expSlots.any { it.taskId == selectedId || config.isTaskChecked(it.taskId) }
-        var addedExpFold = false
-
+        var section: String? = null
         for (slot in activeSlots) {
-            if (!addedExpFold && slot.taskId !in CORE_TASK_IDS) {
-                addedExpFold = true
-                val expHeader = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = OverlayTheme.dp(context, 34f)
-                    background = OverlayTheme.pressableBg(
-                        context, OverlayTheme.BG_WELL, OverlayTheme.BG_CARD, 8f, OverlayTheme.BORDER_SUBTLE, 1f,
-                    )
-                    setPadding(
-                        OverlayTheme.dp(context, 8f), OverlayTheme.dp(context, 5f),
-                        OverlayTheme.dp(context, 8f), OverlayTheme.dp(context, 5f),
-                    )
-                    setOnClickListener {
-                        prefs.showExperimentalTasks = !showExp
-                        refreshTasksUi()
-                    }
-                }
-                expHeader.addView(
-                    OverlayWidgets.makeIconView(
-                        context, if (showExp) OverlayIcon.CHEVRON_DOWN else OverlayIcon.CHEVRON_RIGHT,
-                        OverlayTheme.TEXT_MUTED, sizeDp = 13f,
-                    ),
-                )
-                expHeader.addView(TextView(context).apply {
-                    text = "更多 / 实验功能（${expSlots.size} 项）"
-                    textSize = 11f
-                    setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = OverlayTheme.dp(context, 5f)
-                    }
-                })
-                listHost.addView(expHeader, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 6f))
+            if (section != slot.category) {
+                section = slot.category
+                listHost.addView(OverlayWidgets.makeFieldLabel(context, slot.category))
             }
-            if (slot.taskId !in CORE_TASK_IDS && !showExp) continue
             val isSelected = slot.taskId == selectedId
             val checked = config.isTaskChecked(slot.taskId)
             val badge = stats.taskBadgeFor(slot.taskId)
@@ -540,10 +503,9 @@ internal class OverlayConsoleTabs(
 
         val subtitle = when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
-            "gauntlet" -> "已进组单场，不刷不买"
+            "gauntlet" -> "使用现有挑战券"
             "multiplayer" -> null
-            "season_events" -> "仅用现有票油单场"
-            "daily_events" -> "仅用现有票油单场"
+            "season_events", "daily_events" -> "使用现有活动票和燃油"
             "daily_loot" -> null
             else -> null
         }
@@ -674,14 +636,13 @@ internal class OverlayConsoleTabs(
                 val selected = config.raceEvent(slot.taskId)
                 val mode = config.raceMode(slot.taskId)
                 val live = when (slot.taskId) {
-                    "gauntlet" -> "扣 1 券跑首场"
-                    "multiplayer" -> OverlayCycleHelper.LABEL_SINGLE_RUN_OVERLAY
-                    else -> "现有票油 1 局"
+                    "gauntlet" -> "已进组进攻"
+                    else -> "实车比赛"
                 }
                 host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
-                        "gauntlet" -> "预演不扣券 · 实车需端侧车库，首场后停"
-                        "multiplayer" -> "选择多人模式"
+                        "gauntlet" -> "已进组 · 每张券一轮"
+                        "multiplayer" -> if (config.multiplayerAllSeries) "队列依次执行上、中、右" else "选择多人模式"
                         else -> "选择赛事 · 切换后先预演"
                     }))
                 for (row in events.toList().chunked(5).filter { events.size > 1 }) {
@@ -715,11 +676,22 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
+                if (mode == "race") {
+                    val limits = if (slot.taskId == "gauntlet") OverlayConfigStore.GAUNTLET_OPTIONS
+                        else OverlayConfigStore.ROUND_OPTIONS
+                    host.addView(OverlayWidgets.makeSegmentedControl(
+                        context, limits.toList(), config.raceRounds(slot.taskId).toString(),
+                    ) { key ->
+                        config.selectRaceRounds(slot.taskId, key.toInt())
+                        refreshTasksUi()
+                        actions.onConfigMutated()
+                    })
+                }
                 if (slot.taskId == "multiplayer" && mode == "race") {
                     host.addView(
                         OverlayWidgets.makeSwitchRow(
                             context,
-                            title = "满里程碑后继续单局发车",
+                            title = "满里程碑后继续刷分",
                             subtitle = null,
                             checked = config.mpContinueAfterMilestone,
                         ) {
@@ -731,7 +703,7 @@ internal class OverlayConsoleTabs(
                     )
                 }
                 val singleRunLabel = if (slot.taskId == "multiplayer") {
-                    if (mode == "race") OverlayCycleHelper.LABEL_SINGLE_RUN_OVERLAY else "选车预演"
+                    if (mode == "race") "仅运行当前系列" else "选车预演"
                 } else {
                     "仅跑「${slot.title}」"
                 }
@@ -771,6 +743,18 @@ internal class OverlayConsoleTabs(
                                 .put("event", selected).put("mode", "settle").put("rounds", 0))
                         },
                     ), 0)
+                }
+                if (slot.taskId == "gauntlet") {
+                    host.addView(OverlayWidgets.makeButton(
+                        context = context, label = "资格赛 · 留在结果页",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
+                        onClick = {
+                            val qualifier = config.buildParamsFor("gauntlet").apply { remove("run_limit") }
+                            actions.onRunSingleTask("gauntlet", qualifier.put("event", "qualifier")
+                                .put("mode", "race").put("rounds", 1))
+                        },
+                    ))
                 }
                 host.addView(lane)
                 if (rewardPanel != null) {

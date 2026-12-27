@@ -436,7 +436,7 @@ class DisplayCast(TestCase):
                     old = screen._ticket_digit(f, f[y:y+h, x:x+w], ref, (99, 12, 118, 42))
                     if count == 2:
                         self.assertFalse(old)
-                    expected = count if old or height > 730 else None
+                    expected = count if old or height > 730 or width == 1600 else None
                     self.assertEqual(screen.ticket_cost(f, IMAGES, True), expected)
                     np.testing.assert_array_equal(f, before)
                     for mode in ("missing", "offset", "damaged"):
@@ -456,6 +456,21 @@ class DisplayCast(TestCase):
                     different = tile[2:-2, 2:-2].copy()
                     different[:, :99] = 0
                     self.assertIsNone(align_control_prefix(different, ref, 99))
+
+    def test_cutout_detail_ticket_uses_measured_glyph_shape_without_a_price_override(self):
+        from ma9_agent import daily_event_screen as screen
+        from ma9_agent.viewport import capture_canvas
+
+        for value, label in ((1, "one"), (2, "two")):
+            canvas, _ = capture_canvas(np.full((720, 1600, 3), 31, np.uint8), safe_inset_left=78)
+            canvas[586:681, 1234:1529] = [18, 251, 195]
+            x, y = 1310, 601
+            raw = screen._template(IMAGES, "start_" + label)
+            canvas[y:y+64, x:x+146] = cv2.resize(raw, (146, 64), interpolation=cv2.INTER_LINEAR)
+            self.assertEqual(screen.ticket_cost(canvas, IMAGES, True), value)
+            number = canvas[y+14:y+51, x+114:x+137]
+            number[:] = [18, 251, 195]
+            self.assertIsNone(screen.ticket_cost(canvas, IMAGES, True))
 
     def test_start_numeral_must_agree_with_the_price_and_lone_warnings_still_block(self):
         from ma9_agent.daily_event_screen import verified_start_rows

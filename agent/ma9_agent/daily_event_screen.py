@@ -260,9 +260,9 @@ def _scaled_template(directory, name, scale):
     base = _template(directory, name)
     if base is None or scale == 1.0:
         return base
-    nh = max(4, int(round(base.shape[0] * scale)))
-    nw = max(4, int(round(base.shape[1] * scale)))
-    return cv2.resize(base, (nw, nh), interpolation=cv2.INTER_LINEAR if scale > 1.0 else cv2.INTER_AREA)
+    sx, sy = scale if isinstance(scale, tuple) else (scale, scale)
+    size = max(4, round(base.shape[1] * sx)), max(4, round(base.shape[0] * sy))
+    return cv2.resize(base, size, interpolation=cv2.INTER_LINEAR if max(sx, sy) > 1.0 else cv2.INTER_AREA)
 
 
 def template_peak(frame, directory, name, rect, *, fixed_centers=False, smooth=False, unique_above=None):
@@ -713,6 +713,7 @@ def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False, 
 
 
 def ticket_cost(frame, directory, detail=False):
+    from .daily_gallery_art import ticket_start_scales
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return None
@@ -725,15 +726,15 @@ def ticket_cost(frame, directory, detail=False):
     tall = canvas.shape[0] > 730
     if tall and not detail:
         area = layout.bounds_ltrb_to_canvas((214, 160, 345, round(220 * canvas.shape[0]/720)), "left", v_anchor="top")
-    found = set()
     l, top, right, bottom = area
-    crop = canvas[top:bottom, l:right]
+    found, crop = set(), canvas[top:bottom, l:right]
+    scales = ticket_start_scales(canvas, layout, detail, _tall_scales(canvas))
     for n, name in enumerate(("one", "two"), 1):
         variants = [prefix + name]
         if tall and (directory / (prefix + name + "_tablet.png")).is_file():
             variants.append(prefix + name + "_tablet")
         for variant in variants:
-            for scale in _tall_scales(canvas):
+            for scale in scales:
                 template = _scaled_template(directory, variant, scale)
                 h, w = template.shape[:2]
                 if h > crop.shape[0] or w > crop.shape[1]:
@@ -741,10 +742,10 @@ def ticket_cost(frame, directory, detail=False):
                 _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(crop, template, cv2.TM_CCOEFF_NORMED))
                 if score < (.978 if detail else .955):
                     continue
-                # Check the numeral in the exact template scale used for this match.
                 box = (99, 12, 118, 42) if detail else (32, 5, 49, 30)
-                a, b, r, d = (round(v * scale) for v in box)
-                padded = (crop[y-1:y+h+1, x-1:x+w+1] if tall and x and y else None)
+                sx, sy = scale if isinstance(scale, tuple) else (scale, scale)
+                a, b, r, d = (round(v * axis) for v, axis in zip(box, (sx, sy, sx, sy)))
+                padded = (crop[y-1:y+h+1, x-1:x+w+1] if (tall or layout.is_ultrawide) and x and y else None)
                 if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded, detail=detail, hub=not detail):
                     found.add(n)
     return found.pop() if len(found) == 1 else None

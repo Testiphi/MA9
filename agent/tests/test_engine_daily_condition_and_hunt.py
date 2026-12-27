@@ -188,7 +188,7 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
         seen = self.catalog.read(Observation(1, 0.0, frame, rows))
         self.assertEqual((seen.page, seen.risk.level), ("condition_event_hub", Risk.CLEAR), seen.note)
         self.assertEqual(seen.facts["title"], "LEGOTECHNICBUGATTICHIRONPURSPORT:惊艳亮相")
-        self.assertEqual((seen.facts["tickets"], seen.facts["ticket_cost"], seen.facts["pending_unlocked"]), (10, 1, 1))
+        self.assertEqual((seen.facts["tickets"], seen.facts["ticket_cost"], seen.facts["pending_unlocked"]), (None, None, 1))
         self.assertIn("选车", seen.read.controls)
 
         # Gallery matching helper selects the long PS Dragon title up to x=980.
@@ -240,7 +240,7 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
         )
         self.assertEqual((unlocked.page, unlocked.risk.level), ("daily_hunt_hub", Risk.CLEAR), unlocked.note)
         self.assertFalse(unlocked.facts["pass_locked"])
-        self.assertEqual((unlocked.facts["tickets"], unlocked.facts["ticket_cost"]), (10, 2))
+        self.assertEqual((unlocked.facts["tickets"], unlocked.facts["ticket_cost"]), (None, None))
         self.assertIn("选车", unlocked.read.controls)
 
     def test_daily_event_garage_coexists_with_loot_garage_and_rois_registered(self):
@@ -295,9 +295,8 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
 class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
     """End-to-end offline tests for ``CONDITION_EVENT_CHART`` & ``HUNT_EVENT_CHART``."""
 
-    def test_plugins_registered_valid_and_engine_gray_default_unchanged(self):
-        # Strictly verify engine_gray default toggle for daily_events was NOT changed!
-        self.assertFalse(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
+    def test_plugins_registered_valid_and_engine_gray_enabled_by_default(self):
+        self.assertTrue(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
         for key in ("daily.condition", "daily.hunt_native"):
             plugin = DEFAULT_REGISTRY.get(key)
             self.assertEqual(plugin.validate(ROOT), [], key)

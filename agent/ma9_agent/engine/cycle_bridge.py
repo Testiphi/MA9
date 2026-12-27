@@ -19,6 +19,7 @@ from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from .campaign import Report
+from .dashboard_diag import human_stop_advice
 from .ledger import ARMED, StartWithheld, UNRESOLVED
 from .mp_flow import Goal, Selection
 
@@ -290,7 +291,8 @@ def _format_mp_skip(event: str, label: str, sid: str, term: str, facts: Mapping[
             return result_cls(False, "multiplayer", "safety_stopped", f"{label} · 轮转触发急停，未发车",
                               phase, elapsed, base)
         base.update(phase=phase, stats=dict(session_id=sid, start_operations=0, matches_completed=0))
-        return result_cls(True, "multiplayer", "skipped", f"{label} · {phase}，跳过", None, elapsed, base)
+        message = "已按请求收尾，未开始下一局" if phase == "cycle_finish_requested" else "跳过本轮发车"
+        return result_cls(True, "multiplayer", "skipped", f"{label} · {message}", None, elapsed, base)
     phase = ("event_ended" if term == "closed"
              else "stopped_target_reached" if term == "goal"
              else str(facts.get("phase") or ("selection_failed:no_playable_car_found"
@@ -301,8 +303,8 @@ def _format_mp_skip(event: str, label: str, sid: str, term: str, facts: Mapping[
         stats=dict(session_id=sid, start_operations=0, matches_completed=0,
                    milestone_score_start=ms, milestone_score_latest=ms),
     )
-    return result_cls(True, "multiplayer", "skipped", f"{label} · 无可用车辆或已达目标，跳过（0 发车）",
-                      None, elapsed, base)
+    hint = "赛事已结束" if term == "closed" else "已达里程碑" if term == "goal" else "没有可用车辆或燃油"
+    return result_cls(True, "multiplayer", "skipped", f"{label} · {hint}，跳过", None, elapsed, base)
 
 
 def _format_mp_preview(event: str, label: str, sid: str, facts: Mapping[str, Any], elapsed: float,
@@ -336,16 +338,24 @@ def _format_mp_preview(event: str, label: str, sid: str, facts: Mapping[str, Any
 
 def _format_mp_settled(label: str, sid: str, summary: Any, facts: Mapping[str, Any],
                        elapsed: float, base: dict[str, Any], result_cls: Any) -> Any:
-    """Format a single settled live multiplayer round."""
-    st = _build_settled_stats(sid, facts, started=True, booked=1)
-    post = _standing_dict(facts.get("post_lobby"))
+    """Format settled multiplayer rounds with the initial and final verified standings."""
+    rows = summary.settled_facts or (facts,)
+    first, last = rows[0], rows[-1]
+    done = summary.booked_rounds
+    totals = dict(last, lobby=first.get("lobby"), before=first.get("before"), coins=summary.booked_coins)
+    st = _build_settled_stats(sid, totals, started=True, booked=done)
+    st["start_operations"] = summary.starts_sent
+    base["rounds"] = [
+        _build_settled_stats(sid, row, started=True, booked=1) for row in rows
+    ]
+    post = _standing_dict(last.get("post_lobby"))
     verified = post.get("league") is not None and type(post.get("rating")) is int
     base.update(
-        phase="completed", stats=st, lobby=_standing_dict(facts.get("lobby")),
+        phase="completed", stats=st, lobby=_standing_dict(first.get("lobby")),
         post_lobby=post, post_rating_verified=verified,
         milestone=st["milestone_score_latest"], rating_delta=st["rating_delta"],
     )
-    text = f"{label} · 已核账结算 1 局（金币 +{summary.booked_coins}）"
+    text = f"{label} · 已核对 {done} 局，金币 +{summary.booked_coins}"
     if type(st["rating_delta"]) is int:
         text += f" · 评级 {st['rating_delta']:+d}"
     if st["milestone_score_latest"] is not None:
@@ -355,7 +365,8 @@ def _format_mp_settled(label: str, sid: str, summary: Any, facts: Mapping[str, A
 
 def format_android_mp_result(session: Any, event: str, label: str, *, live: bool, started: float,
                              summary: Any, port_error: Mapping[str, Any], cycle: Any, pilot: Any,
-                             evidence_fn: Callable[..., dict], result_cls: Any) -> Any:
+                             evidence_fn: Callable[..., dict], result_cls: Any,
+                             max_rounds: int | None = 1) -> Any:
     """Convert ``BridgeSummary`` into ``AndroidTaskResult`` compatible with ``BasicCycle`` & Android UI."""
     elapsed = time.monotonic() - started
     sid = f"eng-{int(time.time() * 1000)}-{uuid4().hex[:6]}"
@@ -365,7 +376,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         "engine": "state_machine", "event": event, "mode": "race" if live else "preview",
         "session": sid, "status_code": summary.status_code, "terminal": term,
         "rounds_settled": summary.booked_rounds, "coins_earned": summary.booked_coins,
-        "starts_sent": summary.starts_sent, "facts": facts,
+        "starts_sent": summary.starts_sent, "facts": facts, "race_in_flight": summary.race_in_flight,
         "start_attempted": summary.starts_sent > 0, "start_sent": summary.starts_sent > 0,
     }
     if summary.report.status == "stopped":
@@ -375,20 +386,23 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     if summary.starts_sent == 0 and isinstance(err_avail, dict) and err_avail.get("stop_for_review"):
         base.update(phase=facts.get("phase") or port_error.get("phase"), availability=err_avail,
                     stats=dict(session_id=sid, start_operations=0, matches_completed=0))
-        detail = err_avail.get("detail") or "recognition_uncertain"
         return result_cls(False, "multiplayer", "safety_stopped",
-                          f"{label} · 未发车 · 识别不明（{detail}），已停机待复核",
+                          f"{label} · 车辆或油量未确认，没有发车，已暂停核对",
                           "selection_recognition_uncertain", elapsed, base)
 
     is_unsettled = term == "cycle_withheld" and str(facts.get("phase") or "") == "cycle_unsettled_start"
     is_cycle_hold = (not is_unsettled) and (
         term == "cycle_withheld" or (term == "withheld" and "cycle_" in str(facts.get("reason")))
     )
-    if summary.starts_sent == 0 and (is_cycle_hold or term in ("empty", "closed", "goal")):
+    clean = summary.report.status == "finished" and not summary.race_in_flight
+    if clean and summary.starts_sent == 0 and (is_cycle_hold or term in ("empty", "closed", "goal")):
         return _format_mp_skip(event, label, sid, term, facts, err_avail, elapsed, base, result_cls)
-    if not live and term == "preview" and summary.starts_sent == 0:
+    if clean and not live and term == "preview" and summary.starts_sent == 0:
         return _format_mp_preview(event, label, sid, facts, elapsed, base, cycle, pilot, evidence_fn, result_cls)
-    if live and summary.ok and summary.booked_rounds == 1:
+    if (clean and live and term in ("round_limit", "empty", "closed", "goal")
+            and summary.starts_sent == summary.booked_rounds > 0
+            and (max_rounds is None or summary.booked_rounds <= max_rounds)
+            and len(summary.settled_facts or (facts,)) == summary.booked_rounds):
         return _format_mp_settled(label, sid, summary, facts, elapsed, base, result_cls)
 
     if cycle is not None and live and summary.starts_sent == 0:
@@ -408,8 +422,9 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
         base["guard_detail"] = guard
         session._task_guard = guard
-    session._emit_log(f"[{label}] 安全停机 · {reason}")
-    return result_cls(False, "multiplayer", "safety_stopped", f"{label} · 安全停机：{reason}", reason, elapsed, base)
+    _, message, _ = human_stop_advice(summary.status_code, reason)
+    session._emit_log(f"[{label}] {message}")
+    return result_cls(False, "multiplayer", "safety_stopped", f"{label} · {message}", reason, elapsed, base)
 
 
 def bridged_batch_report(summary: Any, *, max_rounds: int, series_event: Event | None = None,
