@@ -397,14 +397,12 @@ def adapt_condition_strategy(doc: Mapping[str, Any] | None, plan: ConditionPlan 
 
 
 def apply_perfect_nitro_policy(variant: dict[str, Any], targets: Iterable[str]) -> bool:
-    """Enable ``auto_perfect_blue`` for ``perfect`` targets while keeping ``shockwave`` priority."""
+    """Space blue taps on existing boosts and drift exits without adding stops or routes."""
     target_set = set(targets)
     if "perfect" not in target_set or "shockwave" in target_set:
         return False
-    # Auto shockwave takes precedence over blue in the controller. A timed
-    # orange boost after each drift also consumes the charge before the blue
-    # window. Schedule the existing two-stage blue command on this race only.
-    variant.setdefault("nitro_policy", {}).update(auto_sw=False, auto_perfect_blue=True, blue_suppress_ranges=[])
+    policy = variant.setdefault("nitro_policy", {})
+    policy.update(auto_sw=False, auto_perfect_blue=True, blue_suppress_ranges=[])
     for command in variant.get("actions", ()):
         if command.get("action") in ("nitro_yellow", "nitro_orange", "nitro_sw"):
             command["action"] = "nitro_blue"
@@ -412,6 +410,12 @@ def apply_perfect_nitro_policy(variant: dict[str, Any], targets: Iterable[str]) 
         for field in ("exit_nitro", "post_nitro"):
             if command.get(field) in ("orange", "yellow", "sw"):
                 command[field] = "blue"
+        if (command.get("action") == "nitro_blue" or command.get("exit_nitro") == "blue"
+                or command.get("post_nitro") == "blue"):
+            # Cyan marks where the charge must drain to. It appears well
+            # before that instant. Never let a second, automatic tap preempt it.
+            command["pair_delay_ms"] = 760
+            policy.update(auto_perfect_blue=False, fallback_nitro_interval_ms=30000, min_nitro_for_fallback=1.)
     return True
 
 

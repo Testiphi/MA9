@@ -214,6 +214,7 @@ class RotationTests(unittest.TestCase):
         adjusted = adapt_condition_strategy(doc, plan_condition_round((before,)))
         self.assertEqual(doc, original)
         self.assertFalse(adjusted["nitro_policy"]["auto_sw"])
+        self.assertFalse(adjusted["nitro_policy"]["auto_perfect_blue"])
         self.assertGreaterEqual(sum(a["action"] == "nitro_blue" for a in adjusted["actions"]), 5)
         for a, b in zip(doc["actions"], adjusted["actions"], strict=True):
             self.assertEqual(a["progress_gte"], b["progress_gte"])
@@ -221,8 +222,37 @@ class RotationTests(unittest.TestCase):
                 self.assertEqual(a, b)
             if a.get("exit_nitro") == "orange":
                 self.assertEqual(b["exit_nitro"], "blue")
+                self.assertEqual(b["pair_delay_ms"], 760)
         self.assertIs(adapt_condition_strategy(doc, plan_condition_round((replace(before, done=20),))), doc)
         self.assertIs(adapt_condition_strategy(doc, plan_condition_round((replace(before, locked=True),))), doc)
+
+    def test_perfect_window_is_timed_from_the_first_tap_and_cannot_outlive_a_screen_change(self):
+        from ma9_agent.engine.daily_condition_parser import adapt_condition_strategy, plan_condition_round
+        from ma9_agent.race_controller import ScreenState, StrategyV2Controller, TDHudSnapshot
+
+        plan = plan_condition_round((ConditionCard("完美氮气:5", 0, 20, "perfect"),))
+        doc = dict(schema_version=2, city="测试", track="赛道", nitro_policy={},
+                   actions=[dict(progress_gte=7, action="nitro_yellow")])
+        hud = TDHudSnapshot(nitro_fill=.8, in_perfect_blue_zone=True)
+        variant = adapt_condition_strategy(doc, plan)
+        controller = StrategyV2Controller(variant)
+        self.assertEqual(controller.step(4., 7, hud).nitro_cmd, "tap_1")
+        for delay in (.2, .35, .49, .70, .75):
+            self.assertEqual(controller.step(4 + delay, 7, hud).nitro_cmd, "none")
+        self.assertEqual(controller.step(4.79, 8, hud).nitro_cmd, "tap_1")
+        self.assertEqual(controller.step(5.2, 9, hud).nitro_cmd, "none")
+        interrupted = StrategyV2Controller(variant)
+        interrupted.step(4., 7, hud)
+        interrupted.step(4.11, None, screen=ScreenState.UNKNOWN)
+        self.assertEqual(interrupted.step(4.79, 7, hud).nitro_cmd, "none")
+        drift = dict(progress_gte=7, action="hold_drift", until_progress_gte=10,
+                     max_duration_ms=1200, post_delay_ms=100, exit_nitro="orange")
+        controller = StrategyV2Controller(adapt_condition_strategy(dict(doc, actions=[drift]), plan))
+        controller.step(4., 7, hud)
+        controller.step(4.8, 10, hud)
+        self.assertEqual(controller.step(4.95, 10, hud).nitro_cmd, "tap_1")
+        self.assertEqual(controller.step(5.41, 11, hud).nitro_cmd, "none")
+        self.assertEqual(controller.step(5.73, 11, hud).nitro_cmd, "tap_1")
 
 
 @unittest.skipUnless(os.environ.get("MA9_PS_SAMPLES"), "Local event replay requires private inputs")

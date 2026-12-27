@@ -499,7 +499,7 @@ class StrategyV2Controller:
         self._pending_nitro: list[tuple[float, str, str, int]] = []
         self._drift_index: int | None = None
         self.trace = ActionTrace()
-        self._blue_arm_t: float = -10.0
+        self._blue_visual_t: float = -1.0
         self._blue_fallback_t: float = -1.0
         self._blue_expire_t: float = -1.0
         self._last_nitro_t: float = -10.0
@@ -570,12 +570,8 @@ class StrategyV2Controller:
     ) -> None:
         if nkind == "none":
             return
-        if nkind == "yellow":
-            cmd.nitro_cmd = "tap_1"
-            self._last_nitro_t = t_s
-            cmd.reasons.append(reason)
-        elif nkind == "orange":
-            cmd.nitro_cmd = "double_tap"
+        if nkind in ("yellow", "orange"):
+            cmd.nitro_cmd = "tap_1" if nkind == "yellow" else "double_tap"
             self._last_nitro_t = t_s
             cmd.reasons.append(reason)
         elif nkind == "sw":
@@ -590,17 +586,16 @@ class StrategyV2Controller:
             if hud.nitro_stage in ("blue_perfect", "purple_sw"):
                 self.trace.skip(index, "blue_already_active" if hud.nitro_stage == "blue_perfect" else "blue_during_sw")
                 return
-            if hud.in_perfect_blue_zone:
-                cmd.nitro_cmd = "tap_1"
-                self._last_nitro_t = t_s
+            delay = self.actions[index].get("pair_delay_ms", 0) if index is not None else 0
+            cmd.nitro_cmd = "tap_1"
+            self._last_nitro_t = t_s
+            if hud.in_perfect_blue_zone and not delay:
                 self._blue_expire_t = -1.0
                 cmd.reasons.append(f"{reason}_instant")
             else:
-                cmd.nitro_cmd = "tap_1"
-                self._last_nitro_t = t_s
-                self._blue_arm_t = t_s
-                self._blue_fallback_t = t_s + blue_fallback_ms / 1000.0
-                self._blue_expire_t = t_s + 1.25
+                self._blue_visual_t = t_s + (delay or 160) / 1000.0
+                self._blue_fallback_t = t_s + (delay or blue_fallback_ms) / 1000.0
+                self._blue_expire_t = self._blue_fallback_t + .24 if delay else t_s + 1.25
                 cmd.reasons.append(f"{reason}_arm")
         self.trace.write(index, "nitro", cmd.nitro_cmd)
 
@@ -690,7 +685,7 @@ class StrategyV2Controller:
                 self._industrial_ramp = _IndustrialRamp()
             if self._serial_drift is not None:
                 self._serial_drift = None
-                self._blue_expire_t = -1.0
+            self._blue_expire_t = -1.0
             self._exit_only = None
             self._verify_route = None
         if screen in _INTERRUPTS:
@@ -1139,7 +1134,7 @@ class StrategyV2Controller:
             if hud_state.nitro_stage in ("blue_perfect", "purple_sw") or t_s > self._blue_expire_t:
                 self._blue_expire_t = -1.0
             elif cmd.nitro_cmd == "none":
-                if hud_state.in_perfect_blue_zone and (t_s - self._blue_arm_t) >= 0.16:
+                if hud_state.in_perfect_blue_zone and t_s >= self._blue_visual_t:
                     cmd.nitro_cmd = "tap_1"
                     self._last_nitro_t = t_s
                     self._blue_expire_t = -1.0
