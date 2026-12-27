@@ -30,7 +30,7 @@ from ma9_agent.track_recognizer import (
     mp_navigation_blocked,
     recognize_mp_track_before_race,
 )
-from ma9_agent.viewport import ViewportLayout, detect_pillarbox_span, to_height_720p
+from ma9_agent.viewport import ViewportLayout, capture_canvas, detect_pillarbox_span, layout_of_frame, to_height_720p
 
 
 def _word(text: str, cx: float, cy: float, w: float = 80, h: float = 28, conf: float = 0.98) -> dict:
@@ -126,6 +126,65 @@ class ViewportAndDevicePortTests(unittest.TestCase):
         for edge in ("left", "right", "center", "stretch"):
             for x in (50, 325, 1051):
                 self.assertAlmostEqual(x, lt.x_from_canvas(lt.x_to_canvas(x, edge), edge))
+
+    def test_capture_projects_only_confirmed_pillarbox_edges(self) -> None:
+        for left, right, inset_left, inset_right in (
+            (0, 0, 68, 72), (80, 0, 0, 0), (80, 0, 68, 72), (0, 110, 68, 72), (50, 100, 68, 72),
+        ):
+            with self.subTest(bars=(left, right), insets=(inset_left, inset_right)):
+                raw = np.full((720, 1600, 3), 40, np.uint8)
+                raw[:, :left] = raw[:, 1600-right:] = 0
+                canvas, layout = capture_canvas(raw, safe_inset_left=inset_left, safe_inset_right=inset_right)
+                self.assertIs(canvas, raw)
+                self.assertEqual(layout_of_frame(canvas), layout)
+                self.assertEqual((layout.active_left, layout.active_right), (left, 1600 - right))
+                self.assertEqual(layout.point_to_canvas((0, 0), "left"), (max(left, inset_left), 0))
+                self.assertEqual(layout.point_to_canvas((1279, 0), "right"), (1599 - max(right, inset_right), 0))
+                self.assertEqual(layout.point_to_canvas((640, 0), "center"), (800 + (left - right) // 2, 0))
+
+    def test_dark_edges_without_a_confirmed_boundary_do_not_contract(self) -> None:
+        raw = np.full((720, 1600, 3), 40, np.uint8)
+        raw[:, :240] = 0  # Beyond the maximum plausible single-side bar for this aspect.
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1600))
+        raw[:] = 0
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1600))
+        raw[120:160, 120:240] = 245  # A glyph in a dark transition does not establish the active span.
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1600))
+        raw[:] = 40
+        raw[:280, :80] = raw[440:, :80] = 0  # A dark corner cannot span the measured band.
+        raw[:, -110:-30] = 0  # A dark region away from the edge is not a pillarbox.
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1600))
+        raw[:, :80] = 0
+        raw[240, :80] = 40  # A non-black row interrupts the full strip.
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1600))
+
+    def test_pillarbox_rois_and_controls_share_capture_mapping(self) -> None:
+        raw = np.full((1080, 2400, 3), 40, np.uint8)
+        raw[:, :90] = raw[:, -105:] = 0
+        taps = []
+        port = CallableDevicePort(capture_fn=lambda: raw, ocr_fn=lambda *_: [],
+            tap_fn=lambda x, y: taps.append((x, y)) or True, map_inputs_to_raw=True,
+            safe_inset_left=48, safe_inset_right=90)
+        canvas = port.capture()
+        layout = port.layout_of(canvas)
+        self.assertEqual((layout.active_left, layout.active_right), (60, 1530))
+        self.assertEqual(layout.roi_xywh_to_canvas((198, 178, 30, 30), "left"), (258, 178, 30, 30))
+        for point, anchor, projected, expected in (
+            ((198, 178), "left", (258, 178), (387, 267)),
+            ((1210, 178), "right", (1440, 178), (2160, 267)),
+        ):
+            with self.subTest(anchor=anchor):
+                self.assertEqual(layout.point_to_canvas(point, anchor), projected)
+                self.assertTrue(port.tap(*point, anchor=anchor))
+                self.assertTrue(port.tap(*projected))
+                self.assertEqual(taps[-2:], [expected, expected])
+
+    def test_pillarbox_boundary_uses_the_actual_resized_width(self) -> None:
+        raw = np.full((734, 1633, 3), 40, np.uint8)
+        raw[:, :79] = 0
+        canvas, layout = capture_canvas(raw)
+        self.assertEqual(canvas.shape, (720, 1602, 3))
+        self.assertEqual(layout.active_left, 78)
 
     def test_standard_and_ios_16_9_layouts(self) -> None:
         f720 = np.zeros((720, 1280, 3), dtype=np.uint8)

@@ -45,31 +45,36 @@ def template_scales(canvas_height: int, *, rounded: bool = False) -> tuple[float
 
 
 def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int, int]:
-    """Detect active horizontal pixel span ``(x0, x1)`` excluding pure-black OS side bars."""
+    """Find the active horizontal span using continuous, nearly black edge columns."""
     h, w = frame.shape[:2]
-    if w <= 0 or h <= 0:
+    if w <= 0 or h <= 0 or frame.ndim != 3 or frame.shape[2] < 3:
         return 0, max(0, w)
     ratio = w / h
     if ratio <= REF_ASPECT + 0.03:
         return 0, w
-    # Sample middle 80% of height so top/bottom dark bars cannot look like a side pillarbox.
-    y0, y1 = int(h * 0.10), max(int(h * 0.10) + 1, int(h * 0.90))
-    band = frame[y0:y1, :, :3]
-    # Two contiguous reductions yield exactly the same per-column maxima.
-    # A joint reduction over separated axes is costly on mobile-width frames.
-    col_peak = band.max(axis=0).max(axis=1)
     max_bar = int(round((w - h * REF_ASPECT) * 0.65))
     if max_bar <= 2:
         return 0, w
-    left = 0
-    while left < max_bar and int(col_peak[left]) <= max_luma:
-        left += 1
-    right = w
-    while (w - right) < max_bar and right > left + 1 and int(col_peak[right - 1]) <= max_luma:
-        right -= 1
-    if (right - left) / h < REF_ASPECT - 0.04:
+    # Ignore the top and bottom margins and inspect just the two edge strips.
+    y0, y1 = int(h * 0.10), max(int(h * 0.10) + 1, int(h * 0.90))
+    edge_width = max_bar + 1
+    left = _pillarbox_width(frame[y0:y1, :edge_width, :3], max_luma)
+    right = _pillarbox_width(frame[y0:y1, -edge_width:, :3], max_luma, from_right=True)
+    if left is None or right is None or (w - left - right) / h < REF_ASPECT - 0.04:
         return 0, w
-    return left, right
+    return left, w - right
+
+
+def _pillarbox_width(edge: np.ndarray, max_luma: int, *, from_right: bool = False) -> int | None:
+    outer_column = -1 if from_right else 0
+    if edge[edge.shape[0] // 2, outer_column].max() > max_luma:
+        return 0
+    visible = edge.max(axis=0).max(axis=1) > max_luma
+    if from_right:
+        visible = visible[::-1]
+    first = int(visible.argmax())
+    # argmax returns zero for an entirely dark strip. The width is unknown.
+    return first if visible[first] else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,8 +157,9 @@ class ViewportLayout:
         scale = REF_HEIGHT / h
         cw = max(REF_WIDTH, int(round(w * scale)))
         raw_l, raw_r = detect_pillarbox_span(frame)
-        al = min(cw - 1, max(0, int(round(raw_l * scale))))
-        ar = min(cw, max(al + 1, int(round(raw_r * scale))))
+        scale_x = cw / w
+        al = min(cw - 1, max(0, int(round(raw_l * scale_x))))
+        ar = min(cw, max(al + 1, int(round(raw_r * scale_x))))
         return cls(w, h, cw, REF_HEIGHT, al, ar, safe_inset_left, safe_inset_right)
 
     def x_to_canvas(self, x_ref: float, anchor: Anchor = "left") -> float:
