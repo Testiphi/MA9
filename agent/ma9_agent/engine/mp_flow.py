@@ -341,6 +341,20 @@ def busy(run, now):
 PAYOUT = 15.0     # Seconds the balance may lag behind the menus, and that a missing result is waited for.
 
 
+def _loot_return_balance(run, now, balance):
+    """A generic menu behind the reward banner cannot count toward the three returned hub captures."""
+    obs = now.obs
+    end = obs.at if obs.done is None else obs.done
+    recognized = end if obs.ocr_done is None else obs.ocr_done
+    samples = min(run.streak, run.purse.samples)
+    missing = [k for k in ("blue_tokens", "coins") if now.facts.get(k) is None]
+    run.log("loot_return_wallet", page=now.page, missing=missing, samples=samples,
+            reused=obs.ocr_reused, rechecked=bool(now.facts.get("wallet_rechecked")),
+            capture_ms=round(1000*(end-obs.at)), ocr_ms=round(1000*(recognized-end)),
+            watched_ms=round(1000*run.watched))
+    return balance if samples >= run.purse.STEADY else None
+
+
 def returned(run, now):
     """Back in the menus, so the race is over. That says nothing yet about its receipt.
 
@@ -353,6 +367,8 @@ def returned(run, now):
         return Finish("uncredited", dict(reason="no_open_start"))
     if not entry.certain:
         return Wait("no_evidence_of_a_race")
+    if run.job == "daily.loot":
+        balance = _loot_return_balance(run, now, balance)
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
     arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
     if arrived:

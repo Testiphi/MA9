@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Mapping
 import uuid
 
-from .evidence import Observation, Sighting, Vote
+from .evidence import Sighting, Vote
 from .ledger import Balance
 from .recovery import Fault, FaultError
 
@@ -23,6 +23,7 @@ class Purse:
     STEADY = 3       # Equal readings in a row before a number is believed.
 
     def __init__(self):
+        self._capture: int | float | None = None
         self.reconnect()
 
     def reconnect(self) -> None:
@@ -36,6 +37,11 @@ class Purse:
     def has_steady(self) -> bool:
         return self._steady is not None
 
+    @property
+    def samples(self) -> int:
+        """Number of consecutive matching captures, without exposing the wallet."""
+        return self._vote.count
+
     def interrupt(self) -> None:
         """Whatever was read before does not count towards a steady balance any more."""
         self._vote, self._latest, self._steady = Vote(self.STEADY), None, None
@@ -43,15 +49,19 @@ class Purse:
     def watch(self, sighting: Sighting) -> None:
         """Every frame that was read, also one of an unknown page, of a popup or after a gap. Those start over."""
         obs = sighting.obs
-        if obs.ocr_reused:
-            self._latest = sighting.facts
-            if self._vote.at is not None:
-                if not obs.apart(Observation(0, self._vote.at, ocr_done=self._vote.at + self._vote.ocr_time)):
-                    end = obs.at if obs.done is None else obs.done
-                    self._vote.at = obs.at
-                    self._vote.ocr_time = max(0.0, (obs.ocr_done - end) if obs.ocr_done is not None else 0.0)
-                else:
-                    self.interrupt()
+        # Observer owns the sequence for the gateway's lifetime, including across reconnects.
+        # Timestamp-only adapters without a Sighting do not have an observer sequence.
+        capture = obs.seq if isinstance(sighting, Sighting) else obs.at
+        fresh = obs.complete and not obs.ocr_reused and obs.reused_from is None
+        if self._capture is None:
+            self.interrupt()  # Standalone read() calls cannot seed a gateway proof.
+        elif capture <= self._capture:
+            if not fresh or capture != self._capture or sighting.facts is not self._latest:
+                self.interrupt()
+            return
+        self._capture = capture
+        if not fresh or (self._vote.at is not None and obs.at < self._vote.at):
+            self.interrupt()
             return
         self._push(sighting.facts, obs.at, obs.done, obs.ocr_done)
 
@@ -62,7 +72,12 @@ class Purse:
     def read(self, facts: Mapping) -> Balance | None:
         """The balance on the page that was seen last, once it is steady. Raises when it fell."""
         if facts is not self._latest:
+            if self._capture is not None:
+                return None  # Only watch() can add a sample on a gateway. Never count copies or stale facts.
             self._push(facts)
+        elif self._capture is not None and balance_of(facts) != self._vote.value:
+            self.interrupt()  # A mutated mapping is no longer the pair read from this capture.
+            return None
         if self._steady is not None:
             self.check(self._steady)
         return self._steady

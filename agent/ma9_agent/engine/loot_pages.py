@@ -35,6 +35,7 @@ from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
 from ..viewport import layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
+from .loot_wallet import hub_wallet
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
@@ -389,7 +390,8 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         return None
     return PageRead(
         ("loot_hub", play is not None, auto_claim is not None),
-        dict(obs.once(_wallet), nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
+        dict(hub_wallet(obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
+             nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
         controls,
         explained,
     )
