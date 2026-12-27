@@ -20,6 +20,7 @@ import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.DiagnosticBundleExporter
+import com.ma9.host.overlay.MaskedDiagnosticExport
 import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
@@ -50,7 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Foreground MediaProjection service coordinating capture, batched ONNX OCR,
  * sequential task queues, Volume-Down hardware stop, and the full MA9 Floating Console.
  */
-class Ma9ForegroundService : Service() {
+class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     data class StatusSnapshot(
         val state: HostRunState,
@@ -578,38 +579,8 @@ class Ma9ForegroundService : Service() {
                         dataRoot = File(dataRootPath()),
                     )
 
-                override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {
-                    configExecutor.execute {
-                        runCatching {
-                            DiagnosticBundleExporter.createLocalBundle(
-                                context = this@Ma9ForegroundService,
-                                captureManager = captureManager,
-                                dataRoot = File(dataRootPath()),
-                            )
-                        }.onSuccess { bundle ->
-                            val saved = DiagnosticBundleExporter.saveToDownloads(this@Ma9ForegroundService, bundle)
-                            broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，不含截图）")
-                            mainHandler.post {
-                                val launched = !saved && DiagnosticBundleExporter.launchShareChooser(
-                                    this@Ma9ForegroundService,
-                                    bundle,
-                                )
-                                val msg = if (saved) {
-                                    "已保存到 下载/MA9/${bundle.file.name}"
-                                } else if (launched) {
-                                    "已生成不含截图的诊断包，请选择保存方式"
-                                } else {
-                                    "已生成本地诊断包 ${bundle.file.name}（系统未找到可分享应用）"
-                                }
-                                callback(saved || launched, msg)
-                            }
-                        }.onFailure { err ->
-                            val msg = "打包诊断包失败：${err.message ?: err.javaClass.simpleName}"
-                            broadcastLog("[诊断] $msg")
-                            mainHandler.post { callback(false, msg) }
-                        }
-                    }
-                }
+                override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) =
+                    exportDiagnostic(false, callback)
             },
         )
         EmergencyStopBus.addStateListener(stateBusListener)
@@ -618,6 +589,38 @@ class Ma9ForegroundService : Service() {
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
         Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
+    }
+
+    override fun exportMaskedDiagnostic(done: (String) -> Unit) =
+        exportDiagnostic(true) { _, message -> done(message) }
+
+    private fun exportDiagnostic(withFrame: Boolean, callback: (Boolean, String) -> Unit) {
+        configExecutor.execute {
+            val bundle = runCatching {
+                val data = File(dataRootPath())
+                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data)
+                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data)
+            }.getOrElse {
+                val message = if (withFrame) "无法导出画面，请先在横屏游戏中运行页面自检，或改用无图导出"
+                    else "生成诊断包失败，请检查可用空间"
+                mainHandler.post { callback(false, message) }
+                return@execute
+            }
+            val saved = DiagnosticBundleExporter.saveToDownloads(this, bundle)
+            val label = if (bundle.hasScreenshot) "已遮挡顶栏" else "不含截图"
+            broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，$label）")
+            mainHandler.post {
+                val chooser = !saved && runCatching {
+                    DiagnosticBundleExporter.launchShareChooser(this, bundle)
+                }.getOrDefault(false)
+                val status = when {
+                    saved -> "已保存到 下载/MA9/${bundle.file.name}"
+                    chooser -> "已生成诊断包（$label），请选择保存方式"
+                    else -> "系统未找到保存或分享诊断包的应用"
+                }
+                callback(saved || chooser, status + if ((saved || chooser) && withFrame) "，发送前请检查画面" else "")
+            }
+        }
     }
 
     private fun dataRootPath(): String = File(filesDir, "ma9_data").apply { mkdirs() }.absolutePath

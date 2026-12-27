@@ -172,9 +172,24 @@ internal class OverlayToolsHelper(
         )
         diagCard.addView(bundleBtns)
         diagCard.addView(
-            OverlayWidgets.makeNote(context, "诊断包只含运行环境和任务记录，不含截图。优先保存到下载文件夹的 MA9 目录。"),
+            OverlayWidgets.makeNote(context, "普通诊断包不含截图。下方带图导出会附上最近一帧并遮挡顶栏，发送前请检查聊天和通知。"),
             OverlayWidgets.vMargin(context, topDp = 4f),
         )
+        (rawContext as? MaskedDiagnosticExport)?.let { exporter ->
+            diagCard.addView(
+                OverlayWidgets.makeButton(
+                    context, label = "导出带图诊断包（遮挡顶栏）",
+                    bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                    fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.CAMERA, heightDp = 32f,
+                    strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                    onClick = {
+                        exporter.exportMaskedDiagnostic { msg ->
+                            Toast.makeText(rawContext, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ), OverlayWidgets.vMargin(context, topDp = 6f),
+            )
+        }
         inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
         val feedback = makeCard()
         feedback.addView(OverlayWidgets.makeSectionHeader(context, "匿名体验改进（预留）"))

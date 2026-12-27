@@ -11,11 +11,16 @@ import androidx.core.content.FileProvider
 import com.ma9.host.BuildConfig
 import com.ma9.host.capture.ScreenCaptureManager
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -26,7 +31,7 @@ import java.util.zip.ZipOutputStream
  *   - `summary.txt`: strictly sanitized diagnostic summary card;
  *   - `recent_logs.txt`: recent service logs with every line sanitized;
  *   - `engine_journal.jsonl`: bounded, allowlisted engine events and canvas geometry;
- *   - `latest_frame.png`: latest captured RGBA frame encoded as full-resolution PNG (or `frame_note.txt` if unavailable).
+ *   - `frame_note.txt` by default. Only an explicit local export can include a masked PNG.
  */
 internal object DiagnosticBundlePackager {
 
@@ -46,6 +51,7 @@ internal object DiagnosticBundlePackager {
         val sanitizedLogCount: Int,
         val frameWidth: Int = 0,
         val frameHeight: Int = 0,
+        val topBarMasked: Boolean = false,
     )
 
     /**
@@ -58,7 +64,7 @@ internal object DiagnosticBundlePackager {
         height: Int,
         rowStride: Int,
     ): ByteArray? {
-        if (width <= 0 || height <= 0) return null
+        if (width <= 0 || height <= 0 || width > Int.MAX_VALUE / 4) return null
         val rowBytes = width * 4
         if (rowStride < rowBytes) return null
         val required = rowStride.toLong() * (height - 1).toLong() + rowBytes.toLong()
@@ -79,6 +85,57 @@ internal object DiagnosticBundlePackager {
         return out
     }
 
+    /** Preserve the capture and its geometry. Mask the right three quarters of the top fifth. */
+    fun maskTopBarRgba(rgbaBytes: ByteArray, width: Int, height: Int, rowStride: Int): ByteArray? {
+        val pixels = packOpaqueTightRgba(rgbaBytes, width, height, rowStride) ?: return null
+        val left = width / 4
+        for (y in 0 until (height + 4) / 5) {
+            var pos = 4 * (y * width + left)
+            repeat(width - left) {
+                pixels[pos] = 0
+                pixels[pos + 1] = 0
+                pixels[pos + 2] = 0
+                pos += 4
+            }
+        }
+        return pixels
+    }
+
+    /** Plain RGBA PNG with no EXIF, text chunks, row padding or Android bitmap dependency. */
+    private fun maskedPng(frame: ScreenCaptureManager.RgbaFrame): ByteArray {
+        val (width, height, stride, rgba) = frame
+        require(width > height) { "请先在游戏横屏时运行页面自检" }
+        val pixels = requireNotNull(maskTopBarRgba(rgba, width, height, stride)) { "画面不完整" }
+        val bytes = ByteArrayOutputStream()
+        val png = DataOutputStream(bytes)
+        fun chunk(name: String, data: ByteArray) {
+            val type = name.toByteArray(Charsets.US_ASCII)
+            png.writeInt(data.size)
+            png.write(type)
+            png.write(data)
+            png.writeInt(CRC32().apply { update(type); update(data) }.value.toInt())
+        }
+        png.writeInt(0x89504E47.toInt())
+        png.writeInt(0x0D0A1A0A)
+        val header = java.nio.ByteBuffer.allocate(13).putInt(width).putInt(height)
+        chunk("IHDR", header.put(8).put(6).put(0).put(0).put(0).array())
+        val compressed = ByteArrayOutputStream()
+        val deflater = Deflater(Deflater.BEST_SPEED)
+        try {
+            DeflaterOutputStream(compressed, deflater).use { out ->
+                for (y in 0 until height) {
+                    out.write(0)
+                    out.write(pixels, y * width * 4, width * 4)
+                }
+            }
+        } finally {
+            deflater.end()
+        }
+        chunk("IDAT", compressed.toByteArray())
+        chunk("IEND", byteArrayOf())
+        return bytes.toByteArray()
+    }
+
     fun sanitizeLogsForBundle(rawLogs: List<String>): List<String> =
         rawLogs.asSequence()
             .map { it.trim() }
@@ -95,17 +152,33 @@ internal object DiagnosticBundlePackager {
         Regex("""游戏渠道 (?:华为|九游|OPPO|TapTap|小米|未指定)"""),
     )
 
-    /** The only app export path. No raw frame, wallet, stop message or service log is an input. */
+    private fun allowedSummary(summary: String) = summary.lineSequence()
+        .filter { line -> shareableLines.any { it.matches(line) } }.distinct().take(6).joinToString("\n")
+
+    /** The normal export deliberately does not take a frame. */
     fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas) =
         writeDiagnosticZip(
             outputFile = output,
-            summaryText = summary.lineSequence().filter { line -> shareableLines.any { it.matches(line) } }
-                .distinct().take(6).joinToString("\n"),
+            summaryText = allowedSummary(summary),
             rawLogs = listOf("近期任务记录见 engine_journal.jsonl。已省略原始日志和截图。"),
             pngBytes = null,
             engineDataRoot = dataRoot,
             engineCanvas = canvas,
         )
+
+    fun writeMaskedFrameZip(
+        output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas,
+        frame: ScreenCaptureManager.RgbaFrame,
+    ): BundleResult = writeDiagnosticZip(
+        outputFile = output,
+        summaryText = allowedSummary(summary),
+        rawLogs = listOf("画面顶栏已遮挡。请在分享前检查聊天、通知和其他个人信息。"),
+        pngBytes = maskedPng(frame),
+        frameWidth = frame.width,
+        frameHeight = frame.height,
+        engineDataRoot = dataRoot,
+        engineCanvas = canvas,
+    ).copy(topBarMasked = true)
 
     fun writeDiagnosticZip(
         outputFile: File,
@@ -183,9 +256,12 @@ internal object DiagnosticBundlePackager {
     }
 }
 
-/**
- * Export only known diagnostics. The system chooser is a fallback for devices without Downloads.
- */
+/** An explicit local action. The default diagnostic and anonymous reporting have no frame access. */
+interface MaskedDiagnosticExport {
+    fun exportMaskedDiagnostic(done: (String) -> Unit)
+}
+
+/** The system chooser is a fallback for devices without Downloads. */
 internal object DiagnosticBundleExporter {
 
     private const val CACHE_SUBDIR = "diagnostics"
@@ -194,6 +270,20 @@ internal object DiagnosticBundleExporter {
         context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
+    ) = createBundle(context, captureManager, dataRoot, null)
+
+    fun createLocalBundleWithMaskedFrame(
+        context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
+    ): DiagnosticBundlePackager.BundleResult {
+        val frame = checkNotNull(captureManager.latestCapturedFrameSnapshot())
+        check(captureManager.isCaptureCurrent() && frame.width == captureManager.captureWidth &&
+            frame.height == captureManager.captureHeight && frame.width > frame.height)
+        return createBundle(context, captureManager, dataRoot, frame)
+    }
+
+    private fun createBundle(
+        context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
+        frame: ScreenCaptureManager.RgbaFrame?,
     ): DiagnosticBundlePackager.BundleResult {
         val summary = OverlayDiagnosticSummary.buildForAndroidHost(context, captureManager, dataRoot)
         val captureWidth = captureManager.captureWidth
@@ -211,12 +301,21 @@ internal object DiagnosticBundleExporter {
         )
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val outDir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+        if (frame != null) {
+            val masked = File.createTempFile("${DiagnosticBundlePackager.FILE_PREFIX}$stamp-masked-", ".zip", outDir)
+            return try {
+                DiagnosticBundlePackager.writeMaskedFrameZip(masked, summary, dataRoot, engineCanvas, frame)
+            } catch (e: Exception) {
+                masked.delete()
+                throw e
+            }
+        }
         val outFile = File(outDir, "${DiagnosticBundlePackager.FILE_PREFIX}$stamp${DiagnosticBundlePackager.FILE_SUFFIX}")
         return DiagnosticBundlePackager.writeShareableZip(outFile, summary, dataRoot, engineCanvas)
     }
 
     fun saveToDownloads(context: Context, result: DiagnosticBundlePackager.BundleResult): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.hasScreenshot) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || (result.hasScreenshot && !result.topBarMasked)) return false
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, result.file.name)
@@ -244,14 +343,15 @@ internal object DiagnosticBundleExporter {
         context: Context,
         result: DiagnosticBundlePackager.BundleResult,
     ): Boolean {
-        if (result.hasScreenshot) return false
+        if (result.hasScreenshot && !result.topBarMasked) return false
         val authority = "${context.packageName}.fileprovider"
         val uri = FileProvider.getUriForFile(context, authority, result.file)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "MA9 本地诊断包 (${result.file.name})")
-            putExtra(Intent.EXTRA_TEXT, "MA9 本地诊断包，含设备环境和任务记录，不含截图。")
+            putExtra(Intent.EXTRA_TEXT, if (result.hasScreenshot) "MA9 本地诊断包，含已遮挡顶栏的游戏画面。"
+                else "MA9 本地诊断包，含设备环境和任务记录，不含截图。")
             clipData = ClipData.newUri(context.contentResolver, result.file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
