@@ -113,7 +113,10 @@ class LootHost:
         seen = self.host.gateway.look(force_ocr=True)
         if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
             self.host.gateway.purse.read(seen.facts)
-        return self._sweep.scroll(self.host, seen, 480)
+        moved = self._sweep.scroll(self.host, seen, 480)
+        if self._sweep.blocked:
+            self.last_error_facts = dict(phase=self._sweep.blocked)
+        return moved
 
     def choose(self, run: Run) -> PickerResult:
         """Select a fuelled Daily Car Loot vehicle via ``CarPicker`` without pressing Start."""

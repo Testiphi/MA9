@@ -34,6 +34,29 @@ class LootContractTests(unittest.TestCase):
         self.assertEqual((report["sessions"], report["coins_per_hour"]), (["no-oil"], 0))
         self.assertIs(type(report["coins_per_hour"]), int)
 
+    def test_gallery_risk_is_reported_separately_from_absent_events_and_fuel(self):
+        from ma9_agent.engine.gallery_navigation import GallerySweep
+        from unittest.mock import Mock
+
+        row = dict(text="$19", confidence=.923, box=[354, 380, 80, 24])
+        seen = NS(page="daily_gallery", facts={"nav_node": "daily.gallery"},
+                  risk=RiskReport(Risk.OFFER, ("$",)), obs=NS(frame=None, rows=[row]))
+        host = NS(journal=Mock())
+        sweep = GallerySweep()
+        self.assertFalse(sweep.scroll(host, seen, 480))
+        self.assertEqual(sweep.blocked, "gallery_risk")
+        self.assertNotIn("$19", str(host.journal.call_args))
+        with tempfile.TemporaryDirectory() as folder:
+            session = NS(storage=NS(data_root=Path(folder)))
+            summary = NS(loot_meta={}, booked_rounds=0, booked_coins=0, terminal="halted", status_code="halted",
+                         report=NS(status="halted", reason="gallery_risk"), facts={}, starts_sent=0,
+                         port_error={"phase": sweep.blocked})
+            result = format_android_loot_result(session, "车辆战利品", live=True, rounds=2, started=0,
+                                                summary=summary, result_cls=lambda *args: args)
+        self.assertEqual((result[0], result[2], result[4]), (False, "safety_stopped", "gallery_risk"))
+        self.assertIn("疑似价格", result[3])
+        self.assertNotIn("无可用车辆", result[3])
+
     def test_callback_and_final_snapshot_match_even_after_a_pause(self):
         for cycle in (False, True):
             seen = []

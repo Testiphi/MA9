@@ -32,14 +32,30 @@ def _gallery_strip(frame: np.ndarray) -> np.ndarray | None:
     return patch.copy() if patch.size else None
 
 
+def _price_regions(seen) -> list[dict]:
+    """Locate the reason for a blocked swipe without writing OCR text, an amount or pixels."""
+    regions = []
+    for row in getattr(seen.obs, "rows", ()):
+        value = str(row.get("text", ""))
+        box = row.get("box", ())
+        if len(box) == 4 and any(s in value for s in ("¥", "￥", "$", "£", "€", "元", "円")):
+            regions.append(dict(box=list(map(int, box)), digits=sum(c.isdigit() for c in value),
+                                length=len(value), score=round(float(row.get("confidence", 0)), 3)))
+    return regions[:6]
+
+
 @dataclass
 class GallerySweep:
     direction: int = -1
     edges: int = 0
+    blocked: str = ""
 
     def scroll(self, host, seen, duration_ms: int) -> bool:
+        self.blocked = ""
         if not can_scroll_gallery(seen, getattr(host, "read_line", None)):
-            host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name)
+            self.blocked = "gallery_risk" if seen.risk.level > Risk.GLYPH else "gallery_uncertain"
+            host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
+                         regions=_price_regions(seen), reason=self.blocked)
             return False
         before = _gallery_strip(seen.obs.frame)
         layout = layout_of_frame(seen.obs.frame)
@@ -50,6 +66,7 @@ class GallerySweep:
         host.journal("gallery_swipe", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
         host.gateway.foreign_input()
         if not ok:
+            self.blocked = "gallery_input_unconfirmed"
             return False
         host.clock.sleep(1.05)
         after = _gallery_strip(host.gateway.look().obs.frame)

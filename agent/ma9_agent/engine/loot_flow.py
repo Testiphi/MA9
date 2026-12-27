@@ -106,6 +106,9 @@ def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > 10 or not memo.port.seek_gallery():
+        blocked = (getattr(memo.port, "last_error_facts", None) or {}).get("phase")
+        if blocked in ("gallery_risk", "gallery_uncertain", "gallery_input_unconfirmed"):
+            return Fail(Fault.HOST, blocked)
         return Finish("missing", dict(reason="daily_loot_unavailable"))
     return Go("approach")
 

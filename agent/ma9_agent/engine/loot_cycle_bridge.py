@@ -267,6 +267,14 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
     has_unresolved, limit_reason = payload["race_in_flight"], payload["limit_reason"]
     if summary.report.status == "stopped":
         return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
+    reason = (getattr(summary, "port_error", None) or {}).get("phase")
+    gallery_error = {
+        "gallery_risk": "赛事列表出现疑似价格或确认提示，已停止滑动",
+        "gallery_uncertain": "未能确认赛事列表，已停止滑动",
+        "gallery_input_unconfirmed": "赛事列表滑动未送达，请检查无障碍服务",
+    }.get(reason)
+    if gallery_error:
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {gallery_error}", reason, elapsed, payload)
     if limit_reason == "cycle_emergency_stop":
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 轮转触发急停，未发车",
                           "cycle_emergency_stop", elapsed, payload)
@@ -316,6 +324,9 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         term == "withheld" and "cycle_" in str(facts.get("reason"))
     )
     if live and not has_unresolved and summary.booked_rounds == 0 and is_clean_skip:
+        if term == "missing":
+            return result_cls(True, "daily_loot", "skipped", f"{label} · 未找到 0 票战利品入口，本次未发车",
+                              limit_reason, elapsed, payload)
         return result_cls(True, "daily_loot", "skipped", f"{label} · 无可用车辆或已达轮转边界，跳过（0 发车）",
                           None, elapsed, payload)
     reason = summary.report.reason or summary.status_code

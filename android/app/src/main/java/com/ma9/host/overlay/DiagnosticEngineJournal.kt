@@ -26,6 +26,7 @@ internal object DiagnosticEngineJournal {
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
+        "gallery_swipe", "gallery_blocked",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
@@ -80,7 +81,8 @@ internal object DiagnosticEngineJournal {
         "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取"),
     )
     private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
-        "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read")
+        "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read",
+        "sent", "timer_check")
     private val raceReasons = setOf(
         "screen:result", "screen:standings", "screen:pause", "screen:rewards", "screen:rank_change",
         "screen:connection_error", "screen:server_error", "screen:account_conflict", "screen:offer",
