@@ -211,6 +211,7 @@ class PageRead:
     controls: Mapping[str, Control] = field(default_factory=dict)
     explained: tuple[Mapping, ...] = ()   # Single rows whose meaning the page proves by layout or pixels.
     provisional: bool = False             # Good for confirming other frames. No input is based on this one.
+    prefer_full_ocr: bool = False         # An anchor crop missed critical evidence on this otherwise known page.
 
 
 @dataclass(frozen=True)

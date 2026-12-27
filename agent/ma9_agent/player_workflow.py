@@ -100,6 +100,13 @@ STOP_MESSAGES = {
     "cycle_target_reached": ("完成", "已达目标局数，不再预留下一局"),
     "cycle_finish_requested": ("正常停止", "已请求在途收尾，不再预留下一局"),
     "cycle_emergency_stop": ("出现异常", "轮转触发急停，已停止发车"),
+    "gallery_risk": ("出现异常", "赛事列表出现疑似价格或确认提示，已停止滑动"),
+    "gallery_uncertain": ("出现异常", "未能识别赛事列表，已停止滑动"),
+    "loot_hub_unreadable": ("出现异常", "无法识别战利品详情或选车入口"),
+    "loot_entry_unconfirmed": ("出现异常", "点击进入后未识别到战利品详情"),
+    "loot_detail_unconfirmed": ("出现异常", "车辆详情未读全，请检查性能、油量和辅助驾驶开关"),
+    "start_not_ready": ("出现异常", "发车条件未核实，请检查车况、余额和票价"),
+    "daily_event_unavailable": ("出现异常", "未能从赛事列表进入目标赛事"),
 }
 _UNKNOWN = ("出现异常", "未能确认任务安全完成，请核对当前页面")
 _MODULES = {"战利品": "车辆战利品", "多人中": "试驾挑战（多人中）", "多人右": "周末对决（多人右）",

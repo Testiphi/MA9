@@ -342,6 +342,25 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         self.assertIsNone(seen.facts["price"])
         self.assertIs(seen.facts["zero_ticket_verified"], True)
 
+        # A crop may find a genuine free button but cut off the leading digits of the stats.
+        # Never repair this observation with data from a different frame.
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+        partial = [r for r in rows_start0 if "加速" not in r["text"]]
+        reader = Observer(lambda: frame.copy(), lambda f: rows_start0, cat, VirtualClock(), lambda: False,
+                          batch_roi=lambda f, rects: partial, roi_provider=DEFAULT_ROI_PROVIDER)
+        reader.hint_page("detail")
+        clipped = reader.look()
+        self.assertIsNone(clipped.facts["figures"])
+        self.assertNotIn("发车", clipped.read.controls)
+        for seq in (2, 3, 4):
+            fresh = reader.look()
+            self.assertEqual((fresh.obs.seq, reader.last_roi_mode), (seq, "full"))
+            self.assertIn("发车", fresh.read.controls)
+        reader.invalidate_cache()
+        reader.hint_page("detail")
+        self.assertNotIn("发车", reader.look().read.controls)
+        self.assertEqual(reader.roi_ocr_calls, 2)
+
         # Split OCR boxes ('开始今' + separate '0' inside start_zero badge) normalize cleanly,
         # while any non-zero digit ('5') on the button remains blocked!
         split_rows = tuple(

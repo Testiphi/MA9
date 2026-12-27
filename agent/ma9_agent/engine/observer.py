@@ -66,6 +66,7 @@ class Observer:
         """Reset current-page ROI hint after input or foreign interaction."""
         self._roi_hint: str | None = None
         self._roi_misses = 0
+        self._full_only: str | None = None
 
     def _is_covered(self, page: str) -> bool:
         """True when another catalog page covers ``page`` (e.g. a generic fallback like ``menu``)."""
@@ -73,6 +74,11 @@ class Observer:
 
     def hint_page(self, page: str | None) -> None:
         """Set the known-page hint for the next L1 ROI pass if declared and non-fallback."""
+        if page != self._full_only:
+            self._full_only = None
+        elif page is not None:
+            self._roi_hint = None
+            return
         if (page and self._roi_provider is not None and self._roi_provider.has_page(page)
                 and not self._is_covered(page)):
             self._roi_hint = page
@@ -121,6 +127,10 @@ class Observer:
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
         if seen.page is not None:
+            # Keep this reading intact (including all vetoes). Subsequent independent
+            # captures stay on full OCR until a page change or an input resets the hint.
+            if seen.read.prefer_full_ocr:
+                self._full_only = seen.page
             if (seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
                     or (seen.spec is not None and seen.spec.modal and not seen.read.controls)
                     or (not self._is_covered(hint) and self._is_covered(seen.page))):

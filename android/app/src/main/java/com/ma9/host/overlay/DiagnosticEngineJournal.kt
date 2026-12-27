@@ -47,6 +47,7 @@ internal object DiagnosticEngineJournal {
         "round", "round_limit", "goal", "halted", "preview", "missing", "closed", "withheld", "cycle_withheld",
         "loot_hub_unreadable", "loot_entry_unconfirmed", "gallery_risk", "gallery_uncertain",
         "gallery_input_unconfirmed", "screen_frozen", "screen_unreadable", "run_deadline",
+        "loot_detail_unconfirmed", "start_not_ready", "daily_event_unavailable",
     )
     private val methods = setOf(
         "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
@@ -91,7 +92,7 @@ internal object DiagnosticEngineJournal {
     )
     private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
         "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read",
-        "sent", "timer_check", "swept", "confirmed")
+        "sent", "timer_check", "swept", "confirmed", "figures_read", "fuel_read", "td_on")
     private val raceReasons = setOf(
         "screen:result", "screen:standings", "screen:pause", "screen:rewards", "screen:rank_change",
         "screen:connection_error", "screen:server_error", "screen:account_conflict", "screen:offer",

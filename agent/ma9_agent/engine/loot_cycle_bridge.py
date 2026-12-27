@@ -290,14 +290,14 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
     if summary.report.status == "stopped":
         return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     reason = (getattr(summary, "port_error", None) or {}).get("phase")
-    gallery_error = {
+    page_error = {
         "gallery_risk": "赛事列表出现疑似价格或确认提示，已停止滑动",
         "gallery_uncertain": "未能确认赛事列表，已停止滑动",
         "gallery_input_unconfirmed": "赛事列表滑动未送达，请检查无障碍服务",
         "garage_cards_unreadable": "已进入选车页，但未能读到车辆卡片，请检查画面遮挡",
     }.get(reason)
-    if gallery_error:
-        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {gallery_error}", reason, elapsed, payload)
+    if page_error and not has_unresolved:
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {page_error}", reason, elapsed, payload)
     if limit_reason == "cycle_emergency_stop":
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 轮转触发急停，未发车",
                           "cycle_emergency_stop", elapsed, payload)
@@ -338,7 +338,13 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
                  or meta.get("earned", summary.booked_coins) != summary.booked_coins):
         reason = summary.report.reason or summary.status_code
         payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
-        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 本轮未能完整核对，已停止",
+        message = "本轮未能完整核对，已停止"
+        if not payload["suspected_start"]:
+            if "start_not_ready" in str(reason) or "loot_detail_unconfirmed" in str(reason):
+                message = "车辆详情或发车条件未核实，已停止重复选车"
+            elif "loot_hub_unreadable" in str(reason) or "loot_entry_unconfirmed" in str(reason):
+                message = "未能识别战利品详情或选车入口，已停止"
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           reason, elapsed, payload)
     if live and not has_unresolved and summary.booked_rounds > 0:
         text = f"{label} · {_confirmed_rounds(payload)}"

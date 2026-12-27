@@ -391,8 +391,10 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         controls["发车"] = start
     elif ticket_offered:
         controls["票券发车"] = start
+    incomplete = (zero_verified and not seen.blocked_reason and
+                  (figures is None or wallet.get("blue_tokens") is None or wallet.get("coins") is None))
     return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price),
-                    facts, controls, provisional=provisional)
+                    facts, controls, provisional=provisional, prefer_full_ocr=bool(incomplete))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:

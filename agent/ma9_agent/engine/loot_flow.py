@@ -161,6 +161,8 @@ def choose_loot(run: Run) -> Any:
         return Go("launch")
     if picked.status is PickerStatus.EMPTY:
         return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
+    if picked.fault is Fault.TRANSIENT and picked.reason.startswith("detail_not_confirmed:page=detail,"):
+        return Fail(Fault.HOST, "loot_detail_unconfirmed")
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
 
@@ -172,6 +174,8 @@ def at_loot_detail(run: Run, now) -> Any:
     balance = run.purse.read(facts)
     if isinstance(run, Run):
         run.log("loot_start_check", zero_ticket=facts.get("zero_ticket_verified") is True,
+                figures_read=bool(facts.get("figures")), fuel_read=type(facts.get("fuel")) is int,
+                td_on=facts.get("touchdrive") is True,
                 playable=facts.get("playable") is True, ready=balance is not None,
                 blue_read=type(facts.get("blue_tokens")) is int, coins_read=type(facts.get("coins")) is int,
                 samples=run.purse.samples, rechecked=bool(facts.get("wallet_rechecked")))
@@ -286,7 +290,7 @@ LOOT_STATES = {
             exits=F({"drive"}),
             effects=F({Effect.START_RACE}),
             budget=Budget(25, inputs=1),
-            exhausted=Fail(Fault.TRANSIENT, "start_not_ready"),
+            exhausted=Fail(Fault.HOST, "start_not_ready"),
         ),
         State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
         State(
