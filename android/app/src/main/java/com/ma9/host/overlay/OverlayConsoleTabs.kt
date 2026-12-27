@@ -18,6 +18,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
+import com.ma9.host.input.InputMode
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.OverlayConfigStore
 import org.json.JSONObject
@@ -106,7 +107,7 @@ internal class OverlayConsoleTabs(
     // Tab 5 refs
     private var tvProjStatus: TextView? = null
     private var tvShizukuStatus: TextView? = null
-    private var tvShizukuDiag: TextView? = null
+    private var inputSelector: InputModeSelector? = null
     private var tvA11yStatus: TextView? = null
     private var tvBatteryLive: TextView? = null
     private var themeSegmentHolder: LinearLayout? = null
@@ -817,17 +818,16 @@ internal class OverlayConsoleTabs(
                         })
                     }
                 }
-                val szReady = Ma9Application.shizukuBackend.isReady()
-                val a11yReady = Ma9AccessibilityService.isConnected()
-                val canDrive = szReady || a11yReady
+                val router = Ma9Application.inputRouter
+                val canDrive = router.isReady()
                 host.addView(
                     OverlayWidgets.makeBanner(
                         context,
                         if (canDrive) OverlayIcon.CHECK else OverlayIcon.WARNING,
                         when {
-                            szReady -> "Shizuku 多指加速已就绪，可直接开跑。"
-                            a11yReady -> "免 Root 无障碍已就绪，可直接开跑。"
-                            else -> "请先连接 Shizuku 或开启无障碍服务。"
+                            !canDrive -> router.mode.missing
+                            router.supportsMultitouch -> "Shizuku 已就绪，可直接开跑。"
+                            else -> "无障碍已就绪，可直接开跑。"
                         },
                         if (canDrive) OverlayTheme.STATE_RUNNING_SOFT else OverlayTheme.STATE_PAUSED_SOFT,
                         if (canDrive) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT,
@@ -1358,6 +1358,7 @@ internal class OverlayConsoleTabs(
         // Card 1: Permissions & Input Channels
         val permCard = makeCardContainer()
         permCard.addView(OverlayWidgets.makeSectionHeader(context, "权限与触控通道"))
+        inputSelector = InputModeSelector(context, ::refreshEnvironmentValues).also { permCard.addView(it) }
 
         val projRow = makeStatusActionRow("屏幕画面采集", null, null)
         tvProjStatus = projRow.second
@@ -1377,7 +1378,7 @@ internal class OverlayConsoleTabs(
         permCard.addView(a11yRow.first, OverlayWidgets.vMargin(context, bottomDp = 6f))
 
         val szRow = makeStatusActionRow(
-            title = "Shizuku 多指触控（优先）",
+            title = "Shizuku 多指触控",
             primaryLabel = "授权",
             onPrimary = { actions.onRequestShizukuAuth() },
             secondaryLabel = "打开",
@@ -1386,15 +1387,6 @@ internal class OverlayConsoleTabs(
         tvShizukuStatus = szRow.second
         permCard.addView(szRow.first, OverlayWidgets.vMargin(context, bottomDp = 2f))
 
-        val szDiag = TextView(context).apply {
-            text = ""
-            textSize = 9.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
-            setPadding(OverlayTheme.dp(context, 6f), OverlayTheme.dp(context, 2f), OverlayTheme.dp(context, 6f), OverlayTheme.dp(context, 4f))
-        }
-        tvShizukuDiag = szDiag
-        permCard.addView(szDiag)
         inner.addView(permCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
         // Card 2: Mobile Hangup Protection (Backlight Dim + Low Battery Stop)
@@ -1673,8 +1665,10 @@ internal class OverlayConsoleTabs(
     }
 
     fun refreshEnvironmentValues() {
+        inputSelector?.refresh()
+        val mode = Ma9Application.inputRouter.mode
         val sz = Ma9Application.shizukuBackend
-        val a11yOk = Ma9AccessibilityService.isConnected()
+        val a11yOk = mode != InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()
         val projOk = actions.isProjectionReady()
 
         tvProjStatus?.text = if (projOk) "运行中 · ${actions.getCaptureSummary()}" else "未启动（请回主界面开启）"
@@ -1682,9 +1676,7 @@ internal class OverlayConsoleTabs(
 
         tvShizukuStatus?.text = sz.statusLabel()
         tvShizukuStatus?.setTextColor(OverlayTheme.color(if (sz.isReady()) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
-        tvShizukuDiag?.text = sz.diagnosticSummary()
-
-        tvA11yStatus?.text = if (a11yOk) "已开启（单指兜底可用）" else "未开启"
+        tvA11yStatus?.text = if (mode == InputMode.SHIZUKU) "已选 Shizuku 模式" else if (a11yOk) "已就绪" else "未开启"
         tvA11yStatus?.setTextColor(OverlayTheme.color(if (a11yOk) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.TEXT_MUTED))
 
         val bat = hangupGuard.readBatteryStatus()

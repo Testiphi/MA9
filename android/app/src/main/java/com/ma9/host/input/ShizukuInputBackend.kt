@@ -186,7 +186,11 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun setEnabled(value: Boolean) {
-        if (enabled == value) return
+        if (enabled == value) {
+            // Auto and Shizuku-only share the binding, but have different readiness requirements.
+            if (value) notifyStatusChanged()
+            return
+        }
         enabled = value
         if (value) {
             registerLifecycleListeners()

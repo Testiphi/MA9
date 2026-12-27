@@ -33,6 +33,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ma9.host.Ma9Application
+import com.ma9.host.input.InputMode
+import com.ma9.host.overlay.InputModeSelector
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.overlay.FloatingOverlayController
@@ -61,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootScroll: ScrollView
     private lateinit var cardRunState: LinearLayout
     private lateinit var cardPermissions: LinearLayout
+    private lateinit var inputModeSelector: InputModeSelector
     private lateinit var cardFlagships: LinearLayout
     private lateinit var cardRulePack: LinearLayout
     private lateinit var cardAppUpdate: LinearLayout
@@ -204,6 +207,8 @@ class MainActivity : AppCompatActivity() {
         rootScroll = findViewById(R.id.rootScroll)
         cardRunState = findViewById(R.id.cardRunState)
         cardPermissions = findViewById(R.id.cardPermissions)
+        inputModeSelector = InputModeSelector(this, ::refreshPermissions)
+        cardPermissions.addView(inputModeSelector, 1, LinearLayout.LayoutParams(-1, -2))
         cardFlagships = findViewById(R.id.cardFlagships)
         cardRulePack = findViewById(R.id.cardRulePack)
         cardAppUpdate = findViewById(R.id.cardAppUpdate)
@@ -656,6 +661,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyHostTheme() {
         OverlayTheme.sync(this)
+        inputModeSelector.refresh()
         val mode = OverlayPrefs(this).themeMode
         val light = OverlayTheme.isLight
         val pageBg = Color.parseColor(if (light) "#F4F6F9" else "#111418")
@@ -805,7 +811,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMissingInput() {
-        Toast.makeText(this, "请开启 MA9 无障碍，或启动并授权 Shizuku", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, Ma9Application.inputRouter.mode.missing, Toast.LENGTH_LONG).show()
         rootScroll.smoothScrollTo(0, cardPermissions.top)
     }
 
@@ -941,19 +947,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshPermissions() {
         val overlayOk = Settings.canDrawOverlays(this)
-        val a11yOk = Ma9AccessibilityService.isConnected()
+        inputModeSelector.refresh()
+        val mode = Ma9Application.inputRouter.mode
+        findViewById<Button>(R.id.btnGrantShizuku).isEnabled = mode != InputMode.ACCESSIBILITY
+        findViewById<Button>(R.id.btnGrantAccessibility).isEnabled = mode != InputMode.SHIZUKU
+        val a11yOk = mode != InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()
         val projOk = Ma9ForegroundService.isProjectionReady
-        val shizukuOk = Ma9Application.shizukuBackend.isReady()
+        val shizukuOk = mode != InputMode.ACCESSIBILITY && Ma9Application.shizukuBackend.isReady()
         val inputDetail = when {
+            Ma9Application.inputRouter.isDegradedToAccessibility && a11yOk -> "正在使用无障碍"
             shizukuOk && a11yOk -> "Shizuku 和无障碍均已就绪，优先使用 Shizuku"
-            shizukuOk -> "Shizuku 已就绪，无障碍可保持关闭"
-            a11yOk -> "无障碍已就绪，可另外授权 Shizuku 启用多指输入"
-            else -> "待配置，开启无障碍或授权 Shizuku 即可"
+            shizukuOk -> "Shizuku 已就绪"
+            a11yOk -> "无障碍已就绪"
+            else -> mode.missing
         }
         tvPermissionSummary.text =
             "悬浮窗（必需）：${if (overlayOk) "已授权" else "待授权"}\n" +
                 "屏幕捕获（必需）：${if (projOk) "运行中" else "待授权"}\n" +
-                "输入方式（二选一）：$inputDetail"
+                "触控状态：$inputDetail"
 
         val stopControls = if (a11yOk) "音量下键、悬浮红键" else "悬浮红键"
         tvEmergencyStopHint.text = if (NotificationManagerCompat.from(this).areNotificationsEnabled()) {

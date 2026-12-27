@@ -1509,14 +1509,15 @@ class FloatingOverlayController(
 
     private fun refreshEnvironmentViews() {
         val sz = Ma9Application.shizukuBackend
-        val a11yOk = Ma9AccessibilityService.isConnected()
+        val a11yOk = Ma9Application.inputRouter.mode != com.ma9.host.input.InputMode.SHIZUKU &&
+            Ma9AccessibilityService.isConnected()
         stopHint?.text = if (a11yOk) "音量下\n急停" else "红键\n停止"
         val degraded = Ma9Application.inputRouter.isDegradedToAccessibility
 
         val (chipText, chipBg, chipFg) = when {
             degraded && a11yOk -> Triple("无障碍降级", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             sz.isReady() -> Triple("Shizuku 多指", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
-            a11yOk -> Triple("免 Root 无障碍", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
+            a11yOk -> Triple("免 Root 无障碍", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             else -> Triple("触控未就绪", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
         headerChannelChip?.text = chipText
@@ -1586,6 +1587,10 @@ class FloatingOverlayController(
     }
 
     private fun handleOverlayShizukuAuth() {
+        if (Ma9Application.inputRouter.mode == com.ma9.host.input.InputMode.ACCESSIBILITY) {
+            Toast.makeText(context, "请先切换为自动优选或 Shizuku 模式", Toast.LENGTH_SHORT).show()
+            return
+        }
         val sz = Ma9Application.shizukuBackend
         when {
             !sz.isBinderAlive() -> {

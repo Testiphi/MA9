@@ -377,7 +377,7 @@ internal object OverlayDiagnosticSummary {
         val router = Ma9Application.inputRouter
         val inputLabel = resolveInputChannelLabel(
             shizukuReady = Ma9Application.shizukuBackend.isReady(),
-            accessibilityReady = Ma9AccessibilityService.isConnected(),
+            accessibilityReady = router.mode != com.ma9.host.input.InputMode.SHIZUKU && Ma9AccessibilityService.isConnected(),
             degradedToAccessibility = router.isDegradedToAccessibility,
         )
         val channel = BoundGameClient.MAINLAND_CHANNELS[readSelectedGameChannel(dataRoot).first]?.labelZh
