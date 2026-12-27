@@ -601,6 +601,71 @@ class RouteShareCliTests(unittest.TestCase):
 
 
 class AndroidHostExtRouteShareTests(unittest.TestCase):
+    def test_copy_latest_effective_route_reimports_into_fresh_sandbox_without_source_or_author(self):
+        from ma9_agent import android_host_ext as ext
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "phone"
+            def copy():
+                return json.loads(ext.export_current_route_share_json(ROOT, root))
+            self.assertFalse(copy()["ok"])
+            self.assertFalse(root.exists())
+            for index, payload in enumerate((_sample_strategy_payload(), _sample_loot_payload())):
+                code = rs.encode_share_code(payload)
+                self.assertTrue(json.loads(ext.import_route_share_code_json(ROOT, root, code))["ok"])
+                files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+                copied = copy()
+                self.assertEqual(set(copied), {"ok", "code", "title"})
+                self.assertEqual(copied["title"], payload["track"])
+                decoded = rs.decode_share_code(copied["code"])
+                self.assertEqual(decoded.kind, payload["kind"])
+                self.assertNotIn("meta", decoded.payload)
+                body = "loot" if decoded.kind == rs.KIND_DAILY_LOOT else "strategy"
+                self.assertEqual(decoded.payload[body]["actions"], rs.decode_share_code(code).payload[body]["actions"])
+                self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+                other = Path(tmp) / f"receiver-{index}"
+                rs.import_route_share(copied["code"], ROOT, other)
+                self.assertEqual(rs.export_current_route_share(ROOT, other)["code"], copied["code"])
+            rs.reset_route_overrides(root)
+            self.assertFalse(copy()["ok"])
+            self.assertNotIn("code", copy())
+
+    def test_copy_uses_specific_bundle_and_preserves_daily_vehicle_variant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            imported = rs.import_route_share(rs.encode_share_code(_sample_strategy_payload()), ROOT, tmp,
+                                             target_bundle="multiplayer")
+            result = rs.export_current_route_share(ROOT, tmp)
+            self.assertEqual(Path(result["source_path"]), Path(tmp).resolve() / "overrides" / imported["targets"][0])
+            self.assertEqual(imported["targets"], [rs.STRATEGY_BUNDLE_RELS["multiplayer"]])
+            original = rs.export_route_share(ROOT, kind=rs.KIND_DAILY_LOOT, event_id=45, variant_key="ktm_1738")
+            rs.import_route_share(original["code"], ROOT, tmp)
+            copied = rs.export_current_route_share(ROOT, tmp)
+            self.assertEqual(copied["variant_key"], "ktm_1738")
+            self.assertEqual(copied["code"], original["code"])
+
+    def test_copy_refuses_unrelated_rule_pack_invalid_state_or_damaged_override(self):
+        from ma9_agent import android_host_ext as ext
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rs.import_route_share(rs.encode_share_code(_sample_loot_payload()), ROOT, root)
+            state = root / rs.ROUTE_SHARE_STATE_REL
+            original = state.read_bytes()
+            def reject():
+                data = json.loads(ext.export_current_route_share_json(ROOT, root))
+                self.assertFalse(data["ok"])
+                self.assertNotIn("code", data)
+                self.assertNotIn(str(tmp), data["message_zh"])
+            for key, value in (("pack_version", "new"), ("routes", ["malformed"])):
+                state.write_text(json.dumps(dict(json.loads(original), **{key: value})), encoding="utf-8")
+                reject()
+            for key, value in (("targets", ["../not-a-rule"]), ("event_id", 45), ("city", "另一城市")):
+                changed = json.loads(original)
+                changed["routes"][-1][key] = value
+                state.write_text(json.dumps(changed), encoding="utf-8")
+                reject()
+            state.write_bytes(original)
+            (root / "overrides" / rs.LOOT_RULES_REL).write_bytes(b"{}")
+            reject()
+
     """Test Android Chaquopy JSON endpoints for MA9R1 clipboard import, status, and reset."""
 
     def test_host_ext_import_status_errors_and_reset(self):

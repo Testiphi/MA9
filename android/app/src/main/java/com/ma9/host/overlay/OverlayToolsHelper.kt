@@ -18,45 +18,6 @@ import com.ma9.host.runtime.PythonBridge
 import org.json.JSONObject
 
 /**
- * Pure JVM helper for MA9R1 clipboard extraction and plain-Chinese status copy (zero jargon).
- */
-internal object OverlayRouteShareUi {
-    private val TOKEN_REGEX = Regex("""MA9R1:[A-Za-z0-9_-]+""")
-
-    fun extractCodeInput(boxText: String, clipText: String): String {
-        val raw = boxText.trim().ifEmpty { clipText.trim() }
-        if (raw.isEmpty() || raw.startsWith("MA9R1:")) return raw
-        val token = TOKEN_REGEX.find(raw)?.value
-        return token ?: raw
-    }
-
-    fun formatStatusLine(
-        active: Boolean,
-        valid: Boolean,
-        strategyTracks: Int,
-        lootRoutes: Int,
-        fileCount: Int,
-        packVersion: String,
-        statusZh: String = "",
-    ): String {
-        if (statusZh.isNotBlank()) return statusZh
-        if (!valid) return "路线文件校验异常，已回退内置默认路线"
-        if (strategyTracks > 0 || lootRoutes > 0) {
-            val parts = buildList {
-                if (strategyTracks > 0) add("覆写赛道 $strategyTracks 条")
-                if (lootRoutes > 0) add("战利品路线 $lootRoutes 条")
-            }
-            return "已生效：${parts.joinToString(" · ")}"
-        }
-        if (active) {
-            val ver = packVersion.ifBlank { "自定义" }
-            return "已启用外置规则包（$ver，$fileCount 项），暂无单独导入路线"
-        }
-        return "当前使用内置默认路线（未覆写赛道 / 战利品）"
-    }
-}
-
-/**
  * Extracted `TOOLS` workspace builder so `OverlayConsoleTabs.kt` stays compact and shrink-only.
  */
 internal class OverlayToolsHelper(
@@ -292,7 +253,7 @@ internal class OverlayToolsHelper(
         tvWebhookFeedback = tvFb
         inner.addView(pushCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
-        // Card 3: Route share code (MA9R1) import & reset
+        // Card 3: Route share code (MA9R1) import, copy and reset
         val routeCard = makeCard()
         routeCard.addView(OverlayWidgets.makeSectionHeader(context, "路线分享码（MA9R1）"))
         val tvRouteStatus = TextView(context).apply {
@@ -312,7 +273,7 @@ internal class OverlayToolsHelper(
             minLines = 1
             gravity = Gravity.TOP or Gravity.START
         }
-        val tvRouteFb = OverlayWidgets.makeNote(context, "支持赛道策略与每日战利品路线，随时可还原内置默认")
+        val tvRouteFb = OverlayWidgets.makeNote(context, "可复制最近导入且仍在使用的赛道或战利品路线")
         val routeBtns = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
@@ -388,6 +349,15 @@ internal class OverlayToolsHelper(
         routeCard.addView(etRoute, OverlayWidgets.vMargin(context, topDp = 6f))
         routeCard.addView(tvRouteFb, OverlayWidgets.vMargin(context, topDp = 4f))
         routeCard.addView(routeBtns)
+        routeCard.addView(
+            OverlayWidgets.makeButton(
+                context, label = "复制当前路线码（MA9R1）",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.EXPORT, heightDp = 32f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = { copyActiveRoute(tvRouteFb) },
+            ), OverlayWidgets.vMargin(context, topDp = 6f),
+        )
         etRouteShareCode = etRoute
         tvRouteShareStatus = tvRouteStatus
         tvRouteShareFeedback = tvRouteFb
@@ -520,6 +490,26 @@ internal class OverlayToolsHelper(
                     etWebhookSecret?.setText(cfg.optString("secret", ""))
                     tvWebhookFeedback?.text = "已读取本地推送设置"
                 }
+            }
+        }
+    }
+
+    private fun copyActiveRoute(feedback: TextView) {
+        actions.onSetImeFocusable(false)
+        feedback.text = "正在读取当前路线…"
+        val bundle = java.io.File(rawContext.noBackupFilesDir, "ma9_bundle")
+        val data = java.io.File(rawContext.filesDir, "ma9_data")
+        PythonBridge.exportCurrentRouteShare(bundle.absolutePath, data.absolutePath) { result ->
+            feedback.post {
+                if (feedback !== tvRouteShareFeedback || !feedback.isAttachedToWindow) return@post
+                val msg = if (result == null) "暂时无法读取路线，请稍后重试" else OverlayRouteShareUi.copyCurrent(
+                    result.optBoolean("ok"), result.optString("code"), result.optString("title"),
+                ) { code ->
+                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("MA9 路线码", code))
+                }
+                feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
+                feedback.text = msg
             }
         }
     }

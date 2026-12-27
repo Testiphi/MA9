@@ -23,6 +23,7 @@ from .engine.resource_updater import (
 from .engine.route_share import (
     KIND_DAILY_LOOT,
     KIND_STRATEGY_V2,
+    export_current_route_share,
     import_route_share,
     reset_route_overrides,
     route_override_status,
@@ -325,6 +326,15 @@ def import_route_share_code_json(
             },
             ensure_ascii=False,
         )
+
+
+def export_current_route_share_json(bundle_root: str | Path, data_root: str | Path) -> str:
+    """Return just the code and a short display name to the foreground copy action."""
+    try:
+        result = export_current_route_share(bundle_root, data_root)
+        return json.dumps(dict(ok=True, code=result["code"], title=result["track"]), ensure_ascii=False)
+    except Exception:
+        return json.dumps(dict(ok=False, message_zh="暂无可复制的路线，请先导入有效路线码"), ensure_ascii=False)
 
 
 def reset_route_share_json(data_root: str | Path) -> str:

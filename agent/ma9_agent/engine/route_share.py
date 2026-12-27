@@ -452,14 +452,45 @@ def route_override_status(data_root: str | Path) -> dict[str, Any]:
     ov = override_status(d_root)
     routes: list[dict[str, Any]] = []
     state_path = d_root / ROUTE_SHARE_STATE_REL
-    if ov["active"] and state_path.is_file() and not state_path.is_symlink():
+    if ov["active"] and ov["valid"] and state_path.is_file() and not state_path.is_symlink():
         try:
             doc = json.loads(state_path.read_text(encoding="utf-8"))
-            if isinstance(doc, dict) and isinstance(doc.get("routes"), list):
+            if (isinstance(doc, dict) and doc.get("schema_version") == 1
+                    and doc.get("pack_version") == ov["pack_version"]
+                    and isinstance(doc.get("routes"), list) and all(isinstance(r, dict) for r in doc["routes"])):
                 routes = doc["routes"]
         except (OSError, ValueError):
             routes = []
     return {"override": ov, "imported_routes": routes, "count": len(routes)}
+
+
+def export_current_route_share(bundle_root: str | Path, data_root: str | Path) -> dict[str, Any]:
+    """Rebuild the most recent active import from its verified resource, never from clipboard history."""
+    root = Path(data_root).resolve()
+    state = route_override_status(root)
+    if not state["imported_routes"]:
+        raise ValueError("no active route import")
+    entry = state["imported_routes"][-1]
+    targets = entry.get("targets")
+    if (entry.get("pack_version") != state["override"]["pack_version"] or not isinstance(targets, list)
+            or not targets or not entry.get("city") or not entry.get("track")):
+        raise ValueError("route state changed")
+    kind, rel = entry.get("kind"), targets[0]
+    source = next((key for key, path in STRATEGY_BUNDLE_RELS.items() if path == rel), None)
+    if not ((kind == KIND_DAILY_LOOT and rel == LOOT_RULES_REL) or (kind == KIND_STRATEGY_V2 and source)):
+        raise ValueError("invalid active route target")
+    exported = export_route_share(
+        bundle_root, data_root=root, kind=kind, event_id=entry.get("event_id"), city=entry["city"],
+        track=entry["track"], variant_key=entry.get("variant_key"), strategy_source=source or "all",
+    )
+    # A reset or an intervening rule update must not silently export a built-in route.
+    identity = ("kind", "city", "track", "route_id", "variant_key", "action_count")
+    if (Path(exported["source_path"]) != root / "overrides" / rel
+            or any(entry.get(k) != exported.get(k) for k in identity)
+            or entry.get("event_id") is not None and exported.get("event_id") != entry["event_id"]
+            or route_override_status(root) != state):
+        raise ValueError("route state changed")
+    return exported
 
 
 __all__ = [
@@ -469,6 +500,6 @@ __all__ = [
     "SHARE_FORMAT", "SHARE_PREFIX", "STRATEGY_BUNDLE_RELS", "VALID_LOOT_OPS",
     "VALID_STRATEGY_V2_ACTIONS", "WIRE_MAGIC", "build_loot_share_payload",
     "build_strategy_share_payload", "decode_share_code", "encode_share_code",
-    "export_route_share", "import_route_share", "reset_route_overrides",
+    "export_current_route_share", "export_route_share", "import_route_share", "reset_route_overrides",
     "route_override_status", "validate_route_share_payload", "verify_share_code",
 ]

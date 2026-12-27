@@ -7,6 +7,20 @@ import org.junit.Test
 
 /** Pure JVM checks for MA9R1 clipboard extraction and plain-Chinese status copy. */
 class OverlayRouteShareUiTest {
+    @Test
+    fun copiesOnlyAnExplicitValidExportAndLeavesTheClipboardAloneOnFailure() {
+        val captured = mutableListOf<String>()
+        val code = "MA9R1:abc_DEF-012"
+        val msg = OverlayRouteShareUi.copyCurrent(true, code, "未来之路") { captured.add(it) }
+        assertEquals("已复制「未来之路」路线码", msg)
+        for (bad in listOf("", "说明 $code", "$code!", "MA9R1:", "MA9R1:" + "x".repeat(24571))) {
+            assertFalse(OverlayRouteShareUi.copyCurrent(true, bad, "") { captured.add(it) }.contains("已复制"))
+        }
+        OverlayRouteShareUi.copyCurrent(false, code, "") { captured.add(it) }
+        assertEquals(listOf(code), captured)
+        val failed = OverlayRouteShareUi.copyCurrent(true, code, "") { error("denied") }
+        assertEquals("复制失败，请稍后重试", failed)
+    }
 
     @Test
     fun extractsDirectAndChatWrappedCodesWithoutTruncatingMalformedPrefix() {

@@ -277,6 +277,15 @@ class PythonBridge(
         fun getRouteShareStatus(dataRootPath: String): JSONObject =
             JSONObject(extModule().callAttr("get_route_share_status_json", dataRootPath).toString())
 
+        fun exportCurrentRouteShare(bundleRootPath: String, dataRootPath: String, done: (JSONObject?) -> Unit) {
+            configIo.execute {
+                val result = runCatching {
+                    JSONObject(extModule().callAttr("export_current_route_share_json", bundleRootPath, dataRootPath).toString())
+                }
+                done(result.getOrNull())
+            }
+        }
+
         fun importRouteShareCode(bundleRootPath: String, dataRootPath: String, code: String): JSONObject =
             JSONObject(
                 extModule().callAttr("import_route_share_code_json", bundleRootPath, dataRootPath, code).toString(),
