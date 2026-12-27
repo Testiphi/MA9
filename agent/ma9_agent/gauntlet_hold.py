@@ -1,4 +1,4 @@
-"""One foreground qualifier task, one Beijing Sunday and at most one submission."""
+"""One foreground qualifier task, one Beijing Sunday and a recoverable submission."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -11,6 +11,7 @@ import time
 from .gauntlet_budget import Budget
 from .gauntlet_controls import center, credible, inside, nearby, verified_race_target
 from .gauntlet_guard import Halt, compact, merged, require_clear
+from .gauntlet_submission import EXPIRED, event_seconds, recovered_finish
 from .screen_risk import PRICE_OR_CONFIRMATION
 
 BEIJING = timezone(timedelta(hours=8))
@@ -35,11 +36,12 @@ class SundayWindow:
         self.value = validate_clock(value)
         self.clock = clock or (lambda: datetime.now(BEIJING))
         self.monotonic = monotonic or time.monotonic
-        self.previous = None
+        self.previous = self.event_end = None
         start = self.now()
         sunday = start.date() + timedelta(days=6-start.weekday())
         self.due = datetime.combine(sunday, datetime.strptime(value, "%H:%M:%S").time(), BEIJING)
         self.cutoff = self.due.replace(minute=45, second=0)
+        self.advance = int((self.cutoff - self.due).total_seconds())
         self.key = sunday.strftime("%Y%m%d")
         self.missed_on_entry = start >= self.cutoff or start > self.due + timedelta(seconds=MAX_LATENESS)
 
@@ -52,15 +54,62 @@ class SundayWindow:
         if self.previous is not None:
             wall, elapsed = self.previous
             delta = (current - wall).total_seconds()
-            if delta < 0 or tick < elapsed or abs(delta - (tick-elapsed)) > 1:
+            if tick < elapsed or self.event_end is None and (delta < 0 or abs(delta - (tick-elapsed)) > 1):
                 raise Halt("hold_clock_changed")
         self.previous = current, tick
         return current
 
-    def remaining(self):
+    def observe_event(self, sample, screen, captured_at=None):
+        """A trustworthy event timer pins a monotonic deadline before the five races."""
+        seconds = event_seconds(sample, screen)
+        if seconds is None:
+            return False
+        tick = self.monotonic() if captured_at is None else captured_at
+        estimated = tick + seconds
+        if self.event_end is not None:
+            if abs(estimated - self.event_end) > 3:
+                raise Halt("hold_clock_changed")
+            return True
+        local = (self.cutoff - self.now()).total_seconds() + self.monotonic() - tick
+        if abs(seconds - local) > 300:
+            return False
+        self.event_end = estimated
+        return True
+
+    @property
+    def source(self):
+        return "event_countdown" if self.event_end is not None else "beijing_clock"
+
+    def timing_record(self):
+        if self.event_end is None:
+            return None
+        tick = self.monotonic()
+        return dict(event_end=self.event_end, tick=tick, wall=self.now().timestamp())
+
+    def restore_timing(self, data):
+        """Resume an observed deadline only in the same monotonic timebase and Sunday window."""
+        import math
+        if self.event_end is not None or not isinstance(data, dict):
+            return
+        end, tick, wall = (data.get(k) for k in ("event_end", "tick", "wall"))
+        if not all(type(x) in (int, float) and math.isfinite(x) for x in (end, tick, wall)):
+            return
+        elapsed = self.monotonic() - tick
+        if (0 <= elapsed <= 48*3600 and 0 <= end-tick <= 48*3600
+                and abs(self.now().timestamp() - wall - elapsed) <= 2
+                and abs(self.cutoff.timestamp() - wall - (end-tick)) <= 300):
+            self.event_end = end
+
+    def until_end(self):
         now = self.now()
-        left = (self.due - now).total_seconds()
-        if left < -MAX_LATENESS or now >= self.cutoff:
+        if self.event_end is not None:
+            return self.event_end - self.monotonic()
+        return (self.cutoff - now).total_seconds()
+
+    def remaining(self):
+        seconds = self.until_end()
+        left = round(seconds - self.advance, 6)
+        if seconds <= 0 or left < -MAX_LATENESS and self.event_end is None:
             raise Halt("hold_window_missed", "stop_hold_qualified")
         return left
 
@@ -68,7 +117,7 @@ class SundayWindow:
         idle = getattr(getattr(io, "context", None), "run_action", None)
         while True:
             io.check()
-            delay = self.remaining() - lead
+            delay = round(self.remaining() - lead, 6)
             if delay <= 0:
                 return
             # On the native agent a Python stop poll crosses IPC and writes
@@ -97,6 +146,8 @@ class SundayWindow:
         if screen in (Screen.HOME_DUEL_CARD, Screen.RANKED_LOBBY):
             return
         folder = Path(root) / "gauntlet-hold" / self.key
+        if (folder / "submit.expired").exists():
+            raise Halt(EXPIRED, "stop_season_ended")
         if (folder / "submit.json").exists() or (folder / "submit.verified").exists():
             raise Halt("hold_submit_unverified")
         if (folder / "held.json").exists() and screen is not Screen.QUALIFICATION_RESULTS:
@@ -111,9 +162,7 @@ def enter_qualification(io, sample, obs, classify, window):
         text = merged(words)
         if (len(header) != 1 or not credible(header[0]) or not inside(center(header[0]), (75, 305, 530, 190))
                 or text.count("资格赛") != 1 or PRICE_OR_CONFIRMATION.search(text)
-                or re.search("完成资格赛|资格赛结果|重新开始|失利|重开|自动选车", text)
-                or sample.blue is None or sample.coins is None
-                or (current.blue, current.coins) != (sample.blue, sample.coins)):
+                or re.search("完成资格赛|资格赛结果|重新开始|失利|重开|自动选车", text)):
             raise Halt("hold_result_unverified")
 
     try:
@@ -140,8 +189,7 @@ def _signature(sample):
             or len(controls) != 1 or not credible(controls[0])
             or not inside(center(controls[0]), (935, 600, 310, 108))
             or PRICE_OR_CONFIRMATION.search(text)
-            or re.search(r"资格赛失利|未完成|未完赛|未能完成|中途退出|放弃|重开确认|DNF|00:00\.000", text)
-            or sample.blue is None or sample.coins is None):
+            or re.search(r"资格赛失利|未完成|未完赛|未能完成|中途退出|放弃|重开确认|DNF|00:00\.000", text)):
         raise Halt("hold_result_unverified")
     times = [None] * 5
     for row in words:
@@ -171,7 +219,7 @@ def _verify_pair(io, sample, classify, expected):
     from .gauntlet_daily_fsm import GauntletScreenState as Screen
 
     def same(current):
-        if ((_signature(current), current.blue, current.coins) != expected
+        if (_signature(current) != expected
                 or classify(current).screen is not Screen.QUALIFICATION_RESULTS):
             raise Halt("hold_result_unverified")
 
@@ -184,47 +232,72 @@ def _verify_pair(io, sample, classify, expected):
         raise
 
 
-def _receipt(io, classify, expected):
-    """Wait through transitions without clicking. Never chase a second finish button."""
+def _receipt(io, classify, *, window, retry, before_input, record):
+    """Observe sync, close only identified server errors, then retry the unchanged scoreboard."""
     from .gauntlet_daily_fsm import GauntletScreenState as Screen
     previous = None
-    for index in range(10):
-        io.wait(1.2 if not index else .4)
-        current = io.read("qualification_return")
+    retry_ready = False
+    uncertain = 0
+    close_pending = False
+    while True:
+        io.wait(.08 if retry_ready or previous is None else .16)
+        current, kind, point = io.read_return()
+        if kind == "ended":
+            record.update(submitted=False, reason=EXPIRED, screen="season_ended", hold_screen=False)
+            return None
+        if kind:
+            previous = None
+            uncertain = 0
+            if window.until_end() < -20:
+                raise Halt("hold_submit_unverified")
+            if kind == "error":
+                if not close_pending:
+                    before_input()
+                    io.tap(point, "hold_error_close_failed")
+                    record["server_errors"] = record.get("server_errors", 0) + 1
+                    retry_ready = close_pending = True
+                else:
+                    close_pending = False
+            continue
+
+        close_pending = False
         require_clear(current)
         page = classify(current)
         text = merged(current.words)
-        if any(value is not None and value != prior
-               for value, prior in zip((current.blue, current.coins), expected[1:])):
-            raise Halt("hold_submit_unverified")
-        # The fading duplicate-blueprint notice contains 兑换. It cannot
-        # certify a lobby. Wait in place for an entirely new, clear pair.
         if (page.screen is Screen.RANKED_LOBBY and "满级车辆的额外图纸" in text
                 and "多余的卡牌将被兑换为红" in text
                 and PRICE_OR_CONFIRMATION.findall(text) == ["兑换"]):
+            if window.until_end() < -20:
+                raise Halt("hold_submit_unverified")
             previous = None
             continue
         if PRICE_OR_CONFIRMATION.search(text):
             raise Halt("hold_submit_unverified")
+        if page.screen is Screen.QUALIFICATION_RESULTS and retry_ready and window.until_end() > 0:
+            retry(current)
+            record["submit_attempts"] = record.get("submit_attempts", 1) + 1
+            retry_ready = False
+            previous = None
+            continue
         if page.screen in (Screen.UNKNOWN, Screen.QUALIFICATION_RESULTS):
             previous = None
+            uncertain += 1
+            if uncertain >= 10 and not retry_ready:
+                raise Halt("hold_submit_unverified")
+            if window.until_end() < -20:
+                raise Halt("hold_submit_unverified")
             continue
-        identity = (page.tickets_cur, page.tickets_max, current.blue, current.coins)
         if page.screen is not Screen.RANKED_LOBBY:
             raise Halt("hold_submit_unverified")
-        if None in identity:
-            previous = None
-            continue
-        if (page.tickets_max != 5 or type(page.tickets_cur) is not int
-                or not 0 <= page.tickets_cur <= 5):
+        if (page.tickets_max != 5 or type(page.tickets_cur) is not int or not 0 <= page.tickets_cur <= 5):
             raise Halt("hold_submit_unverified")
+        identity = (page.tickets_cur, page.selected_zone)
         if previous is not None:
             if identity != previous:
                 raise Halt("hold_submit_unverified")
             io.evidence("qualified", "ranked_lobby")
             return page
         previous = identity
-    raise Halt("hold_submit_unverified")
 
 
 def _saved_result(path, signature, *, create=True):
@@ -250,18 +323,20 @@ def hold_and_submit(io, sample, classify, window, root, step):
     verified = folder / "submit.verified"
     if pending.exists() or verified.exists():
         raise Halt("hold_submit_unverified")
-    expected = (_signature(sample), sample.blue, sample.coins)
+    expected = _signature(sample)
     point = _verify_pair(io, sample, classify, expected)
     io.check()
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise Halt("hold_result_unverified") from exc
-    _saved_result(folder / "held.json", expected[0])
+    _saved_result(folder / "held.json", expected)
     step.update(hold_due=window.due.isoformat(), submitted=False)
     if window.remaining() > REVIEW_LEAD:
         stage("擂台日常", evidence="debug/gauntlet_daily_run.json")
-        _emit_mp_gui_log(io.context, f"[擂台] 已保留五场资格赛成绩，等待周日 {window.value}（北京时间）进组")
+        moment = (f"赛事剩余 {window.advance} 秒" if window.event_end is not None
+                  else f"周日 {window.value}（北京时间）")
+        _emit_mp_gui_log(io.context, f"[擂台] 已保留五场资格赛成绩，等待{moment}进组")
         window.wait(io, lead=REVIEW_LEAD)
     io.check()
     _emit_mp_gui_log(io.context, "[擂台] 正在核对资格赛成绩和进组时间")
@@ -276,11 +351,10 @@ def hold_and_submit(io, sample, classify, window, root, step):
     io.check()
     if window.monotonic() - reviewed > MAX_LATENESS:
         raise Halt("hold_result_unverified")
-    _saved_result(folder / "held.json", expected[0], create=False)
-    # An exclusive intent survives process death and a lost controller response.
-    # Never retry a submission whose side effect is uncertain.
+    _saved_result(folder / "held.json", expected, create=False)
+    # One durable intent covers a foreground burst. An explicit refusal releases a retry only.
     try:
-        Budget.write(pending, {"scheduled": window.due.isoformat(), "result": expected[0]})
+        Budget.write(pending, {"scheduled": window.due.isoformat(), "result": expected})
     except OSError as exc:
         raise Halt("hold_submit_unverified") from exc
     io.check()
@@ -289,11 +363,29 @@ def hold_and_submit(io, sample, classify, window, root, step):
         raise Halt("hold_clock_changed")
     step.update(action="submit_qualification", reason="hold_submit_unverified", target=target,
                 attempted=True, delay_seconds=-remaining)
-    try:
-        io.tap(target, "hold_submit_unverified")
-        page = _receipt(io, classify, expected)
+    def authorize():
         io.check()
-        Budget.write(verified, {"result": expected[0], "screen": page.screen.value})
+        _saved_result(pending, expected, create=False)
+        _saved_result(folder / "held.json", expected, create=False)
+        if verified.exists():
+            raise Halt("hold_submit_unverified")
+
+    def again(fresh):
+        confirmed = recovered_finish(fresh, target, expected)
+        authorize()
+        if not nearby(confirmed, target) or window.until_end() <= 0:
+            raise Halt("hold_submit_unverified")
+        io.tap(confirmed, "hold_submit_unverified")
+
+    try:
+        step.update(submit_attempts=1, time_source=window.source, advance_seconds=window.advance)
+        io.tap(target, "hold_submit_unverified")
+        page = _receipt(io, classify, window=window, retry=again, before_input=authorize, record=step)
+        io.check()
+        if page is None:
+            Budget.write(folder / "submit.expired", {"result": expected, "reason": EXPIRED})
+            return None
+        Budget.write(verified, {"result": expected, "screen": page.screen.value})
     except Halt as exc:
         if exc.reason == "invalid_frame":
             raise Halt("hold_submit_unverified") from exc

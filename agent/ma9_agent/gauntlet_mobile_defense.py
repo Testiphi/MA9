@@ -6,8 +6,9 @@ import time
 
 from .gauntlet_controls import nearby, verified_race_target
 from .gauntlet_daily_fsm import GauntletScreenState as Screen, observe_gauntlet_screen
-from .gauntlet_guard import DailyGuard, Halt
+from .gauntlet_guard import Halt
 from .gauntlet_hold import BEIJING, validate_clock
+from .gauntlet_submission import EXPIRED, QualificationGuard
 from .gauntlet_mobile_defense_pages import (
     confirm_intro, defense_scoreboard, defense_setup, lobby_identity, menu_safe, multiplayer_tab,
 )
@@ -56,7 +57,7 @@ class MobileDefenseRun:
         self.ledger, self.runner, self.hold = ledger, runner, hold
         self.record, self.evidence_dir = record, evidence_dir
         self.backend = dict(capture=capture, ocr=ocr, sleep=sleep)
-        self.io = DailyGuard(host.context, capture, ocr, sleep, evidence_dir)
+        self.io = QualificationGuard(host.context, capture, ocr, sleep, evidence_dir)
         self.entered_unranked = False
 
     def classify(self, sample):
@@ -64,12 +65,14 @@ class MobileDefenseRun:
 
     def read(self, stage):
         previous = self.io.frame
+        tick = self.hold.window.monotonic()
         sample = self.io.read(stage)
         geometry = action_layout(sample.frame)
         if (not geometry or sample.frame is previous
                 or previous is not None and geometry != action_layout(previous)):
             raise Halt("擂台画面重复或显示区域改变，请重新核对")
         page = self.classify(sample)
+        self.hold.window.observe_event(sample, page.screen, tick)
         self.record["screen"] = page.screen.value
         self.ledger.check_wallet(sample, same=True)
         return sample, page
@@ -96,7 +99,7 @@ class MobileDefenseRun:
         self.io.wait(.3)
         other, current = self.read("defense_rank_check")
         menu_safe(other)
-        rank = _ranked_home_pair(sample, page, other, current)
+        rank = _ranked_home_pair(sample, page, other, current, qualification=True)
         return current.home_duel_target if rank == "unranked" else None
 
     def _lobby(self, sample, page):
@@ -104,7 +107,7 @@ class MobileDefenseRun:
         self.io.wait(.3)
         other, current = self.read("defense_lobby_check")
         if lobby_identity(other, current) != identity:
-            raise Halt("擂台排名或余额发生变化")
+            raise Halt("擂台排名或赛区发生变化")
 
     def _intro(self, sample, page):
         def check(current):
@@ -155,7 +158,7 @@ class MobileDefenseRun:
             sample, page = self._intro(sample, page)
         if page.screen is Screen.QUALIFICATION_RESULTS:
             verified, times = hold_results(self.io, sample, self.classify, expected=expected,
-                                           balance=self.ledger.last_wallet, scoreboard=defense_scoreboard)
+                                           scoreboard=defense_scoreboard)
             self.ledger.check_wallet(verified, same=True)
             self.record["reused_defense"] = True
         elif page.screen is Screen.QUALIFICATION_SETUP:
@@ -234,9 +237,9 @@ class MobileDefenseRun:
         if (len(times) != 5 or any(type(t) is not int or not 5_000 <= t <= 180_000 for t in times)
                 or expected is not None and tuple(times) != tuple(expected)
                 or self.ledger.permit is not None or self.ledger.starts.current is not None
-                or self.ledger.debits or self.ledger.initial_wallet != self.ledger.last_wallet):
-            raise Halt("资格赛成绩、余额或账本未能核对，未进组")
-        blue, coins = self.ledger.last_wallet
+                or self.ledger.debits):
+            raise Halt("资格赛成绩或发车记录未能核对，未进组")
+        blue, coins = self.ledger.last_wallet or (None, None)
         self.record.update(blue_before=blue, blue_after=blue, coins_before=coins, coins_after=coins,
                            qualification_times_ms=list(times), screen="qualification_results", hold_screen=True)
         self.io.check()
@@ -245,6 +248,8 @@ class MobileDefenseRun:
             if self.record["submitted"] or self.record["attempted"] or not self.record["hold_screen"]:
                 raise Halt("防守保留状态异常，请在游戏内核对")
             return True, "completed", "已保留五场防守成绩，未进组。"
+        if self.record.get("reason") == EXPIRED:
+            return True, "skipped", "本期赛季已结束，未能进组，已停止重试。"
         if not self.record["submitted"] or not self.record["attempted"] or self.record["hold_screen"]:
             raise Halt("未能确认定时进组，请在游戏内核对")
         return True, "completed", "已按指定时间进组，并确认擂台排名。"

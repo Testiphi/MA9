@@ -241,7 +241,17 @@ class DefenseFlowTests(unittest.TestCase):
             self.assertEqual(self.ui.clicks, [])
             self.hold.finish.assert_not_called()
 
-    def test_missing_proof_changed_balances_prepared_marker_and_late_start_all_stop(self):
+    def test_qualifier_balance_ocr_is_optional_for_entry_retention_and_rank_check(self):
+        cases = (([entry(), replace(entry(), blue=32918), retained(), retained()], "completed", 1),
+                 ([_ranked(), replace(_ranked(), coins=None)], "skipped", 0),
+                 ([retained(), replace(retained(), blue=None, coins=None)], "completed", 0))
+        for scenes, status, clicks in cases:
+            result = self.play(scenes)
+            self.assertEqual(result.status, status, result)
+            self.assertEqual(len(self.ui.clicks), clicks)
+            self.assertEqual(result.report["ticket_debits"], [])
+
+    def test_missing_proof_prepared_marker_and_late_start_all_stop(self):
         empty = _setup(empty=True)
         for scenes, kwargs, clicks in [
             ([entry(),entry(),empty], dict(saved=TIMES), 1),
@@ -249,10 +259,7 @@ class DefenseFlowTests(unittest.TestCase):
             ([entry(),entry(),empty,_setup()], {}, 1),
             ([entry(),entry(),empty,empty,empty], {}, 2),
             ([entry(),entry(),_setup(missing_time=0)], {}, 1),
-            ([entry(),replace(entry(), blue=32918)], {}, 0),
-            ([_ranked(),replace(_ranked(), coins=8900000)], {}, 0),
             ([retained(),retained()], dict(saved=[1]*5), 0),
-            ([retained(),replace(retained(), blue=32920)], {}, 0),
             ([retained()], dict(conflict=True), 0),
             ([result(3,"已完成")], {}, 0),
             ([Scene([word("重新开始"), word("取消"), word("确认")])], {}, 0),

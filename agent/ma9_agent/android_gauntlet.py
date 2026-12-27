@@ -203,7 +203,7 @@ def _defense(host, opts, started):
     if not ok:
         record.update(blue_after=None, coins_after=None)
         if record["attempted"] and not record["submitted"]:
-            text = "已尝试进组，结果未确认，请在游戏内核对，未自动重试。"
+            text = "已尝试进组，尚未确认排名，请核对游戏画面。"
     if host._stop_fn() or record["phase"] == "stopped":
         ok, status, text = True, "stopped", "已停止擂台，保留当前进度。"
         record.update(phase="stopped", reason="stopped")

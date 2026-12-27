@@ -57,7 +57,7 @@ internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayCons
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     fun showTime() {
-        time.text = "周日  " + GauntletDefensePolicy.clockAt(second)
+        time.text = "剩余 ${120 - second} 秒 · 备用时间 " + GauntletDefensePolicy.clockAt(second)
     }
     line.addView(button("卡擂台") {
         if (picker.visibility == View.VISIBLE) {
@@ -70,7 +70,15 @@ internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayCons
         }
     }, weight(true))
     host.addView(picker, OverlayWidgets.vMargin(context, topDp = 4f))
-    picker.addView(OverlayWidgets.makeNote(context, "选择本周日进组时间（北京时间 23:43:00 至 23:44:59）"))
+    picker.addView(OverlayWidgets.makeNote(context, "按擂台赛事倒计时进组。读不到时使用周日北京时间。"))
+    val presets = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    for ((i, lead) in GauntletDefensePolicy.leadSeconds.withIndex()) {
+        presets.addView(button("提前 ${lead} 秒") {
+            second = 120 - lead
+            showTime()
+        }, weight(i > 0))
+    }
+    picker.addView(presets)
     picker.addView(time)
     val steps = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     for ((i, delta) in listOf(-10, -1, 1, 10).withIndex()) {
@@ -82,7 +90,7 @@ internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayCons
     }
     picker.addView(steps)
     picker.addView(OverlayWidgets.makeNote(
-        context, "请保持游戏在前台。超过所选时间 5 秒或到 23:45 就不再进组，重启需重新确认。", OverlayTheme.STATE_PAUSED_TEXT,
+        context, "保持游戏在前台。服务器忙时会关提示并重试，不会点重新开始。", OverlayTheme.STATE_PAUSED_TEXT,
     ))
     picker.addView(button("选定时间，查看进组风险") {
         send(GauntletDefensePolicy.Request(GauntletDefensePolicy.HOLD, GauntletDefensePolicy.clockAt(second)))

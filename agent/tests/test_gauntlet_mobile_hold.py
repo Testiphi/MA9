@@ -280,7 +280,6 @@ class MobileHoldTests(unittest.TestCase):
             ("cost_label", dict(extra=[word("40", (1010, 635, 20, 30))])),
             ("overlay", dict(overlay=(974, 620, 1100, 691))),
             ("dark", dict(lit=False)), ("moved", dict(moved=12)),
-            ("blue", dict(blue=33001)), ("gold", dict(coins=8999999)),
             ("zero", dict(times=(*TIMES[:4], 0))), ("changed", dict(times=TIMES[::-1])),
             ("missing", dict(times=TIMES[:4])), ("orientation", dict(width=1600)),
         ):
@@ -321,8 +320,16 @@ class MobileHoldTests(unittest.TestCase):
                 phone.run()
             self.assertFalse(phone.taps or (phone.week / "submit.json").exists())
 
+    def test_missing_and_changed_display_counters_do_not_block_a_verified_lobby(self):
+        phone = Phone(self.root())
+        phone.report.update(blue_before=12345, blue_after=None)
+        phone.before_capture = lambda: vars(phone).update(blue=33001, coins=8999999) if phone.captures == 4 else None
+        phone.run()
+        self.assertEqual(len(phone.taps), 1)
+        self.assertTrue(phone.report["submitted"])
+
     def test_lost_ack_changed_lobby_or_no_return_consumes_the_only_intent(self):
-        for fail in ("ack", "lobby", "wallet", "no_return", "verified_write"):
+        for fail in ("ack", "lobby", "no_return", "verified_write"):
             phone = Phone(self.root())
             phone.ack, phone.returned = fail != "ack", fail != "no_return"
             write = Budget.write
@@ -336,8 +343,6 @@ class MobileHoldTests(unittest.TestCase):
                 if phone.captures == 6:
                     if fail == "lobby":
                         phone.tickets -= 1
-                    elif fail == "wallet":
-                        phone.coins += 1
 
             phone.before_capture = changed
             with self.subTest(fail=fail), patch.object(Budget, "write", side_effect=interfere), self.assertRaises(Halt):
@@ -418,7 +423,7 @@ class MobileHoldTests(unittest.TestCase):
 
     def test_partial_or_pending_series_never_enters_the_wait(self):
         for mutation in (dict(pending_challenge=True), dict(ticket_debits=[[5, 4]]),
-                         dict(refreshes=1), dict(event="ranked"), dict(blue_before=12345), dict(blue_after=None),
+                         dict(refreshes=1), dict(event="ranked"),
                          dict(mode="preview"), dict(hold_clock="23:44:00"), dict(prepared_defense=True),
                          dict(reused_defense=False), dict(races=[{}]), dict(qualification_times_ms=TIMES[::-1])):
             phone = Phone(self.root())

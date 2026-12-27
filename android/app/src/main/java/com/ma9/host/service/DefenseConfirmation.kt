@@ -53,8 +53,8 @@ internal class DefenseConfirmation(private val context: Context) {
                 .setTitle("允许本次卡擂台进组？")
                 .setMessage(
                     "请核对当前游戏账号和五场防守成绩。已有完整成绩会直接使用，未跑时先完成五场。\n\n" +
-                        "本周日 ${due.monthValue} 月 ${due.dayOfMonth} 日 ${request.holdClock}（北京时间），" +
-                        "MA9 会尝试点「完成资格赛」。进组后不能撤回。\n\n" +
+                        "本周日 ${due.monthValue} 月 ${due.dayOfMonth} 日，赛事剩余 ${request.lead} 秒时点「完成资格赛」。" +
+                        "未读到赛事倒计时则用北京时间 ${request.holdClock}。服务器报错时会关闭提示并重试，进组后不能撤回。\n\n" +
                         "等待期间请保持游戏和本次任务在前台，不要切换账号。中断或错过时间后不会自动补交。",
                 )
                 .setNegativeButton("取消", null)

@@ -2155,7 +2155,8 @@ def run_gauntlet_daily_loop(
         raise ValueError("进攻需要独立记录目录和完整核验流程")
     fsm = GauntletDailyStateMachine(active_policy, strategy_catalog=strategy_catalog)
     from .gauntlet_controls import recheck_profile_art
-    io = DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
+    from .gauntlet_submission import QualificationGuard
+    io = (QualificationGuard if hold_window is not None else DailyGuard)(context, capture_fn, ocr_fn, sleep, evidence_dir)
     io.mobile_td = mobile_ranked is not None
     history: list[dict[str, Any]] = []
     last_screen = GauntletScreenState.UNKNOWN.value
@@ -2573,6 +2574,7 @@ def run_gauntlet_daily_loop(
                 fsm.memory.coin_refreshes_used_today = io.budget.used("coin")
         for step_idx in range(1, max(1, int(active_policy.max_steps)) + 1):
             io.check()
+            capture_tick = hold_window.monotonic() if hold_window is not None and pending is None else None
             sample = pending if pending is not None else io.read("observe")
             pending = None
             from .huawei_overlay import candidate as huawei_candidate
@@ -2583,6 +2585,8 @@ def run_gauntlet_daily_loop(
             sample = io.recheck_bo5(sample)
             obs = classify(sample)
             if hold_window is not None:
+                if capture_tick is not None:
+                    hold_window.observe_event(sample, obs.screen, capture_tick)
                 hold_window.remaining()
                 hold_window.check_resume(budget_root, obs.screen)
                 if obs.screen in (GauntletScreenState.DEFENSE_RESULT_SUMMARY,
@@ -2932,6 +2936,10 @@ def run_gauntlet_daily_loop(
             if hold_window is not None and decision.action is GauntletActionKind.STOP_HOLD_QUALIFIED:
                 from .gauntlet_hold import hold_and_submit
                 joined = hold_and_submit(io, sample, classify, hold_window, budget_root, history[-1])
+                if joined is None:
+                    last_screen = "season_ended"
+                    stop_status, stop_reason = "stop_season_ended", "qualification_season_ended"
+                    break
                 last_screen = joined.screen.value
                 stop_status, stop_reason = "stop_daily_done", "ranked_lobby_observed"
                 break
@@ -2998,7 +3006,7 @@ def run_gauntlet_daily_loop(
     if stopping(context):
         stop_status, stop_reason = "stopped", "tasker_stopping"
     if stop_status not in {"stopped", "stop_daily_done", "stop_no_tickets", "stop_saved_tickets",
-                           "stop_hold_qualified", "stop_dry_run_ready"}:
+                           "stop_hold_qualified", "stop_season_ended", "stop_dry_run_ready"}:
         guard = io.evidence(stop_status, stop_reason)
     return GauntletDailyRunSummary(
         status=stop_status, stop_reason=stop_reason, mode=active_policy.mode.value,

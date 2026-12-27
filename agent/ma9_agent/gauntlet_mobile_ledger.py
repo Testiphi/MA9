@@ -52,6 +52,12 @@ class MobileGauntletLedger:
             os.fsync(out.fileno())
 
     def check_wallet(self, sample, *, same=False):
+        if self.kind == "qualification":
+            current = (sample.blue, sample.coins)
+            if self.initial_wallet is None:
+                self.initial_wallet = current
+            self.last_wallet = current
+            return current
         current = wallet(sample)
         if self.last_wallet is not None and (
             (same and current != self.last_wallet)

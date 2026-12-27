@@ -1,4 +1,4 @@
-"""Foreground Android qualification retention and one confirmed Sunday submission."""
+"""Foreground qualification retention and one explicitly confirmed Sunday submission session."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -13,10 +13,10 @@ from .game_client import CHANNEL_BY_PACKAGE
 from .gauntlet_budget import Budget
 from .gauntlet_controls import nearby, verified_race_target
 from .gauntlet_daily_fsm import GauntletScreenState as Screen, observe_gauntlet_screen
-from .gauntlet_guard import DailyGuard, Halt, compact, merged
+from .gauntlet_guard import Halt, compact, merged
 from .gauntlet_hold import MAX_LATENESS, REVIEW_LEAD, SundayWindow, _receipt
+from .gauntlet_submission import EXPIRED, QualificationGuard, recovered_finish
 from .gauntlet_mobile_defense import confirmed_hold_due, defense_options
-from .gauntlet_mobile_ledger import wallet
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION
 from .selection_runtime import frame_of, ocr_roi
 from .settlement_watch import SettlementWindow, captured
@@ -101,6 +101,8 @@ def _load_bound_scores(folder, package):
 
 
 def _read_held(folder, package):
+    if _exists(folder / "submit.expired"):
+        raise Halt("本期赛季已结束，未取得资格")
     if _exists(folder / "submit.json") or _exists(folder / "submit.verified"):
         raise Halt(_PENDING)
     return _load_bound_scores(folder, package)
@@ -156,7 +158,7 @@ class MobileDefenseHold:
         self._folder = Path(host.storage.data_root) / "config" / "gauntlet-hold" / self.window.key
         self._client = self._saved = self._suspended = None
         self._finished = self._checked = self._launch_checked = False
-        self.io = DailyGuard(host.context, capture, ocr, sleep, guards_dir, checkpoint=self._input)
+        self.io = QualificationGuard(host.context, capture, ocr, sleep, guards_dir, checkpoint=self._input)
         self.io.mobile_td = True
 
     def _input(self):
@@ -214,6 +216,9 @@ class MobileDefenseHold:
         self._foreground()
         self.check()
         times = _read_held(self._folder, self._client)
+        if times and not self._checked:
+            self.window.restore_timing(json.loads((self._folder / "held.json").read_bytes()).get("clock_anchor"))
+            self.check()
         if self._finished or self._checked and self._saved != times:
             raise Halt(_BAD_RESULT)
         self._saved, self._checked = times, True
@@ -223,8 +228,9 @@ class MobileDefenseHold:
         """Reserve setup and all five races, never start again from a retained scoreboard."""
         if not self._checked or self.preflight() is not None:
             raise Halt("本期防守成绩已保留或尚未核实，请回到资格赛结果页")
-        deadline = self._due if self.event == _HOLD else self._due.replace(minute=43, second=0)
-        if (deadline - self.window.now()).total_seconds() < _NEW_SERIES_SECONDS:
+        left = self.window.remaining() if self.event == _HOLD else (
+            self._due.replace(minute=43, second=0) - self.window.now()).total_seconds()
+        if left < _NEW_SERIES_SECONDS:
             raise Halt("距进组时间不足 15 分钟，未新开五场防守")
         self._launch_checked = True
 
@@ -239,17 +245,14 @@ class MobileDefenseHold:
         last_frame = self.io.frame
         sample = self.io.read("mobile_hold_review" if review else "mobile_hold_initial")
         page = self._classify(sample)
-        balance, geometry = wallet(sample), action_layout(sample.frame)
+        geometry = action_layout(sample.frame)
         if not geometry or page.screen is not Screen.QUALIFICATION_RESULTS:
             raise Halt(_BAD_RESULT)
-        for key, amount in zip(("blue_before", "coins_before", "blue_after", "coins_after"), balance * 2):
-            if type(record.get(key)) is not int or record[key] != amount:
-                raise Halt(_BAD_RESULT)
 
         def verify(current):
             nonlocal last_frame
             if (current.frame is last_frame or action_layout(current.frame) != geometry
-                    or _protected(current.frame, geometry) or wallet(current) != balance
+                    or _protected(current.frame, geometry)
                     or PRICE_OR_CONFIRMATION.search(merged(current.words))
                     or sum(bool(re.fullmatch(r"[0-9]{2}:[0-5][0-9]\.[0-9]{3}", compact(r.get("text"))))
                            for r in current.words) != 5
@@ -263,7 +266,7 @@ class MobileDefenseHold:
         point = verified_race_target(self.io, sample, page, self._classify,
                                      labels=("完成资格赛",), verify_sample=verify)
         self.check()
-        return balance, geometry, page.selected_zone, point
+        return geometry, page.selected_zone, point
 
     def finish(self, times_ms, record):
         """Persist a verified result, then either return immediately or await the confirmed time."""
@@ -283,6 +286,8 @@ class MobileDefenseHold:
                 raise Halt(_BAD_RESULT)
             held = _binding(self._folder.name, self._client, times)
             if self._saved is None:
+                if anchor := self.window.timing_record():
+                    held["clock_anchor"] = anchor
                 _store(self._folder / "held.json", held, _BAD_RESULT)
             if _read_held(self._folder, self._client) != times:
                 raise Halt(_BAD_RESULT)
@@ -292,7 +297,9 @@ class MobileDefenseHold:
                 return
             lead = min(MAX_LATENESS * .8, max(REVIEW_LEAD, self.window.monotonic() - started))
             record.update(hold_due=self._due.isoformat(timespec="seconds"), hold_clock=self.clock)
-            self.host._emit_log(f"[擂台] 已保留五场成绩，等待周日 {self.clock}（北京时间）进组，请保持游戏在前台")
+            moment = (f"赛事剩余 {self.window.advance} 秒" if self.window.event_end is not None
+                      else f"周日 {self.clock}（北京时间）")
+            self.host._emit_log(f"[擂台] 已保留五场成绩，等待{moment}进组，请保持游戏在前台")
             self.window.wait(self, lead=lead)
             self._submit(times, proof, held["result"], record)
         except Halt:
@@ -333,33 +340,53 @@ class MobileDefenseHold:
             left = self.window.remaining()
             if left > 0:
                 raise Halt("hold_clock_changed")
-            tick = self._due - timedelta(seconds=left)
+            tick = self.window.now()
             record.update(attempted=True, attempted_at=tick.isoformat(timespec="microseconds"),
-                          delay_seconds=max(0., -left), reason="hold_submit_unverified", hold_screen=False)
+                          delay_seconds=max(0., -left), reason="hold_submit_unverified", hold_screen=False,
+                          submit_attempts=1, time_source=self.window.source, advance_seconds=self.window.advance,
+                          remaining_seconds=self.window.advance + left)
             self.io.tap(current[-1], _UNCONFIRMED)
-        # Receipt verification is read-only, even when it crosses the submission cutoff.
-        page = self._confirm_lobby(signature, proof)
+        page = self._confirm_lobby(times, proof, record, pending, intent)
         self._foreground()
         self.window.now()
+        if page is None:
+            _store(self._folder / "submit.expired", dict(result=signature, reason=EXPIRED), _UNCONFIRMED)
+            record.update(phase="stop_season_ended")
+            return
         _store(self._folder / "submit.verified", dict(result=signature, screen=page.screen.value), _UNCONFIRMED)
         record.update(phase="stop_daily_done", reason="ranked_lobby_observed", screen=page.screen.value,
                       receipt=page.screen.value, submitted=True)
 
-    def _confirm_lobby(self, signature, proof):
+    def _confirm_lobby(self, times, proof, record, pending, intent):
         previous = last_frame = None
 
         def classify(sample):
             nonlocal previous, last_frame
             page = self._classify(sample)
             if (page.screen is not Screen.RANKED_LOBBY or PRICE_OR_CONFIRMATION.search(merged(sample.words))
-                    or None in (page.tickets_cur, page.tickets_max, sample.blue, sample.coins)):
+                    or None in (page.tickets_cur, page.tickets_max)):
                 previous = last_frame = None
             else:
                 identity = _lobby_identity(sample, page)
-                if (sample.frame is last_frame or action_layout(sample.frame) != proof[1]
+                if (sample.frame is last_frame or action_layout(sample.frame) != proof[0]
                         or previous is not None and previous != identity):
                     raise Halt(_UNCONFIRMED)
                 previous, last_frame = identity, sample.frame
             return page
 
-        return _receipt(self.io, classify, (signature, *proof[0]))
+        def authorize():
+            self._foreground()
+            _verify_file(pending, intent, _PENDING)
+            if _load_bound_scores(self._folder, self._client) != times or _exists(self._folder / "submit.verified"):
+                raise Halt(_BAD_RESULT)
+
+        def again(sample):
+            if action_layout(sample.frame) != proof[0] or _protected(sample.frame, proof[0]):
+                raise Halt(_BAD_RESULT)
+            point = recovered_finish(sample, proof[-1], intent["result"])
+            authorize()
+            if not nearby(point, proof[-1]) or self.window.until_end() <= 0:
+                raise Halt(_UNCONFIRMED)
+            self.io.tap(point, _UNCONFIRMED)
+
+        return _receipt(self.io, classify, window=self.window, retry=again, before_input=authorize, record=record)

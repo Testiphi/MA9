@@ -900,7 +900,7 @@ class GauntletDailyRunAction(CustomAction):
                         return False
                     stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
                     ok = summary.status in {"stop_saved_tickets", "stop_daily_done", "stop_no_tickets",
-                                            "stop_hold_qualified", "stop_dry_run_ready"}
+                                            "stop_hold_qualified", "stop_season_ended", "stop_dry_run_ready"}
                     if ok:
                         _emit_mp_gui_log(context, gui_stop("擂台", summary.stop_reason, status=summary.status))
                     return ok

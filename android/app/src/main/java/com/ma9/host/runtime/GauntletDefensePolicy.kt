@@ -16,6 +16,11 @@ internal object GauntletDefensePolicy {
     const val PREPARE = "defense_prepare"
     const val HOLD = "defense_hold"
     const val DEFAULT_SECOND = 60
+    val leadSeconds = listOf(90, 75, 60)
+    fun clockForLead(seconds: Int): String {
+        require(seconds in leadSeconds)
+        return clockAt(120 - seconds)
+    }
     val beijing: ZoneOffset = ZoneOffset.ofHours(8)
     private val clockFormat = Regex("""23:4[34]:[0-5][0-9]""")
     private val timestampFormat = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T23:4[34]:[0-5][0-9](?:\.[0-9]{1,6})?\+08:00""")
@@ -31,6 +36,7 @@ internal object GauntletDefensePolicy {
 
     data class Request(val event: String, val holdClock: String? = null) {
         val hold: Boolean get() = event == HOLD
+        val lead: Int? get() = holdClock?.let { Duration.between(LocalTime.parse(it), holdEnd).seconds.toInt() }
 
         init {
             require(if (hold) holdClock != null && clockFormat.matches(holdClock)
@@ -139,7 +145,7 @@ internal object GauntletDefensePolicy {
             (report.has("rounds") && report.opt("rounds") != 1) || report.has("ticket_refill") ||
             report.opt("pending_challenge") != false || report.opt("completed_challenges") != 0 ||
             report.opt("refreshes") != 0 || report.optJSONArray("ticket_debits")?.length() != 0 ||
-            !walletSafe(report)) return false
+            !freeQualification(report)) return false
         if (request.hold) {
             if (report.opt("hold_clock") != request.holdClock ||
                 report.has("hold_confirmed") && report.opt("hold_confirmed") != true) return false
@@ -151,13 +157,14 @@ internal object GauntletDefensePolicy {
         val races = report.optJSONArray("races") ?: return false
         val noAttempt = report.opt("attempted") == false && report.opt("submitted") == false &&
             submittedFields.none { report.has(it) }
-        if (status == "skipped") {
+        val ended = request.hold && status == "skipped" && report.opt("reason") == "qualification_season_ended"
+        if (status == "skipped" && !ended) {
             return noAttempt && !prepared && !reused && times.length() == 0 && races.length() == 0 &&
                 report.opt("hold_screen") == false && report.opt("phase") == "stop_already_ranked" &&
                 report.opt("reason") == "already_ranked" &&
                 report.opt("screen") in setOf("home_duel_card", "ranked_lobby")
         }
-        if (status != "completed" || prepared == reused || times.length() != 5 ||
+        if ((!ended && status != "completed") || prepared == reused || times.length() != 5 ||
             (0 until 5).any { (times.opt(it) as? Int ?: 0) !in 5_000..180_000 } ||
             races.length() != (if (prepared) 5 else 0)) return false
         for (i in 0 until races.length()) {
@@ -171,6 +178,12 @@ internal object GauntletDefensePolicy {
                 report.opt("screen") == "qualification_results" && report.opt("hold_screen") == true &&
                 report.opt("reason") == "qualification_held"
         }
+        if (ended) {
+            return report.opt("attempted") == true && report.opt("submitted") == false &&
+                report.opt("hold_screen") == false && report.opt("phase") == "stop_season_ended" &&
+                report.opt("screen") == "season_ended" && !report.has("receipt") &&
+                report.opt("hold_due") == params.opt("hold_due") && validWindow(request, report, checkedAt)
+        }
         return report.opt("attempted") == true && report.opt("submitted") == true &&
             report.opt("hold_screen") == false && report.opt("phase") == "stop_daily_done" &&
             report.opt("reason") == "ranked_lobby_observed" && report.opt("screen") == "ranked_lobby" &&
@@ -178,12 +191,8 @@ internal object GauntletDefensePolicy {
             validWindow(request, report, checkedAt)
     }
 
-    private fun walletSafe(report: JSONObject): Boolean {
-        val blue = report.opt("blue_before") as? Int ?: return false
-        val coins = report.opt("coins_before") as? Int ?: return false
-        val blueAfter = report.opt("blue_after") as? Int ?: return false
-        val coinsAfter = report.opt("coins_after") as? Int ?: return false
-        if (blue < 0 || coins < 0 || blueAfter < blue || coinsAfter < coins || report.has("ticket_debit")) return false
+    private fun freeQualification(report: JSONObject): Boolean {
+        if (report.has("ticket_debit")) return false
         for (field in listOf("race_in_flight", "suspected_start", "pending_start")) {
             if (report.has(field) && report.opt(field) != false) return false
         }
@@ -195,13 +204,25 @@ internal object GauntletDefensePolicy {
 
     private fun validWindow(request: Request, report: JSONObject, checkedAt: Instant): Boolean {
         val due = timestamp(report, "hold_due") ?: return false
-        val attempt = timestamp(report, "attempted_at") ?: return false
+        val calibrated = report.optString("time_source") == "event_countdown"
+        val attempt = if (calibrated) {
+            runCatching { OffsetDateTime.parse(report.getString("attempted_at")) }.getOrNull()
+                ?.takeIf { it.offset == beijing } ?: return false
+        } else timestamp(report, "attempted_at") ?: return false
         val delay = (report.opt("delay_seconds") as? Number)?.toDouble() ?: return false
         val today = checkedAt.atOffset(beijing).toLocalDate()
         if (due.dayOfWeek != DayOfWeek.SUNDAY || due.toLocalTime() != LocalTime.parse(request.holdClock) ||
-            attempt.toLocalDate() != due.toLocalDate() || !attempt.toLocalTime().isBefore(holdEnd) ||
+            attempt.toLocalDate() != due.toLocalDate() ||
             attempt.toInstant().isAfter(checkedAt) || today.isAfter(due.toLocalDate().plusDays(1)) ||
-            !delay.isFinite() || delay !in 0.0..5.0) return false
+            !delay.isFinite() || delay < 0.0) return false
+        if (calibrated) {
+            val lead = request.lead ?: return false
+            val left = (report.opt("remaining_seconds") as? Number)?.toDouble() ?: return false
+            val skew = Duration.between(due, attempt).toMillis() / 1000.0 - delay
+            return report.opt("advance_seconds") == lead && left.isFinite() && left > 0.0 &&
+                left <= lead && abs(lead - left - delay) < .000001 && abs(skew) <= 301.0
+        }
+        if (!attempt.toLocalTime().isBefore(holdEnd) || delay > 5.0) return false
         val elapsed = Duration.between(due, attempt).toNanos()
         return elapsed in 0L..5_000_000_000L && abs(delay - elapsed / 1e9) < 0.0000005
     }

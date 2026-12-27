@@ -8,7 +8,7 @@ from .gauntlet_guard import Halt, compact, require_clear
 from .gauntlet_mobile_ledger import verify_visible_wallet
 
 
-def _ranked_home_pair(first, before, second, after):
+def _ranked_home_pair(first, before, second, after, *, qualification=False):
     """Accept a stable arena rank, or explicit non-participation, without entering a qualifier."""
     from .gauntlet_daily_fsm import GauntletScreenState
     from .duel_home_zone import duel_home_rank
@@ -20,8 +20,9 @@ def _ranked_home_pair(first, before, second, after):
             or before.selected_zone not in ("五区", "四区") or before.selected_zone != after.selected_zone
             or before.home_layout_mode not in ("2_card", "3_card", "4_card")
             or before.home_layout_mode != after.home_layout_mode or target != after.home_duel_target
-            or None in (first.blue, first.coins) or (first.blue, first.coins) != (second.blue, second.coins)):
-        raise Halt("擂台入口、赛区或余额未连续确认")
+            or not qualification and (None in (first.blue, first.coins)
+                                      or (first.blue, first.coins) != (second.blue, second.coins))):
+        raise Halt("擂台入口或赛区未连续确认")
     rank = duel_home_rank(first.frame, first.words, target)
     x, y = target
     if (not rank or duel_home_rank(second.frame, second.words, target) != rank

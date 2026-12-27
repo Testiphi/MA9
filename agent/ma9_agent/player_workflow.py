@@ -39,6 +39,7 @@ STOP_MESSAGES = {
     "account_or_network_interruption": ("出现异常", "账号或网络连接中断，请核对当前状态"),
     "daily_already_complete": ("完成", "今天的擂台日常已完成"),
     "ranked_lobby_observed": ("完成", "已确认资格赛进组"),
+    "qualification_season_ended": ("正常停止", "赛季已结束，未取得本期资格，已停止重试"),
     "daily_gloves_target_reached": ("完成", "今日手套已达标（{count}/22）"),
     "season_end_buffer": ("正常停止", "赛季即将结束，已停止挑战"),
     "no_eligible_weak_defense": ("正常停止", "未找到符合条件的下防，已保留剩余对决券"),

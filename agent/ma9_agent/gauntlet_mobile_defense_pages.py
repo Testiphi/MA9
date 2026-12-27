@@ -99,7 +99,7 @@ def lobby_identity(sample, page):
             or not .80 <= tickets[0].get("confidence", 0) <= 1
             or not inside(center(tickets[0], frame=sample.frame), ticket_area)):
         raise Halt("擂台大厅的操作位置不一致")
-    return page.tickets_cur, page.selected_zone, sample.blue, sample.coins
+    return page.tickets_cur, page.selected_zone
 
 
 def confirm_intro(sample):

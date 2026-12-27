@@ -178,15 +178,40 @@ class GauntletDefensePolicyTest {
                 "event" to "qualifier", "mode" to "preview", "session" to "", "session" to 45,
                 "pending_challenge" to true, "pending_challenge" to "false", "race_in_flight" to true,
                 "suspected_start" to true, "completed_challenges" to 1, "refreshes" to 1, "refreshes" to "0",
-                "ticket_debits" to JSONArray().put(1), "ticket_debit" to 1, "blue_after" to 122, "blue_before" to -1,
-                "coins_after" to 499, "coins_before" to -1, "coins_spent" to 1, "blue_spent" to 1, "tickets_used" to 1,
+                "ticket_debits" to JSONArray().put(1), "ticket_debit" to 1,
+                "coins_spent" to 1, "blue_spent" to 1, "tickets_used" to 1,
                 "rounds" to 2, "ticket_refill" to JSONObject(),
             )) assertFalse(field, accepted(req, report(req).put(field, value)))
             for (key in report(req).keys().asSequence().toList()) {
+                if (key in setOf("blue_before", "blue_after", "coins_before", "coins_after")) {
+                    assertTrue("optional $key", accepted(req, report(req).apply { remove(key) }))
+                    continue
+                }
                 assertFalse("missing $key", accepted(req, report(req).apply { remove(key) }))
             }
             assertFalse(accepted(req, report(req), "safety_stopped"))
             assertFalse(accepted(req, report(req), "stopped"))
+        }
+    }
+
+    @Test fun countdownPresetsUseGameTimeEvenWhenTheDeviceClockIsSlow() {
+        assertEquals(listOf("23:43:30", "23:43:45", "23:44:00"), Policy.leadSeconds.map(Policy::clockForLead))
+        for (lead in Policy.leadSeconds) {
+            val req = Request(Policy.HOLD, Policy.clockForLead(lead))
+            assertEquals(lead, req.lead)
+            val attempt = req.due(saturday)!!.minusSeconds(60).plusNanos(123456000).toString()
+            val res = report(req).put("attempted_at", attempt).put("time_source", "event_countdown")
+                .put("remaining_seconds", lead - 0.123456).put("advance_seconds", lead)
+                .put("blue_after", 100).put("coins_before", JSONObject.NULL)
+            assertTrue(accepted(req, res))
+            assertFalse(accepted(req, JSONObject(res.toString()).put("remaining_seconds", lead + 1)))
+            assertFalse(accepted(req, JSONObject(res.toString()).put("advance_seconds", 0)))
+            assertFalse(accepted(req, JSONObject(res.toString()).put("time_source", "beijing_clock")))
+            val expired = res.put("submitted", false).put("phase", "stop_season_ended")
+                .put("reason", "qualification_season_ended").put("screen", "season_ended").apply { remove("receipt") }
+            assertTrue(accepted(req, expired, "skipped"))
+            assertFalse(accepted(req, expired))
+            assertFalse(accepted(req, expired.put("submitted", true), "skipped"))
         }
     }
 

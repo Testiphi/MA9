@@ -121,9 +121,13 @@ class ClockTest(unittest.TestCase):
 
 class HoldFlowTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory())) / "config"
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "config"
         self.path = self.root / "gauntlet-hold" / "20261220"
-        self.log = self.enterContext(patch("ma9_agent.mp_runtime._emit_mp_gui_log"))
+        logger = patch("ma9_agent.mp_runtime._emit_mp_gui_log")
+        self.addCleanup(logger.stop)
+        self.log = logger.start()
 
     def test_five_races_then_two_days_without_input_then_one_verified_click(self):
         ui = Replay(series() + [retained()]*4 + [lobby(tickets=5)]*2, start=DUE-timedelta(days=2))
@@ -145,11 +149,11 @@ class HoldFlowTest(unittest.TestCase):
     def test_qualification_and_finish_occupy_the_same_corner(self):
         bad = entry()
         bad.paint = paint_continue
-        for second in (bad, retained(), lobby(), ready("资格赛"), replace(entry(), coins=None)):
+        for second in (bad, retained(), lobby(), ready("资格赛")):
             ui = Replay([entry(), second])
             self.assertEqual(ui.play(self.root).stop_reason, "hold_result_unverified")
             self.assertEqual(ui.clicks, [])
-        ui = Replay([entry()]*2+series()+[retained()]*4+[lobby()]*2, start=DUE-timedelta(days=1))
+        ui = Replay([entry(), replace(entry(), coins=None)]+series()+[retained()]*4+[lobby()]*2, start=DUE-timedelta(days=1))
         self.assertEqual(ui.play(self.root).stop_reason, "ranked_lobby_observed")
         self.assertEqual(ui.clicks[0], (1095, 678))
         self.assertEqual(len(ui.inputs), 7)
@@ -159,8 +163,8 @@ class HoldFlowTest(unittest.TestCase):
         notice = word("你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红", (205, 612, 476, 19))
         ui = Replay([retained()]*4+[lobby(), lobby(rows=[notice]), lobby(blue=None), lobby(), lobby()])
         self.assertEqual(ui.play(self.root).stop_reason, "ranked_lobby_observed")
-        self.assertEqual((ui.captures, ui.inputs), (9, [DUE]))
-        for page in (lobby(rows=[notice, word("是否确认")]), lobby(rows=[notice], coins=12345),
+        self.assertEqual((ui.captures, ui.inputs), (8, [DUE]))
+        for page in (lobby(rows=[notice, word("是否确认")]),
                      lobby(rows=[notice, word("购买")])):
             with TemporaryDirectory() as tmp:
                 ui = Replay([retained()]*4+[page, lobby(), lobby()])
@@ -269,7 +273,7 @@ class HoldFlowTest(unittest.TestCase):
             self.assertEqual(ui.clicks, [])
         self.assertFalse(self.path.exists())
 
-    def test_recheck_verifies_correct_page_lit_target_wallet_and_all_five_times(self):
+    def test_recheck_verifies_correct_page_lit_target_and_all_five_times(self):
         moved, changed, extra, dimmed, paid, prompt = (retained() for _ in range(6))
         changed.rows[3]["text"] = "00:21.124"
         moved.rows[-1]["box"][0] -= 24
@@ -277,16 +281,19 @@ class HoldFlowTest(unittest.TestCase):
         dimmed.paint = None
         paid.rows.append(word("购买", (542, 425, 64, 37)))
         prompt.rows.append(word("是否确认", (542, 425, 64, 37)))
-        for page in (moved, changed, extra, dimmed, paid, prompt, retained(coins=None), retained(blue=None),
-                     retained(coins=8999999), retained(blue=32918), retained(blue=32920), lobby(tickets=5)):
+        for page in (moved, changed, extra, dimmed, paid, prompt, lobby(tickets=5)):
             with self.subTest(page=page):
                 ui = Replay([retained()]*3+[page]*6)
                 summary = ui.play(self.root)
                 self.assertFalse(ui.clicks)
                 self.assertNotIn(summary.status, ("stop_daily_done", "stop_runtime_error"))
                 self.assertFalse((self.path/"submit.json").exists())
-                if page.blue == 32918:
-                    self.assertEqual(summary.stop_reason, "blue_tokens_decreased")
+        for page in (retained(coins=None), retained(blue=None), retained(coins=8999999),
+                     retained(blue=32918), retained(blue=32920)):
+            with TemporaryDirectory() as tmp:
+                ui = Replay([retained()]*3+[page]+[lobby(tickets=5)]*2)
+                self.assertEqual(ui.play(Path(tmp)).stop_reason, "ranked_lobby_observed")
+                self.assertEqual(len(ui.clicks), 1)
 
     def test_stop_before_during_and_after_wait_and_during_receipt(self):
         baseline = Replay([retained()]*4+[lobby(tickets=5)]*2)
