@@ -26,12 +26,12 @@ internal object DiagnosticEngineJournal {
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
-        "gallery_swipe", "gallery_blocked",
+        "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "exception", "picker_step", "choice",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
         "settle", "reconcile", "refused", "ready", "play", "collect", "recover", "inspect",
-        "observe", "return", "done",
+        "observe", "return", "done", "entry_wait",
     )
     private val modes = setOf(
         "classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",
@@ -44,7 +44,9 @@ internal object DiagnosticEngineJournal {
         "timed_out", "timeout", "start_timeout", "max_duration", "unconfirmed", "interrupt", "interrupted", "partial", "safe_stop",
         "safety_stopped", "detected", "done", "success", "refused", "rejected",
         "exhausted", "empty", "limit", "transient", "unavailable", "uncertain", "unknown",
-        "round", "round_limit", "goal", "halted", "preview",
+        "round", "round_limit", "goal", "halted", "preview", "missing", "closed", "withheld", "cycle_withheld",
+        "loot_hub_unreadable", "loot_entry_unconfirmed", "gallery_risk", "gallery_uncertain",
+        "gallery_input_unconfirmed", "screen_frozen", "screen_unreadable", "run_deadline",
     )
     private val methods = setOf(
         "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
@@ -70,7 +72,13 @@ internal object DiagnosticEngineJournal {
         "result" to statuses,
         "settlement" to statuses,
         "effect" to setOf("open", "back", "dismiss", "receive", "claim", "start_race", "select", "continue"),
-        "fault" to setOf("client", "input", "spending", "transient", "network", "server", "conflict", "storage"),
+        "fault" to setOf("client", "input", "spending", "transient", "network", "server", "conflict", "storage",
+            "lost", "stuck", "refused", "session", "wallet", "start_unknown", "host", "bug"),
+        "stage" to setOf("run", "account_recheck", "start_recheck"),
+        "cause" to setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
+            "ocr_unavailable", "capture_unbound", "unclassified"),
+        "choice" to setOf("ready", "unsure", "empty"),
+        "action" to setOf("pick", "scroll_next", "scroll_prev", "empty", "unsure"),
         "decision" to methods,
         "method" to methods,
         "recognition" to methods,
@@ -78,11 +86,12 @@ internal object DiagnosticEngineJournal {
         "route" to methods,
         "source" to setOf("result", "balance", "visual", "ocr"),
         "verdict" to setOf("sent", "unsure", "hold", "veto"),
-        "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取"),
+        "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取",
+            "关闭引导", "探索赛事"),
     )
     private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
         "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read",
-        "sent", "timer_check")
+        "sent", "timer_check", "swept", "confirmed")
     private val raceReasons = setOf(
         "screen:result", "screen:standings", "screen:pause", "screen:rewards", "screen:rank_change",
         "screen:connection_error", "screen:server_error", "screen:account_conflict", "screen:offer",
@@ -111,11 +120,25 @@ internal object DiagnosticEngineJournal {
             val value = field(key) as? Boolean ?: continue
             fields += "\"$key\":$value"
         }
-        if (kind in setOf("race", "route_unavailable", "uncredited")) {
+        if (kind in setOf("job", "loot_report", "exception", "no_picture", "gallery_blocked", "campaign_end")) {
+            // Match a tester’s reported time without exporting the date, session or full timestamp.
+            val at = (field("at") as? Number)?.toDouble()
+            if (at != null && at.isFinite() && at in 1_500_000_000.0..4_102_444_800.0) {
+                fields += "\"utc_second\":${at.toLong() % 86400}"
+            }
+        }
+        if (kind == "picker_step") {
+            for (key in listOf("visible", "uncertain", "swipes")) addCounter(fields, key, field(key), 0..1000)
+        }
+        if (kind in setOf("race", "route_unavailable", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
             val reason = field("reason") as? String
             val choices = when (kind) {
                 "race" -> raceReasons
                 "uncredited" -> receiptReasons
+                "choice", "picker_step" -> setOf("garage_cards_unreadable", "no_car_with_fuel", "uncertain_cards_seen",
+                    "scan_not_at_end", "max_swipes_exceeded", "selected_ready", "fuel_skip_budget", "fuel_return_unconfirmed")
+                "client_restart" -> setOf("input_disconnected", "restart_unavailable")
+                "gallery_blocked" -> setOf("gallery_risk", "gallery_uncertain")
                 else -> routeReasons
             }
             if (reason != null && reason in choices) fields += "\"reason\":\"$reason\""
@@ -135,6 +158,7 @@ internal object DiagnosticEngineJournal {
             for (key in listOf("capture_ms", "ocr_ms", "watched_ms")) addCounter(fields, key, field(key), 0..300_000)
         }
         if (kind == "loot_progress" || kind == "loot_report") {
+            addCounter(fields, "unknown_coin_rounds", field("unknown_coin_rounds"), 0..10_000)
             for (key in listOf("rounds_settled", "starts_sent")) addCounter(fields, key, field(key), 0..10_000)
             for (key in listOf("coins_earned", "coins_per_hour")) addCounter(fields, key, field(key), 0..10_000_000)
         }

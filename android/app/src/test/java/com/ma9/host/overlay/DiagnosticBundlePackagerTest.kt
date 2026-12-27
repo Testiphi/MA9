@@ -123,6 +123,32 @@ class DiagnosticBundlePackagerTest {
     }
 
     @Test
+    fun keepsFailureStagesAndPickerEvidenceWithoutRawTextOrDate() {
+        val dir = Files.createTempDirectory("ma9-stages").toFile()
+        try {
+            val engine = File(dir, "debug/engine").apply { mkdirs() }
+            val inputs = mapOf(
+                "first" to mapOf("event" to "exception", "stage" to "run", "state" to "entry_wait",
+                    "cause" to "frame_timeout", "at" to 1728000001.50, "frames" to "/private/path"),
+                "second" to mapOf("event" to "no_picture", "stage" to "account_recheck",
+                    "cause" to "private", "at" to Double.NaN),
+                "scan" to mapOf("event" to "picker_step", "visible" to 0, "uncertain" to 123456,
+                    "action" to "unsure", "reason" to "garage_cards_unreadable", "swept" to true),
+                "end" to mapOf("event" to "loot_report", "result" to "missing", "unknown_coin_rounds" to 1),
+            )
+            File(engine, "journal.jsonl").writeText(inputs.keys.joinToString("\n", postfix = "\n"))
+            val report = DiagnosticEngineJournal.collect(dir, canvas) { line -> inputs.getValue(line)::get }
+            for (expected in listOf("frame_timeout", "entry_wait", "account_recheck", "garage_cards_unreadable",
+                "missing", "\"utc_second\":1}", "\"visible\":0", "\"unknown_coin_rounds\":1")) {
+                assertTrue(report.contains(expected))
+            }
+            for (secret in listOf("1728000001", "private", "NaN", "123456")) assertFalse(report.contains(secret))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun engineJournalSkipsMalformedUnknownAndSensitiveContent() {
         val dir = Files.createTempDirectory("ma9-engine-journal-test").toFile()
         try {

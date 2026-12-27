@@ -98,6 +98,7 @@ class Host:
         if self.stopping():
             raise Stopped
         self.input_guard.ensure_ready()
+        self.shown = None
         self.shown = frame_of(self.context)
         return self.shown
 
@@ -162,7 +163,7 @@ class Host:
         ctrl = getattr(getattr(self.context, "tasker", None), "controller", None)
         has_shell = callable(getattr(ctrl, "post_shell", None))
         if not has_port and ctrl is not None and not has_shell:
-            self.journal("client_restart", done=False)
+            self.journal("client_restart", done=False, reason="restart_unavailable")
             return False
         try:
             done = game_client.restart_current(self.context, checkpoint=lambda: None,

@@ -362,7 +362,7 @@ class Gateway:
                 except Exception as exc:
                     if not _no_picture(exc):
                         raise
-                    self._journal("no_picture", error=type(exc).__name__)
+                    self._journal("no_picture", error=type(exc).__name__, stage="start_recheck")
                     reason, proof = "no_picture", Dispatch(Verdict.HOLD, "no_picture")
         except Stopped:
             reason = "stopped"

@@ -105,6 +105,20 @@ class World:
 
 
 class EngineTests(unittest.TestCase):
+    def test_capture_timeout_and_account_recheck_are_distinct(self):
+        world = World(self)
+        world.chart = replace(world.chart, taken="notice")
+        world.rig.gateway.observer._capture = mock.Mock(side_effect=[
+            RuntimeError("等待录屏新帧超时，未使用旧画面"), RuntimeError("OCR 未就绪 private text")])
+        outcome = world.run()
+        self.assertEqual(outcome.fault, Fault.BUG)
+        failures = [(event, fields["state"], fields["stage"], fields["cause"])
+                    for event, fields in world.rig.events if event in ("exception", "no_picture")]
+        self.assertEqual(failures, [("exception", "home", "run", "frame_timeout"),
+                                    ("no_picture", "home", "account_recheck", "ocr_unavailable")])
+        self.assertNotIn("private text", str(world.rig.events))
+        self.assertFalse(world.rig.taps)
+
     def test_a_gap_starts_the_watch_over(self):
         """Fifteen seconds of nothing but menus end a race, so nobody may count time in which he saw nothing."""
         for held in (0, 4, 7):

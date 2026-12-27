@@ -102,6 +102,8 @@ class LootCarPolicy:
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
         if summary.swept_to_end and summary.uncertain_count == 0:
+            if not summary.seen_ids and not summary.candidates_seen:
+                return PolicyAction.UNSURE, None, "garage_cards_unreadable"
             return PolicyAction.EMPTY, None, "no_car_with_fuel"
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason

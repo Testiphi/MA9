@@ -31,6 +31,19 @@ from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
 from .solo_finish import SoloFinish
 
 
+def _failure_category(exc: Exception) -> str:
+    """Keep bridge exception text local. A failed recheck need not be a capture failure."""
+    message = str(exc)
+    for marker, category in (
+        ("等待录屏新帧超时", "frame_timeout"), ("录屏未就绪", "projection_unavailable"),
+        ("录屏尺寸已变化", "geometry_changed"), ("另一个录屏请求尚未完成", "capture_busy"),
+        ("OCR 未就绪", "ocr_unavailable"), ("capture_callback_not_bound", "capture_unbound"),
+    ):
+        if marker in message:
+            return category
+    return "unclassified"
+
+
 class Run:
     """What handlers and activities may use: evidence and requests, never the device or the ledger itself."""
 
@@ -148,7 +161,8 @@ class Engine:
             except Stopped:
                 outcome = Outcome("stopped", "stopped", outcome.state)
             except (RuntimeError, OSError) as exc:
-                self.journal("no_picture", error=type(exc).__name__)   # Then only a restart can help.
+                self.journal("no_picture", error=type(exc).__name__, stage="account_recheck",
+                             state=outcome.state, cause=_failure_category(exc))
         if outcome.fault is Fault.SESSION:
             self.gateway.purse.reconnect()  # Whoever took the account over may also spend from it.
         return outcome
@@ -188,7 +202,8 @@ class Engine:
             import traceback
             frames = traceback.extract_tb(exc.__traceback__)[-4:]
             where = [f"{f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno}" for f in frames]
-            self.journal("exception", error=type(exc).__name__, frames=where)
+            self.journal("exception", error=type(exc).__name__, frames=where, state=self._name,
+                         stage="run", cause=_failure_category(exc))
             return self._end(Outcome("failed", f"{type(exc).__name__}@{where[-1] if where else '?'}",
                                      self._name, Fault.HOST if storage_failed(exc) else Fault.BUG))
         finally:

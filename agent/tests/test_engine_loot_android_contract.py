@@ -18,11 +18,11 @@ from ma9_agent.engine.daily_event_host import DailyEventHost
 
 
 class LootContractTests(unittest.TestCase):
-    def result(self, meta, n, coins, *, sent=None, status="finished"):
+    def result(self, meta, n, coins, *, sent=None, status="finished", terminal=None):
         with tempfile.TemporaryDirectory() as tmp:
             session = NS(storage=NS(data_root=Path(tmp)))
             summary = NS(loot_meta=meta, booked_rounds=n, booked_coins=coins, engine_dir="debug/engine",
-                         terminal="round_limit" if n else "empty", status_code=status, facts={},
+                         terminal=terminal or ("round_limit" if n else "empty"), status_code=status, facts={},
                          report=NS(status=status, reason=""), starts_sent=n if sent is None else sent)
             return format_android_loot_result(session, "车辆战利品", live=True, rounds=5,
                                               started=0, summary=summary, result_cls=lambda *args: args)
@@ -33,6 +33,18 @@ class LootContractTests(unittest.TestCase):
         report = result[-1]
         self.assertEqual((report["sessions"], report["coins_per_hour"]), (["no-oil"], 0))
         self.assertIs(type(report["coins_per_hour"]), int)
+
+    def test_zero_start_reasons_and_unreadable_car_list_are_distinct(self):
+        from ma9_agent.engine.car_picker import LootCarPolicy, ScanSummary, PolicyAction
+        for terminal, fragment in (("missing", "入口"), ("empty", "车库"), ("goal", "目标"),
+                                   ("closed", "未开放"), ("cycle_withheld", "停止条件")):
+            result = self.result({}, 0, 0, terminal=terminal)
+            self.assertEqual(result[2], "skipped")
+            self.assertIn(fragment, result[3])
+            self.assertIn("未发车", result[3])
+        end = ScanSummary(1, True, True, swept_to_end=True, uncertain_count=0)
+        self.assertEqual(LootCarPolicy().decide((), end),
+                         (PolicyAction.UNSURE, None, "garage_cards_unreadable"))
 
     def test_gallery_risk_is_reported_separately_from_absent_events_and_fuel(self):
         from ma9_agent.engine.gallery_navigation import GallerySweep
