@@ -73,7 +73,7 @@ def _fallback_dashboard_from_stats(stats: dict[str, Any]) -> dict[str, Any]:
     return {
         "generated_at": proj.get("updated_at") or "",
         "game_day": "",
-        "engine_gray": {"enabled": True, "modes": {"multiplayer": True, "daily_loot": True, "daily_events": False}},
+        "engine_gray": {"enabled": True, "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True}},
         "summary": {
             "phase": phase,
             "phase_zh": PHASE_LABELS_ZH.get(phase, phase),

@@ -1,7 +1,7 @@
 """Unified gray-switch bridge (`EngineBridge`) for Desktop MFA and Android floating host.
 
-Routes ``multiplayer`` (`classic`, `series.trial`, `series.weekend`) to the transactional
-state-machine engine by default while keeping ``daily_loot`` and ``daily_events`` behind
+Routes multiplayer, daily loot and free daily events to the transactional
+state-machine engine by default, with explicit overrides through
 ``config/engine_gray.json`` / ``MA9_USE_STATE_ENGINE`` / ``params["use_state_engine"]``,
 unifying:
 1. GUI / floating-console Chinese progress & stop lines (`player_workflow.gui_line`);
@@ -53,7 +53,7 @@ ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
     "enabled": True,
-    "modes": {"multiplayer": True, "daily_loot": True, "daily_events": False},
+    "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True},
 }
 
 _STATE_PHASE = {

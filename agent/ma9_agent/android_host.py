@@ -1195,8 +1195,14 @@ class AndroidHostSession:
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
         from .engine.bridge import gray_engine_enabled, run_android_bridged_task
-        if not season and event in (*"DCBAS", "hunt", "condition") and gray_engine_enabled(
-                self.storage.data_root, params=opts, mode="daily_events"):
+        if not season:
+            from .daily_event_tickets import Refill
+
+            if not gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_events"):
+                return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
+                                         "engine_disabled", time.monotonic() - started)
+            if any(Refill(self.storage.data_root, False).pending()):
+                raise RuntimeError("存在待核对的补票记录，未继续")
             return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
         args = SimpleNamespace(event=event if klass is DailyEvents else "hunt", mode=mode, rounds=int(race),
                                preview_car=not race, kind=event if season else folder_name,

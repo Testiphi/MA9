@@ -295,9 +295,8 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
 class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
     """End-to-end offline tests for ``CONDITION_EVENT_CHART`` & ``HUNT_EVENT_CHART``."""
 
-    def test_plugins_registered_valid_and_engine_gray_default_unchanged(self):
-        # Strictly verify engine_gray default toggle for daily_events was NOT changed!
-        self.assertFalse(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
+    def test_plugins_registered_valid_and_engine_gray_enabled_by_default(self):
+        self.assertTrue(DEFAULT_ENGINE_GRAY_CONFIG["modes"]["daily_events"])
         for key in ("daily.condition", "daily.hunt_native"):
             plugin = DEFAULT_REGISTRY.get(key)
             self.assertEqual(plugin.validate(ROOT), [], key)
