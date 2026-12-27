@@ -180,7 +180,7 @@ class _StatusMirror:
             self.log("输入通道已恢复")
         elif ev == "input_suspend_timeout":
             self.phase = "stopped_input_timeout"
-            self.log("无障碍已断开超时，已安全停机", level="出现异常")
+            self.log("触控断开超时，已安全停机", level="出现异常")
         elif ev == "campaign_end":
             st = row.get("status")
             self.phase = "stopped" if st == "stopped" else ("completed" if st == "finished" else "stopped_popup_guard")

@@ -20,11 +20,11 @@ class CompactPillStatusTest {
     @Test
     fun waitingForInputDistinguishesDisconnectedFromReadyToContinue() {
         assertEquals(
-            "无障碍已断开，请打开设置重新开启",
+            "输入通道已断开，请重新连接 Shizuku 或开启无障碍",
             compactStatusText(HostRunState.WAITING_INPUT, false, 1, 2, 2),
         )
         assertEquals(
-            "无障碍已恢复，请回到游戏后点「继续」",
+            "输入通道已恢复，请回到游戏后点「继续」",
             compactStatusText(HostRunState.WAITING_INPUT, true, 1, 2, 2),
         )
     }

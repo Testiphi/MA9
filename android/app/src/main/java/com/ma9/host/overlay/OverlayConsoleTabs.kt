@@ -840,7 +840,7 @@ internal class OverlayConsoleTabs(
                         when {
                             szReady -> "Shizuku 多指加速已就绪，可直接开跑。"
                             a11yReady -> "免 Root 无障碍已就绪，可直接开跑。"
-                            else -> "请先开启无障碍服务（或可选授权 Shizuku）。"
+                            else -> "请先连接 Shizuku 或开启无障碍服务。"
                         },
                         if (canDrive) OverlayTheme.STATE_RUNNING_SOFT else OverlayTheme.STATE_PAUSED_SOFT,
                         if (canDrive) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT,
@@ -1377,7 +1377,7 @@ internal class OverlayConsoleTabs(
         permCard.addView(projRow.first, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 6f))
 
         val a11yRow = makeStatusActionRow(
-            title = "无障碍免 Root 通道（默认）",
+            title = "无障碍触控（单指）",
             primaryLabel = "系统设置",
             onPrimary = {
                 val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -1390,7 +1390,7 @@ internal class OverlayConsoleTabs(
         permCard.addView(a11yRow.first, OverlayWidgets.vMargin(context, bottomDp = 6f))
 
         val szRow = makeStatusActionRow(
-            title = "Shizuku 多指加速（可选）",
+            title = "Shizuku 多指触控（优先）",
             primaryLabel = "授权",
             onPrimary = { actions.onRequestShizukuAuth() },
             secondaryLabel = "打开",

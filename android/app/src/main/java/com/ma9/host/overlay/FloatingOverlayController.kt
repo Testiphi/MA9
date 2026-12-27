@@ -119,6 +119,7 @@ class FloatingOverlayController(
 
     // Expanded chrome views
     private var headerStatePill: TextView? = null
+    private var stopHint: TextView? = null
     private var headerChannelChip: TextView? = null
     private var footerTickerText: TextView? = null
     private var footerSecondarySlot: LinearLayout? = null
@@ -483,6 +484,7 @@ class FloatingOverlayController(
     fun refreshEnvironmentBadges() {
         mainHandler.post {
             refreshEnvironmentViews()
+            if (currentState == HostRunState.WAITING_INPUT) renderAllStates()
             if (isExpanded) {
                 when (activeTab) {
                     OverlayConsoleTabs.ConsoleTab.TASKS -> consoleTabs?.refreshTasksUi()
@@ -1223,7 +1225,8 @@ class FloatingOverlayController(
         if (landscape) {
             bar.addView(
                 TextView(themedContext).apply {
-                    text = "音量下\n急停"
+                    stopHint = this
+                    text = if (Ma9AccessibilityService.isConnected()) "音量下\n急停" else "红键\n停止"
                     textSize = 9f
                     gravity = Gravity.CENTER
                     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
@@ -1299,7 +1302,7 @@ class FloatingOverlayController(
             HostRunState.RUNNING -> Triple("运行中$qTag", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             HostRunState.PAUSED -> Triple("已暂停$qTag", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             HostRunState.WAITING_INPUT -> Triple(
-                if (Ma9AccessibilityService.isConnected()) "待继续" else "无障碍已断开",
+                if (Ma9ForegroundService.inputReadyForTask()) "待继续" else "触控已断开",
                 OverlayTheme.STATE_PAUSED_SOFT,
                 OverlayTheme.STATE_PAUSED_TEXT,
             )
@@ -1437,11 +1440,11 @@ class FloatingOverlayController(
             }
 
             HostRunState.WAITING_INPUT -> {
-                val connected = Ma9AccessibilityService.isConnected()
+                val connected = Ma9ForegroundService.inputReadyForTask()
                 secSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
-                        label = if (connected) "继续" else "打开无障碍设置",
+                        label = if (connected) "继续" else "配置触控",
                         bgHex = OverlayTheme.STATE_PAUSED_SOFT,
                         pressedHex = "#FF5C3409",
                         fgHex = OverlayTheme.STATE_PAUSED_TEXT,
@@ -1495,6 +1498,7 @@ class FloatingOverlayController(
     private fun refreshEnvironmentViews() {
         val sz = Ma9Application.shizukuBackend
         val a11yOk = Ma9AccessibilityService.isConnected()
+        stopHint?.text = if (a11yOk) "音量下\n急停" else "红键\n停止"
         val degraded = Ma9Application.inputRouter.isDegradedToAccessibility
 
         val (chipText, chipBg, chipFg) = when {
@@ -1527,11 +1531,11 @@ class FloatingOverlayController(
     }
 
     private fun handleSuspendedInputClick() {
-        if (Ma9AccessibilityService.isConnected()) {
+        if (Ma9ForegroundService.inputReadyForTask()) {
             callbacks.onPauseOrResume()
         } else {
             setMode(OverlayMode.PILL)
-            val settings = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val settings = Intent(context, com.ma9.host.ui.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(settings) }
         }
     }

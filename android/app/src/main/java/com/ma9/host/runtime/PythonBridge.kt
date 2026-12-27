@@ -302,9 +302,9 @@ class PythonBridge(
                 extModule().callAttr("import_local_rule_pack_json", dataRootPath, packPath, BuildConfig.VERSION_NAME).toString(),
             )
 
-        fun pullOnlineRulePack(dataRootPath: String, url: String = ""): JSONObject =
+        fun pullOnlineRulePack(dataRootPath: String, url: String, bundleRoot: String): JSONObject =
             JSONObject(
-                extModule().callAttr("pull_online_rule_pack_json", dataRootPath, url, BuildConfig.VERSION_NAME).toString(),
+                extModule().callAttr("pull_online_rule_pack_json", dataRootPath, url, BuildConfig.VERSION_NAME, bundleRoot).toString(),
             )
 
         fun resetRulePack(dataRootPath: String): JSONObject =

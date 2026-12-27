@@ -5,6 +5,6 @@
     <string name="accessibility_service_desc">用于免 Root 执行屏幕点击与滑动操作，并监听音量下键触发硬件级紧急停止。</string>
     <string name="notif_channel_name">MA9 运行状态</string>
     <string name="notif_running_title">MA9 运行中</string>
-    <string name="notif_running_text">随时按音量下键或点击悬浮红键紧急停止</string>
+    <string name="notif_running_text">可在悬浮窗或通知栏点停止</string>
     <string name="action_stop">紧急停止</string>
 </resources>

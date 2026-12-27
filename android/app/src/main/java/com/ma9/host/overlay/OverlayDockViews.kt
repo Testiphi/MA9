@@ -10,7 +10,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.service.Ma9ForegroundService
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
 
@@ -200,8 +200,10 @@ internal class CompactPillView(
             context,
             if (state == HostRunState.WAITING_INPUT) 220f else 108f,
         )
-        val inputConnected = state == HostRunState.WAITING_INPUT && Ma9AccessibilityService.isConnected()
-        statusText.text = compactStatusText(state, inputConnected, queueIndex, queueTotal, checkedCount)
+        val inputConnected = state == HostRunState.WAITING_INPUT && Ma9ForegroundService.inputReadyForTask()
+        statusText.text = if (state == HostRunState.WAITING_INPUT && !inputConnected && Ma9ForegroundService.needsMultitouch())
+            InputChannelSuspendController.MULTITOUCH_PROMPT_ZH
+        else compactStatusText(state, inputConnected, queueIndex, queueTotal, checkedCount)
 
         when (state) {
             HostRunState.IDLE, HostRunState.STOPPED -> {
@@ -265,7 +267,7 @@ internal class CompactPillView(
             HostRunState.WAITING_INPUT -> {
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.isEnabled = true
-                primaryBtn.contentDescription = if (inputConnected) "继续" else "打开无障碍设置"
+                primaryBtn.contentDescription = if (inputConnected) "继续" else "配置触控"
                 primaryBtn.background = OverlayTheme.pressableBg(
                     context, OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED, 12.5f,
                 )
@@ -367,7 +369,7 @@ internal class DockBallView(
         labelView.text = when {
             state == HostRunState.RUNNING && queueTotal > 1 && queueIndex > 0 -> "$queueIndex/$queueTotal"
             state == HostRunState.PAUSED -> "暂停"
-            state == HostRunState.WAITING_INPUT -> if (Ma9AccessibilityService.isConnected()) "待续" else "断连"
+            state == HostRunState.WAITING_INPUT -> if (Ma9ForegroundService.inputReadyForTask()) "待续" else "断连"
             else -> "M9"
         }
         labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f

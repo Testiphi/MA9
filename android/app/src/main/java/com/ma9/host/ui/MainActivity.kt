@@ -369,8 +369,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "正在检查在线规则更新...", Toast.LENGTH_SHORT).show()
             ioExecutor.execute {
                 runCatching {
-                    AssetBundleExtractor(this).ensurePrepared()
-                    val res = PythonBridge.pullOnlineRulePack(dataRootPath(), customUrl)
+                    val bundle = AssetBundleExtractor(this).ensurePrepared().bundleRoot
+                    val res = PythonBridge.pullOnlineRulePack(dataRootPath(), customUrl, bundle.absolutePath)
                     runOnUiThread {
                         button.isEnabled = true
                         Toast.makeText(this, res.optString("message_zh", "检查完成"), Toast.LENGTH_LONG).show()
@@ -439,7 +439,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPauseResume.setOnClickListener {
-            if (EmergencyStopBus.isWaitingForInput() && !Ma9Application.inputRouter.isReady()) {
+            if (EmergencyStopBus.isWaitingForInput() && !Ma9ForegroundService.inputReadyForTask()) {
                 showMissingInput()
                 return@setOnClickListener
             }

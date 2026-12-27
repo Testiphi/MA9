@@ -17,7 +17,7 @@ from .campaign import SystemClock
 from .gateway import Stopped
 from .recovery import Fault, FaultError
 
-INPUT_DISCONNECTED_PROMPT = "无障碍已断开，请重新开启"
+INPUT_DISCONNECTED_PROMPT = "触控已断开，请恢复输入通道"
 DEFAULT_INPUT_WAIT_TIMEOUT_S = 300.0
 DEFAULT_INPUT_WAIT_POLL_S = 0.25
 
@@ -158,7 +158,7 @@ class InputChannelGuard:
             if waited >= self._timeout_s:
                 self._record_suspended(began, ext_before)
                 self._journal("input_suspend_timeout", waited_s=round(waited, 2))
-                self._emit_gui_log("[安全停机] 无障碍已断开超过等待时限，已安全停机（未重启游戏）")
+                self._emit_gui_log("[安全停机] 触控断开超时，已安全停机（未重启游戏）")
                 raise FaultError(Fault.INPUT, "input_channel_timeout")
             step = min(self._poll_s, max(0.01, self._timeout_s - waited))
             self._wait_sleep(step)

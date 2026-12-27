@@ -5,19 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.capture.ScreenCaptureManager
@@ -89,14 +84,15 @@ class Ma9ForegroundService : Service() {
         const val EXTRA_QUEUE_JSON = "queue_json"
         const val EXTRA_START_DELAY_MS = "start_delay_ms"
 
-        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
-        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
-        private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
-        private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
-
         private const val CHANNEL_ID = "ma9_host_running"
         private const val NOTIFICATION_ID = 9001
         private const val MAX_LOG_LINES = 150
+
+        @Volatile private var activeInput: InputChannelSuspendController? = null
+        fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
+        fun needsMultitouch(): Boolean = activeInput?.activeRunRequiresMultitouch == true
+        fun requiresMultitouch(taskId: String, params: JSONObject): Boolean =
+            taskId in setOf("season_events", "gauntlet") && params.optString("mode") == "race"
 
         @Volatile
         var isProjectionReady: Boolean = false
@@ -305,27 +301,6 @@ class Ma9ForegroundService : Service() {
     @Volatile
     private var lastTaskLabelCache: String = ""
 
-    @Volatile
-    private var volumeReceiverRegistered = false
-
-    private val volumeDropReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != VOLUME_CHANGED_ACTION) return
-            val state = EmergencyStopBus.currentState()
-            if (state != HostRunState.RUNNING &&
-                state != HostRunState.PAUSED &&
-                state != HostRunState.WAITING_INPUT
-            ) return
-            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
-            if (stream != AudioManager.STREAM_MUSIC && stream != AudioManager.STREAM_RING) return
-            val newVol = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
-            val prevVol = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
-            if (newVol >= 0 && prevVol >= 0 && (newVol < prevVol || (newVol == 0 && prevVol == 0))) {
-                EmergencyStopBus.triggerStop("volume_down_key")
-            }
-        }
-    }
-
     private val stateBusListener: (HostRunState, String?) -> Unit = { newState, detail ->
         val taskLbl = currentActiveLabel().ifEmpty { lastTaskLabelCache }
         when (newState) {
@@ -380,34 +355,24 @@ class Ma9ForegroundService : Service() {
         }
     }
 
-    private val shizukuStatusListener: () -> Unit = {
-        if (defenseActive() && !inputBackend.supportsMultitouch) {
+    private fun channelChanged() {
+        if (!::inputSuspendController.isInitialized) return
+        if (defenseActive() && !Ma9Application.inputRouter.isMultitouchReady()) {
             EmergencyStopBus.triggerStop("擂台 Shizuku 多指输入已中断")
         }
-        if (::inputSuspendController.isInitialized) {
-            inputSuspendController.onChannelStateChanged()
+        val wasWaiting = EmergencyStopBus.isWaitingForInput()
+        inputSuspendController.onChannelStateChanged()
+        if (wasWaiting && EmergencyStopBus.isWaitingForInput()) {
+            publishState(HostRunState.WAITING_INPUT, inputSuspendController.waitingPrompt())
         }
-        if (::overlayController.isInitialized) {
-            overlayController.restoreAfterDialog()
-            overlayController.refreshEnvironmentBadges()
-        }
+        if (::overlayController.isInitialized) overlayController.refreshEnvironmentBadges()
     }
 
-    private val a11yConnectionListener: (Boolean) -> Unit = { connected ->
-        if (!connected && defenseActive()) {
-            EmergencyStopBus.triggerStop("擂台无障碍输入已中断")
-        }
-        if (::inputSuspendController.isInitialized) {
-            val wasWaiting = EmergencyStopBus.isWaitingForInput()
-            inputSuspendController.onChannelStateChanged()
-            if (wasWaiting && EmergencyStopBus.isWaitingForInput()) {
-                publishState(HostRunState.WAITING_INPUT, inputSuspendController.waitingPrompt())
-            }
-        }
-        if (::overlayController.isInitialized) {
-            overlayController.refreshEnvironmentBadges()
-        }
+    private val shizukuStatusListener: () -> Unit = {
+        channelChanged()
+        if (::overlayController.isInitialized) overlayController.restoreAfterDialog()
     }
+    private val a11yConnectionListener: (Boolean) -> Unit = { channelChanged() }
 
     private val shizukuDiagListener: (String) -> Unit = { line ->
         broadcastLog(line)
@@ -427,10 +392,12 @@ class Ma9ForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
-            isInputReady = Ma9AccessibilityService::isConnected,
+            isInputReady = Ma9Application.inputRouter::isReady,
+            isMultitouchReady = Ma9Application.inputRouter::isMultitouchReady,
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
         )
+        activeInput = inputSuspendController
         captureManager = ScreenCaptureManager(
             context = this,
             onPokeDisplay = {
@@ -650,23 +617,9 @@ class Ma9ForegroundService : Service() {
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
         Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
-        registerVolumeDropFallback()
     }
 
     private fun dataRootPath(): String = File(filesDir, "ma9_data").apply { mkdirs() }.absolutePath
-
-    private fun registerVolumeDropFallback() {
-        if (volumeReceiverRegistered) return
-        runCatching {
-            ContextCompat.registerReceiver(
-                this,
-                volumeDropReceiver,
-                IntentFilter(VOLUME_CHANGED_ACTION),
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-            volumeReceiverRegistered = true
-        }
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -878,13 +831,12 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：仅 Debug 联调包开放旁路预演")
                 return
             }
-            if (taskRequiresInput(item.taskId, item.params) && !Ma9AccessibilityService.isConnected()) {
-                broadcastLog("[宿主] 无法启动「$lbl」：请先在系统设置开启 MA9 无障碍服务")
+            if (taskRequiresInput(item.taskId, item.params) && !inputBackend.isReady()) {
+                broadcastLog("[宿主] 无法启动「$lbl」：请先连接 Shizuku 或开启 MA9 无障碍服务")
                 return
             }
-            if (item.taskId in setOf("season_events", "gauntlet") &&
-                item.params.optString("mode") == "race" &&
-                !Ma9Application.shizukuBackend.isReady()
+            if (requiresMultitouch(item.taskId, item.params) &&
+                !Ma9Application.inputRouter.isMultitouchReady()
             ) {
                 broadcastLog("[宿主] 「$lbl」实车需 Shizuku 多指加速；免 Root 可直接运行战利品、多人或每日赛事")
                 return
@@ -898,7 +850,7 @@ class Ma9ForegroundService : Service() {
             return
         }
         if (confirmed != null && confirmed != grants) return
-        if (defense != null && !inputBackend.supportsMultitouch) {
+        if (defense != null && !Ma9Application.inputRouter.isMultitouchReady()) {
             broadcastLog("[擂台] Shizuku 多指输入尚未就绪")
             return
         }
@@ -933,7 +885,7 @@ class Ma9ForegroundService : Service() {
             val hint = when (curState) {
                 HostRunState.STOPPING -> "上一任务正在收尾，请稍候 1 秒后再点"
                 HostRunState.PAUSED -> "当前任务已暂停，请先点「继续」或「停止」"
-                HostRunState.WAITING_INPUT -> "当前任务正在等待无障碍恢复，请重新开启无障碍或先点「停止」"
+                HostRunState.WAITING_INPUT -> "当前任务正在等待触控恢复，请先点「继续」或「停止」"
                 else -> "当前「${currentActiveLabel()}」正在运行，请先停止后再切任务"
             }
             broadcastLog("[宿主] $hint")
@@ -953,7 +905,8 @@ class Ma9ForegroundService : Service() {
         val finishSignal = if (cycleRequest?.optString("mode") == "race") AtomicBoolean(false) else null
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
-        inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
+        inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params),
+            requiresMultitouch(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
         if (inputSuspendController.evaluateNow()) {
@@ -963,7 +916,8 @@ class Ma9ForegroundService : Service() {
             val names = queueCopy.joinToString(" → ") { taskLabelOf(it.taskId, it.params) }
             broadcastLog("[队列] ▶ 开始顺序执行 ${queueCopy.size} 项任务：$names")
         } else {
-            broadcastLog("[启动] ▶ 已开始「$startLabel」（可按音量下键或悬浮红键随时停止）")
+            val stop = if (Ma9AccessibilityService.isConnected()) "音量下键、悬浮窗或通知栏" else "悬浮窗或通知栏"
+            broadcastLog("[启动] ▶ 已开始「$startLabel」（可通过${stop}停止）")
         }
 
         worker.execute {
@@ -1019,7 +973,8 @@ class Ma9ForegroundService : Service() {
                 }
                 for ((idx, item) in tasks.withIndex()) {
                     val requiresInput = taskRequiresInput(item.taskId, item.params)
-                    inputSuspendController.beginRun(requiresInput)
+                    val multi = requiresMultitouch(item.taskId, item.params)
+                    inputSuspendController.beginRun(requiresInput, multi)
                     if (inputSuspendController.waitIfSuspendedOrStopping()) {
                         rotationEmergency = true
                         rotationStopReason = EmergencyStopBus.lastReason ?: "user_stop"
@@ -1068,7 +1023,7 @@ class Ma9ForegroundService : Service() {
                         ocrEngine = engine,
                         inputBackend = inputBackend,
                         requiresInput = requiresInput,
-                        requireMultitouch = defenseStep,
+                        requireMultitouch = multi,
                         inputSuspendController = inputSuspendController,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
@@ -1361,13 +1316,10 @@ class Ma9ForegroundService : Service() {
             builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         } else if (state == HostRunState.WAITING_INPUT) {
-            if (Ma9AccessibilityService.isConnected()) {
+            if (inputSuspendController.isCurrentlyReady()) {
                 builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             } else {
-                val settings = PendingIntent.getActivity(
-                    this, 3, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE,
-                )
-                builder.addAction(android.R.drawable.ic_menu_preferences, "打开无障碍设置", settings)
+                builder.addAction(android.R.drawable.ic_menu_preferences, "配置触控", openIntent)
             }
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         }
@@ -1375,6 +1327,7 @@ class Ma9ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInput === inputSuspendController) activeInput = null
         huntAdvice.close()
         refillConfirmation.cancel()
         defenseConfirmation.cancel()
@@ -1389,10 +1342,6 @@ class Ma9ForegroundService : Service() {
         Ma9AccessibilityService.removeConnectionListener(a11yConnectionListener)
         removeLogListener(overlayLogListener)
         EmergencyStopBus.triggerStop("service_destroyed")
-        if (volumeReceiverRegistered) {
-            runCatching { unregisterReceiver(volumeDropReceiver) }
-            volumeReceiverRegistered = false
-        }
         isProjectionReady = false
         isTaskRunning = false
         overlayController.dismiss()
