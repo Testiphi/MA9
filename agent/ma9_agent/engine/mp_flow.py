@@ -24,11 +24,12 @@ from typing import Any, Callable, Mapping, Protocol
 from ..mp_event_pool import Event
 from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
-from .evidence import Car, Vote
-from .gateway import Effect, Gateway
+from .evidence import Car, Risk, Vote
+from .gateway import Effect, Gateway, Stopped
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state
-from .recovery import DAY, Fault, next_game_day
+from .recovery import DAY, Fault, FaultError, next_game_day
+from .solo_finish import SoloFinish, clock_mark, native_solo, record_result
 
 F = frozenset
 
@@ -283,7 +284,10 @@ def accepted(then: str | None = None):
 def entered(run):
     """A race is in view. Of one whose result was seen before this says nothing new."""
     if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
-        run.saw(L.ENTERED)
+        if native_solo(run):
+            run.saw(L.ENTERED, solo_start_sent=run.race.phase == L.PRESSED and run.memo.driven is True)
+        else:
+            run.saw(L.ENTERED)
 
 
 def loaded(then: str | None = None):
@@ -325,6 +329,9 @@ def result(control: str, effect: Effect, *, overwrite_coins: bool = True):
     an older race, and what it says must not become the receipt of the next."""
     def handle(run, now):
         if run.race:
+            if native_solo(run):
+                run.saw(L.FINISHED, witness=now.page)
+                return Press(control, effect, on_dispatch=record_result(run.memo.result, now.page))
             for k, v in now.facts.items():
                 if v is not None and (overwrite_coins or k != "coins_earned" or "coins_earned" not in run.memo.result):
                     run.memo.result[k] = v
@@ -370,7 +377,14 @@ def returned(run, now):
     if run.job == "daily.loot":
         balance = _loot_return_balance(run, now, balance)
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
-    arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
+    solo = None
+    if native_solo(run):
+        if min(run.streak, run.purse.samples) < run.purse.STEADY:
+            balance = None
+        solo = SoloFinish.at_return(run, now, now.risk.level <= Risk.GLYPH)
+        arrived = balance is not None and entry.phase == L.FINISHED and solo.safe
+    else:
+        arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
     if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
     if (getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")
@@ -378,16 +392,16 @@ def returned(run, now):
         return Wait("post_rating_unreadable")
     if entry.phase != L.FINISHED:
         run.saw(L.FINISHED, witness="menus")    # Nothing but menus for all that time ends a race. It earns nothing.
-    return settled(run, coins, balance, now.facts)
+    return settled(run, coins, balance, now.facts, solo=solo)
 
 
-def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result"):
+def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result", solo: SoloFinish | None = None):
     """Close the race. Only the ledger decides whether it was a round or merely a race that is over."""
     memo, result = run.memo, run.memo.result
     before = run.race.facts.get("before") if run.race else None
-    time = "".join(filter(str.isdigit, result.get("race_time") or ""))  # Its separators are read as either mark.
+    time = clock_mark(solo.timer) if solo else "".join(filter(str.isdigit, result.get("race_time") or ""))
     marks = (time, result.get("finish_rank")) if time else ()
-    entry = run.settle(coins=coins, after=balance, marks=marks, source=source)
+    entry = run.settle(coins=coins, after=balance, marks=marks, source=source, **({"solo": solo} if solo else {}))
     post = {k: facts.get(k) for k in ("series", "title", "league", "raw_league", "unranked", "rating",
                                       "milestone", "rank") if facts.get(k) is not None}
     sel = getattr(memo, "selection", None)
@@ -403,9 +417,22 @@ def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result")
         selection=dict(sel.facts) if sel is not None else {},
         detail=dict(getattr(memo, "detail", None) or {}),
     )
+    if solo:
+        # Never let an uncertain display amount leak into an earning callback or status message.
+        out_facts.update(coins_earned=entry.facts.get("coins"), coins_known=entry.facts.get("coins_known") is True,
+                         solo_finish=entry.facts.get("solo_finish") is True)
     on_settled = getattr(memo, "on_settled", None)
     if entry.phase == L.BOOKED and on_settled is not None:
-        on_settled(out_facts)
+        if solo and run.job != "daily.loot":
+            try:
+                on_settled(out_facts)
+            except Stopped:
+                raise
+            except Exception as exc:
+                # The start is already closed. A generic retry could issue another ticketed start.
+                raise FaultError(Fault.HOST, "solo_settlement_callback_failed") from exc
+        else:
+            on_settled(out_facts)
     return Finish("round" if entry.phase == L.BOOKED else "uncredited", out_facts)
 
 
@@ -416,7 +443,7 @@ def claim_dynamic_reward(run, now):
 
 def decline_triple_offer(run, now):
     """Record result values on the X3 overlay; wait while fading, then dismiss via ``错失机会`` only."""
-    if run.race:
+    if run.race and not native_solo(run):
         for k, v in now.facts.items():
             if k in ("coins_earned", "finish_rank", "race_time") and v is not None:
                 if k != "coins_earned" or "coins_earned" not in run.memo.result:

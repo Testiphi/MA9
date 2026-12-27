@@ -31,6 +31,8 @@ MODE_LABELS_ZH: Mapping[str, str] = {
     "series.weekend": "多人右",
     "daily.cups": "杯赛 / 寻车",
     "daily.hunt": "杯赛 / 寻车",
+    "daily.hunt_native": "寻车",
+    "daily.condition": "条件赛",
 }
 
 PHASE_LABELS_ZH: Mapping[str, str] = {
@@ -121,7 +123,7 @@ def _load_raw_ledger_entries(starts_path: Path) -> tuple[dict[int, dict[str, Any
         except ValueError:
             damaged = True
             continue
-        if idx == 0 and set(row) == {"carried"}:
+        if idx == 0 and set(row) in ({"carried"}, {"carried", "carried_unknown"}):
             continue
         eid = row.get("id")
         if type(eid) is int:
@@ -129,6 +131,14 @@ def _load_raw_ledger_entries(starts_path: Path) -> tuple[dict[int, dict[str, Any
         else:
             damaged = True
     return entries, damaged
+
+
+def _booked_coins(facts: Mapping[str, Any]) -> int | None:
+    """New solo receipts explicitly distinguish race earnings from the wallet's net change."""
+    if facts.get("solo_finish") is True:
+        coins = facts.get("coins")
+        return coins if facts.get("coins_known") is True and type(coins) is int else None
+    return int(facts.get("net") if type(facts.get("net")) is int else (facts.get("coins") or 0))
 
 
 def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
@@ -139,6 +149,7 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
     }
     today_rounds = 0
     today_coins_net = 0
+    unknown_coin_rounds = 0
     blue_delta = 0
     blue_drop_seen = False
     open_entry: dict[str, Any] | None = None
@@ -164,13 +175,20 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
         if phase != BOOKED or game_day(ts) != today:
             continue
         job = str(entry.get("job") or "classic")
-        bucket = "daily.cups" if job in ("daily.cups", "daily.hunt") else job
-        coins = int(facts.get("net") if type(facts.get("net")) is int else (facts.get("coins") or 0))
+        bucket = "daily.cups" if job in ("daily.cups", "daily.hunt", "daily.hunt_native") else job
+        coins = _booked_coins(facts)
         today_rounds += 1
-        today_coins_net += coins
+        if coins is None:
+            unknown_coin_rounds += 1
+        else:
+            today_coins_net += coins
         if bucket in by_mode:
             by_mode[bucket]["rounds"] += 1
-            by_mode[bucket]["coins"] += coins
+            if coins is None:
+                mode = by_mode[bucket]
+                mode["unknown_coin_rounds"] = mode.get("unknown_coin_rounds", 0) + 1
+            else:
+                by_mode[bucket]["coins"] += coins
         today_booked.append(entry)
 
     return {
@@ -180,6 +198,7 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
         "by_mode": by_mode,
         "today_rounds": today_rounds,
         "today_coins_net": today_coins_net,
+        "unknown_coin_rounds": unknown_coin_rounds,
         "blue_delta": blue_delta,
         "blue_drop_seen": blue_drop_seen,
         "today_booked": today_booked,
@@ -277,12 +296,19 @@ def _build_timeline(ledger_entries: Mapping[int, Mapping[str, Any]],
         mode_zh = MODE_LABELS_ZH.get(job, job or "未知模式")
         facts = entry.get("facts") if isinstance(entry.get("facts"), Mapping) else {}
         if phase == BOOKED:
-            coins = facts.get("net") if type(facts.get("net")) is int else (facts.get("coins") or 0)
+            coins = _booked_coins(facts)
+            status = "已完赛" if facts.get("solo_finish") is True else "已核账入库"
+            if coins is None:
+                detail = "本局比赛金币未确认"
+            elif facts.get("solo_finish") is True:
+                detail = f"比赛金币 +{coins:,}"
+            else:
+                detail = f"金币 +{coins:,} · 蓝币 0 消耗"
             items.append((ts, {
                 "at": _fmt_hms(ts),
                 "kind": "booked",
-                "title_zh": f"#{eid} {mode_zh} · 已核账入库",
-                "detail_zh": f"金币 +{coins:,} · 蓝币 0 消耗",
+                "title_zh": f"#{eid} {mode_zh} · {status}",
+                "detail_zh": detail,
             }))
         elif phase in (UNRESOLVED, UNCREDITED):
             items.append((ts, {
@@ -408,6 +434,8 @@ def build_dashboard_snapshot(
             "today_rounds": ledger_info["today_rounds"],
             "batch_rounds": batch_rounds,
             "today_coins_net": ledger_info["today_coins_net"],
+            "unknown_coin_rounds": ledger_info["unknown_coin_rounds"],
+            "coins_known": ledger_info["unknown_coin_rounds"] == 0,
             "coins_per_hour": coins_per_hour,
             "by_mode": ledger_info["by_mode"],
             "blue_tokens_delta": blue_delta,

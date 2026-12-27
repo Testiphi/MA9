@@ -32,6 +32,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .solo_finish import SoloFinish
+
 RESERVED, ARMED, PRESSED = "reserved", "armed", "pressed"
 ACCEPTED, ENTERED, FINISHED, VERIFIED, BOOKED = "accepted", "entered", "finished", "verified", "booked"
 CANCELLED, REJECTED, UNCREDITED = "cancelled", "rejected", "uncredited"
@@ -112,6 +114,7 @@ class Receipt:
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
     passive_awards: Balance | None = None  # Informational card amounts, never substituted for race earnings.
     awards_uncertain: bool = False
+    solo: SoloFinish | None = None         # Native charts only. Legacy receipts still require exact evidence.
 
 
 def _income(entries, total: Mapping[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
@@ -119,7 +122,11 @@ def _income(entries, total: Mapping[str, tuple[int, int]]) -> dict[str, tuple[in
     for entry in entries:
         if entry.phase == BOOKED:
             rounds, coins = total.get(entry.job, (0, 0))
-            total[entry.job] = rounds + 1, coins + entry.facts["coins"]
+            gain = entry.facts["coins"]
+            if gain is None and entry.facts.get("coins_known") is False:
+                total[entry.job] = rounds + 1, coins
+            else:
+                total[entry.job] = rounds + 1, coins + gain
     return total
 
 
@@ -128,6 +135,7 @@ class StartLedger:
         self.path, self.wall, self.keep = Path(path), wall, keep
         self.entries: dict[int, Entry] = {}
         self.carried: dict[str, tuple[int, int]] = {}        # Races and coins of entries that were dropped since.
+        self.carried_unknown: dict[str, int] = {}
         self.veto: Callable[[], str | None] = lambda: None   # Why no new race may begin now, if so.
         self._load()
         if self.path.exists() and self.path.stat().st_size > limit:
@@ -159,8 +167,13 @@ class StartLedger:
                     None)
 
     def income(self, *, since=0.0) -> dict[str, tuple[int, int]]:
-        """Counted races and coins per job. Nothing else counts them."""
+        """Completed races and the sum of known race amounts only."""
         return _income((e for e in self.entries.values() if e.opened >= since), {} if since else self.carried)
+
+    def unknown_coin_rounds(self, job: str | None = None, *, since=0.0) -> int:
+        carried = 0 if since else sum(n for key, n in self.carried_unknown.items() if job in (None, key))
+        return carried + sum(e.phase == BOOKED and e.facts.get("coins_known") is False
+                             and e.opened >= since and job in (None, e.job) for e in self.entries.values())
 
     # ---- Before the race. --------------------------------------------------------------------
 
@@ -230,7 +243,13 @@ class StartLedger:
             return entry
         net = receipt.after[1] - entry.facts["before"][1]
         extra = {} if receipt.passive_awards is None else {"passive_awards": list(receipt.passive_awards)}
-        self._move(entry, VERIFIED, coins=receipt.coins, net=net, after=list(receipt.after), marks=list(receipt.marks),
+        coins = receipt.coins
+        if receipt.solo is not None:
+            # The wallet may also receive packs. Never infer a race payout from its delta.
+            if coins is not None and (coins > net or (entry.job == "daily.loot" and coins > 20_000)):
+                coins = None
+            extra.update(solo_finish=True, finish_page=receipt.solo.page, coins_known=coins is not None)
+        self._move(entry, VERIFIED, coins=coins, net=net, after=list(receipt.after), marks=list(receipt.marks),
                    source=receipt.source, **extra)
         self._move(entry, BOOKED)
         return entry
@@ -241,6 +260,17 @@ class StartLedger:
             return "another_session"
         if not entry.facts.get("delivered"):
             return "delivery_unconfirmed"
+        if receipt.solo is not None:
+            if receipt.awards_uncertain:
+                return "reward_input_unconfirmed"
+            if not isinstance(receipt.solo, SoloFinish):
+                return "finish_unconfirmed"
+            if objection := receipt.solo.objection(entry, receipt):
+                return objection
+            previous = self.last(entry.job)
+            if previous and (previous.facts.get("marks") or [])[:1] == list(receipt.marks[:1]):
+                return "duplicate"
+            return None
         if receipt.coins is None:
             return "no_result"
         if receipt.coins < 0:
@@ -333,8 +363,12 @@ class StartLedger:
         for number, line in enumerate(lines):
             try:
                 item: Mapping = json.loads(line)
-                if number == 0 and set(item) == {"carried"}:
+                if number == 0 and set(item) in ({"carried"}, {"carried", "carried_unknown"}):
                     self.carried = {job: (int(n), int(coins)) for job, (n, coins) in item["carried"].items()}
+                    self.carried_unknown = dict(item.get("carried_unknown", {}))
+                    if any(type(n) is not int or n < 0 or n > self.carried.get(job, (0, 0))[0]
+                           for job, n in self.carried_unknown.items()):
+                        raise ValueError
                     continue
                 entry = Entry(**item)
                 if type(entry.id) is not int or entry.phase not in {*NEXT, *CLOSED}:
@@ -355,11 +389,19 @@ class StartLedger:
         recent = dict(list(self.entries.items())[-self.keep:])
         if self._open:
             recent[self._open.id] = self._open
-        carried = _income((e for i, e in self.entries.items() if i not in recent), self.carried)
+        dropped = [e for i, e in self.entries.items() if i not in recent]
+        carried = _income(dropped, self.carried)
+        unknown = dict(self.carried_unknown)
+        for entry in dropped:
+            if entry.phase == BOOKED and entry.facts.get("coins_known") is False:
+                unknown[entry.job] = unknown.get(entry.job, 0) + 1
+        header = dict(carried=carried)
+        if unknown:
+            header["carried_unknown"] = unknown
         temp = self.path.with_suffix(".tmp")
         try:
             with temp.open("wb") as stream:
-                stream.write((json.dumps(dict(carried=carried), ensure_ascii=False) + "\n").encode())
+                stream.write((json.dumps(header, ensure_ascii=False) + "\n").encode())
                 stream.writelines(map(self._line, recent.values()))
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -368,3 +410,4 @@ class StartLedger:
         except OSError as exc:
             raise LedgerError("start ledger not compacted") from exc
         self.entries, self.carried, self._size = recent, carried, size
+        self.carried_unknown = unknown

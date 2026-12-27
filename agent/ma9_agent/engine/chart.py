@@ -28,6 +28,7 @@ from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
 from .purse import Purse, balance_of
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
+from .solo_finish import SoloFinish
 
 
 class Run:
@@ -39,6 +40,7 @@ class Run:
         self.permit: Permit | None = None
         self.car: Car | None = None               # The one that the start was asked for.
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
+        self.input_unconfirmed = False
         self.start = self.race.id if self.race else None
         self.day = game_day(engine.clock.wall())  # Whatever is looked up for the start is of this day, or it is too old.
         self.entered = 0.0
@@ -96,11 +98,12 @@ class Run:
             raise FaultError(Fault.SPENDING if spending else Fault.TRANSIENT, f"start_not_proven:{result.reason}")
         return result
 
-    def settle(self, *, coins: int | None, after: Balance | None, marks: tuple = (), source="result") -> Entry:
+    def settle(self, *, coins: int | None, after: Balance | None, marks: tuple = (), source="result",
+               solo: SoloFinish | None = None) -> Entry:
         """The race is over. Whether it counts is decided by its receipt, not by having come back."""
         return self._ledger.settle(Receipt(self.job, self.purse.session, self.start, coins, after, marks, source,
                                            getattr(self.memo, "passive_awards", None),
-                                           getattr(self.memo, "awards_uncertain", False)))
+                                           getattr(self.memo, "awards_uncertain", False), solo))
 
 
 def _state_handler(state: State, now: Sighting):
@@ -367,6 +370,8 @@ class Engine:
             if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                 self.journal("hold", state=state.name, page=now.page, reason=result.reason)
             return None, inputs, held, dismissed_hazard
+        if result.verdict is Verdict.UNSURE and run.race is not None:
+            run.input_unconfirmed = True
         if decision.on_dispatch is not None and result.checked_facts is not None:
             decision.on_dispatch(result.checked_facts, result.verdict is Verdict.SENT)
         if interrupt is not None:
