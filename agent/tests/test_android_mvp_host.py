@@ -475,7 +475,7 @@ class AndroidMvpHostTests(unittest.TestCase):
                          ("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet"))
         self.assertEqual(PHASE2_LOCKED_TASK_IDS, ())
         store = (android_root / "app/src/main/java/com/ma9/host/runtime/OverlayConfigStore.kt").read_text("utf-8")
-        self.assertIn('TaskSlot("gauntlet", "擂台日常", "已进组 · 首场", unlocked = true)', store)
+        self.assertIn('TaskSlot("gauntlet", "擂台", "多人", unlocked = true)', store)
         self.assertIn('"gauntlet" to RaceOptions("duel_event"', store)
         self.assertEqual(DEFAULT_ANDROID_FREE_REWARDS_TARGETS, ("shop", "daily_goals"))
 
@@ -1061,6 +1061,10 @@ class AndroidMvpHostTests(unittest.TestCase):
             for bad in ({"refill": True}, {"rounds": 2}, {"mode": "claim"}, {"event": "unknown"}):
                 self.assertFalse(sess_ok.run_task("daily_events", bad).ok)
             from unittest.mock import patch
+            from ma9_agent.daily_events import Ready
+            from ma9_agent.engine.bridge import BridgeSummary
+            from ma9_agent.engine.campaign import Report
+
             def preview(session):
                 self.assertFalse(session.racing or session.refill.enabled)
                 self.assertTrue(session.vehicles)
@@ -1068,18 +1072,23 @@ class AndroidMvpHostTests(unittest.TestCase):
                 self.assertEqual(session.root, data_p2)
                 self.assertTrue(session.log.is_relative_to(data_p2))
                 session.record("preview")
-                session.ready = True
-            for event in ("D", "hunt", "condition"):
-                target = ("daily_condition_event.DailyConditionEventSession" if event == "condition"
-                          else "daily_events.DailyEvents")
-                with patch("ma9_agent." + target + ".play", preview):
+                session.ready = Ready("demo", 2000, 6, 6, 10)
+                session.level, session.stage_price, session.unlimited_fuel = 1, 1, False
+
+            preview_result = BridgeSummary(
+                True, "dry_run_ready", "preview", 0, 0, 0, Report("finished", "", {}), session="engine-test",
+            )
+            with patch("ma9_agent.engine.bridge.execute_bridged_job", return_value=preview_result) as execute:
+                for event, mode_key in (("D", "daily.cups"), ("hunt", "daily.hunt"), ("condition", "daily.condition")):
                     result = sess_ok.run_task("daily_events", {"event": event})
                     self.assertEqual(result.status, "completed", result.summary)
-            self.assertTrue((data_p2 / "debug/daily_condition/default").is_dir())
+                    self.assertEqual(execute.call_args.kwargs["mode_key"], mode_key)
+                    self.assertTrue(execute.call_args.kwargs["preview"])
+                    self.assertTrue(execute.call_args.kwargs["strict_rounds"])
             import time
             for event, klass in (("special", "SpecialEventSession"), ("rampage", "WeekendRampageSession")):
                 with patch("ma9_agent.season_special." + klass + ".play", preview), patch(
-                        "ma9_agent.navigation.recover_navigation", return_value=True) as nav:
+                        "ma9_agent.android_season.recover_navigation", return_value=True) as nav:
                     result = sess_ok.run_task("season_events", {"event": event})
                     self.assertEqual(result.status, "completed", result.summary)
                     self.assertTrue(nav.call_args.kwargs["menu_only"])
