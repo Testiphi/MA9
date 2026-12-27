@@ -1,6 +1,8 @@
 package com.ma9.host.runtime
 
 import com.ma9.host.input.DualInputRouter
+import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.InputMode
 import com.ma9.host.input.InputBackend
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -23,7 +25,7 @@ class PythonBridgeGameLifecycleTest {
         }
     }
 
-    private class FakeAccessibility : InputBackend {
+    private open class FakeAccessibility : InputBackend {
         override val name: String = "accessibility"
         override val supportsMultitouch: Boolean = false
         override fun isReady(): Boolean = true
@@ -53,5 +55,23 @@ class PythonBridgeGameLifecycleTest {
         assertEquals(0, shizuku.inspectCalls)
         val fallbackGate = GameLifecycleGate(inputBackend = FakeAccessibility(), mayInput = { true })
         assertEquals("", fallbackGate.inspectCurrentGame())
+    }
+
+    @Test fun accessibilityInspectsOnlyTheVerifiedGameWindowWithoutBindingShizuku() {
+        val pkg = "com.aligames.kuang.kybc.huawei"
+        val primary = FakeShizukuPort()
+        val solo = object : FakeAccessibility(), GameLifecyclePort {
+            var current = pkg
+            override fun inspectCurrentGame() = BoundGameClient.windowGame(current, "$current.MainActivity")
+        }
+        val router = DualInputRouter(primary, solo, initialMode = InputMode.ACCESSIBILITY)
+        val gate = GameLifecycleGate(router) { true }
+        assertEquals(pkg, gate.inspectCurrentGame())
+        solo.current = "some.other.app"
+        assertEquals("", gate.inspectCurrentGame())
+        assertEquals(0, primary.inspectCalls)
+        assertEquals("", BoundGameClient.windowGame(pkg, "android.app.AlertDialog"))
+        assertEquals("", BoundGameClient.windowGame(null, null))
+        assertEquals(pkg, BoundGameClient.windowGame(pkg, ".MainActivity"))
     }
 }

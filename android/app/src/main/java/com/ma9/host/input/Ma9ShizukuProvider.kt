@@ -217,6 +217,14 @@ class Ma9ShizukuProvider : ShizukuProvider() {
         if (method == METHOD_SEND_BINDER && extras != null) {
             return synchronized(lock) {
                 val incoming = extractBinder(extras)
+                if (context?.let { com.ma9.host.Ma9Application.savedInputMode(it) } == InputMode.ACCESSIBILITY) {
+                    // Remember an unsolicited handle for an explicit mode change. No attach, ping or permission check.
+                    if (incoming != null && !containsRef(candidateBinders, incoming)) {
+                        if (candidateBinders.size >= 2) candidateBinders.removeAt(0)
+                        candidateBinders.add(incoming)
+                    }
+                    return@synchronized Bundle()
+                }
                 val result = super.call(method, arg, extras)
                 if (incoming != null) {
                     val pkg = context?.packageName.orEmpty()

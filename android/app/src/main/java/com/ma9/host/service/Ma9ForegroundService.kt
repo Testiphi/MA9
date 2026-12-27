@@ -91,9 +91,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
         @Volatile private var activeInput: InputChannelSuspendController? = null
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
-        fun needsMultitouch(): Boolean = activeInput?.activeRunRequiresMultitouch == true
-        fun requiresMultitouch(taskId: String, params: JSONObject): Boolean =
-            taskId in setOf("season_events", "gauntlet") && params.optString("mode") == "race"
 
         @Volatile
         var isProjectionReady: Boolean = false
@@ -359,9 +356,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private fun channelChanged() {
         if (!::inputSuspendController.isInitialized) return
-        if (defenseActive() && !Ma9Application.inputRouter.isMultitouchReady()) {
-            EmergencyStopBus.triggerStop("擂台 Shizuku 多指输入已中断")
-        }
         val wasWaiting = EmergencyStopBus.isWaitingForInput()
         inputSuspendController.onChannelStateChanged()
         if (wasWaiting && EmergencyStopBus.isWaitingForInput()) {
@@ -395,7 +389,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
             isInputReady = Ma9Application.inputRouter::isReady,
-            isMultitouchReady = Ma9Application.inputRouter::isMultitouchReady,
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
         )
@@ -841,13 +834,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 return
             }
             if (taskRequiresInput(item.taskId, item.params) && !inputBackend.isReady()) {
-                broadcastLog("[宿主] 无法启动「$lbl」：请先连接 Shizuku 或开启 MA9 无障碍服务")
-                return
-            }
-            if (requiresMultitouch(item.taskId, item.params) &&
-                !Ma9Application.inputRouter.isMultitouchReady()
-            ) {
-                broadcastLog("[宿主] 「$lbl」实车需 Shizuku 多指加速；免 Root 可直接运行战利品、多人或每日赛事")
+                broadcastLog("[宿主] 无法启动「$lbl」，${Ma9Application.inputRouter.mode.missing}")
                 return
             }
         }
@@ -859,10 +846,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             return
         }
         if (confirmed != null && confirmed != grants) return
-        if (defense != null && !Ma9Application.inputRouter.isMultitouchReady()) {
-            broadcastLog("[擂台] Shizuku 多指输入尚未就绪")
-            return
-        }
         if (defense?.hold == true) {
             if (confirmedDue == null) {
                 if (runningFlag.get()) {
@@ -915,8 +898,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         val finishSignal = if (cycleRequest?.optString("mode") == "race") AtomicBoolean(false) else null
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
-        inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params),
-            requiresMultitouch(queueCopy[0].taskId, queueCopy[0].params))
+        inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
         if (inputSuspendController.evaluateNow()) {
@@ -983,8 +965,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 for ((idx, item) in tasks.withIndex()) {
                     val requiresInput = taskRequiresInput(item.taskId, item.params)
-                    val multi = requiresMultitouch(item.taskId, item.params)
-                    inputSuspendController.beginRun(requiresInput, multi)
+                    inputSuspendController.beginRun(requiresInput)
                     if (inputSuspendController.waitIfSuspendedOrStopping()) {
                         rotationEmergency = true
                         rotationStopReason = EmergencyStopBus.lastReason ?: "user_stop"
@@ -1033,7 +1014,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         ocrEngine = engine,
                         inputBackend = inputBackend,
                         requiresInput = requiresInput,
-                        requireMultitouch = multi,
                         inputSuspendController = inputSuspendController,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },

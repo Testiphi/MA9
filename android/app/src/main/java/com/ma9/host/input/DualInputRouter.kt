@@ -2,7 +2,25 @@ package com.ma9.host.input
 
 import android.util.Log
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.HostRunState
 import java.util.concurrent.CopyOnWriteArrayList
+
+enum class InputMode(val key: String, val title: String, val hint: String) {
+    AUTO("auto", "自动优选", "优先使用 Shizuku，未连接时使用无障碍。"),
+    ACCESSIBILITY("accessibility", "无障碍模式", "无需 Root，单独开启 MA9 无障碍即可运行全部任务。"),
+    SHIZUKU("shizuku", "Shizuku 模式", "单独授权 Shizuku 即可运行全部任务，无需开启无障碍。");
+
+    val missing: String get() = when (this) {
+        ACCESSIBILITY -> "请开启 MA9 无障碍服务"
+        SHIZUKU -> "请连接并授权 Shizuku"
+        AUTO -> "请连接 Shizuku 或开启 MA9 无障碍服务"
+    }
+
+    companion object {
+        const val PREF = "input_mode"
+        fun parse(key: String?) = entries.firstOrNull { it.key == key } ?: AUTO
+    }
+}
 
 /**
  * Choose one backend before dispatch. A missing reply cannot prove non-delivery.
@@ -18,6 +36,7 @@ class DualInputRouter(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val logSink: (String) -> Unit = { msg -> runCatching { Log.w(TAG, msg) } },
+    initialMode: InputMode = InputMode.AUTO,
 ) : InputBackend {
 
     companion object {
@@ -42,6 +61,27 @@ class DualInputRouter(
     private class HeldContact(val backend: InputBackend, val epoch: Long)
 
     private val heldContacts = mutableMapOf<Int, HeldContact>()
+
+    @Volatile var mode = initialMode
+        private set
+
+    internal fun selectMode(next: InputMode): Boolean = synchronized(stateLock) {
+        if (mode == next) return true
+        if (heldContacts.isNotEmpty() || EmergencyStopBus.currentState() !in
+            setOf(HostRunState.IDLE, HostRunState.STOPPED)) return false
+        mode = next
+        degradedToAccessibility = false
+        consecutiveShizukuFailures = 0
+        degradedUntilMs = Long.MIN_VALUE
+        probeInFlight = false
+        true
+    }
+
+    private fun pinned(): InputBackend? = when (mode) {
+        InputMode.ACCESSIBILITY -> accessibility
+        InputMode.SHIZUKU -> shizuku
+        InputMode.AUTO -> null
+    }
 
     private fun heldBackend(epoch: Long): InputBackend? = synchronized(stateLock) {
         heldContacts.values.firstOrNull { it.epoch == epoch }?.backend
@@ -68,7 +108,8 @@ class DualInputRouter(
         }
     }
 
-    private fun active(): InputBackend {
+    internal fun active(): InputBackend {
+        pinned()?.let { return it }
         val degraded = synchronized(stateLock) { degradedToAccessibility }
         if (degraded && accessibility.isReady()) return accessibility
         return if (shizuku.isReady()) shizuku else accessibility
@@ -79,20 +120,25 @@ class DualInputRouter(
 
     override val supportsMultitouch: Boolean
         get() {
+            pinned()?.let { return it.supportsMultitouch && it.isReady() }
             val degraded = synchronized(stateLock) { degradedToAccessibility }
             if (degraded && accessibility.isReady()) return false
             return shizuku.isReady() && shizuku.supportsMultitouch
         }
 
-    override fun isReady(): Boolean = shizuku.isReady() || accessibility.isReady()
+    override fun isReady(): Boolean = pinned()?.isReady() ?: (shizuku.isReady() || accessibility.isReady())
 
-    fun isMultitouchReady(): Boolean = shizuku.supportsMultitouch && shizuku.isReady()
+    fun isMultitouchReady(): Boolean = mode != InputMode.ACCESSIBILITY && shizuku.supportsMultitouch && shizuku.isReady()
 
     internal fun selectForInput(
         capturedAt: Long = EmergencyStopBus.captureEpoch(),
         multitouch: Boolean = false,
     ): InputBackend? {
         if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
+        pinned()?.let { only ->
+            if ((multitouch && !only.supportsMultitouch) || !canDispatch(only, capturedAt)) return null
+            return wrapSelected(only, capturedAt)
+        }
 
         heldBackend(capturedAt)?.let { held ->
             val ready = held.isReady()
@@ -261,7 +307,7 @@ class DualInputRouter(
     }
 
     private fun canDispatch(backend: InputBackend, capturedAt: Long): Boolean =
-        EmergencyStopBus.inputStillCurrent(capturedAt) && backend.isReady() &&
+        EmergencyStopBus.inputStillCurrent(capturedAt) && (pinned() ?: backend) === backend && backend.isReady() &&
             EmergencyStopBus.inputStillCurrent(capturedAt)
 
     private inline fun dispatchPrimaryTracked(
@@ -272,7 +318,7 @@ class DualInputRouter(
         action: () -> Boolean,
     ): Boolean {
         if (!canDispatch(backend, capturedAt)) return false
-        if (backend !== shizuku) {
+        if (backend !== shizuku || mode != InputMode.AUTO) {
             return action()
         }
         if (isProbe) {
@@ -393,8 +439,8 @@ class DualInputRouter(
 
     override fun releaseAll() {
         synchronized(stateLock) { heldContacts.clear() }
-        // Readiness can disappear while an input is in flight. Ask both backends to release.
-        runCatching { accessibility.releaseAll() }
-        runCatching { shizuku.releaseAll() }
+        // Auto can have outstanding contacts on either backend. Pinned modes never cross channels.
+        if (mode != InputMode.SHIZUKU) runCatching { accessibility.releaseAll() }
+        if (mode != InputMode.ACCESSIBILITY) runCatching { shizuku.releaseAll() }
     }
 }

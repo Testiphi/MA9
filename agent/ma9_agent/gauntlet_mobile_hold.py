@@ -165,8 +165,6 @@ class MobileDefenseHold:
         ctx = self.host.context
         if self.host._stop_fn():
             raise Halt("tasker_stopping", "stopped")
-        if getattr(getattr(self.host, "port", None), "supports_multitouch", None) is not True:
-            raise Halt("请先确认 Shizuku 多指输入已就绪")
         if (getattr(ctx, "basic_cycle", None) is not None or getattr(self.host, "desktop", False)
                 or self.opts != self._approved_options or type(self.opts.get("rounds")) is not int
                 or self.event == _HOLD and self.opts.get("hold_confirmed") is not True

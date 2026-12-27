@@ -403,15 +403,21 @@ class MobileHoldTests(unittest.TestCase):
                 phone.run()
             self.assertFalse(phone.taps or phone.report["submitted"])
 
-    def test_missing_foreground_or_shizuku_and_reused_frame_do_not_authorize(self):
-        for fail in ("package", "port", "shizuku", "ready", "same_frame"):
+    def test_accessibility_alone_can_submit_with_verified_foreground_and_fresh_frames(self):
+        phone = Phone(self.root())
+        phone.port._supports_multitouch = False
+        phone.run()
+        self.assertTrue(phone.report["submitted"])
+        self.assertEqual(phone.report["receipt"], "ranked_lobby")
+        self.assertEqual(len(phone.taps), 1)
+
+    def test_missing_foreground_or_input_and_reused_frame_do_not_authorize(self):
+        for fail in ("package", "port", "ready", "same_frame"):
             phone = Phone(self.root())
             if fail == "package":
                 phone.package = ""
             elif fail == "port":
                 del phone.context.daily_game_port
-            elif fail == "shizuku":
-                phone.port._supports_multitouch = False
             elif fail == "ready":
                 phone.ready = False
             else:

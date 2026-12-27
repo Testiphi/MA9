@@ -21,7 +21,7 @@ internal class GameLifecycleGate(
     private val mayInput: () -> Boolean,
 ) {
     private fun lifecyclePort(): GameLifecyclePort? = when (inputBackend) {
-        is DualInputRouter -> inputBackend.shizuku as? GameLifecyclePort
+        is DualInputRouter -> inputBackend.active() as? GameLifecyclePort
         is GameLifecyclePort -> inputBackend
         else -> null
     }
@@ -41,7 +41,6 @@ class PythonBridge(
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
     private val requiresInput: Boolean = true,
-    private val requireMultitouch: Boolean = false,
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
@@ -115,15 +114,9 @@ class PythonBridge(
                 captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
         }
 
-        private fun frameBackend(multitouch: Boolean = false): InputBackend? {
+        private fun frameBackend(): InputBackend? {
             if (!mayInput()) return null
-            return if (inputBackend is DualInputRouter) {
-                inputBackend.selectForInput(captureEpoch, multitouch || requireMultitouch)
-            } else if ((requireMultitouch || multitouch) && !inputBackend.supportsMultitouch) {
-                null
-            } else {
-                inputBackend
-            }
+            return if (inputBackend is DualInputRouter) inputBackend.selectForInput(captureEpoch) else inputBackend
         }
 
         private val gameGate = GameLifecycleGate(inputBackend, ::mayInput)
@@ -187,11 +180,7 @@ class PythonBridge(
         }
 
         private fun isRequiredInputReady(): Boolean =
-            inputSuspendController?.isCurrentlyReady() ?: when {
-                requireMultitouch && inputBackend is DualInputRouter -> inputBackend.isMultitouchReady()
-                requireMultitouch -> inputBackend.supportsMultitouch && inputBackend.isReady()
-                else -> inputBackend.isReady()
-            }
+            inputSuspendController?.isCurrentlyReady() ?: inputBackend.isReady()
 
         fun isInputReady(): Boolean =
             !requiresInput || (isRequiredInputReady() && EmergencyStopBus.captureEpoch() >= 0L)
@@ -203,9 +192,7 @@ class PythonBridge(
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
 
-        fun getSupportsMultitouch(): Boolean =
-            if (requireMultitouch && inputBackend is DualInputRouter) inputBackend.isMultitouchReady()
-            else inputBackend.supportsMultitouch
+        fun getSupportsMultitouch(): Boolean = inputBackend.supportsMultitouch
 
         fun getInputBackendName(): String = inputBackend.name
 

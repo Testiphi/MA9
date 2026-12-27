@@ -64,6 +64,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     private var lastBindError: String = ""
 
     private val binding = AtomicBoolean(false)
+    @Volatile private var enabled = false
     private val listenersRegistered = AtomicBoolean(false)
     private val statusListeners = CopyOnWriteArrayList<() -> Unit>()
     private val diagListeners = CopyOnWriteArrayList<(String) -> Unit>()
@@ -81,6 +82,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             binding.set(false)
+            if (!enabled) return
             if (binder != null && binder.pingBinder()) {
                 val svc = ITouchInjectorService.Stub.asInterface(binder)
                 val alive = runCatching { svc.ping() }
@@ -120,6 +122,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        if (!enabled) return@OnBinderReceivedListener
         binderAttached = true
         val srvCount = Ma9ShizukuProvider.liveCandidateCount()
         emitDiag("[Shizuku] 收到服务端 Binder（${diagnosticSummary()}）")
@@ -133,6 +136,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        if (!enabled) return@OnBinderDeadListener
         binding.set(false)
         service = null
         remoteUidValue = -1
@@ -154,6 +158,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { reqCode, grantResult ->
+        if (!enabled) return@OnRequestPermissionResultListener
         lastCallbackCode = reqCode
         lastCallbackResult = grantResult
         val granted = reqCode == REQUEST_CODE_SHIZUKU && grantResult == PackageManager.PERMISSION_GRANTED
@@ -180,7 +185,23 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         notifyStatusChanged()
     }
 
-    fun registerLifecycleListeners() {
+    fun setEnabled(value: Boolean) {
+        if (enabled == value) return
+        enabled = value
+        if (value) {
+            registerLifecycleListeners()
+            refreshOnForeground()
+        } else {
+            if (listenersRegistered.getAndSet(false)) {
+                runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
+                runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
+                runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
+            }
+            unbind()
+        }
+    }
+
+    private fun registerLifecycleListeners() {
         if (!listenersRegistered.compareAndSet(false, true)) return
         runCatching {
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
@@ -220,6 +241,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun isBinderAlive(): Boolean {
+        if (!enabled) return false
         if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return true
         if (Ma9ShizukuProvider.liveCandidateCount() > 0) {
             Ma9ShizukuProvider.reconcileActiveBinder(appContext.packageName)
@@ -228,7 +250,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         return false
     }
 
-    fun isPreV11(): Boolean = runCatching { Shizuku.isPreV11() }.getOrDefault(false)
+    fun isPreV11(): Boolean = enabled && runCatching { Shizuku.isPreV11() }.getOrDefault(false)
 
     fun serverApiVersion(): Int = runCatching {
         if (isBinderAlive()) Shizuku.getVersion() else -1
@@ -295,6 +317,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun requestPermission(): Boolean {
+        if (!enabled) return false
         if (!isBinderAlive()) {
             emitDiag("[Shizuku] 无法请求授权：未检测到运行中的 Shizuku Binder")
             return false
@@ -339,6 +362,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun ensureBound(force: Boolean = false): Boolean {
+        if (!enabled) return false
         if (isReady()) return true
         Ma9ShizukuProvider.reconcileActiveBinder(appContext.packageName)
         if (!force && !hasPermission()) return false
@@ -355,6 +379,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun refreshOnForeground() {
+        if (!enabled) return
         if (!isBinderAlive()) {
             notifyStatusChanged()
             return
@@ -371,7 +396,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         val hadSvc = service != null
         service = null
         remoteUidValue = -1
-        if (hadSvc && isBinderAlive()) {
+        if (hadSvc) {
             runCatching { Shizuku.unbindUserService(userServiceArgs, connection, true) }
         }
         notifyStatusChanged()
@@ -380,6 +405,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     fun remoteUid(): Int = remoteUidValue
 
     fun diagnosticSummary(): String {
+        if (!enabled) return ""
         val alive = isBinderAlive()
         val srv = Ma9ShizukuProvider.liveCandidateCount()
         val ver = serverApiVersion()
@@ -399,6 +425,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun statusLabel(): String = when {
+        !enabled -> "已选无障碍模式"
         isReady() -> {
             val role = when (remoteUidValue) {
                 0 -> "root"
@@ -425,6 +452,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     override fun isReady(): Boolean {
+        if (!enabled) return false
         val svc = service ?: return false
         val ok = runCatching { svc.asBinder().pingBinder() && svc.ping() }.getOrDefault(false)
         if (!ok) {

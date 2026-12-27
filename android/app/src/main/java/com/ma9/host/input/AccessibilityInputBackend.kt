@@ -1,13 +1,15 @@
 package com.ma9.host.input
 
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.GameLifecyclePort
 
 /**
  * Default non-root input backend backed by Ma9AccessibilityService.
  * Reports supportsMultitouch = false so MA9's TouchDrive actuator automatically uses
  * single-gesture release-and-rehold coordination around concurrent nitro/route inputs.
  */
-class AccessibilityInputBackend : InputBackend {
+class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
+    override fun inspectCurrentGame(): String = Ma9AccessibilityService.instance?.foregroundGame.orEmpty()
     override val name: String = "accessibility"
     override val supportsMultitouch: Boolean = false
 

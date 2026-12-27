@@ -201,8 +201,8 @@ internal class CompactPillView(
             if (state == HostRunState.WAITING_INPUT) 220f else 108f,
         )
         val inputConnected = state == HostRunState.WAITING_INPUT && Ma9ForegroundService.inputReadyForTask()
-        statusText.text = if (state == HostRunState.WAITING_INPUT && !inputConnected && Ma9ForegroundService.needsMultitouch())
-            InputChannelSuspendController.MULTITOUCH_PROMPT_ZH
+        statusText.text = if (state == HostRunState.WAITING_INPUT && !inputConnected)
+            com.ma9.host.Ma9Application.inputRouter.mode.missing
         else compactStatusText(state, inputConnected, queueIndex, queueTotal, checkedCount)
 
         when (state) {

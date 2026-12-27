@@ -22,6 +22,12 @@ internal class BoundGameClient(
     }
 
     companion object {
+        fun windowGame(pkg: String?, activity: String?): String {
+            val spec = MAINLAND_CHANNELS[pkg] ?: return ""
+            if (activity.isNullOrBlank()) return ""
+            return if (spec.fullComponent(activity) in spec.foregroundComponents) spec.pkg else ""
+        }
+
         /**
          * Exact 9-channel (12 real packages) mainland whitelist verified on Y700 & MuMu.
          * International clients (GloftA9HM / GloftA9SS / GloftAKAS) are strictly excluded.

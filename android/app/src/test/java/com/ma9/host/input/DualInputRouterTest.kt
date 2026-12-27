@@ -45,6 +45,56 @@ class DualInputRouterTest {
 
     @After fun finish() = bus.markIdle()
 
+    @Test fun accessibilityNeverProbesShizukuEvenDuringReadinessChecksAndRelease() {
+        primary.probe = { error("Shizuku must stay dormant") }
+        val only = DualInputRouter(primary, fallback, initialMode = InputMode.ACCESSIBILITY)
+        assertTrue(only.isReady())
+        assertFalse(only.supportsMultitouch)
+        assertFalse(only.isMultitouchReady())
+        assertNull(only.selectForInput(multitouch = true))
+        assertEquals(fallback.name, only.name)
+        assertTrue(only.touchDown(3, 4))
+        assertTrue(only.touchUp())
+        assertTrue(only.tap(8, 9))
+        only.releaseAll()
+        fallback.ready = false
+        assertFalse(only.isReady())
+        assertFalse(only.swipe(1, 2, 3, 4, 150))
+        assertTrue(primary.sent.isEmpty())
+        assertEquals(listOf("down", "up", "tap", "release"), fallback.sent)
+    }
+
+    @Test fun shizukuFailuresNeverSwitchOrProbeAccessibilityInPinnedMode() {
+        fallback.probe = { error("accessibility must not be consulted") }
+        val only = DualInputRouter(primary, fallback, initialMode = InputMode.SHIZUKU)
+        assertTrue(only.supportsMultitouch)
+        assertTrue(only.isMultitouchReady())
+        primary.accepted = false
+        repeat(3) { assertFalse(only.tap(4, 5)) }
+        assertFalse(only.isDegradedToAccessibility)
+        primary.ready = false
+        assertFalse(only.isReady())
+        assertNull(only.selectForInput())
+        only.releaseAll()
+        assertEquals(listOf("tap", "tap", "tap", "release"), primary.sent)
+        assertTrue(fallback.sent.isEmpty())
+    }
+
+    @Test fun modeSelectionIsPersistentByKeyAndCannotMigrateAnActiveGesture() {
+        for (mode in InputMode.entries) assertEquals(mode, InputMode.parse(mode.key))
+        assertEquals(InputMode.AUTO, InputMode.parse("unknown"))
+        assertEquals(InputMode.AUTO, InputMode.parse(null))
+        val previouslySelected = router.selectForInput()!!
+        assertFalse(router.selectMode(InputMode.ACCESSIBILITY))
+        bus.markIdle()
+        assertTrue(router.selectMode(InputMode.ACCESSIBILITY))
+        bus.resetForNewRun()
+        assertFalse(previouslySelected.tap(1, 2))
+        assertTrue(router.tap(2, 3))
+        assertTrue(primary.sent.isEmpty())
+        assertEquals(listOf("tap"), fallback.sent)
+    }
+
     @Test fun failedTapAcknowledgementDoesNotResend() {
         primary.accepted = false
         assertFalse(router.tap(1, 2))
