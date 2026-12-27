@@ -230,6 +230,10 @@ def hunt_rank_hub(obs: Observation, *, car_name=None, vehicles=(), read_line=Non
     status = _footer(obs, layout)
     if status == "unknown":
         return HuntRank(name, status)
+    if status == "done":
+        # This is a read-only stop. Keep every currency word in the risk
+        # channel even if the selected prize tier can no longer be explained.
+        return HuntRank(name, "done")
     explained = _prize_rows(obs, layout, read_line)
     if assess_risk(obs.rows, obs.frame, explained=explained).level > Risk.GLYPH:
         return HuntRank(name, "unknown")

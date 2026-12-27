@@ -35,8 +35,9 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionPlan, apply_perfect_nitro_policy
 from .dashboard_diag import human_stop_advice
+from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
-from .daily_event_pages import match_gallery_daily_entry
+from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
 from .evidence import Control, Risk
@@ -312,7 +313,7 @@ class DailyEventHost:
         return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
 
     def _tap_confirmed_gallery_entry(self, ctrl: Control) -> bool:
-        if ctrl.label != "进入":
+        if ctrl.label != "进入" or self.hunt_session and not isinstance(ctrl, HuntEntry):
             return False
         self.host.clock.sleep(0.25)
         fresh = self.host.gateway.look(force_ocr=True)
@@ -324,6 +325,8 @@ class DailyEventHost:
         ok = bool(self.host.tap(*again.point))
         self.host.gateway.foreign_input()
         if ok:
+            if self.hunt_session:
+                self.hunt_session.title = ctrl.title
             self.host.clock.sleep(1.5)
         return ok
 
@@ -434,6 +437,7 @@ class DailyEventHost:
             doc = adapt_condition_strategy(doc, plan)
         elif doc is not None and self.mode_key in ("daily.hunt", "daily.hunt_native"):
             doc = adapt_hunt_strategy(doc, str(car_title or ""), rating if type(rating) is int else None)
+        record_event_route(self.host.journal, doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
                              detect_minimap=(doc is None))
         try:
@@ -447,7 +451,7 @@ class DailyEventHost:
             )
         finally:
             self._overlay.restore()
-        self.host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress)
+        self.host.journal("race", status=done.status, reason=done.stop_reason, **drive_evidence(done))
         if done.status == "stopped":
             raise Stopped
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST
@@ -555,7 +559,8 @@ def run_android_daily_event_task(
     clean = summary.report.status == "finished" and not summary.race_in_flight
     if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
-                   "already_ranked": "已有排名成绩"}.get(summary.facts.get("reason"))
+                   "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",
+                   "hunt_stop_loss": "寻车已止损"}.get(summary.facts.get("reason"))
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
                   else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
                   else "没有可用车辆或燃油"))

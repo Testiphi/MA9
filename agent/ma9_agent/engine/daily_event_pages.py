@@ -14,6 +14,7 @@ Pure engine page readers with zero legacy runner imports:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 import re
@@ -235,7 +236,7 @@ def daily_hunt_hub(
     badges = {} if rank else screen.hunt_badges(obs.frame, list(obs.rows))
     pass_locked, clean_rows = _non_footnote_pass_locked(obs)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    play = None if pass_locked else _play_button(obs)
+    play = None if pass_locked or (rank is not None and rank.status != "new") else _play_button(obs)
     if play is not None:
         controls["选车"] = play
     images = _event_images(root, data_root)
@@ -429,6 +430,17 @@ def daily_event_garage(
                     nav_node="daily.event_garage"), controls, explained)
 
 
+@dataclass(frozen=True, kw_only=True)
+class HuntEntry(Control):
+    """A carousel can replace the event but leave an Enter button in the same position."""
+    title: str
+    ranked: bool
+
+    def same(self, other: Control | None) -> bool:
+        return (isinstance(other, HuntEntry) and self.ranked == other.ranked
+                and self.title == other.title and super().same(other))
+
+
 def match_gallery_daily_entry(
     obs: Observation,
     *,
@@ -450,9 +462,11 @@ def match_gallery_daily_entry(
     if not hdr or ("巅峰赛事" in hdr or "寻车竞赛" in obs.text or "巅峰赛" in obs.text
                    or "专属排名赛事" in obs.text) and not ranking:
         return None
+    title = None
     if ranking or (vehicles and (car_name is not None or hunt_any)):
-        if not hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
-                                  read_line=read_line, read_part=read_part):
+        title = hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
+                                   read_line=read_line, read_part=read_part)
+        if not title:
             return None
     elif cup_grade is not None:
         m_cup = _CUP_TITLE_RE.fullmatch(hdr)
@@ -482,6 +496,8 @@ def match_gallery_daily_entry(
     elif is_excluded_condition_title(hdr):
         return None
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
+    if btn is not None and title:
+        return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
     return Control("进入", btn.point, btn.size) if btn is not None else None
 
 

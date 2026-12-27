@@ -124,6 +124,23 @@ class HuntRig:
 
 
 class HuntSweepTests(TestCase):
+    def test_locked_prize_label_can_scroll_but_the_car_and_red_lock_must_match(self):
+        first = Board((Objective(374, (218, 286, 312, 365), 37000),
+                       Objective(704, (548, 286, 312, 365), 35000),
+                       Objective(1090, (934, 286, 312, 365), 31000, reward="unknown", kind="car_timed",
+                                 car="Gated Car", locked=True, met=None)), False, False)
+        def shift(c):
+            return replace(c, cx=c.cx-47, box=(c.box[0]-47, *c.box[1:]))
+        cards = tuple(map(shift, first.cards))
+        key = replace(cards[-1], reward="key", done=0, total=1, met=False)
+        layout = HuntRig().layout
+        def overlap(c):
+            return sweep._overlap(first, Board((*cards[:-1], c), False, True), 1, layout)
+        self.assertEqual(overlap(key), 3)
+        for change in (dict(locked=False), dict(car="Other"), dict(reward="blueprint"), dict(target_ms=30000)):
+            with self.assertRaisesRegex(sweep._Incomplete, "uncertain_overlap"):
+                overlap(replace(key, **change))
+
     def test_starts_anywhere_and_returns_left_without_borrowing_input_proof(self):
         for width, height, inset, initial in ((1280, 800, 0, 0), (1280, 720, 0, 2), (1600, 720, 78, 30)):
             with self.subTest(size=(width, height), initial=initial):

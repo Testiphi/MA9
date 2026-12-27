@@ -33,6 +33,7 @@ from .car_picker import (
 )
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
+from .drive_evidence import drive_evidence
 from .gateway import Stopped
 from .loot_routes import route_for_car, weekly_routes
 from .mp_flow import Drive
@@ -208,14 +209,8 @@ class LootHost:
 
     def _record_drive(self, done, actions) -> str | None:
         """Keep controller progress separate from acknowledged gestures on the active input channel."""
-        counts = dict(getattr(done, "touch_counts", {}))
-        failures = sum(1 for item in getattr(done, "action_exceptions", ())
-                       if len(item) > 1 and item[1] == "a11y_input_error")
-        failures += counts.get("route_swipe_failed", 0) + counts.get("release_failed", 0)
-        evidence = dict(progress=done.accepted_progress, fired=done.fired_actions,
-                        planned=getattr(done, "planned_actions", 0), missed=getattr(done, "missed_actions", 0),
-                        strategy_sha256_12=getattr(done, "strategy_sha256_12", None), touch_counts=counts,
-                        input_failures=failures, takeover=done.fallback_takeover_triggered)
+        evidence = drive_evidence(done)
+        failures, counts = evidence["input_failures"], evidence["touch_counts"]
         expected = self.route_info.get("strategy_sha256_12")
         self.route_info.update(evidence)
         self.host.journal("race", status=done.status, reason=done.stop_reason, **evidence)

@@ -7,6 +7,7 @@ from ma9_agent.engine.chart import Fail, Finish, Go, Press, Wait
 from ma9_agent.engine.car_picker import PickerResult, PickerStatus
 from ma9_agent.engine.daily_event_flow import HuntRound, _direct_hunt_detail, _choose_hunt
 from ma9_agent.engine.daily_event_host import resolve_daily_event_route, run_android_daily_event_task
+from ma9_agent.engine.daily_event_pages import HuntEntry
 from ma9_agent.engine.hunt_objectives import HuntObjective
 from ma9_agent.engine.hunt_session import HuntSession, hunt_hub, scan_hunt
 
@@ -34,6 +35,12 @@ def context(ranked=False):
 
 
 class HuntSessionTests(unittest.TestCase):
+    def test_same_gallery_position_cannot_switch_hunts(self):
+        entry = HuntEntry("进入", (640, 680), title="Miura", ranked=False)
+        self.assertTrue(entry.same(HuntEntry("进入", (642, 680), title="Miura", ranked=False)))
+        self.assertFalse(entry.same(HuntEntry("进入", (640, 680), title="Miura", ranked=True)))
+        self.assertFalse(entry.same(HuntEntry("进入", (640, 680), title="Nissan", ranked=False)))
+
     def test_rank_requires_own_selection_zero_record_and_one_entry(self):
         for rank in (False, True):
             run, page, port, state = context(rank)

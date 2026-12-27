@@ -36,6 +36,11 @@ def _read_view(port, title, obs):
 
 def _identity(card):
     """Coordinates move. Progress cannot change during a read-only scan."""
+    if (card.locked is True and card.kind == "car_timed" and card.car and card.target_ms
+            and card.reward in ("key", "unknown")):
+        # A gated prize scrolls its own label behind the edge of the card.
+        # The red lock, exact car and target must match. It is never a goal.
+        return ("locked", card.kind, card.car, card.target_ms)
     label = compact(card.label) if card.kind in ("other", "unknown") else ""
     return (card.reward, card.kind, card.car, card.target_ms, card.amount, card.total, card.locked,
             card.done, card.met, label)
@@ -89,7 +94,7 @@ def _overlap(before, after, direction, layout):
     matches = []
     for count in range(1, min(len(old), len(new))+1):
         prior, current = old[-count:], new[:count]
-        if _keys(prior) != _keys(current) or all(c.kind == "unknown" for c in prior):
+        if _keys(prior) != _keys(current) or all(c.locked or c.kind == "unknown" for c in prior):
             continue
         motion = [b.cx-a.cx for a, b in zip(prior, current)]
         shift = sum(motion)/len(motion)
@@ -236,6 +241,9 @@ class _Sweep:
             previous = view
             seen, view = self.drag(seen, view, direction)
             overlap = _overlap(previous, view, direction, self.layout)
+            for i, other in enumerate(view.cards[::direction][:overlap]):
+                if cards[i-overlap].locked and cards[i-overlap].reward == "unknown" and other.reward == "key":
+                    cards[i-overlap] = other
             cards.extend(view.cards[::direction][overlap:])
         raise _Incomplete("edge_not_found")
 

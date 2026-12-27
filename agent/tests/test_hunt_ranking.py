@@ -145,6 +145,11 @@ class HuntRankingTests(unittest.TestCase):
         self.assertEqual(hunt_rank_hub(real).status, "unknown")
         real.frame[740:775, 340:520] = 20
         self.assertEqual(hunt_rank_hub(real).status, "done")
+        labeled = extra(real, row("蓝币", 635, 446))
+        status = hunt_rank_hub(labeled)
+        self.assertEqual((status.status, status.explained), ("done", ()))
+        self.assertEqual(assess_risk(labeled.rows, labeled.frame).level, Risk.NOUN)
+        self.assertEqual(hunt_rank_hub(extra(labeled, row("购买", 900, 530))).status, "unknown")
         self.assertEqual(hunt_rank_hub(without(real, "00:38.111")).status, "unknown")
         self.assertEqual(hunt_rank_hub(extra(hub(), row("1", 355, 747, conf=.08))).status, "unknown")
 
