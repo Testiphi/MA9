@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import re
+from unicodedata import bidirectional, category
 
 from ..currency_guard import top_bar_currency_rois
+from ..daily_event_screen import _green_cross
 from ..mp_stats import parse_top_bar_currencies
 from ..ocr_regions import verified_lines
+from ..screen_risk import SPEND
 from ..viewport import capture_overlay, layout_of_frame
-from .evidence import Observation
+from .evidence import Observation, Risk, assess_risk
 
 
 def _amounts(obs, roi):
@@ -32,6 +35,42 @@ def _suffix_fields(word, blue, coin):
         return ()
     return ((start, top+round(height*.20), padded-start, round(height*.72)),
             (start, top+round(height*.22), end-start, round(height*.68)))
+
+
+def _punctuation(text):
+    """Single punctuation stroke, excluding currency, percentages and other numeric terminators."""
+    return len(text) == 1 and category(text) in ("Pd", "Po") and bidirectional(text) != "ET"
+
+
+def _ambiguous_amount(obs, word, blue, coin, rois):
+    """An intact grouped integer with a single punctuation mark where the top-up sign belongs."""
+    match = re.fullmatch(r"([0-9]{1,3}([,.])[0-9]{3}(?:\2[0-9]{3})*)(.)", word.text)
+    if not rois or not match or not _punctuation(match[3]):
+        return None
+    if assess_risk(obs.rows, obs.frame).level != Risk.CLEAR or any(category(c) == "Sc" for c in obs.text):
+        return None
+    x, y, _, h = blue
+    if len(_amounts(obs, (x, y, coin[0]-x, h))) != 1:
+        return None  # Even a weak second number in the gutter disputes the amount.
+    right = max(l+w for l, _, w, _ in rois)
+    pieces = [w for w in obs.evidence.region((x, y, right, y+h), 0.) if w is not word]
+    # Original clipped dash, sometimes split into a second tiny stroke by the detector.
+    if match[3] == "-" and (not pieces or len(pieces) == 1 and _punctuation(pieces[0].text)
+                            and max(pieces[0].width, pieces[0].height) < word.height/2):
+        return match[1]
+    if len(pieces) != 1:
+        return None
+    # The separate OCR glyph only locates the actual cross. Never infer a sign from its text.
+    glyph = pieces[0]
+    if (len(glyph.text) != 1 or glyph.text.isdigit() or SPEND.search(match[1] + glyph.text)
+            or abs(glyph.y - word.y) > word.height*.3
+            or not 0 <= glyph.x - (word.x + word.width/2) <= word.height*.75):
+        return None
+    left, top = round(glyph.x-glyph.width/2), round(glyph.y-glyph.height/2)
+    if not all(l <= left and t <= top and left+glyph.width <= l+w and top+glyph.height <= t+h
+               for l, t, w, h in rois):
+        return None
+    return match[1] if _green_cross(obs.frame, (left, top, glyph.width, glyph.height)) else None
 
 
 def hub_wallet(obs: Observation, wallet: dict, read_line, *, visible: bool) -> dict:
@@ -67,10 +106,12 @@ def verified_wallet(obs: Observation, wallet: dict, read_line) -> dict:
             or wallet.get("blue_tokens") is not None or not amounts or not credits):
         return wallet
     word = amounts[0]
-    match = re.fullmatch(r"([0-9]{1,3}(?:[,.][0-9]{3})+)-", word.text)
-    if not match or word.score < .80 or credits[0].score < .80:
+    if word.score < .80 or credits[0].score < .80:
         return wallet
     rois = _suffix_fields(word, blue, coin)
+    amount = _ambiguous_amount(obs, word, blue, coin, rois)
+    if not amount:
+        return wallet
     rows = []
 
     def reread(roi):
@@ -79,7 +120,7 @@ def verified_wallet(obs: Observation, wallet: dict, read_line) -> dict:
         return found
 
     checked = verified_lines(reread, rois)
-    if not checked or any(text != match[1] + "+" for text in checked):
+    if not checked or any(text != amount + "+" for text in checked):
         return wallet
     # Keep every original row and apply the normal icon, range, grouping and location checks.
     confirmed = parse_top_bar_currencies((*obs.rows, *rows), frame=obs.frame)
