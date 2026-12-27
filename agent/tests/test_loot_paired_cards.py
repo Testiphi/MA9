@@ -119,6 +119,29 @@ class LootPairedCardsTests(unittest.TestCase):
         self.assertTrue(LootCarPolicy().preferred(repaired[0]))
         self.assertEqual((repaired[0].fuel, repaired[0].capacity), (6, 6))
 
+    def test_origin_arrival_survives_reset_only_while_the_cards_are_stationary(self):
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.car_picker import GarageScrollDriver
+        from ma9_agent.engine.gateway import Gateway, Observer
+
+        frame, rows = _garage()
+        clock = VirtualClock()
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+        observer = Observer(lambda: frame.copy(), lambda _: rows, catalog, clock, lambda: False)
+        gateway = Gateway(observer, self.fail, None)
+        scroller = GarageScrollDriver(gateway, clock, self.fail, garage_pages=frozenset({"loot_garage"}),
+                                      origin_detector=lambda _: True)
+        arrival = gateway.look(force_full=True)
+        gateway.tracker.reset()
+        seen, at_origin = scroller.ensure_origin(arrival=arrival)
+        self.assertTrue(at_origin)
+        self.assertIs(seen, arrival)
+        self.assertEqual(observer.full_ocr_calls, 1)
+        frame, rows = _garage(left=368)
+        fresh, _ = scroller.ensure_origin(arrival=arrival)
+        self.assertIsNot(fresh, arrival)
+        self.assertEqual(observer.full_ocr_calls, 2)
+
     def test_chart_reset_does_not_rewind_past_ktm_or_skip_the_fresh_recheck(self):
         from engine_kit import VirtualClock
         from ma9_agent.engine.car_picker import GarageScrollDriver

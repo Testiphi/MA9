@@ -15,7 +15,7 @@ from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, i
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND, spend_text, store_grid
 from ..track_recognizer import detect_mp_match_phase
-from ..viewport import layout_of_frame, to_canvas_rgb
+from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .page_pack import PagePack
 
@@ -202,6 +202,35 @@ def _huawei_sdk_ad(obs: Observation) -> PageRead | None:
                     {"X": _icon("X", ov.close)})
 
 
+def _offer_cross(obs, mark):
+    """Only the separate geometric X of a dimmed pack advertisement, never its action or a payment sheet."""
+    from ..currency_guard import has_blue_token_pixels
+    from .menu_evidence import _two_buttons
+
+    layout = action_layout(obs.frame)
+    if (not layout or not mark or mark.score < .50 or not obs.complete or obs.ocr_reused
+            or not is_modal_top_bar_dimmed(obs.frame) or _two_buttons(obs.frame, layout)
+            or _ELSEWHERE.search(obs.text) or re.search("确认|是否|取消|支付|充值|补油|补票|密码|验证|授权", obs.text)):
+        return None
+    top = layout.bounds_ltrb_to_canvas((260, 75, 1020, 260), "center", v_anchor="center")
+    bottom = layout.bounds_ltrb_to_canvas((360, 450, 920, 655), "center", v_anchor="center")
+    heading = only(w for w in obs.evidence.region(top, .9) if w.text.endswith("礼包"))
+    buy = only(w for w in obs.evidence.region(bottom, .9) if w.text == "立即购买")
+    cross = find_modal_pink_close_x(obs.frame)
+    if not heading or not buy or not cross:
+        return None
+    x, y = cross
+    cover = capture_overlay(obs.frame)
+    if (abs(mark.x-x) > 8 or abs(mark.y-y) > 8 or x < heading.x + heading.width/2 + 50
+            or abs(heading.x-buy.x) > 75 or buy.y-y < 220
+            or cover and cover[0] < x+34 and cover[2] > x-34 and cover[1] < y+34 and cover[3] > y-34
+            or has_blue_token_pixels(obs.frame, (x-25, y-25, 50, 50))[0]
+            or any(w != mark and abs(w.x-x) < 30+w.width/2 and abs(w.y-y) < 30+w.height/2
+                   for w in obs.evidence.words)):
+        return None
+    return PageRead(("pack_ad", heading.text, cross), {"reason": "pack_ad"}, {"X": _icon("X", cross)})
+
+
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
     if detect_mp_match_phase(obs.rows) != "unknown":
@@ -211,6 +240,8 @@ def purchase(obs: Observation):
         return _huawei_sdk_ad(obs) if not popup else None
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((900, 70, 1220, 270), "center", v_anchor="center")
     mark = only(w for w in obs.evidence.region(area, .40) if w.text.upper() in {"X", "×", "✕"})
+    if popup.reason == "unresolved_spend_overlay":
+        return _offer_cross(obs, mark)
     close_target = popup.target if popup.action == Action.CLICK_CLOSE_X else None
     white_x = _modal_white_close_x(obs)
     if popup.reason in _ONLY_WORDS and not (

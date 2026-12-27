@@ -119,7 +119,7 @@ class HuntSelectionEvidenceTests(unittest.TestCase):
         reader = NS(last_at_tail=True, read_visible=Mock(side_effect=lambda *a, **kw: (candidate,)))
         if recheck is not None:
             reader.read_visible.side_effect = [(candidate,), (recheck,)] * 5
-        scroller = NS(garage_pages={"daily_event_garage"}, ensure_origin=lambda: (garage, True),
+        scroller = NS(garage_pages={"daily_event_garage"}, ensure_origin=lambda *, arrival=None: (garage, True),
                       wait_settled_garage=lambda: garage)
         picker = CarPicker(gateway, clock, reader, scroller, rule, max_swipes=1,
                            tap_fn=lambda *point: tapped.append(point) or True)

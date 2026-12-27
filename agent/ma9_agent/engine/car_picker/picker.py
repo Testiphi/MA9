@@ -234,7 +234,7 @@ class CarPicker:
         try:
             if early := self._visible_priority(run, arrival):
                 return early
-            seen, saw_left = self.scroller.ensure_origin()
+            seen, saw_left = self.scroller.ensure_origin(arrival=arrival)
         except FaultError as exc:
             return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)
 

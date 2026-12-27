@@ -197,16 +197,17 @@ class GarageScrollDriver:
         frame = frame_or_sighting.obs.frame if isinstance(frame_or_sighting, Sighting) else frame_or_sighting
         return bool(self.origin_detector and frame is not None and self.origin_detector(frame))
 
-    def ensure_origin(self, *, max_rewinds: int = 6) -> tuple[Sighting, bool]:
+    def ensure_origin(self, *, max_rewinds: int = 6, arrival: Sighting | None = None) -> tuple[Sighting, bool]:
         """Settle the garage and rewind left until the list origin is reached."""
-        seen = getattr(getattr(self.gateway, "tracker", None), "last", None)
+        seen = arrival or getattr(getattr(self.gateway, "tracker", None), "last", None)
         if (self.garage_pages == frozenset({"loot_garage"}) and seen and seen.page == "loot_garage"
                 and seen.complete and not seen.obs.ocr_reused and seen.obs.reused_from is None
-                and self.at_origin(seen)):
+                and not seen.read.provisional and self.at_origin(seen)):
             self._validate_sighting(seen)
             if carousel_distance(seen.obs.frame, self.gateway.observer.glance().frame) < 2.8:
                 self.last_settled = seen
                 return seen, True
+            self.last_settled = None
         if seen is None or seen is not self.last_settled:
             seen = self.wait_settled_garage()
         if self.at_origin(seen):

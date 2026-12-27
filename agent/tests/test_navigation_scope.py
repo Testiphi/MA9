@@ -192,6 +192,40 @@ class NavigationScopeTests(TestCase):
         with self.assertRaises(FaultError):
             driver._validate_sighting(see("garage", image=modal))
 
+    def test_a_distant_garage_score_cannot_form_a_price_with_another_card(self):
+        from ma9_agent.engine.menu_evidence import button_risk, navigation_modal
+        original = np.full((720, 1280, 3), 45, np.uint8)
+        original[:55] = 220
+        score = word("1,662", 593, 471, 76, 35)
+        unit = dict(word("元", 1058, 475, 13, 20), confidence=.25)
+        right = word("1,738", 1065, 471, 81, 35)
+        obs = Observation(1, .2, original, (score, unit, right))
+        self.assertFalse(navigation_modal(obs))
+        self.assertFalse(button_risk(obs, (331, 550)))
+        self.assertTrue(button_risk(obs, (1059, 490)))
+        for price in (dict(unit, box=[671, 475, 13, 20]), dict(unit, box=[]), dict(unit, text="2元")):
+            self.assertTrue(navigation_modal(replace(obs, rows=(score, price))))
+
+    def test_pack_advertisement_needs_an_isolated_real_cross_and_only_allows_dismiss(self):
+        from ma9_agent.engine.overlay_pages import _offer_cross
+        frame = np.full((720, 1280, 3), 25, np.uint8)
+        frame[72:617, 180:1100] = (9, 225, 255)
+        cv2.line(frame, (1043, 102), (1071, 130), (94, 23, 245), 3)
+        cv2.line(frame, (1071, 102), (1043, 130), (94, 23, 245), 3)
+        words = (word("每日超能礼包", 457, 134, 366, 67), word("立即购买", 566, 538, 152, 45),
+                 word("X", 1041, 99, 35, 36))
+        obs = Observation(1, 0., frame, words)
+        mark = next(w for w in obs.evidence.words if w.text == "X")
+        read = _offer_cross(obs, mark)
+        self.assertIsNotNone(read)
+        self.assertEqual(list(read.controls), ["X"])
+        self.assertLessEqual(abs(read.controls["X"].point[0] - 1057), 3)
+        for extra in (word("支付", 607, 387), word("取消", 478, 491), word("6", 1040, 121)):
+            self.assertIsNone(_offer_cross(replace(obs, rows=(*words, extra)), mark))
+        self.assertIsNone(_offer_cross(replace(obs, frame=bind_capture(frame.copy(), overlay=(998, 68, 1080, 178))), mark))
+        frame[92:145, 1024:1090] = (9, 225, 255)
+        self.assertIsNone(_offer_cross(obs, mark))
+
     def test_partial_wallet_gets_exactly_one_full_read_of_the_same_capture(self):
         def page(obs):
             return PageRead((), {"ready": True, "coins": 1200, "blue_tokens": 5 if obs.rows else None},
