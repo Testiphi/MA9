@@ -19,7 +19,7 @@ def catalog():
 
 
 class MixedReceiptGateTests(unittest.TestCase):
-    """A rejected three-card proof must not become clickable via independent single-card explanations."""
+    """Only clean standalone continuations can be pressed. Payout needs independent evidence."""
 
     def taps(self, frame, rows):
         rig = Rig([])
@@ -46,14 +46,16 @@ class MixedReceiptGateTests(unittest.TestCase):
                 extra = dict(text=label, box=[210, 650, 40, 20], confidence=.96)
                 self.assertEqual(self.taps(image, (*rows, extra)), [])
 
-    def test_no_fallback_from_mixed_cards_when_local_proofs_disappear(self):
+    def test_lost_art_prevents_payout_but_only_lost_button_art_prevents_continuation(self):
         base, rows = mixed_cards(720, 0)
         for area in ((566, 280, 152, 106), (295, 280, 145, 106), (1020, 610, 248, 104), (466, 0, 350, 135)):
             with self.subTest(area=area):
                 x, y, w, h = area
                 image = base.copy()
                 image[y:y+h, x:x+w] = 0
-                self.assertEqual(self.taps(image, rows), [])
+                seen = catalog().read(Observation(1, .1, image, tuple(rows)))
+                self.assertFalse(seen.facts)
+                self.assertEqual(self.taps(image, rows), [] if x == 1020 else [(1154, 658)])
 
     def test_second_unread_button_stops_even_with_valid_card_proofs(self):
         for offset in (-33, 0):
@@ -63,11 +65,15 @@ class MixedReceiptGateTests(unittest.TestCase):
                     image[625:694, 65:300] = color
                     self.assertEqual(self.taps(image, rows), [])
 
-    def test_visible_blueprint_and_three_amounts_need_both_risk_labels(self):
+    def test_missing_card_labels_do_not_credit_amounts_or_block_the_clean_footer(self):
         image, rows = mixed_cards(720, 0)
         for missing in (("蓝币",), ("交易价格：",), ("交易价格：", "蓝币")):
             with self.subTest(missing=missing):
-                self.assertEqual(self.taps(image, tuple(r for r in rows if r["text"] not in missing)), [])
+                partial = tuple(r for r in rows if r["text"] not in missing)
+                self.assertFalse(catalog().read(Observation(1, .1, image, partial)).facts)
+                self.assertEqual(self.taps(image, partial), [(1154, 658)])
+                price = dict(text="¥6", box=[1092, 644, 40, 20], confidence=.2)
+                self.assertFalse(self.taps(image, (*partial, price)))
 
 
 class LootStartGateTests(unittest.TestCase):

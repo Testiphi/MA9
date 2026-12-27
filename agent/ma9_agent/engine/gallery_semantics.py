@@ -7,6 +7,7 @@ import cv2
 
 from ..daily_event_screen import timed_centers
 from ..screen_evidence import compact, only
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, capture_overlay
 from .evidence import Control
 
@@ -110,6 +111,37 @@ def gallery_context(obs, title, slots):
         return False
     return bool(obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center", threshold=.8)
                 or obs.word("每日赛事", (20, 60, 650, 285), anchor="stretch", threshold=.85))
+
+
+def passive_reward_row(obs, slots):
+    """A reward noun in the rule paragraph cannot price a separate carousel card."""
+    from .menu_evidence import navigation_modal
+
+    if (len(slots) < 2 or not obs.complete or obs.ocr_reused or obs.text.count("蓝币") != 1
+            or not obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center")
+            or obs.once(navigation_modal)):
+        return None
+    row = only(r for r in obs.rows if "蓝币" in compact(r.get("text")))
+    if not row or len(row.get("box") or ()) != 4:
+        return None
+    label = compact(row["text"])
+    if (not re.fullmatch(r"奖励:[\u4e00-\u9fff、,]+蓝币[。.]?", label)
+            or SPEND.search(label.replace("蓝币", "")) or PRICE_OR_CONFIRMATION.search(label)
+            or re.search("使用|领取|立即|售价|需要|扣除|开通|付费|兑换", label)):
+        return None
+    layout = action_layout(obs.frame)
+    x, y, w, h = row["box"]
+    if (not layout or x < layout.active_left or x+w >= layout.active_left+.70*layout.active_width
+            or y < .30*layout.canvas_height or y+h >= min(p[1] for p in slots)-60
+            or _covered(obs.frame, x+w/2, y+h/2, w/2, h/2)):
+        return None
+    # Relate the two printed lines to each other. The inset, line wrap and
+    # vertical spacing all change between a phone and a tablet.
+    words = obs.evidence.words
+    caption = only(t for t in words if t.text == label and t.score >= .85)
+    rule = only(t for t in words if t.text.startswith("规则:") and t.score >= .85
+                and abs(t.x-t.width/2-x) <= h and 0 < y+h/2-t.y <= 4*max(t.height, h))
+    return row if caption and rule else None
 
 
 def enter_control(obs):

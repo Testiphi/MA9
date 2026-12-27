@@ -50,7 +50,7 @@ from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
-from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading, safe_card_body
+from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading, passive_reward_row, safe_card_body
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation
 from ..vision import AmbiguousTemplate
@@ -315,7 +315,9 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             return None
 
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
-    if images is not None and read_line is not None:
+    if semantic and not title and (caption := passive_reward_row(obs, slots)):
+        explained.append(caption)
+    elif images is not None and read_line is not None:
         cap = gallery_reward_caption(
             obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi)
         )

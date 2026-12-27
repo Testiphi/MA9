@@ -1729,8 +1729,9 @@ class FloatingOverlayController(
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!dragged) {
-                        // Single tap expands dock ball to compact status pill
+                        // Keep pause/stop reachable even if there is no safe compact position.
                         setMode(OverlayMode.PILL)
+                        if (mode == OverlayMode.BALL) setMode(OverlayMode.EXPANDED)
                     } else {
                         // Magnetic snap to nearer left or right physical screen edge & persist
                         val display = readDisplayBounds()

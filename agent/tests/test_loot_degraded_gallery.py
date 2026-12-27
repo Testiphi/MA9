@@ -88,6 +88,31 @@ class LootDegradedGalleryTests(unittest.TestCase):
         gateway.tracker.push(seen)
         return gateway.review(control, Effect.OPEN).verdict
 
+    def test_rule_paragraph_uses_its_own_alignment_across_insets_and_line_wraps(self):
+        from ma9_agent.engine.evidence import Risk
+        from ma9_agent.engine.gallery_navigation import can_scroll_gallery
+
+        for (w, h, inset), gap in zip(VIEWPORTS, (68, 42, 29)):
+            frame, rows, _ = _fixture((w, h, inset), "browse")
+            left, y = inset + 117, h - 321
+            rows.extend([_row(left-1, y-gap, 715, 36, "规则：使用在寻车赛事中收集的车辆比赛，参加挑战赢取丰厚奖励！"),
+                         _row(left, y, 451, 31, "奖励：豪华车辆零件包、大量金币和蓝币。", .94)])
+            with self.subTest(shape=(w,h)):
+                seen = self.see(frame, rows)
+                self.assertEqual(seen.raw.level, Risk.NOUN)
+                self.assertTrue(can_scroll_gallery(seen, None))
+                self.assertEqual(self.review_open(seen, "战利品卡片"), Verdict.SENT)
+                self.assertNotIn("发车", seen.read.controls)
+                for text in ("蓝币", "6元", "确认购买", "取消", "充值", "¥3", "广告"):
+                    extra = _row(left+118, y+35, 102, 25, text, .1)
+                    unsafe = self.see(frame, [*rows, extra])
+                    self.assertFalse(can_scroll_gallery(unsafe, None))
+                    self.assertNotIn("战利品卡片", unsafe.read.controls)
+                for changed in (dict(text="奖励：消耗蓝币"), dict(text="奖励：请支付50蓝币"),
+                                dict(box=[left, h-171, 418, 31])):
+                    unsafe = self.see(frame, [*rows[:-1], dict(rows[-1], **changed)])
+                    self.assertFalse(can_scroll_gallery(unsafe, None))
+
     def test_free_navigation_keeps_the_correct_target_after_combined_degradation(self):
         for viewport in VIEWPORTS:
             for variant in ("browse", "selected", "hub"):

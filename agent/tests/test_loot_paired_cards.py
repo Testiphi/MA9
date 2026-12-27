@@ -108,6 +108,17 @@ class LootPairedCardsTests(unittest.TestCase):
         impossible = self.reader.read_visible(frame, rows, read_line=lambda _: [_row(*score_area, "2,500")])
         self.assertFalse(LootCarPolicy().is_eligible(impossible[0]))
 
+        # Y700 can lose just the fraction on the fully visible KTM. Recover
+        # it before requesting names or numbers on partially visible cards.
+        fuel_area = card_roi(box, 30, 183, 45, 35)
+        missing = [r for r in rows if r["text"] != "6/6"] + [_row(*score_area, "1,738")]
+        fuel = Mock(return_value=[_row(*fuel_area, "6/6")])
+        repaired = self.reader.read_visible(frame, missing, read_line=fuel, reread_roi=retry)
+        fuel.assert_called_once_with(fuel_area)
+        retry.assert_not_called()
+        self.assertTrue(LootCarPolicy().preferred(repaired[0]))
+        self.assertEqual((repaired[0].fuel, repaired[0].capacity), (6, 6))
+
     def test_occlusion_and_blank_panels_fail_closed(self):
         for kind in ("overlay", "missing_edge", "flat_body", "no_score"):
             with self.subTest(kind=kind):

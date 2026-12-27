@@ -442,23 +442,29 @@ class CardReader:
 
     @staticmethod
     def _ready_priority(frame, ev, candidates, read_num):
-        """Repair a missing rank on an otherwise complete priority card before any name retries."""
+        """Only the priority car's missing numbers can justify a local read before name retries."""
         cards = list(candidates)
         for i, c in enumerate(cards):
-            if (not c.playable or c.uncertain or canonical_car_key(c.title) not in _LOOT_KEYS
-                    or not _explicit_fuel(ev, c.box, (c.fuel, c.capacity))):
+            if c.reason not in ("ready", "fuel_unverified") or canonical_car_key(c.title) not in _LOOT_KEYS:
                 continue
-            if c.score is None:
-                score, conflict = _read_card_score(ev, c.box, c.max_score, read_num)
-                if conflict:
-                    cards[i] = replace(c, playable=False, uncertain=True, reason="score_conflict")
+            if c.uncertain or not _explicit_fuel(ev, c.box, (c.fuel, c.capacity)):
+                pair, bad = _read_card_fuel(ev, frame, c.box, read_num)
+                if bad or not pair or not pair[0]:
                     continue
-                if score is None:
+                local = read_num(card_roi(c.box, 30, 183, 45, 35))
+                if not re.fullmatch(r"\d{1,2}[/／]\d{1,2}", local) or _parse_fuel(local) != pair:
                     continue
-                stars = _count_card_stars(frame, c.box, c.max_stars, score=score, max_score=c.max_score)
-                cards[i] = replace(c, score=score, stars=stars)
-            return tuple(v if not v.playable or _explicit_fuel(ev, v.box, (v.fuel, v.capacity))
-                         else _pending_fuel(v) for v in cards)
+                c = replace(c, fuel=pair[0], capacity=pair[1], playable=True, uncertain=False, reason="ready")
+            score, conflict = _read_card_score(ev, c.box, c.max_score, read_num)
+            if conflict:
+                cards[i] = replace(c, playable=False, uncertain=True, reason="score_conflict")
+                continue
+            if score is None:
+                continue
+            stars = _count_card_stars(frame, c.box, c.max_stars, score=score, max_score=c.max_score)
+            cards[i] = replace(c, score=score, stars=stars)
+            return tuple(v if j == i or not v.playable or _explicit_fuel(ev, v.box, (v.fuel, v.capacity))
+                         else _pending_fuel(v) for j, v in enumerate(cards))
         return ()
 
     def _candidates(self, frame, ev, records, tmpl_hits, read_num, slot_offset):

@@ -23,10 +23,13 @@ class OverlayDisplayGeometryTest {
             assertEquals(saved, place(HostRunState.IDLE))
             assertEquals(saved, place(HostRunState.STOPPED))
             for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
-                val shifted = requireNotNull(place(state))
+                // A saved position crossing both the title and race counter needs the edge ball.
+                assertEquals(null, place(state))
+                val belowCounter = (h * .16f).toInt()
+                val shifted = requireNotNull(place(state, t = belowCounter))
                 assertTrue(shifted.first >= display.dp(4f) && shifted.first + pw <= w * .35f)
-                assertEquals(y, shifted.second)
-                assertEquals(shifted, place(state, shifted.first))
+                assertEquals(belowCounter, shifted.second)
+                assertEquals(shifted, place(state, shifted.first, shifted.second))
                 assertEquals(x to h / 4, place(state, t = h / 4))
                 assertEquals(w * 7 / 10 to y, place(state, l = w * 7 / 10, width = w / 5))
                 assertEquals(null, place(state, width = w * 36 / 100))
@@ -34,6 +37,17 @@ class OverlayDisplayGeometryTest {
         }
         val portrait = OverlayDisplayGeometry.DisplayBounds(1260, 2800, 560)
         assertEquals(320 to 160, OverlayDisplayGeometry.pillForState(portrait, HostRunState.RUNNING, 320, 160, 760, 120))
+    }
+
+    @Test
+    fun tabletPillThatMissesTheTitleButCoversTheProgressSignUsesTheBall() {
+        val y700 = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440)
+        // Measured top-left pill covered x=225..254 on the 1280x802 canvas.
+        val position = 538 to 156
+        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+            assertEquals(null, OverlayDisplayGeometry.pillForState(y700, state, 538, 156, 454, 84))
+        }
+        assertEquals(position, OverlayDisplayGeometry.pillForState(y700, HostRunState.IDLE, 538, 156, 454, 84))
     }
 
     @Test

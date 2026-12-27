@@ -164,11 +164,16 @@ internal object OverlayDisplayGeometry {
                 state != HostRunState.WAITING_INPUT)) return position
         val left = (display.widthPx * .35f).toInt()
         val (px, py) = position
-        if (py >= display.heightPx * .18f || px >= display.widthPx * .68f || px + width <= left) {
-            return position
+        if (py >= display.heightPx * .18f || px >= display.widthPx * .68f) return position
+        val safeX = min(px, left - width)
+        if (safeX < display.dp(4f)) return null
+        // The two progress rows (including the percent glyph) occupy the
+        // upper left. A title-safe pill must not blind the driving controller.
+        val nearCounter = py < display.heightPx * .15f && py + height > display.heightPx * .022f
+        if (nearCounter && safeX < display.widthPx * .28f && safeX + width > display.widthPx * .10f) {
+            return null
         }
-        val safeX = left - width
-        return if (safeX >= display.dp(4f)) safeX to py else null
+        return safeX to py
     }
 
     // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.
