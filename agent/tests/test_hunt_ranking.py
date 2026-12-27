@@ -119,6 +119,12 @@ class HuntRankingTests(unittest.TestCase):
         self.assertIsNone(hunt_rank_hub(extra(obs, row("单人奖励", 930, 210)), vehicles=VEHICLES))
         self.assertIsNone(hunt_rank_hub(gallery(), vehicles=VEHICLES))
 
+    def test_clipped_clock_above_hub_heading_cannot_change_the_name_or_hide_a_price(self):
+        obs = extra(hub(), row("补允", 830, 108, 42, 17), row("04分4", 902, 108, 86, 18))
+        self.assertEqual(hunt_rank_hub(obs, vehicles=VEHICLES).status, "new")
+        bad = extra(obs, row("确认购买", 790, 108, 85, 18, .01))
+        self.assertEqual(hunt_rank_hub(bad, vehicles=VEHICLES).status, "unknown")
+
     def test_unreadable_footer_or_extra_ink_never_counts_as_new(self):
         obs = hub()
         for token in ("名次", "时间", "顶尖排名"):

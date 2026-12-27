@@ -53,8 +53,10 @@ def _line(words):
 
 
 def _heading(ev, layout, *, gallery, ranking, vehicles, car_name):
+    # Use the existing event-title band below the top-up clock. Cropped
+    # fragments above it still participate in whole-observation risk checks.
     area = layout.bounds_ltrb_to_canvas(
-        (45, 148, 810, 270) if gallery else (32, 115, 995, 185),
+        (45, 148, 810, 270) if gallery else (37, 118, 978, 171),
         "left", v_anchor="center" if gallery else "top",
     )
     words = sorted(ev.region(area, .7), key=lambda w: w.y)
