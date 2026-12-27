@@ -36,6 +36,16 @@ def _wallet_from_facts(facts: Mapping[str, Any]) -> list[int] | None:
     return [blue, coins] if type(blue) is int and type(coins) is int else None
 
 
+def _report_progress(state: dict[str, Any], on_progress: Callable[..., Any] | None) -> None:
+    # Android verifies the final report against the last callback, including the rate.
+    # Freeze the rate at settlement, never recompute it after navigation or a pause.
+    elapsed = time.monotonic() - state["started"]
+    rate = round(3600 * state["earned"] / elapsed) if elapsed >= 1 else 0
+    state["coins_per_hour"] = rate
+    if callable(on_progress):
+        on_progress(state["session_id"], state["settled"], state["earned"], rate)
+
+
 def make_loot_cycle_hooks(
     cycle: Any,
     host: Any,
@@ -46,6 +56,8 @@ def make_loot_cycle_hooks(
     """Bind ``BasicCycle`` authorize/send/settle callbacks to ``LootJob`` + ``StartLedger``."""
     state: dict[str, Any] = {
         "session_id": session_id,
+        "started": time.monotonic(),
+        "coins_per_hour": 0,
         "settled": 0,
         "earned": 0,
         "first_wallet": None,
@@ -116,8 +128,7 @@ def make_loot_cycle_hooks(
                 session=session_id,
                 race_coins=race_coins if type(race_coins) is int else None,
             )
-        if callable(on_progress):
-            on_progress(_car_label(out_facts), state["settled"], gain, state["earned"])
+        _report_progress(state, on_progress)
 
     host.ledger.veto = ledger_veto
     host.start_tap_wrapper = wrap_start_tap
@@ -132,6 +143,8 @@ def make_loot_progress_hook(
     """Track wallet delta and forward per-round settled progress for standalone loot runs."""
     state: dict[str, Any] = {
         "session_id": session_id,
+        "started": time.monotonic(),
+        "coins_per_hour": 0,
         "settled": 0,
         "earned": 0,
         "first_wallet": None,
@@ -151,8 +164,7 @@ def make_loot_progress_hook(
         )
         state["settled"] += 1
         state["earned"] += gain
-        if callable(on_progress):
-            on_progress(_car_label(out_facts), state["settled"], gain, state["earned"])
+        _report_progress(state, on_progress)
 
     return on_settled, state
 
@@ -239,6 +251,7 @@ def format_android_loot_result(
         "rounds_requested": rounds,
         "rounds_settled": summary.booked_rounds,
         "coins_earned": summary.booked_coins,
+        "coins_per_hour": meta.get("coins_per_hour", 0),
         "starts_sent": summary.starts_sent,
         "facts": facts,
         "race_in_flight": has_unresolved,
@@ -260,7 +273,7 @@ def format_android_loot_result(
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 前局发车未核账闭环，安全停机",
                           "cycle_unsettled_start", elapsed, payload)
     if not live and term == "preview" and summary.starts_sent == 0 and payload.get("loot_selection"):
-        return result_cls(True, "daily_loot", "completed", f"{label} · 状态机预演完成，未发车", None, elapsed, payload)
+        return result_cls(True, "daily_loot", "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
     if not live and not has_unresolved and summary.starts_sent == 0 and term in ("missing", "empty", "closed"):
         preview_msg = {
             "missing": "预演未在当前列表找到 0 票战利品入口（0 发车）",
@@ -268,6 +281,13 @@ def format_android_loot_result(
             "closed": "预演时当前战利品赛事未开放（0 发车）",
         }[term]
         return result_cls(True, "daily_loot", "skipped", f"{label} · {preview_msg}", None, elapsed, payload)
+    if live and (summary.report.status == "failed" or summary.starts_sent > summary.booked_rounds
+                 or meta.get("settled", summary.booked_rounds) != summary.booked_rounds
+                 or meta.get("earned", summary.booked_coins) != summary.booked_coins):
+        reason = summary.report.reason or summary.status_code
+        payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 本轮未能完整核对，已停止",
+                          reason, elapsed, payload)
     if live and not has_unresolved and summary.booked_rounds > 0:
         text = f"{label} · 已核账结算 {summary.booked_rounds} 局（金币 +{summary.booked_coins}）"
         return result_cls(True, "daily_loot", "completed", text, None, elapsed, payload)

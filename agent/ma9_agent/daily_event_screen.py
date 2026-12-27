@@ -1478,12 +1478,8 @@ def timed_centers(frame):
             yield x
 
 
-def clipped_day_strip(frame, rows, read):
-    """A partial day glyph can only be corroborated by a whole clock on this same shelf.
-
-    This is additional evidence for viewing separate artwork. Never grant entry,
-    change the original OCR, or return a replacement price or ticket amount.
-    """
+def clipped_day_strip(frame, rows, read, *, scroll_only=False):
+    """Corroborate a cut-off day next to a whole clock. Scroll evidence never permits a tap."""
     from .screen_evidence import confidence
     from .screen_risk import event_menu_warning, price_near
 
@@ -1551,6 +1547,8 @@ def clipped_day_strip(frame, rows, read):
                       (x+px(33), top+px(6), px(55)-px(33), px(16)))
             if verified_lines(lambda roi: read(frame, roi), checks) != (whole[0][2],)*2 + (digits,)*2:
                 return None
+            if scroll_only:
+                return hit, (x, top, edge_width, bottom-top), whole[0][2]
             # The red background is saturated. Check both polarities of the
             # high-contrast green channel, retaining the entire visible suffix.
             roi = (x+px(34), top+px(7), edge_width-px(34), px(14))
