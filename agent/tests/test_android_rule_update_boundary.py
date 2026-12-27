@@ -119,6 +119,23 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
         self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL])
         self.assertEqual((self.data / "overrides" / CARS).read_bytes(), custom_cars)
 
+    def test_line_endings_only_never_install_and_real_online_downgrades_are_skipped(self):
+        original = json.dumps(self.default, indent=2).encode()
+        (self.bundle / LOOT).write_bytes(original)
+        manifest, archive = self._online_fixture({LOOT: original.replace(b"\n", b"\r\n")})
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+        self.assertFalse((self.data / "overrides").exists())
+        self.assertTrue(json.loads(import_local_rule_pack_json(self.data, str(self.archive)))["ok"])
+        manifest, archive = self._online_fixture({CARS: json.dumps({"leagues": {"D": ["DS"]}}).encode()})
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+        self.assertEqual(load_loot_rules(self.bundle, self.data), self.new)
+
     def test_legacy_index_uses_verified_archive_to_compare_with_builtins(self):
         manifest, archive = self._online_fixture({LOOT: self.bundle / LOOT})
         del manifest["files"]

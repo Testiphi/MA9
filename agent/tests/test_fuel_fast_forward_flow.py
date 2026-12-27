@@ -56,7 +56,7 @@ class _Fixture:
         self.gateway = Gateway(self, self.tap, self.ledger)
         self.gateway.purse.check(WALLET)
         self.port = NS(host=self, preview=False)
-        self.run = Run(NS(clock=self.clock, gateway=self.gateway, journal=Mock()),
+        self.run = Run(NS(clock=self.clock, gateway=self.gateway, ledger=self.ledger, journal=Mock()),
                        "daily.loot", NS(port=self.port, preview=False))
         self.host = self
         self.observer = self

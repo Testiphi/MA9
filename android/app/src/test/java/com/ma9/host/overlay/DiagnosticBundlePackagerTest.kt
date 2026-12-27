@@ -257,8 +257,9 @@ class DiagnosticBundlePackagerTest {
         val dir = Files.createTempDirectory("ma9-engine-journal-cap").toFile()
         try {
             val engine = File(dir, "debug/engine").apply { mkdirs() }
-            File(engine, "journal.jsonl").writeText("availableAtBeginning\n" + "x".repeat(70_000) +
-                "\n" + "race\n".repeat(160) + "last\n")
+            File(engine, "journal.jsonl").writeText("availableAtBeginning\n" +
+                "x".repeat(DiagnosticEngineJournal.MAX_TAIL_BYTES + 1) +
+                "\n" + "race\n".repeat(DiagnosticEngineJournal.MAX_EVENTS + 1) + "last\n")
             val parsed = mutableListOf<String>()
             val report = DiagnosticEngineJournal.collect(dir, canvas.copy(safeLeft = -9, versionName = "wrong@email")) { line ->
                 parsed += line

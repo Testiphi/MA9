@@ -352,16 +352,35 @@ def _matches_builtin_rules(bundle_root: Path, files: Mapping[str, dict[str, Any]
             path = resolver.builtin_path(norm).resolve()
             if not path.is_relative_to(resolver.bundle_root) or not path.is_file():
                 return False
-            if path.stat().st_size != spec["size"]:
+            if not 0 < path.stat().st_size <= MAX_RESOURCE_BYTES:
                 return False
             with path.open("rb") as fh:
-                raw = fh.read(spec["size"] + 1)
-            if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
-                return False
+                raw = fh.read(MAX_RESOURCE_BYTES + 1)
             validate_resource_payload(norm, raw)
+            if len(raw) == spec["size"] and sha256(raw).hexdigest() == spec["sha256"]:
+                continue
+            # Git checkouts on Windows can differ only in JSON line endings.
+            # This comparison can only skip an install. Archive checks always use the exact bytes.
+            if path.suffix != ".json":
+                return False
+            alt = raw.replace(b"\r\n", b"\n") if b"\r\n" in raw else raw.replace(b"\n", b"\r\n")
+            if len(alt) != spec["size"] or sha256(alt).hexdigest() != spec["sha256"]:
+                return False
     except (OSError, RuntimeError, ValueError):
         return False
     return True
+
+
+def _older_pack(incoming, active):
+    """Compare like-for-like numeric or date releases. Do not guess the order of custom tags."""
+    def key(value):
+        match = re.fullmatch(r"[vV]?(\d+(?:\.\d+)*)(?:-r(\d+))?", str(value or ""))
+        if not match:
+            return None
+        parts = tuple(int(x) for x in match[1].split("."))
+        return (parts[0] >= 1000, parts + (0,)*max(0, 3-len(parts)), int(match[2] or 0))
+    new, old = key(incoming), key(active)
+    return bool(new and old and new[0] == old[0] and new < old)
 
 
 def _builtin_current_result(root: Path) -> dict[str, Any]:
@@ -410,6 +429,9 @@ def _install_from_remote_manifest(
         if bundle_root is not None and _matches_builtin_rules(bundle_root, expected_remote_files):
             return _builtin_current_result(root)
     cur = override_status(root)
+    if cur.get("active") and cur.get("valid") and _older_pack(ver, cur.get("pack_version")):
+        return {"ok": True, "updated": False, "message_zh": "本地规则版本更高，已保留",
+                "status": rule_pack_panel_status(root)}
     if cur.get("active") and cur.get("valid") and cur.get("pack_version") == ver:
         _record_update_meta(root, source="online", etag=etag, etag_url=manifest_url)
         return {

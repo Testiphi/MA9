@@ -6,9 +6,11 @@ import java.io.RandomAccessFile
 
 /** Projects the recent local engine journal into a bounded list of known diagnostic facts. */
 internal object DiagnosticEngineJournal {
-    const val MAX_EVENTS = 560
-    const val MAX_OUTPUT_BYTES = 96 * 1024
-    private const val MAX_TAIL_BYTES = 64 * 1024
+    // Keep the ten-round acceptance run, including stage changes and race receipts.
+    // The raw input stays local. The export still consists solely of projected fields.
+    const val MAX_EVENTS = 960
+    const val MAX_OUTPUT_BYTES = 144 * 1024
+    internal const val MAX_TAIL_BYTES = 256 * 1024
     private const val MAX_LINE_CHARS = 4096
 
     data class Canvas(

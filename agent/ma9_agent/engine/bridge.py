@@ -359,7 +359,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         from .reentry import resume_at_menu
         resume_at_menu(host, emit_log=emit_log)
     if not preview and strict_rounds and host.ledger.in_flight:
-        raise RuntimeError("上局还未结束，请回到游戏菜单后重试")
+        raise RuntimeError("上局尚未核对结算，请回到游戏菜单后重试")
     if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
         strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261", data_root=data_root)
     else:

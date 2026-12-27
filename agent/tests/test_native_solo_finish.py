@@ -130,7 +130,6 @@ class NativeLootTests(unittest.TestCase):
         for timer, changes in ((None, {}), ("00:00.000", {}), ("00:60:000", {}), ("00:01:241 extra", {}),
                                ("00:30:916", dict(enter=False)), ("00:31.101", dict(uncertain="detail")),
                                ("00:31.100", dict(uncertain="rewards")),
-                               ("00:33.900", dict(route={"takeover": True})),
                                ("00:32.420", dict(route={"input_failures": 1}))):
             with self.subTest(timer=timer, changes=changes):
                 script = self.script([(905, 16400), (905, 16800)],
@@ -139,6 +138,21 @@ class NativeLootTests(unittest.TestCase):
                 self.assertEqual((result[0], result[2], script.launches), (False, "safety_stopped", 1))
                 self.assertEqual(script.progress, [])
                 self.assertEqual(script.rig.ledger.entries[1].phase, L.UNCREDITED)
+
+    def test_smart_takeover_is_telemetry_but_does_not_bypass_duplicate_or_wallet_checks(self):
+        for timer, final_wallet, expected in (
+            ("00:34.001", (905, 16800), 2),
+            ("00:33.900", (905, 16800), 1),
+            ("00:34.001", (904, 16800), 1),
+        ):
+            with self.subTest(timer=timer, balance=final_wallet):
+                script = self.script([(905, 16400), final_wallet],
+                                     [dict(race_time=t, coins_earned=400) for t in ("00:33.900", timer)],
+                                     route={"takeover": True})
+                result = script.execute()
+                self.assertEqual((script.launches, len(script.progress)), (2, expected))
+                self.assertEqual(result[0], expected == 2)
+                self.assertEqual(script.rig.ledger.entries[1].phase, L.BOOKED)
 
     def test_missed_optional_action_is_not_failed_input(self):
         script = self.script([(905, 16000)], [dict(race_time="00:30:916")],
