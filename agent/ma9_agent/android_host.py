@@ -1061,7 +1061,7 @@ class AndroidHostSession:
                                  elapsed_s=time.monotonic()-started, report=report)
 
     def _run_ticket_event(self, tid: str, opts: dict[str, Any], started: float) -> AndroidTaskResult:
-        from .daily_event_tickets import Refill
+        from .event_refill import pending_event_refill, ticket_refill_for
         from .engine.bridge import gray_engine_enabled, run_android_bridged_task
         from .race_limits import android_round_limit
 
@@ -1072,6 +1072,8 @@ class AndroidHostSession:
                      "wait_minutes", "refresh", "allow_weak", "idle_recovery")
         if any(opts.get(key) for key in forbidden):
             raise ValueError("赛事仅允许使用现有免费票油")
+        if "ticket_refill" in opts:
+            ticket_refill_for(opts, tid, event, self.storage.data_root)
         if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
                 and type(opts.get("rounds")) is int and opts["rounds"] == 0):
             return self._resume_daily_reward(started, event)
@@ -1086,7 +1088,7 @@ class AndroidHostSession:
             raise RuntimeError("stop")
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
-        if any(Refill(self.storage.data_root, False).pending()):
+        if pending_event_refill(self.storage.data_root):
             raise RuntimeError("存在待核对的补票记录，未继续")
         if season:
             from .android_season import run_android_season

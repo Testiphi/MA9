@@ -24,6 +24,7 @@ from ..mp_classic_screen import selected_league
 from ..screen_risk import PRICE_OR_CONFIRMATION, auto_claim_footnote_rows, garage_logo_rows
 from ..viewport import layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
+from .loot_wallet import page_wallet
 from .daily_condition_parser import (
     ConditionCard,
     is_excluded_condition_title,
@@ -181,7 +182,7 @@ def condition_event_hub(
     explained = tuple(explained_list)
     card_sig = tuple((c.label, c.done, c.total, c.locked) for c in cards)
     facts = dict(
-        obs.once(_wallet),
+        page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.condition_hub",
         event_kind="condition",
         title=title,
@@ -235,7 +236,7 @@ def daily_hunt_hub(
     pending_count = sum(1 for done in badges.values() if not done) if badges else None
     badge_sig = tuple(sorted(badges.items()))
     facts = dict(
-        obs.once(_wallet),
+        page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.hunt_hub",
         event_kind="hunt",
         car_title=car_title,
@@ -366,7 +367,7 @@ def daily_cups_hub(
     pending_cars = tuple(g.car for g in goals if g.pending)
     goal_sig = tuple((g.car, g.done, g.total, g.tokens) for g in goals)
     facts = dict(
-        obs.once(_wallet),
+        page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.cups_hub",
         event_kind="cups",
         grade=grade,
@@ -393,6 +394,7 @@ def daily_event_garage(
     obs: Observation,
     *,
     root: Path | None = None,
+    read_line=None,
 ) -> PageRead | None:
     """Vehicle selection carousel for Daily Condition Events, Daily Car Hunt, and Class Cups."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
@@ -411,7 +413,8 @@ def daily_event_garage(
     if not controls:
         return None
     explained = tuple(_removed_rows(obs.rows, garage_logo_rows(list(obs.rows), obs.frame)))
-    return PageRead(("daily_event_garage",), dict(obs.once(_wallet), nav_node="daily.event_garage"), controls, explained)
+    return PageRead(("daily_event_garage",), dict(page_wallet(obs, obs.once(_wallet), read_line),
+                    nav_node="daily.event_garage"), controls, explained)
 
 
 def match_gallery_daily_entry(
@@ -501,7 +504,7 @@ def build_daily_events_page_pack(
         ),
         PageSpec(
             "daily_event_garage",
-            partial(daily_event_garage, root=root),
+            partial(daily_event_garage, root=root, read_line=read_line),
             covers=garage_covers,
             rotating=True,
         ),
