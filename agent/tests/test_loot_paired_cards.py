@@ -119,6 +119,33 @@ class LootPairedCardsTests(unittest.TestCase):
         self.assertTrue(LootCarPolicy().preferred(repaired[0]))
         self.assertEqual((repaired[0].fuel, repaired[0].capacity), (6, 6))
 
+    def test_chart_reset_does_not_rewind_past_ktm_or_skip_the_fresh_recheck(self):
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.car_picker import GarageScrollDriver
+        from ma9_agent.engine.gateway import Gateway, Observer
+
+        frame, rows = _garage(left=368)
+        rows = [dict(r, text="KTM X-Bow GTX") if r["text"].startswith("Mitsubishi")
+                else dict(r, text="1,738") if r["text"] == "1381" else r for r in rows]
+        for i in range(3):
+            x, y, w, h = card_roi((368, 195, 465, 233), 12+19*i, 13, 11, 11)
+            frame[y:y+h, x:x+w] = (20, 230, 245)
+        clock = VirtualClock()
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+        observer = Observer(lambda: frame.copy(), lambda _: rows, catalog, clock, lambda: False)
+        gateway = Gateway(observer, self.fail, None)
+        swipe = Mock(side_effect=AssertionError("rewound past the visible priority car"))
+        scroller = GarageScrollDriver(gateway, clock, swipe, garage_pages=frozenset({"loot_garage"}))
+        self.assertFalse(scroller.at_origin(frame))
+        tap = Mock(return_value=True)
+        picker = CarPicker(gateway, clock, self.reader, scroller, LootCarPolicy(), tap_fn=tap)
+        gateway.tracker.reset()
+        with patch.object(picker, "_confirm_detail_landing", return_value="detail"):
+            self.assertEqual(picker._scan(None), "detail")
+        self.assertEqual(observer.full_ocr_calls, 2)
+        tap.assert_called_once()
+        swipe.assert_not_called()
+
     def test_occlusion_and_blank_panels_fail_closed(self):
         for kind in ("overlay", "missing_edge", "flat_body", "no_score"):
             with self.subTest(kind=kind):

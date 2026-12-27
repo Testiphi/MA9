@@ -212,7 +212,7 @@ def _isolated_edge_rounding(frame, within, peak):
     h, w = within.shape
     if h*w - cv2.countNonZero(within) != 1:
         return False
-    x, y = map(int, cv2.findNonZero(cv2.bitwise_not(within))[0, 0])
+    x, y = map(int, cv2.findNonZero(cv2.bitwise_not(within)).reshape(-1, 2)[0])
     if min(x, w-1-x) >= min(h, w)//100:
         return False
     b, g, _ = peak

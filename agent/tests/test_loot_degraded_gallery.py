@@ -103,6 +103,15 @@ class LootDegradedGalleryTests(unittest.TestCase):
                 self.assertTrue(can_scroll_gallery(seen, None))
                 self.assertEqual(self.review_open(seen, "战利品卡片"), Verdict.SENT)
                 self.assertNotIn("发车", seen.read.controls)
+                # Full-frame detection split the heading and sentence at the
+                # colon on the same frame that ROI OCR returned as one line.
+                split = [*rows[:-1], _row(left, y, 84, 29, "奖励：", .971),
+                         _row(left+69, y+2, 378, 27, "豪华车辆零件包、大量金币和蓝币。", .974)]
+                self.assertEqual(self.review_open(self.see(frame, split), "战利品卡片"), Verdict.SENT)
+                for shifted in (dict(box=[left+126, y+2, 378, 27]), dict(box=[left+69, y+49, 378, 27]),
+                                dict(text="购买蓝币"), dict(confidence=.25)):
+                    wrong = self.see(frame, [*split[:-1], dict(split[-1], **shifted)])
+                    self.assertFalse(can_scroll_gallery(wrong, None))
                 for text in ("蓝币", "6元", "确认购买", "取消", "充值", "¥3", "广告"):
                     extra = _row(left+118, y+35, 102, 25, text, .1)
                     unsafe = self.see(frame, [*rows, extra])

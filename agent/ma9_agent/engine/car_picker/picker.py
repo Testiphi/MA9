@@ -185,6 +185,10 @@ class CarPicker:
         if not isinstance(self.policy, LootCarPolicy) or self.policy.slot_order or self.fuel_skipped:
             return None
         seen = getattr(getattr(self.gateway, "tracker", None), "last", None)
+        if seen is None:
+            # Chart transitions deliberately reset the tracker. Inspect the first
+            # stationary view before rewinding past the currently selected car.
+            seen = self.scroller.wait_settled_garage()
         if (not seen or seen.page != "loot_garage" or seen.risk.level > Risk.GLYPH
                 or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
                 or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):

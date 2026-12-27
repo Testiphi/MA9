@@ -208,7 +208,8 @@ class GarageScrollDriver:
             if carousel_distance(seen.obs.frame, self.gateway.observer.glance().frame) < 2.8:
                 self.last_settled = seen
                 return seen, True
-        seen = self.wait_settled_garage()
+        if seen is None or seen is not self.last_settled:
+            seen = self.wait_settled_garage()
         if self.at_origin(seen):
             return seen, True
         for _ in range(max_rewinds):

@@ -197,7 +197,7 @@ def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
     return outer == 1 and holes == 1
 
 
-def _gallery_line(rows, first, minimum):
+def gallery_line(rows, first, minimum):
     """Join only touching fragments to the right of the anchor on its baseline."""
     x, y, w, h = first["box"]
     right, top, bottom = x+w, y, y+h
@@ -228,7 +228,7 @@ def gallery_reward_caption(frame, rows, directory, read_line):
                  and compact(r.get("text", "")).startswith("奖励") and confidence(r) >= .97)
     if not first:
         return None
-    value, (x, y, w, h), parts = _gallery_line(rows, first, .97)
+    value, (x, y, w, h), parts = gallery_line(rows, first, .97)
     if not re.fullmatch("奖励:豪华车辆零件包、大量金币和蓝币[。.]?", value):
         return None
     # Leave every other original OCR row visible to the caller and the raw start guard.
@@ -243,7 +243,7 @@ def gallery_reward_caption(frame, rows, directory, read_line):
         return None
 
     def above(pattern, low, high):
-        return sum(bool(re.fullmatch(pattern, _gallery_line(rows, r, .85)[0]))
+        return sum(bool(re.fullmatch(pattern, gallery_line(rows, r, .85)[0]))
                    for r in rows if confidence(r) >= .85 and len(r.get("box") or ()) == 4
                    and abs(r["box"][0]-x) <= 18 and low*h <= y-r["box"][1] <= high*h) == 1
 

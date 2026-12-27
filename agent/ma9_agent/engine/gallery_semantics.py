@@ -6,7 +6,8 @@ import re
 import cv2
 
 from ..daily_event_screen import timed_centers
-from ..screen_evidence import compact, only
+from ..daily_gallery_art import gallery_line
+from ..screen_evidence import compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, capture_overlay
 from .evidence import Control
@@ -121,16 +122,16 @@ def passive_reward_row(obs, slots):
             or not obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center")
             or obs.once(navigation_modal)):
         return None
-    row = only(r for r in obs.rows if "蓝币" in compact(r.get("text")))
-    if not row or len(row.get("box") or ()) != 4:
+    first = only(r for r in obs.rows if compact(r.get("text")).startswith("奖励")
+                 and len(r.get("box") or ()) == 4 and confidence(r) >= .85)
+    if not first:
         return None
-    label = compact(row["text"])
+    label, (x, y, w, h), parts = gallery_line(obs.rows, first, .85)
     if (not re.fullmatch(r"奖励:[\u4e00-\u9fff、,]+蓝币[。.]?", label)
             or SPEND.search(label.replace("蓝币", "")) or PRICE_OR_CONFIRMATION.search(label)
             or re.search("使用|领取|立即|售价|需要|扣除|开通|付费|兑换", label)):
         return None
     layout = action_layout(obs.frame)
-    x, y, w, h = row["box"]
     if (not layout or x < layout.active_left or x+w >= layout.active_left+.70*layout.active_width
             or y < .30*layout.canvas_height or y+h >= min(p[1] for p in slots)-60
             or _covered(obs.frame, x+w/2, y+h/2, w/2, h/2)):
@@ -138,10 +139,9 @@ def passive_reward_row(obs, slots):
     # Relate the two printed lines to each other. The inset, line wrap and
     # vertical spacing all change between a phone and a tablet.
     words = obs.evidence.words
-    caption = only(t for t in words if t.text == label and t.score >= .85)
     rule = only(t for t in words if t.text.startswith("规则:") and t.score >= .85
                 and abs(t.x-t.width/2-x) <= h and 0 < y+h/2-t.y <= 4*max(t.height, h))
-    return row if caption and rule else None
+    return only(r for r in parts if "蓝币" in compact(r["text"])) if rule else None
 
 
 def enter_control(obs):
