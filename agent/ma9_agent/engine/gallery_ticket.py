@@ -84,7 +84,8 @@ def _line(frame, read, roi, expected):
 
 def _inspect(host, seen, previous=None):
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
-            or not seen.obs.complete or seen.obs.ocr_reused or not balance_of(seen.facts)
+            or seen.obs.frame is None or not getattr(seen.obs, "complete", False)
+            or getattr(seen.obs, "ocr_reused", True) or not balance_of(seen.facts)
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
         return None
     frame, rows = seen.obs.frame, seen.obs.rows
