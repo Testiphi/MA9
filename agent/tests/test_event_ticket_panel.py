@@ -94,6 +94,34 @@ def notice(width, height, inset):
     return f, rows
 
 
+def three_columns(width=1280, height=800, inset=0, left="25", right="ad"):
+    f, rows, read = panel(width, height, inset, left, right, tickets="5/10")
+    x, y = (width+inset)//2, height//2
+    cards = f[y+70:y+185, x-348:x+348].copy()
+    f[y+70:y+185, x-348:x+348] = (88, 43, 25)
+    f[y+70:y+185, x-547:x-205] = cards[:, :342]
+    f[y+70:y+185, x+205:x+547] = cards[:, -342:]
+    f[y+70:y+102, x-193:x+193] = (62, 0, 245)
+    f[y+76:y+97, x-58:x+59:5] = 255
+    f[y+106:y+182, x-190:x+190] = (12, 212, 245)
+    f[y+117:y+166, x-166:x-117] = (40, 20, 24)
+    for word in rows:
+        box = word["box"]
+        if box[1] >= y+60:
+            box[0] += -199 if box[0] < x else 199
+    rows += [row("每日免费补充", x, y+88, 128), row("购买", x-59, y+132, 56, 30),
+             row("传奇通行证", x-22, y+160, 129, 34), row("A", x-42, y-26, 41, 43, .85)]
+    if right == "ad":
+        rx, by = x+376, y+142
+        cv2.circle(f, (rx-51, by), 12, (43, 22, 13), -1)
+        cv2.fillConvexPoly(f, np.array([[rx-55, by-5], [rx-55, by+5], [rx-47, by]]), (255, 255, 255))
+        rows.append(row("口", rx-47, by, 18, 16, .22))
+
+    def lines(roi):
+        return [dict(r, box=roi) for r in read((roi[0]+199, *roi[1:]))]
+    return f, rows, lines
+
+
 class EventTicketPanelTests(unittest.TestCase):
     def assert_no_offer(self, frame, words, read):
         result = read_ticket_panel(frame, words, read)
@@ -118,6 +146,44 @@ class EventTicketPanelTests(unittest.TestCase):
                         self.assertEqual(p.left_point, ((width+inset)//2-177, height//2+142))
                         self.assertEqual(p.close_point, ((width+inset)//2+520, height//2-179))
                         self.assertIsNone(read_full_notice(f, rows))
+
+    def test_three_columns_only_expose_the_left_plate_and_the_close(self):
+        for width, height, inset in ((1280, 720, 0), (1280, 800, 0), (1600, 720, 78)):
+            for right in ("ad", "ad_disabled", None):
+                with self.subTest(size=(width, height, inset), right=right):
+                    f, rows, read = three_columns(width, height, inset, right=right)
+                    p = read_ticket_panel(f, rows, read)
+                    self.assertIsNotNone(p)
+                    self.assertEqual((p.left, p.price, p.tickets), ("paid", 25, 5))
+                    self.assertEqual((p.right, p.right_point), (right or "unknown", None))
+                    self.assertEqual(p.left_point, ((width+inset)//2-376, height//2+142))
+                    self.assertEqual(p.close_point, ((width+inset)//2+520, height//2-179))
+                    self.assertIsNone(read_full_notice(f, rows))
+
+    def test_the_pass_offer_must_remain_exact_local_and_separate(self):
+        f, rows, read = three_columns()
+        for extra in ("确认", "价格", "购买", "传奇通行证", "10", "购买通行证", "免费"):
+            with self.subTest(extra=extra):
+                self.assert_no_offer(f, [*rows, row(extra, 718, 538)], read)
+        for original, replacement in (("购买", "充值"), ("购买", "确认购买"), ("传奇通行证", "商品"),
+                                      ("所有票券", "每日免费补充"), ("每日免费补充", "限时特惠")):
+            self.assert_no_offer(f, rewritten(rows, original, text=replacement), read)
+        self.assert_no_offer(f, rewritten(rows, "购买", box=[270, 517, 54, 30]), read)
+        self.assert_no_offer(f, rewritten(rows, "购买", confidence=.17), read)
+        self.assert_no_offer(f, [*rows, row("购买", 226, 545)], read)
+        self.assert_no_offer(f, [*rows, row("确定购买", 997, 545)], read)
+        for x, y, w, h in ((448, 473, 375, 25), (447, 506, 388, 78), (133, 511, 70, 66)):
+            damaged = snapshot_canvas(f)
+            damaged[y:y+h, x:x+w] = 0
+            self.assert_no_offer(damaged, rows, read)
+
+    def test_three_columns_do_not_require_optional_art_or_precise_wallet_alignment(self):
+        f, rows, read = three_columns(left="45", right=None)
+        rows += [row("内容未知", 1053, 551)]
+        p = read_ticket_panel(f, rows, read)
+        self.assertEqual((p.price, p.left_point, p.right, p.right_point), (45, (264, 542), "unknown", None))
+        p = read_ticket_panel(f, rows, None)
+        self.assertEqual((p.left_point, p.right_point, p.close_point), (None, None, (1160, 221)))
 
     def test_each_valid_price_is_read_from_the_offer_and_does_not_require_a_wallet(self):
         for amount in range(5, 51, 5):

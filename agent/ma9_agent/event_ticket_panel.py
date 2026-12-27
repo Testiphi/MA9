@@ -1,4 +1,4 @@
-"""Read a two-option event-ticket dialog without sending input or granting a payment.
+"""Read an event-ticket dialog without sending input or granting a payment.
 
 Only a verified full-refill offer can carry a left-hand location. A caller
 must obtain separate permission before spending. The right side is read-only.
@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
+import unicodedata
 from typing import Literal, Mapping
 
-from .event_ticket_panel_visual import blue_price, free_text, left_ink, ribbon, right_style, ticket_header
+from .event_ticket_panel_visual import (
+    blue_price, free_text, left_ink, meter_badge, pass_tile, ribbon, right_style, ticket_header,
+)
 from .ocr_regions import verified_lines
 from .screen_evidence import Evidence, compact, confidence, only
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
@@ -43,6 +46,26 @@ _CAP = re.compile(r"剩余:?([0-9]{1,3})/([1-9][0-9]{0,2})\??")
 _BLUE = frozenset({"A", "Á", "▲", "△"})
 
 
+def _pass_rows(frame, ev, panel):
+    """Only a separate, unambiguous center tile can explain its own two purchase words."""
+    words = tuple(ev.region(panel.box(-197, 62, 197, 194), 0))
+    title = only(w for w in words if w.text == "每日免费补充" and w.score >= .94
+                 and w.inside(panel.box(-12, 73, 12, 101)))
+    if not title or not pass_tile(frame, panel):
+        return ()
+    body = sorted((w for w in words if w != title), key=lambda w: w.y)
+    if [w.text for w in body] != ["购买", "传奇通行证"]:
+        return ()
+    buy, item = body
+    if (min(buy.score, item.score) < .93 or not buy.inside(panel.box(-74, 116, -45, 145))
+            or not item.inside(panel.box(-37, 146, -7, 174))
+            or abs((buy.x-buy.width/2)-(item.x-item.width/2)) > 12*panel.scale
+            or any(w.x-w.width/2 < panel.cx-185*panel.scale or w.x+w.width/2 > panel.cx+185*panel.scale
+                   or w.height > 44*panel.scale for w in body)):
+        return ()
+    return buy, item
+
+
 def _inspect(frame, rows, images, *, notice=False):
     """Never hide split, weak, misplaced or secondary spending cues."""
     rows = tuple(rows or ())
@@ -54,21 +77,22 @@ def _inspect(frame, rows, images, *, notice=False):
     head = ticket_header(frame, ev, images)
     if not head or store_grid(rows, frame=frame):
         return None
+    three = not notice and ribbon(frame, head, -1, three=True) is not None
+    inert = _pass_rows(frame, ev, head) if three else ()
     ad = [w for w in ev.words if w.text == "观看广告"]
-    if ad and (notice or len(ad) != 1 or not ad[0].inside(head.box(58, 104, 299, 185))):
+    offset = 376 if three else 177
+    if ad and (notice or len(ad) != 1 or not ad[0].inside(head.box(offset-45, 104, offset+45, 185))):
         return None
-    cues = ev.all_text + "|" + spend_text(rows, frame=frame)
+    rest = [row for row, word in zip(rows, ev.words) if word not in inert and word not in ad]
+    cues = "".join(compact(row.get("text")).upper() for row in rest) + "|" + spend_text(rest, frame=frame)
     if CRITICAL.search(cues) or PRICE_OR_CONFIRMATION.search(cues) or _VETO.search(cues):
         return None
     if any(re.search(r"金币|红币|钻石|人民币|抵扣|[+✚]", w.text)
            for w in ev.region(head.box(-565, -218, 565, 218), 0)):
         return None
-    # Remove only a single, positioned, read-only ad label from the veto check.
-    rest = [row for row in rows if compact(row.get("text")) != "观看广告"]
-    if (SPEND.search("".join(compact(row.get("text")).upper() for row in rest))
-            or SPEND.search(spend_text(rest, frame=frame))):
+    if SPEND.search(cues):
         return None
-    return ev, head
+    return ev, head, three
 
 
 def _center(ev, panel, pattern, bounds, minimum=.90):
@@ -76,8 +100,12 @@ def _center(ev, panel, pattern, bounds, minimum=.90):
     return word if word and word.score >= minimum and re.fullmatch(pattern, word.text) else None
 
 
-def _meter(ev, panel):
+def _meter(frame, ev, panel):
     words = tuple(ev.region(panel.box(-560, -65, 560, 4), 0))
+    # The white ticket emblem is verified separately before any offer.
+    words = tuple(w for w in words if not (
+        w.text in _BLUE and w.inside(panel.box(-54, -46, -25, -14))
+        and max(w.width, w.height) <= 54*panel.scale or meter_badge(frame, panel, w)))
     if not words:
         return None, True
     word = only(words)
@@ -134,8 +162,8 @@ def _body(frame, ev, panel, reader=None):
     return int(clock[1] or 0)*60+int(clock[2])
 
 
-def _slot(frame, ev, panel, side, caption):
-    slot = ribbon(frame, panel, side)
+def _slot(frame, ev, panel, side, caption, three):
+    slot = ribbon(frame, panel, side, three=three)
     if not slot:
         return None
     left, top, right, _ = slot.bounds
@@ -157,9 +185,10 @@ def _body_words(ev, slot):
     return words
 
 
-def _own_side(ev, panel, known):
+def _own_side(ev, panel, slot, known):
     """No unexplained label, amount, CTA or text crossing into this slot."""
     l, t, r, b = panel.box(-564, 62, 0, 217)
+    r = min(r, slot.bounds[2]+round(6*slot.scale))
     for w in ev.words:
         if w in known or w.y+w.height/2 <= t or w.y-w.height/2 >= b:
             continue
@@ -174,16 +203,17 @@ def _line(reader, roi, expected):
                 and compact(line.get("text")) == expected)
 
 
-def _left(frame, ev, panel, result, reader, seconds):
-    found = _slot(frame, ev, panel, -1, "所有票券")
+def _left(frame, ev, panel, result, reader, seconds, three):
+    found = _slot(frame, ev, panel, -1, "所有票券", three)
     if (not found or ev.all_text.count("所有票券") != 1 or not callable(reader) or result.tickets == 10
-            or panel.covered(frame, -563, 60, 0, 218)):
+            or panel.covered(frame, -563, 60, -197 if three else 0, 218)):
         return result
     slot, label = found
     words = _body_words(ev, slot)
-    text = only(w for w in words if w.text not in _BLUE)
+    text = only(w for w in words if w.text not in _BLUE and not (
+        len(w.text) == 1 and w.score < .50 and unicodedata.category(w.text) == "So"))
     if (not text or text.score < .90 or len(words) > 2
-            or not _own_side(ev, panel, (label, *words))):
+            or not _own_side(ev, panel, slot, (label, *words))):
         return result
     pieces = left_ink(frame, slot)
     if not pieces or not _line(reader, slot.roi(100, 28, caption=True), "所有票券"):
@@ -222,17 +252,23 @@ def _left(frame, ev, panel, result, reader, seconds):
     return replace(result, left="paid", left_point=slot.center, price=price)
 
 
-def _right(frame, ev, panel, result):
+def _right(frame, ev, panel, result, three):
     """Read the optional single-ticket alternative without exposing a target."""
-    found = _slot(frame, ev, panel, 1, "1张票券")
+    found = _slot(frame, ev, panel, 1, "1张票券", three)
     if not found or panel.covered(frame, 0, 62, 563, 218):
         return result
     slot, _ = found
-    word = only(_body_words(ev, slot))
+    words = _body_words(ev, slot)
+    word = only(w for w in words if w.text in ("免费", "观看广告"))
     if (not word or word.text not in ("免费", "观看广告") or word.score < .92
             or abs(word.x-slot.center[0]) > 18*slot.scale):
         return result
     style = right_style(frame, slot, word.text == "观看广告")
+    if len(words) > 1 and (len(words) != 2 or style not in {"ad", "ad_disabled"} or any(
+            len(w.text) != 1 or w.score >= .5 or w.text.isdigit()
+            or abs(w.x-slot.center[0]+51*slot.scale) > 7*slot.scale
+            for w in words if w != word)):
+        return result
     tail = tuple(ev.region(panel.box(0, 186, 563, 218), 0))
     count = None
     if tail:
@@ -255,10 +291,10 @@ def read_ticket_panel(frame, rows, read_line=None, *, images=None) -> TicketPane
     proof = _inspect(frame, rows, images)
     if not proof:
         return None
-    ev, panel = proof
+    ev, panel, three = proof
     if "票券已满" in ev.all_text:
         return None
-    tickets, unambiguous = _meter(ev, panel)
+    tickets, unambiguous = _meter(frame, ev, panel)
     result = TicketPanel(tickets=tickets, close_point=panel.close)
 
     def lines(roi):
@@ -271,8 +307,8 @@ def read_ticket_panel(frame, rows, read_line=None, *, images=None) -> TicketPane
     seconds = _body(frame, ev, panel, reader)
     if not unambiguous or seconds is None:
         return result
-    result = _left(frame, ev, panel, result, reader, seconds)
-    return _right(frame, ev, panel, result)
+    result = _left(frame, ev, panel, result, reader, seconds, three)
+    return _right(frame, ev, panel, result, three)
 
 
 def read_full_notice(frame, rows, *, images=None) -> Point | None:
@@ -280,7 +316,7 @@ def read_full_notice(frame, rows, *, images=None) -> Point | None:
     proof = _inspect(frame, rows, images, notice=True)
     if not proof:
         return None
-    ev, panel = proof
+    ev, panel, _ = proof
     if panel.covered(frame, -565, -138, 565, 216) or not panel.meter(frame, full=True):
         return None
     meter = _center(ev, panel, "10/10", (-43, -134, 178, -40), .92)

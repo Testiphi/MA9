@@ -18,6 +18,33 @@ _ART = {
 }
 
 
+def _registered(frame, sample, hit, minimum):
+    """Resolve one subpixel sampling offset on a fixed, already localized glyph."""
+    import cv2
+    import numpy as np
+
+    l, t, w, h = hit.box
+    padded = frame[t-1:t+h+1, l-1:l+w+1]
+    if padded.shape[:2] != (h+2, w+2):
+        return None
+    scores = cv2.matchTemplate(padded, sample, cv2.TM_CCOEFF_NORMED)
+    if (not np.isfinite(scores).all() or scores[1, 1] < .95
+            or np.count_nonzero(scores >= scores[1, 1]) != 1):
+        return None
+
+    def offset(line):
+        a, b, c = map(float, line)
+        curvature = a-2*b+c
+        return (a-c)/(2*curvature) if curvature < -.01 else 1.
+
+    dx, dy = offset(scores[1]), offset(scores[:, 1])
+    if max(abs(dx), abs(dy)) >= .5:
+        return None
+    patch = cv2.getRectSubPix(padded, (w, h), ((w+1)/2+dx, (h+1)/2+dy))
+    score = float(cv2.matchTemplate(patch, sample, cv2.TM_CCOEFF_NORMED)[0, 0])
+    return hit._replace(score=score) if score >= minimum and cv2.absdiff(patch, sample).mean() < 9 else None
+
+
 def _mark(frame, images, name, bounds, scales, minimum):
     import cv2
     from .vision import AmbiguousTemplate, best_template_peak, load_template
@@ -25,12 +52,16 @@ def _mark(frame, images, name, bounds, scales, minimum):
     base = load_template(images, "daily_events/" + name + ".png", _ART[name])
     if base is None:
         return None
-    samples = ((s, cv2.resize(base, None, fx=s, fy=s)) for s in dict.fromkeys(scales))
+    samples = {s: cv2.resize(base, None, fx=s, fy=s) for s in dict.fromkeys(scales)}
+    register = name in {"refill_title", "refill_blue", "tickets_full"}
     try:
-        hit = best_template_peak(frame, bounds, base, samples, unique_above=minimum, include_edge=True)
+        hit = best_template_peak(frame, bounds, base, samples.items(),
+                                 unique_above=.95 if register else minimum, include_edge=True)
     except AmbiguousTemplate:
         return None
-    return hit if hit and hit.score >= minimum else None
+    if hit and hit.score >= minimum:
+        return hit
+    return _registered(frame, samples[hit.scale], hit, minimum) if hit and register else None
 
 
 @dataclass(frozen=True)
@@ -155,23 +186,58 @@ class Slot:
         return frame[t+self.height+pad:b-pad, l+pad:r-pad]
 
 
-def ribbon(frame, panel, side):
+def pass_tile(frame, panel):
+    """Verify the isolated central pass ad visually. Never supply a target."""
+    import cv2
+
+    s = panel.scale
+    if panel.covered(frame, -198, 62, 198, 190):
+        return False
+    crop = panel.patch(frame, -207, 57, 207, 112)
+    pink = cv2.inRange(crop, (20, 0, 179), (154, 83, 255))
+    ribbons = cv2.connectedComponentsWithStats(pink)[2][1:].tolist()
+    if not only((l, t, w, h) for l, t, w, h, n in ribbons if
+                abs(w-386*s) <= 9*s and abs(h-32*s) <= 5*s and n >= .78*w*h
+                and abs(l+w/2-crop.shape[1]/2) < 5*s and abs(t+h/2-30*s) < 6*s):
+        return False
+    gold = panel.patch(frame, -190, 107, 190, 181)
+    yellow = cv2.inRange(gold, (0, 135, 170), (110, 255, 255))
+    return (cv2.countNonZero(yellow) >= .76*yellow.size
+            and (yellow[:, round(210*s):] > 0).mean() >= .92
+            and .03 <= (gold.max(axis=2) < 100).mean() <= .18)
+
+
+def meter_badge(frame, panel, word):
+    """The adjacent gold club emblem can produce a weak, single non-numeric glyph."""
+    import cv2
+
+    if (word.score > .40 or len(word.text) != 1 or word.text.isdigit()
+            or not word.inside(panel.box(-128, -48, -88, -11))):
+        return False
+    badge = panel.patch(frame, -142, -56, -80, -7)
+    gold = cv2.inRange(badge, (0, 105, 126), (136, 255, 255))
+    return .21 <= cv2.countNonZero(gold)/gold.size <= .48 and .30 <= (badge.max(axis=2) < 80).mean() <= .62
+
+
+def ribbon(frame, panel, side, *, three=False):
     """Locate each caption independently. A merged or shifted banner fails."""
     import cv2
 
     s = panel.scale
-    area = (-390, 54, 390, 116)
+    area = (-563, 54, 563, 116)
     l, t, _, _ = panel.box(*area)
     patch = panel.patch(frame, *area)
     pink = cv2.inRange(patch, (20, 0, 179), (154, 83, 255))
     blocks = cv2.connectedComponentsWithStats(pink)[2][1:].tolist()
+    offset = 376 if three else 177
     hit = only((x+l, y+t, w, h) for x, y, w, h, n in blocks
                if abs(w-342*s) <= 10*s and abs(h-30*s) <= 4*s and n > .78*w*h
-               and abs(x+l+w/2-panel.cx-side*177*s) <= 8*s and abs(y+t+h/2-panel.cy-85*s) <= 6*s)
+               and abs(x+l+w/2-panel.cx-side*offset*s) <= 8*s and abs(y+t+h/2-panel.cy-85*s) <= 6*s)
     if not hit:
         return None
     x, y, w, h = hit
-    if (side < 0 and x+w >= panel.cx-2*s) or (side > 0 and x <= panel.cx+2*s):
+    margin = (197 if three else 2)*s
+    if (side < 0 and x+w >= panel.cx-margin) or (side > 0 and x <= panel.cx+margin):
         return None
     if side < 0:
         # The all-tickets banner is printed in white on an uninterrupted
@@ -269,6 +335,17 @@ def right_style(frame, slot, ad):
     # A watch button has a small play glyph to the left of its caption.
     mask = (glyph.max(axis=2) < 130) if white >= .84 else (glyph.min(axis=2) >= 75)
     marks = cv2.connectedComponentsWithStats(mask.astype("uint8"))[2][1:]
+    if white >= .84:
+        # A white watch button can instead have a solid navy disk with a
+        # white triangle cut into it. It is always an inert advertisement.
+        disk = only((l, t, w, h) for l, t, w, h, n in marks
+                    if 20*s <= w <= 29*s and abs(w-h) < 4*s and .56 <= n/(w*h) <= .81)
+        if disk:
+            l, t, w, h = disk
+            holes = cv2.connectedComponentsWithStats((~mask).astype("uint8"))[2][1:]
+            if any(l < x and x+a < l+w and t < y and y+b < t+h and .31*w <= a <= .53*w
+                   and .35*h <= b <= .60*h and .35 <= n/(a*b) <= .76 for x,y,a,b,n in holes):
+                return "ad"
     ring = only((l, t, w, h) for l, t, w, h, n in marks
                 if 20*s <= w <= 33*s and 20*s <= h <= 33*s and abs(w-h) < 5*s and .08 <= n/(w*h) <= .45)
     if not ring:
