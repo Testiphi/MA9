@@ -38,7 +38,7 @@ class _Intent:
 
 
 _EVENTS = {
-    "daily_events": (*"DCBAS", "hunt", "condition"),
+    "daily_events": (*"DCBAS", "hunt", "hunt_rank", "condition"),
     "season_events": ("special", "rampage"),
 }
 

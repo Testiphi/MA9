@@ -54,16 +54,25 @@ class _Screen:
         return frame, tuple(rows or ())
 
     def press(self, frame, point):
-        self.check()
-        if point is None or self.layout != action_layout(frame) or time.monotonic() - self.stamp > 3.:
-            raise TicketRefillError("补票画面或按钮未确认")
+        from .engine.gateway import _LastCheck
+
+        def verify():
+            self.check()
+            if point is None or self.layout != action_layout(frame) or not 0 <= time.monotonic()-self.stamp <= 3.:
+                raise TicketRefillError("补票画面或按钮未确认")
+
+        verify()
         x, y = point
         overlay = capture_overlay(frame)
         if (not 0 <= x < self.layout.canvas_width or not 0 <= y < self.layout.canvas_height
                 or overlay and overlay[0]-12 <= x <= overlay[2]+12 and overlay[1]-12 <= y <= overlay[3]+12):
             raise TicketRefillError("补票按钮被遮挡，已停止")
-        if not self.tap(x, y):
-            raise TicketRefillError("补票操作未确认，不会重复点击")
+        # Touch dispatch can wait on accessibility or pause. Recheck the original
+        # observation at the port and grant a single input, including on season pages.
+        guard = _LastCheck(verify)
+        with guard:
+            if not self.tap(x, y) or guard.refused:
+                raise TicketRefillError("补票操作未确认，不会重复点击")
 
     def panel(self, frame, rows):
         from .event_ticket_panel import read_ticket_panel

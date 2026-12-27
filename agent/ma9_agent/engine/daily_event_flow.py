@@ -28,6 +28,8 @@ from .daily_condition_parser import (
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car
 from .gateway import Effect, Gateway
+from .hunt_rank_detail import HuntRankDetail
+from .hunt_session import hunt_hub as at_hunt_hub, scan_hunt
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS,
     Drive, accepted, entered, go, loaded, press, result, returned,
@@ -102,6 +104,7 @@ class HuntRound(_DailyRoundBase):
     ticket_cost: int = 2
     target_car: str | None = None
     car_title: str | None = None
+    rank_detail: HuntRankDetail = field(default_factory=HuntRankDetail)
 
 
 @dataclass
@@ -169,34 +172,17 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     return Press("选车", Effect.OPEN)
 
 
-def at_hunt_hub(run: Run, now: Any) -> Any:
-    memo: HuntRound = run.memo
-    memo.refill_request = None
-    facts = now.facts
-    if facts.get("pass_locked"):
-        return Finish("closed", dict(reason="pass_required", car_title=facts.get("car_title")))
-    car_title = facts.get("car_title")
-    if (memo.target_car and car_title
-            and memo.target_car.replace(" ", "").lower() != str(car_title).replace(" ", "").lower()):
+def _direct_hunt_detail(run: Run, now: Any) -> Any:
+    memo = run.memo
+    state = getattr(memo.port, "hunt_session", None)
+    if not (state and state.ranked and memo.hub_seen and memo.event_identity == state.title):
         return Press("返回", Effect.BACK)
-    if run.purse.read(facts) is None:
-        return Wait("hub_balance_unsteady")
-    if facts.get("pending_count") == 0:
-        return Finish("goal", dict(reason="hunt_packs_completed", car_title=car_title))
-    cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
-    if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
-        pending = facts.get("pending_count")
-        if type(pending) is not int or pending <= 0 or not prepare_if_allowed(run, now, "hunt", car_title):
-            return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
-    memo.ticket_cost = cost or memo.ticket_cost
-    memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
-    memo.event_identity = memo.car_title = car_title
-    if "选车" not in (now.read.controls if now.read else {}):
-        return Wait("hunt_hub_unready")
-    if run.inputs > 0 and run.watched < 2.2:
-        return Wait("waiting_hunt_garage")
-    memo.hub_seen = True
-    return Press("选车", Effect.OPEN)
+    picked = memo.rank_detail.observe(run, now)
+    if not isinstance(picked, PickerResult):
+        return picked
+    memo.selection = picked
+    memo.port._last_car_facts = dict(picked.facts)
+    return _handle_picker_outcome(run, picked)
 
 
 def at_cups_hub(run: Run, now: Any) -> Any:
@@ -254,7 +240,12 @@ def _choose_condition(run: Run) -> Any:
 
 def _choose_hunt(run: Run) -> Any:
     memo: HuntRound = run.memo
+    state = getattr(memo.port, "hunt_session", None)
+    if state and (state.ranked or not memo.hub_seen or not state.plan):
+        return Fail(Fault.HOST, "hunt_garage_unconfirmed")
     memo.selection = memo.port.choose(run, memo.car_title)
+    if state:
+        state.after_pick(memo.selection)
     return _handle_picker_outcome(run, memo.selection)
 
 
@@ -289,6 +280,8 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
     allowed_prices = (1,) if isinstance(memo, CupsRound) else (1, 2)
     if type(price) is not int or price not in allowed_prices:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
+    if isinstance(memo, HuntRound) and getattr(memo.port, "hunt_session", None) and price != memo.ticket_cost:
+        return Fail(Fault.SPENDING, "hunt_ticket_cost_changed")
     if type(tickets) is not int:
         return Wait("ticket_meter_unreadable")
     if tickets < price:
@@ -337,7 +330,9 @@ def _drive_condition(run: Run) -> Any:
 
 def _drive_hunt(run: Run) -> Any:
     memo: HuntRound = run.memo
-    return _run_drive(run, lambda cb, j: memo.port.drive(cb, joining=j, car_title=memo.car_title))
+    selection = memo.selection
+    actual = selection.facts.get("vehicle_title") if selection else None
+    return _run_drive(run, lambda cb, j: memo.port.drive(cb, joining=j, car_title=actual or memo.car_title))
 
 
 def _drive_cups(run: Run) -> Any:
@@ -417,6 +412,12 @@ def _returned_condition(run: Run, now: Any) -> Any:
 def _returned_hunt(run: Run, now: Any) -> Any:
     if check := _check_ticket_reconcile(run, now):
         return check
+    state = getattr(run.memo.port, "hunt_session", None)
+    if state and run.race and run.race.certain:
+        if now.facts.get("event_kind") != state.event:
+            return Wait("waiting_return_to_event")
+        if state.ranked:
+            run.memo.result["ranking_recorded"] = now.facts.get("rank_status") == "done"
     return returned(run, now)
 
 
@@ -451,6 +452,7 @@ def _build_daily_event_chart(
     name: str, hub_page: str, hub_handler: Callable[..., Any],
     choose_fn: Callable[..., Any], drive_fn: Callable[..., Any], return_handler: Callable[..., Any],
 ) -> Chart:
+    hunt = hub_page == "daily_hunt_hub"
     states = {s.name: s for s in (
         make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
@@ -465,9 +467,10 @@ def _build_daily_event_chart(
         State(
             "hub",
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),
-                "detail": press("返回", Effect.BACK), "menu": _at_hub_menu},
-            exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}),
-            budget=Budget(45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
+                "detail": _direct_hunt_detail if hunt else press("返回", Effect.BACK), "menu": _at_hub_menu},
+            exits=F({"choose", "hunt_scan", "launch", "refill_check"} if hunt else {"choose"}),
+            effects=F({Effect.OPEN, Effect.BACK}),
+            budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
         State("choose", run=choose_fn, exits=F({"launch", "refill_check"})),
         State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
@@ -492,6 +495,8 @@ def _build_daily_event_chart(
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4,
         ),
     )}
+    if hunt:
+        states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
     return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict", visits=8)
 
 
@@ -552,6 +557,9 @@ class HuntEventJob:
         self.engine = _make_ticket_engine(HUNT_EVENT_CHART, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
+        session = getattr(self.port, "hunt_session", None)
+        if session and (stop := session.end_if_done()):
+            return stop
         return self.engine.run(self.name, HuntRound(
             self.port, preview=self.preview, on_settled=self.on_settled, target_car=self.target_car,
         ))

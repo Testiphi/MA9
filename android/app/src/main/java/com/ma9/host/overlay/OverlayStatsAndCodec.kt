@@ -558,9 +558,10 @@ internal object OverlayConfigCodec {
             val target = if (special && event?.has("stage") == true) event.opt("stage") else 0
             val valid = selected in options && target is Int && target in 0..25
             if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
-            val checked = valid && obj.optJSONObject("queue")?.optBoolean(id, false) == true
             val oldMode = config.raceMode(id)
             val oldEvent = config.raceEvent(id)
+            val changedToRank = id == "daily_events" && selected == "hunt_rank" && selected != oldEvent
+            val checked = valid && !changedToRank && obj.optJSONObject("queue")?.optBoolean(id, false) == true
             if (config.isTaskChecked(id) != checked) {
                 config.setTaskChecked(id, checked)
                 diffs.add("队列·" + slot.title + if (checked) "已勾选" else "已取消")

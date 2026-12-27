@@ -32,6 +32,8 @@ from .daily_condition_parser import (
     read_header_text,
 )
 from .evidence import Control, Observation, PageRead, PageSpec
+from .hunt_objectives import read_hunt_title
+from .hunt_ranking import hunt_gallery_title, hunt_rank_hub
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
@@ -144,7 +146,8 @@ def condition_event_hub(
     """Declarative reader for Daily Condition Event hubs (e.g. PS Dragon dual-condition cards)."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or "寻车赛事" in obs.text
-            or "精选奖励" in obs.text or obs.once(_result).confirmed
+            or "精选奖励" in obs.text or "排名奖励" in obs.text and "单人奖励" not in obs.text
+            or obs.once(_result).confirmed
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
@@ -212,10 +215,15 @@ def daily_hunt_hub(
             or "车辆选择" in obs.text or "精选奖励" in obs.text or "活动规则" in obs.text
             or obs.once(_result).confirmed or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
-    if "寻车赛事" not in obs.text:
-        return None
     veh = vehicles or _load_vehicles(root)
-    car_title = screen.event_title(list(obs.rows), veh, gallery=False, frame=obs.frame) if veh else None
+    rank = None
+    if "巅峰赛事" in obs.text:
+        rank = hunt_rank_hub(obs, vehicles=veh, read_line=read_line, read_part=read_part)
+        if rank is None:
+            return None
+    elif "寻车赛事" not in obs.text or "排名奖励" in obs.text:
+        return None
+    car_title = rank.car_title if rank else read_hunt_title(obs.frame, obs.rows, veh, read_part=read_part)
     if not car_title:
         layout = layout_of_frame(obs.frame)
         hdr = read_header_text(obs.rows, _uw_left_rect(layout, (37, 112, 978, 178), v_anchor="top"), 0.75)
@@ -224,7 +232,7 @@ def daily_hunt_hub(
             return None
         car_title = m.group(1).strip()
 
-    badges = screen.hunt_badges(obs.frame, list(obs.rows))
+    badges = {} if rank else screen.hunt_badges(obs.frame, list(obs.rows))
     pass_locked, clean_rows = _non_footnote_pass_locked(obs)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play = None if pass_locked else _play_button(obs)
@@ -233,12 +241,15 @@ def daily_hunt_hub(
     images = _event_images(root, data_root)
     tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained = () if pass_locked else tuple(_removed_rows(obs.rows, clean_rows))
+    if rank and not pass_locked:
+        explained += tuple(rank.explained)
     pending_count = sum(1 for done in badges.values() if not done) if badges else None
     badge_sig = tuple(sorted(badges.items()))
     facts = dict(
         page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.hunt_hub",
-        event_kind="hunt",
+        event_kind="hunt_rank" if rank else "hunt",
+        rank_status=rank.status if rank else None,
         car_title=car_title,
         hunt_badges=badges,
         pending_count=pending_count,
@@ -248,7 +259,8 @@ def daily_hunt_hub(
         ready=(play is not None and not pass_locked),
     )
     return PageRead(
-        ("hunt_hub", car_title, badge_sig, tickets_left, pass_locked, play is not None),
+        ("hunt_hub", car_title, badge_sig, tickets_left, pass_locked, play is not None,
+         rank.status if rank else None),
         facts,
         controls,
         explained,
@@ -423,6 +435,9 @@ def match_gallery_daily_entry(
     keyword: str | None = None,
     car_name: str | None = None,
     hunt_any: bool = False,
+    ranking: bool = False,
+    read_line: Any = None,
+    read_part: Any = None,
     cup_grade: str | None = None,
     exclude_grades: frozenset[str] = frozenset(),
     vehicles: tuple[dict[str, Any], ...] = (),
@@ -432,9 +447,14 @@ def match_gallery_daily_entry(
         return None
     layout = layout_of_frame(obs.frame)
     hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
-    if not hdr:
+    if not hdr or ("巅峰赛事" in hdr or "寻车竞赛" in obs.text or "巅峰赛" in obs.text
+                   or "专属排名赛事" in obs.text) and not ranking:
         return None
-    if cup_grade is not None:
+    if ranking or (vehicles and (car_name is not None or hunt_any)):
+        if not hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
+                                  read_line=read_line, read_part=read_part):
+            return None
+    elif cup_grade is not None:
         m_cup = _CUP_TITLE_RE.fullmatch(hdr)
         if not m_cup:
             return None
@@ -457,7 +477,7 @@ def match_gallery_daily_entry(
         if car_name is not None and screen.key(found_car) != screen.key(car_name):
             return None
     elif keyword is not None:
-        if screen.compact(keyword) not in hdr:
+        if is_excluded_condition_title(hdr) or screen.compact(keyword) not in hdr:
             return None
     elif is_excluded_condition_title(hdr):
         return None

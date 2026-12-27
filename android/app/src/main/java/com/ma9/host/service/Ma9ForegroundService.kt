@@ -158,10 +158,17 @@ class Ma9ForegroundService : Service() {
                     }
                 }
                 "season_events" -> if (mode == "race") "赛季特赛（$budget）" else "赛季特赛（预演）"
-                "daily_events" -> when (mode) {
-                    "race" -> "每日赛事（$budget）"
-                    "settle" -> "每日赛事（仅续结算）"
-                    else -> "每日赛事（预演）"
+                "daily_events" -> {
+                    val name = when (params?.opt("event")) {
+                        "hunt_rank" -> "寻车排名"
+                        "hunt" -> "寻车条件"
+                        else -> "每日赛事"
+                    }
+                    name + when (mode) {
+                        "race" -> "（$budget）"
+                        "settle" -> "（仅续结算）"
+                        else -> "（预演）"
+                    }
                 }
                 "daily_loot" -> when (mode) {
                     "race" -> "车辆战利品（实车）"
@@ -250,6 +257,7 @@ class Ma9ForegroundService : Service() {
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
     private val refillConfirmation by lazy { TicketRefillConfirmation(this) }
+    private val huntAdvice by lazy { HuntAdvice(this) }
     @Volatile private var cycleFinish: AtomicBoolean? = null
     @Volatile private var lastStopReason: String = ""
 
@@ -786,6 +794,7 @@ class Ma9ForegroundService : Service() {
         confirmed: List<TicketRefillPolicy.Request>? = null,
     ) {
         if (refillConfirmation.showing) return
+        huntAdvice.cancel()
         val cycleRequest = items.firstOrNull { it.taskId == "basic_cycle" }?.params
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
@@ -901,6 +910,7 @@ class Ma9ForegroundService : Service() {
 
         worker.execute {
             var finalDetail = "已结束"
+            var huntMessage: String? = null
             val completedSummaries = mutableListOf<String>()
             val policy = QueueRunPolicy()
             var rotation: com.chaquo.python.PyObject? = null
@@ -1036,6 +1046,10 @@ class Ma9ForegroundService : Service() {
                         "任务返回信息不完整或状态异常，停止后续任务"
                     } else result.optString("summary", status)
                     val wasStopped = EmergencyStopBus.isStopping() || status == "stopped"
+                    if (ok && proof && !wasStopped && item.taskId == "daily_events" &&
+                        params.opt("event") == "hunt" && params.opt("mode") == "race") {
+                        HuntAdvice.message(report?.opt("hunt_advice"))?.let { huntMessage = it }
+                    }
 
                     if (wasStopped) {
                         val stopWhy = EmergencyStopBus.lastReason
@@ -1143,6 +1157,11 @@ class Ma9ForegroundService : Service() {
                 isTaskRunning = false
                 EmergencyStopBus.markStopped(finalDetail)
                 runningFlag.set(false)
+                huntMessage?.let { message ->
+                    mainHandler.post {
+                        if (!runningFlag.get() && !refillConfirmation.showing) huntAdvice.show(message)
+                    }
+                }
             }
         }
     }
@@ -1274,6 +1293,7 @@ class Ma9ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        huntAdvice.close()
         refillConfirmation.cancel()
         mainHandler.removeCallbacks(inputWatchdogRunnable)
         if (::inputSuspendController.isInitialized) {

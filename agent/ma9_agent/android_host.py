@@ -1077,10 +1077,12 @@ class AndroidHostSession:
         if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
                 and type(opts.get("rounds")) is int and opts["rounds"] == 0):
             return self._resume_daily_reward(started, event)
-        android_round_limit(opts)
-        choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "condition")
+        limit = android_round_limit(opts)
+        choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "hunt_rank", "condition")
         if not isinstance(event, str) or event not in choices:
             raise ValueError("请选择支持的赛事")
+        if event == "hunt_rank" and limit != 1:
+            raise ValueError("寻车排名仅允许一局")
         if mode == "race" and not self._can_live_drive(opts):
             return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
                                      "shizuku_required", time.monotonic() - started)

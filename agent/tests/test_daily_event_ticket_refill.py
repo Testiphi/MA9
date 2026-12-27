@@ -12,6 +12,7 @@ from ma9_agent.engine.car_picker import CarCandidate, PickerResult, PickerStatus
 from ma9_agent.engine.daily_condition_parser import ConditionCard
 from ma9_agent.engine.daily_event_host import DailyEventHost, resolve_daily_event_route
 from ma9_agent.engine.evidence import Car
+from ma9_agent.engine.hunt_objectives import HuntObjective
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.mp_flow import Drive
 from ma9_agent.event_refill import TicketRefillError, ticket_refill_for
@@ -65,7 +66,7 @@ class Scenario:
             if self.event == "condition":
                 common.update(title="试驾赛事", cards=(ConditionCard("完赛", 0, 2, "finish"),))
             elif self.event == "hunt":
-                common.update(car_title=self.car_title, pending_count=2)
+                common.update(car_title=self.car_title, pending_count=2, event_kind="hunt")
             else:
                 common.update(grade=self.event, goals=(Goal("Ferrari J50", self.launches, 3, 10),))
             return Screen(self.hub, {**common, **self.hub_overrides}, buttons=("比赛#选车", "返回"))
@@ -187,6 +188,14 @@ class Scenario:
             self.tickets = self.cost - 1
         return after
 
+    def read_board(self, port, title):
+        # Symbolic hub pages include an independent read of the full objective strip.
+        left = self.hub_overrides.get("pending_count", 2)
+        if left is None or self.page != self.hub or title != self.car_title:
+            return (), False
+        return (HuntObjective("car_timed", self.car_title, 42000, min(2, 2-left+self.launches),
+                              2, reward="blueprint"),), True
+
     def execute(self, mode="race", configured=True, **opts):
         params = dict(event=self.event, mode=mode, rounds=1)
         if configured:
@@ -194,6 +203,7 @@ class Scenario:
             params["ticket_refill"] = dict(event=self.event, mode="blue" if paid else "free", limit=int(paid))
         params.update(opts)
         with patch("ma9_agent.engine.bridge.Host", return_value=self.rig), \
+                patch("ma9_agent.engine.hunt_session.read_hunt_board", side_effect=self.read_board), \
                 patch("ma9_agent.runtime_config.load_resolved_strategies", return_value={}), \
                 patch.object(DailyEventHost, "choose", self.choose), patch.object(DailyEventHost, "drive", self.drive), \
                 patch("ma9_agent.event_refill.ticket_refill_for", self.factory), \

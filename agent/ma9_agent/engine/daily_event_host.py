@@ -35,10 +35,13 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionPlan, apply_perfect_nitro_policy
 from .dashboard_diag import human_stop_advice
-from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob
+from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
 from .daily_event_pages import match_gallery_daily_entry
+from .hunt_picker import hunt_policy
+from .hunt_session import HuntSession
 from .evidence import Control, Risk
 from .gateway import Stopped
+from .fuel_fast_forward import handle_fuel_fast_forward
 from .ledger import UNRESOLVED
 from .mp_flow import Drive
 from .resource_pack import ResourceResolver
@@ -202,6 +205,8 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
         return "daily.condition", "条件赛事", "condition"
     if low == "hunt":
         return "daily.hunt", "寻车赛事", "hunt"
+    if low == "hunt_rank":
+        return "daily.hunt", "寻车排名", "hunt_rank"
     if low == "cups":
         return "daily.cups", "杯赛蓝币", "cups"
     up = raw.upper()
@@ -228,12 +233,15 @@ class DailyEventHost:
     completed_cup_grades: set[str] = field(default_factory=set)
     reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
+    _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
+        self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
+                             if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
         if self.options.get("refill"):
             raise ValueError("state engine daily events never buy or refill tickets")
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
@@ -297,8 +305,10 @@ class DailyEventHost:
             return match_gallery_daily_entry(obs, cup_grade=self.cup_grade or "cups",
                                              exclude_grades=frozenset(self.completed_cup_grades), vehicles=self._vehicles)
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
-            return match_gallery_daily_entry(obs, car_name=self.hunt_car, hunt_any=(self.hunt_car is None),
-                                             vehicles=self._vehicles)
+            target = self.hunt_session.title or self.hunt_car
+            return match_gallery_daily_entry(obs, car_name=target, hunt_any=target is None,
+                                             vehicles=self._vehicles, ranking=self.hunt_session.ranked,
+                                             read_line=self.host.read_line, read_part=self.host.read_part)
         return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
 
     def _tap_confirmed_gallery_entry(self, ctrl: Control) -> bool:
@@ -365,6 +375,8 @@ class DailyEventHost:
             policy = DailyEventCarPolicy(priority_cars=priority, drained_ids=drained,
                                          allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
             return policy, CardReader(self.host.root)
+        if self.hunt_session and self.hunt_session.plan:
+            return hunt_policy(self.hunt_session.plan, drained), CardReader(self.host.root)
         pref_raw = self.options.get("cars")
         pref = tuple(str(c) for c in pref_raw) if isinstance(pref_raw, (list, tuple)) else ()
         policy = DailyEventCarPolicy(priority_cars=pref, drained_ids=drained,
@@ -380,6 +392,8 @@ class DailyEventHost:
         )
         picker = CarPicker(
             self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
+            fuel_popup=lambda car, seen: handle_fuel_fast_forward(self.host, run, car, seen),
+            fuel_skipped=self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
@@ -455,6 +469,8 @@ class DailyEventHost:
                 self._drained.discard(car_key)
         if self.mode_key == "daily.cups" and rec.cup_win is False and title:
             self.skipped_cup_cars.add(title)
+        if self.hunt_session:
+            self.hunt_session.settled(self, out_facts, rec, _parse_race_time_ms(out_facts.get("race_time")))
         if callable(self.on_progress):
             self.on_progress(rec, out_facts)
         return rec
@@ -482,7 +498,10 @@ def build_bridged_daily_event_job(
                                 speed_only_cars=port.speed_only_cars, on_settled=port.on_settled, journal=host.journal)
     else:
         raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
-    return port, job, {"mode": mode_key, "reconciliations": port.reconciliations}
+    meta = {"mode": mode_key, "reconciliations": port.reconciliations}
+    if port.hunt_session:
+        meta["hunt"] = port.hunt_session.report
+    return port, job, meta
 
 
 def run_android_daily_event_task(
@@ -495,6 +514,8 @@ def run_android_daily_event_task(
     ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
+    if ev_arg == "hunt_rank" and limit != 1:
+        raise ValueError("寻车排名仅允许一局")
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
     refiller = None
     if live and "ticket_refill" in opts:
@@ -524,6 +545,8 @@ def run_android_daily_event_task(
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
     }
+    if ev_arg in ("hunt", "hunt_rank"):
+        payload.update(summary.loot_meta.get("hunt") or {})
     if refiller is not None:
         payload["ticket_refill"] = refiller.report()
     if summary.report.status == "stopped":
@@ -531,18 +554,23 @@ def run_android_daily_event_task(
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
     if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
-        reason = ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
+        reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
+                   "already_ranked": "已有排名成绩"}.get(summary.facts.get("reason"))
+                  or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
                   else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
-                  else "没有可用车辆或燃油")
+                  else "没有可用车辆或燃油"))
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)
     if clean and not live and term == "preview" and summary.starts_sent == 0:
         return result_cls(True, task_id, "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
     if (clean and live and term in ("round_limit", "empty", "closed", "goal")
             and summary.starts_sent == summary.booked_rounds == len(recs) > 0
             and all(row["ok"] is True for row in recs)):
-        return result_cls(True, task_id, "completed",
-                          f"{label} · 已核对 {summary.booked_rounds} 局，金币 +{summary.booked_coins}",
-                          None, elapsed, payload)
+        note = f"已完成 {summary.booked_rounds} 局，金币 +{summary.booked_coins}"
+        if ev_arg == "hunt_rank":
+            note = "已跑 1 局，" + ("已登记成绩" if payload.get("ranking_recorded") else "排名待核实，不再重跑")
+        elif payload.get("hunt_advice"):
+            note = f"已完成 {summary.booked_rounds} 局，已止损"
+        return result_cls(True, task_id, "completed", f"{label} · {note}", None, elapsed, payload)
     reason = summary.report.reason or summary.status_code
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
     if starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"):

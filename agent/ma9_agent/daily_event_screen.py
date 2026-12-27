@@ -588,7 +588,7 @@ def gallery_reward_caption(frame, rows, directory, read_line):
                    for r in rows if confidence(r) >= .85 and len(r.get("box") or ()) == 4
                    and abs(r["box"][0]-x) <= 18 and low*h <= y-r["box"][1] <= high*h) == 1
 
-    featured = layout.bounds_ltrb_to_canvas((984, 152, 1262, 288), "right", v_anchor="center")
+    featured = layout.bounds_ltrb_to_canvas((984, 152, 1262, 252), "right", v_anchor="center")
     if (not above(r"巅峰赛事:[A-Za-z0-9 .()'\-]+", 4.3, 8.3)
             or not above("寻车竞赛", 2.2, 4.0)
             or not above(r"规则:使用在寻车赛事中收集的车辆比赛,.*", 1.4, 2.8)

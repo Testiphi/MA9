@@ -7,11 +7,12 @@ so the ``Chart``'s ``launch`` state can dispatch ``发车`` through ``Engine._st
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Callable
 
 from ..chart import Run
 from ..evidence import Car, Risk, Sighting
-from ..gateway import Gateway
+from ..gateway import Effect, Gateway
 from ..recovery import Fault, FaultError
 from .card_reader import CardReader
 from .policy import CarSelectionPolicy, candidate_keys
@@ -34,6 +35,8 @@ class CarPicker:
         reread_roi: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         read_line: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         switch_td_on: Callable[[], bool] | None = None,
+        fuel_popup: Callable[[CarCandidate, Sighting], str | None] | None = None,
+        fuel_skipped: set[str] | None = None,
         max_swipes: int = 8,
     ):
         self.gateway = gateway
@@ -45,6 +48,8 @@ class CarPicker:
         self.reread_roi = reread_roi
         self.read_line = read_line
         self.switch_td_on = switch_td_on
+        self.fuel_popup = fuel_popup
+        self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
         self.max_swipes = max_swipes
 
     def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate) -> bool:
@@ -82,6 +87,14 @@ class CarPicker:
         for attempt in range(22):
             self.clock.sleep(0.30 if attempt else 0.55)
             seen = self.gateway.look(force_ocr=True, force_full=True) if attempt >= 3 else self.gateway.look()
+            if self.fuel_popup is not None:
+                action = self.fuel_popup(candidate, seen)
+                if action == "refueled":
+                    continue  # The original detail, identity, oil and TD gates must still pass.
+                if action == "skip":
+                    return PickerResult(PickerStatus.UNSURE, "fuel_temporarily_skipped", candidate, summary=summary)
+                if action is not None:
+                    return PickerResult(PickerStatus.UNSURE, "fuel_unconfirmed", fault=Fault.HOST)
             if seen.page is None:
                 last_diag = {"page": None, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
                 continue
@@ -151,6 +164,20 @@ class CarPicker:
 
     def pick(self, run: Run | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""
+        for _ in range(self.max_swipes + 1):
+            found = self._scan(run)
+            if found.reason != "fuel_temporarily_skipped" or found.candidate is None:
+                return found
+            keys = candidate_keys(found.candidate)
+            if not keys or self.fuel_skipped.intersection(keys):
+                return PickerResult(PickerStatus.UNSURE, "fuel_skip_identity", fault=Fault.HOST)
+            self.fuel_skipped.update(keys)
+            if not self.gateway.press("返回", Effect.BACK).dispatched:
+                return PickerResult(PickerStatus.UNSURE, "fuel_return_unconfirmed", fault=Fault.HOST)
+            self.clock.sleep(.8)
+        return PickerResult(PickerStatus.UNSURE, "fuel_skip_budget", fault=Fault.HOST)
+
+    def _scan(self, run: Run | None) -> PickerResult:
         try:
             seen, saw_left = self.scroller.ensure_origin()
         except FaultError as exc:
@@ -175,6 +202,9 @@ class CarPicker:
             visible = self.reader.read_visible(
                 seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line
             )
+            if self.fuel_skipped:
+                visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
+                           if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
             uncertain_cnt = memory.observe(
                 swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None)
             )

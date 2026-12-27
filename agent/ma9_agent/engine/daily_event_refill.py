@@ -40,12 +40,14 @@ def prepare_if_allowed(run: Run, now: Sighting, event: str, identity: str | None
     if (memo.preview or memo.refill_attempted or not callable(getattr(ref, "refill", None))
             or run.launched or run.race is not None or run.permit is not None
             or not isinstance(identity, str) or not identity.strip()
-            or event not in (*"DCBAS", "hunt", "condition") or event != getattr(memo.port, "event_arg", None)
+            or event not in (*"DCBAS", "hunt", "hunt_rank", "condition") or event != getattr(memo.port, "event_arg", None)
             or not now.complete or now.obs.ocr_reused or now.obs.reused_from is not None
             or now.read.provisional or now.risk.level > Risk.GLYPH):
         return False
     cost, left = now.facts.get("ticket_cost"), now.facts.get("tickets")
-    allowed = (1, 2) if event in ("hunt", "condition") else (1,)
+    allowed = (2,) if event == "hunt_rank" else (1, 2) if event in ("hunt", "condition") else (1,)
+    if event == "hunt_rank" and (now.facts.get("event_kind") != event or now.facts.get("rank_status") != "new"):
+        return False
     wallet = balance_of(now.facts)
     if (type(cost) is not int or cost not in allowed or type(left) is not int or not 0 <= left < cost
             or not wallet or wallet != run.purse.known or "选车" not in now.read.controls):
@@ -61,7 +63,14 @@ def _eligible_car(memo, req: RefillRequest) -> bool:
             or picked.candidate is None or picked.candidate.uncertain or not picked.candidate.playable):
         return False
     keys = candidate_keys(picked.candidate)
+    if req.event == "hunt_rank":
+        return (memo.car_title == req.identity and canonical_car_key(req.identity) in keys
+                and not memo.port.hunt_session.entered and not memo.port.hunt_session.stopped)
     if req.event == "hunt":
+        hunt = getattr(memo.port, "hunt_session", None)
+        if hunt and (hunt.stopped or not hunt.plan or not hunt.plan.accepts(
+                picked.facts.get("vehicle_title"), picked.car.score)):
+            return False
         return bool(memo.car_title and memo.car_title == req.identity)
     if req.event == "condition":
         return any(

@@ -17,6 +17,7 @@ from ..device_port import ReceiptOverlay
 from ..loot_replay import load_loot_rules
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
+from .fuel_fast_forward import handle_fuel_fast_forward
 from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
 from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
@@ -74,6 +75,7 @@ class LootHost:
     max_race_s: float = 195.0
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
+    _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
@@ -140,6 +142,8 @@ class LootHost:
             scroller,
             policy,
             tap_fn=self.host.tap,
+            fuel_popup=lambda car, seen: handle_fuel_fast_forward(self.host, run, car, seen),
+            fuel_skipped=self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),

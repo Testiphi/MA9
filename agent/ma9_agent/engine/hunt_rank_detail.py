@@ -123,7 +123,7 @@ def _resources(run, now):
         return Wait("rank_detail_wallet_unconfirmed")
     if tickets < cost:
         req = memo.refill_request
-        if (not req or memo.preview or memo.refill_attempted or req.event != "hunt"
+        if (not req or memo.preview or memo.refill_attempted or req.event != "hunt_rank"
                 or req.identity != memo.car_title or req.cost != cost or req.tickets != tickets
                 or req.session != run.purse.session or req.balance != wallet
                 or not callable(getattr(req.service, "refill", None))

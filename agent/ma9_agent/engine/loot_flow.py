@@ -94,7 +94,10 @@ def at_daily_gallery(run: Run, now) -> Any:
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "战利品入口" in controls:
-        return Press("战利品入口", Effect.OPEN)
+        # An acknowledged entry can arrive at the end of a slow gallery scan.
+        # Start a fresh hub observation budget only for the actual Enter action.
+        destination = "hub" if controls["战利品入口"].label == "进入" else None
+        return Press("战利品入口", Effect.OPEN, then=destination)
     if "战利品卡片" in controls:
         return Press("战利品卡片", Effect.OPEN)
     if run.streak >= 3:
@@ -140,6 +143,12 @@ def at_loot_hub(run: Run, now) -> Any:
 
 def at_hub_menu(run: Run, now) -> Any:
     return Wait("entering_loot_garage") if run.memo.garage_request_input is not None else Press("返回", Effect.BACK)
+
+
+def _await_loot_hub(run: Run, now) -> Any:
+    if run.watched < 10 or run.streak < 3:
+        return Wait("entering_loot_hub")
+    return Go("approach")
 
 
 def choose_loot(run: Run) -> Any:
@@ -254,13 +263,14 @@ LOOT_STATES = {
             "hub",
             on=dict(
                 loot_hub=at_loot_hub,
+                daily_gallery=_await_loot_hub,
                 loot_garage=go("choose"),
                 receipt=press("继续", Effect.CONTINUE),
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,
             ),
             waits=F({"reveal"}),
-            exits=F({"choose"}),
+            exits=F({"choose", "approach"}),
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(60, inputs=8),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),

@@ -246,6 +246,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("hunt_tickets", (1015, 76, 1265, 168), "right", "top"),
         AnchorRoi("hunt_solo_tab", (960, 165, 1180, 235), "right", "top", ultrawide_stretch=True),
         AnchorRoi("hunt_cards_band", (24, 260, 920, 575), "stretch", "center"),
+        AnchorRoi("hunt_rank_footer", (36, 616, 851, 710), "left", "bottom", ultrawide_stretch=True),
         AnchorRoi("hunt_play", (955, 610, 1250, 708), "right", "bottom"),
     )),
     "daily_cups_hub": PageRoiSet("daily_cups_hub", (

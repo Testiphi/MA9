@@ -58,14 +58,15 @@ def observation(seq, model, *, make="NISSAN", rating="3,920/4,127", label_score=
 def context(tickets=5):
     vehicles = (dict(id="one", title=TITLE, **{"class": "A"}),
                 dict(id="other", title="Lamborghini Miura Concept", **{"class": "B"}))
-    port = NS(_vehicles=vehicles, ticket_refiller=Mock(), host=Mock())
+    port = NS(_vehicles=vehicles, ticket_refiller=Mock(), host=Mock(), event_arg="hunt_rank",
+              hunt_session=NS(ranked=True, entered=False, stopped=""))
     memo = HuntRound(port, hub_seen=True, event_identity=TITLE, car_title=TITLE, ticket_cost=2, tickets_before=tickets)
     purse = Purse()
     purse.known = WALLET
     run = NS(memo=memo, purse=purse, log=Mock(), last_input_at=1., inputs=1, state_visits=1,
              launched=False, race=None, permit=None)
     if tickets < 2:
-        memo.refill_request = RefillRequest("hunt", TITLE, 2, tickets, WALLET, purse.session, port.ticket_refiller)
+        memo.refill_request = RefillRequest("hunt_rank", TITLE, 2, tickets, WALLET, purse.session, port.ticket_refiller)
     return run
 
 
@@ -201,7 +202,7 @@ class HuntRankDetailTests(unittest.TestCase):
     def test_shortfall_without_exact_request_is_not_an_eligible_car(self):
         for issue in ("missing", "event", "identity", "cost", "session", "balance", "preview", "spent"):
             run, probe = context(1), HuntRankDetail()
-            bad = dict(event="A", identity="Another car", cost=1, session="another", balance=(15, 80))
+            bad = dict(event="hunt", identity="Another car", cost=1, session="another", balance=(15, 80))
             if issue in bad:
                 run.memo.refill_request = replace(run.memo.refill_request, **{issue: bad[issue]})
             if issue == "missing": run.memo.refill_request = None
