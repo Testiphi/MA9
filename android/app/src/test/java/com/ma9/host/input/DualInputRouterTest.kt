@@ -71,6 +71,44 @@ class DualInputRouterTest {
         assertTrue(primary.sent.isEmpty())
     }
 
+    @Test fun shizukuOnlyCanDispatchAndRequiredMultitouchCannotUseAccessibility() {
+        fallback.ready = false
+        assertTrue(router.isReady())
+        assertTrue(router.tap(1, 2))
+        assertEquals(listOf("tap"), primary.sent)
+        assertTrue(fallback.sent.isEmpty())
+
+        fallback.ready = true
+        primary.ready = false
+        assertTrue(router.isReady())
+        assertFalse(router.isMultitouchReady())
+        assertNull(router.selectForInput(multitouch = true))
+        assertTrue(fallback.sent.isEmpty())
+    }
+
+    @Test fun selectedBackendRejectsEveryInputFromBeforeDisconnectEvenAfterContinue() {
+        val selected = requireNotNull(router.selectForInput())
+        assertTrue(bus.suspendForInputDisconnect())
+        assertTrue(bus.resumeFromInputDisconnect())
+
+        assertFalse(selected.tap(1, 2))
+        assertFalse(selected.swipe(1, 2, 3, 4, 260))
+        assertFalse(selected.touchDown(1, 2))
+        assertFalse(selected.touchMove(1, 2))
+        assertTrue(primary.sent.isEmpty() && fallback.sent.isEmpty())
+    }
+
+    @Test fun disconnectedHoldIsNeverMovedOrReleasedOnAnotherBackend() {
+        assertTrue(router.touchDown(1, 2, 1))
+        primary.ready = false
+
+        assertFalse(router.touchMove(2, 3, 1))
+        assertTrue(router.touchUp(1))
+        assertTrue(router.tap(4, 5))
+        assertEquals(listOf("down"), primary.sent)
+        assertEquals(listOf("tap"), fallback.sent)
+    }
+
     @Test fun pauseDuringBackendProbeInvalidatesEvenAResumedAction() {
         primary.probe = { check(bus.pause()); check(bus.resume()) }
         for (online in listOf(true, false)) {
@@ -94,7 +132,7 @@ class DualInputRouterTest {
         assertTrue(router.touchUp(1))
         router.releaseAll()
         assertEquals(listOf("down", "move", "up", "release"), primary.sent)
-        assertTrue(fallback.sent.isEmpty())
+        assertEquals(listOf("release"), fallback.sent)
     }
 
     @Test fun inactiveTasksCannotDispatchViaEitherBackend() {
@@ -269,8 +307,9 @@ class DualInputRouterTest {
         assertTrue(router.isDegradedToAccessibility)
         assertEquals(1, diagEvents.size)
 
-        // selectForInput now routes to accessibility, and multitouch requests are rejected while degraded.
-        assertNull(router.selectForInput(epoch, multitouch = true))
+        // Shizuku remains available for a required multi-touch task while basic input cools down.
+        assertTrue(router.isMultitouchReady())
+        assertEquals("primary", router.selectForInput(epoch, multitouch = true)?.name)
         assertTrue(router.selectForInput(epoch)?.tap(9, 9) == true)
         assertEquals(listOf("tap"), fallback.sent)
 

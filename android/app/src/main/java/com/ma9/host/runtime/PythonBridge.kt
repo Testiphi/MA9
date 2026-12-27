@@ -147,16 +147,20 @@ class PythonBridge(
 
         private fun mayInput(): Boolean {
             if (requiresInput && waitIfPausedOrStopping()) return false
-            if (requiresInput && !inputBackend.isReady()) return false
+            if (requiresInput && !isRequiredInputReady()) return false
             return inputGeometry != null && inputGeometry == captureManager.frameGeometry &&
                 captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
         }
 
         private fun frameBackend(multitouch: Boolean = false): InputBackend? {
             if (!mayInput()) return null
-            return if (inputBackend is DualInputRouter) inputBackend.selectForInput(captureEpoch, multitouch || requireMultitouch)
-            else if (requireMultitouch && !inputBackend.supportsMultitouch) null
-            else inputBackend
+            return if (inputBackend is DualInputRouter) {
+                inputBackend.selectForInput(captureEpoch, multitouch || requireMultitouch)
+            } else if ((requireMultitouch || multitouch) && !inputBackend.supportsMultitouch) {
+                null
+            } else {
+                inputBackend
+            }
         }
 
         private val gameGate = GameLifecycleGate(
@@ -228,10 +232,15 @@ class PythonBridge(
             return EmergencyStopBus.waitIfPausedOrStopping()
         }
 
-        fun isInputReady(): Boolean = !requiresInput ||
-            (inputBackend.isReady() && inputSuspendController?.isCurrentlyReady() != false &&
-                (!requireMultitouch || inputBackend.supportsMultitouch) &&
-                EmergencyStopBus.captureEpoch() >= 0L)
+        private fun isRequiredInputReady(): Boolean =
+            inputSuspendController?.isCurrentlyReady() ?: when {
+                requireMultitouch && inputBackend is DualInputRouter -> inputBackend.isMultitouchReady()
+                requireMultitouch -> inputBackend.supportsMultitouch && inputBackend.isReady()
+                else -> inputBackend.isReady()
+            }
+
+        fun isInputReady(): Boolean =
+            !requiresInput || (isRequiredInputReady() && EmergencyStopBus.captureEpoch() >= 0L)
 
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 
@@ -240,7 +249,9 @@ class PythonBridge(
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
 
-        fun getSupportsMultitouch(): Boolean = inputBackend.supportsMultitouch
+        fun getSupportsMultitouch(): Boolean =
+            if (requireMultitouch && inputBackend is DualInputRouter) inputBackend.isMultitouchReady()
+            else inputBackend.supportsMultitouch
 
         fun getInputBackendName(): String = inputBackend.name
 

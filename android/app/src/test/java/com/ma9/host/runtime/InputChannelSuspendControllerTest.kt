@@ -48,7 +48,8 @@ class InputChannelSuspendControllerTest {
         EmergencyStopBus.clockMs = { nowMs }
         EmergencyStopBus.resetForNewRun()
         controller = InputChannelSuspendController(
-            isInputReady = { a11y.isReady() },
+            isInputReady = router::isReady,
+            isMultitouchReady = router::isMultitouchReady,
             releaseInputs = { router.releaseAll() },
             timeoutMs = 60_000L,
             clockMs = { nowMs },
@@ -70,10 +71,8 @@ class InputChannelSuspendControllerTest {
         assertTrue(beforeEpoch >= 0L)
         assertTrue(controller.evaluateNow())
 
-        // Shizuku stays connected, but the required Accessibility service disconnects.
-        shizuku.ready = true
         a11y.ready = false
-        assertTrue(router.isReady())
+        assertFalse(router.isReady())
         assertFalse(controller.evaluateNow())
 
         assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
@@ -81,8 +80,68 @@ class InputChannelSuspendControllerTest {
         assertFalse(EmergencyStopBus.isStopping())
         assertEquals(-1L, EmergencyStopBus.captureEpoch())
         assertFalse(EmergencyStopBus.inputStillCurrent(beforeEpoch))
-        assertTrue(shizuku.releases.isNotEmpty())
+        assertEquals(listOf("release"), a11y.releases)
+        assertEquals(listOf("release"), shizuku.releases)
         assertTrue(logs.any { it.contains(InputChannelSuspendController.CAPSULE_PROMPT_ZH) })
+    }
+
+    @Test
+    fun disconnectOfOneChannelLeavesBasicRunWithOtherChannel() {
+        shizuku.ready = true
+        val beforeEpoch = EmergencyStopBus.captureEpoch()
+
+        a11y.ready = false
+        controller.onChannelStateChanged()
+        assertTrue(controller.evaluateNow())
+
+        a11y.ready = true
+        shizuku.ready = false
+        controller.onChannelStateChanged()
+        assertTrue(controller.evaluateNow())
+        assertEquals(beforeEpoch, EmergencyStopBus.captureEpoch())
+        assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
+        assertTrue(a11y.releases.isEmpty())
+        assertTrue(shizuku.releases.isEmpty())
+    }
+
+    @Test
+    fun shizukuOnlyRunSuspendsAndWaitsForUserAfterAccessibilityTakesOver() {
+        shizuku.ready = true
+        a11y.ready = false
+        assertTrue(controller.evaluateNow())
+        val beforeEpoch = EmergencyStopBus.captureEpoch()
+
+        shizuku.ready = false
+        controller.onChannelStateChanged()
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertEquals(listOf("release"), shizuku.releases)
+
+        a11y.ready = true
+        controller.onChannelStateChanged()
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertEquals(InputChannelSuspendController.CAPSULE_READY_ZH, controller.waitingPrompt())
+        assertTrue(controller.resumeByUser())
+        assertFalse(EmergencyStopBus.inputStillCurrent(beforeEpoch))
+    }
+
+    @Test
+    fun requiredMultitouchWaitsForShizukuEvenWithAccessibilityConnected() {
+        shizuku.ready = true
+        controller.beginRun(requiresInput = true, requiresMultitouch = true)
+        assertTrue(controller.activeRunRequiresMultitouch)
+        assertTrue(controller.evaluateNow())
+
+        shizuku.ready = false
+        controller.onChannelStateChanged()
+        assertTrue(router.isReady())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertEquals(InputChannelSuspendController.MULTITOUCH_PROMPT_ZH, controller.waitingPrompt())
+        assertFalse(controller.resumeByUser())
+
+        shizuku.ready = true
+        controller.onChannelStateChanged()
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertTrue(controller.resumeByUser())
     }
 
     @Test

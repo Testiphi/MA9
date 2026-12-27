@@ -78,7 +78,7 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         releaseAllTouches()
-        notifyConnectionChanged(isConnected())
+        if (instance === this) notifyConnectionChanged(true)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -92,15 +92,15 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        releaseAllTouches()
         if (instance === this) {
             instance = null
             notifyConnectionChanged(false)
         }
-        releaseAllTouches()
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event != null &&
+        if (instance === this && event != null &&
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
             event.action == KeyEvent.ACTION_DOWN
         ) {
@@ -145,14 +145,13 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (dur >= 260L) {
             val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
             val drag = newGestureBuilder().addStroke(dragStroke).build()
-            if (dispatchBlocking(drag, dur + 2000L, epoch)) {
-                val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
-                val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
-                val end = newGestureBuilder().addStroke(holdStroke).build()
-                val released = dispatchBlocking(end, 1500L, null)
-                return released && EmergencyStopBus.inputStillCurrent(epoch)
-            }
-            if (!EmergencyStopBus.inputStillCurrent(epoch)) return false
+            // A lost acknowledgement can follow a delivered drag. Only send its release continuation.
+            if (!dispatchBlocking(drag, dur + 2000L, epoch)) return false
+            val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
+            val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
+            val end = newGestureBuilder().addStroke(holdStroke).build()
+            val released = dispatchBlocking(end, 1500L, null)
+            return released && EmergencyStopBus.inputStillCurrent(epoch)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), dur + 2000L, epoch)
