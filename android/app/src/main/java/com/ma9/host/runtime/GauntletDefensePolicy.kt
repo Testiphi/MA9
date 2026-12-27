@@ -1,0 +1,197 @@
+package com.ma9.host.runtime
+
+import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
+import kotlin.math.abs
+
+/** Manual defense tasks never come from the checked queue, an import or a restart. */
+internal object GauntletDefensePolicy {
+    const val PREPARE = "defense_prepare"
+    const val HOLD = "defense_hold"
+    const val DEFAULT_SECOND = 60
+    val beijing: ZoneOffset = ZoneOffset.ofHours(8)
+    private val clockFormat = Regex("""23:4[34]:[0-5][0-9]""")
+    private val timestampFormat = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T23:4[34]:[0-5][0-9](?:\.[0-9]{1,6})?\+08:00""")
+    private val holdEnd = LocalTime.of(23, 45)
+    private val submittedFields = listOf("attempted_at", "hold_due", "delay_seconds", "receipt")
+
+    fun isDefense(event: Any?): Boolean = event == PREPARE || event == HOLD
+
+    fun clockAt(second: Int): String {
+        require(second in 0..119)
+        return String.format(Locale.ROOT, "23:%02d:%02d", 43 + second / 60, second % 60)
+    }
+
+    data class Request(val event: String, val holdClock: String? = null) {
+        val hold: Boolean get() = event == HOLD
+
+        init {
+            require(if (hold) holdClock != null && clockFormat.matches(holdClock)
+                else event == PREPARE && holdClock == null)
+        }
+
+        /** Produces only the unauthorised request. A copied JSON object cannot carry approval. */
+        fun params(): JSONObject = JSONObject().put("event", event).put("mode", "race").put("rounds", 1)
+            .also { if (hold) it.put("hold_clock", holdClock) }
+
+        fun due(now: Instant): OffsetDateTime? {
+            val clock = holdClock ?: return null
+            val sunday = now.atOffset(beijing).toLocalDate().with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
+            return sunday.atTime(LocalTime.parse(clock)).atOffset(beijing)
+        }
+
+        fun issue(now: Instant): String? {
+            val day = now.atOffset(beijing).dayOfWeek
+            if (day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY) return "请在北京时间周六或周日启动防守"
+            if (hold && !now.isBefore(checkNotNull(due(now)).toInstant())) return "所选进组时间已过，请重新选择"
+            return null
+        }
+    }
+
+    /** Reject a serialized confirmation even when the caller also happens to be an overlay. */
+    fun request(
+        items: List<OverlayConfigStore.QueuedTask>,
+        fromOverlay: Boolean,
+        now: Instant = Instant.now(),
+    ): Request? {
+        if (items.none { item ->
+                val p = item.params
+                (p.opt("event") as? String)?.startsWith("defense_") == true ||
+                    p.has("hold_clock") || p.has("hold_confirmed")
+            }) return null
+        require(fromOverlay && items.size == 1 && items[0].taskId == "gauntlet")
+        val request = checkNotNull(parse(items[0].params, worker = false))
+        require(request.issue(now) == null)
+        return request
+    }
+
+    private fun parse(params: JSONObject, worker: Boolean): Request? {
+        if (params.opt("mode") != "race" || params.opt("rounds") != 1) return null
+        return when (params.opt("event")) {
+            PREPARE -> if (params.length() == 3) Request(PREPARE) else null
+            HOLD -> {
+                val time = params.opt("hold_clock") as? String ?: return null
+                if (!clockFormat.matches(time) || params.length() != (if (worker) 5 else 4) ||
+                    (worker && params.opt("hold_confirmed") != true)) return null
+                Request(HOLD, time)
+            }
+            else -> null
+        }
+    }
+
+    /** The grant lives only on the synchronous confirmation callback's stack. */
+    class ConfirmationGate {
+        private var pending: Request? = null
+
+        fun confirm(request: Request, dispatch: () -> Unit) {
+            check(request.hold && pending == null)
+            pending = request
+            try {
+                dispatch()
+            } finally {
+                cancel()
+            }
+        }
+
+        fun consume(request: Request): Boolean {
+            val grant = pending
+            cancel()
+            return request.hold && request == grant
+        }
+
+        fun cancel() {
+            pending = null
+        }
+    }
+
+    fun resultMatches(
+        params: JSONObject,
+        report: JSONObject?,
+        status: String,
+        checkedAt: Instant = Instant.now(),
+    ): Boolean {
+        val request = parse(params, worker = true) ?: return false
+        if (report == null || (report.opt("session") as? String).isNullOrBlank() ||
+            report.opt("event") != request.event || report.opt("mode") != "race" ||
+            (report.has("rounds") && report.opt("rounds") != 1) || report.has("ticket_refill") ||
+            report.opt("pending_challenge") != false || report.opt("completed_challenges") != 0 ||
+            report.opt("refreshes") != 0 || report.optJSONArray("ticket_debits")?.length() != 0 ||
+            !walletSafe(report)) return false
+        if (request.hold) {
+            if (report.opt("hold_clock") != request.holdClock ||
+                report.has("hold_confirmed") && report.opt("hold_confirmed") != true) return false
+        } else if (report.has("hold_clock") || report.has("hold_confirmed")) return false
+
+        val prepared = report.opt("prepared_defense") as? Boolean ?: return false
+        val reused = report.opt("reused_defense") as? Boolean ?: return false
+        val times = report.optJSONArray("qualification_times_ms") ?: return false
+        val races = report.optJSONArray("races") ?: return false
+        val noAttempt = report.opt("attempted") == false && report.opt("submitted") == false &&
+            submittedFields.none { report.has(it) }
+        if (status == "skipped") {
+            return noAttempt && !prepared && !reused && times.length() == 0 && races.length() == 0 &&
+                report.opt("hold_screen") == false && report.opt("phase") == "stop_already_ranked" &&
+                report.opt("reason") == "already_ranked" &&
+                report.opt("screen") in setOf("home_duel_card", "ranked_lobby")
+        }
+        if (status != "completed" || prepared == reused || times.length() != 5 ||
+            (0 until 5).any { (times.opt(it) as? Int ?: 0) !in 5_000..180_000 } ||
+            races.length() != (if (prepared) 5 else 0)) return false
+        for (i in 0 until races.length()) {
+            val race = races.optJSONObject(i) ?: return false
+            if (race.opt("race_slot") != i + 1 || race.opt("challenge") != 1 || race.opt("verified") != true) {
+                return false
+            }
+        }
+        if (!request.hold) {
+            return noAttempt && report.opt("phase") == "stop_hold_qualified" &&
+                report.opt("screen") == "qualification_results" && report.opt("hold_screen") == true &&
+                report.opt("reason") == "qualification_held"
+        }
+        return report.opt("attempted") == true && report.opt("submitted") == true &&
+            report.opt("hold_screen") == false && report.opt("phase") == "stop_daily_done" &&
+            report.opt("reason") == "ranked_lobby_observed" && report.opt("screen") == "ranked_lobby" &&
+            report.opt("receipt") == "ranked_lobby" && validWindow(request, report, checkedAt)
+    }
+
+    private fun walletSafe(report: JSONObject): Boolean {
+        val blue = report.opt("blue_before") as? Int ?: return false
+        val coins = report.opt("coins_before") as? Int ?: return false
+        val blueAfter = report.opt("blue_after") as? Int ?: return false
+        val coinsAfter = report.opt("coins_after") as? Int ?: return false
+        if (blue < 0 || coins < 0 || blueAfter < blue || coinsAfter < coins || report.has("ticket_debit")) return false
+        for (field in listOf("race_in_flight", "suspected_start", "pending_start")) {
+            if (report.has(field) && report.opt(field) != false) return false
+        }
+        for (field in listOf("blue_spent", "blue_tokens_spent", "coins_spent", "tickets_used", "coin_refreshes_used")) {
+            if (report.has(field) && report.opt(field) != 0) return false
+        }
+        return true
+    }
+
+    private fun validWindow(request: Request, report: JSONObject, checkedAt: Instant): Boolean {
+        val due = timestamp(report, "hold_due") ?: return false
+        val attempt = timestamp(report, "attempted_at") ?: return false
+        val delay = (report.opt("delay_seconds") as? Number)?.toDouble() ?: return false
+        val today = checkedAt.atOffset(beijing).toLocalDate()
+        if (due.dayOfWeek != DayOfWeek.SUNDAY || due.toLocalTime() != LocalTime.parse(request.holdClock) ||
+            attempt.toLocalDate() != due.toLocalDate() || !attempt.toLocalTime().isBefore(holdEnd) ||
+            attempt.toInstant().isAfter(checkedAt) || today.isAfter(due.toLocalDate().plusDays(1)) ||
+            !delay.isFinite() || delay !in 0.0..5.0) return false
+        val elapsed = Duration.between(due, attempt).toNanos()
+        return elapsed in 0L..5_000_000_000L && abs(delay - elapsed / 1e9) < 0.0000005
+    }
+
+    private fun timestamp(report: JSONObject, field: String): OffsetDateTime? {
+        val raw = report.opt(field) as? String ?: return null
+        if (!timestampFormat.matches(raw)) return null
+        return runCatching { OffsetDateTime.parse(raw) }.getOrNull()?.takeIf { it.offset == beijing }
+    }
+}
