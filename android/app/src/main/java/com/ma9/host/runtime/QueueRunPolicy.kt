@@ -1,5 +1,7 @@
 package com.ma9.host.runtime
 
+import org.json.JSONObject
+
 /** Per-worker state. A new queue must be explicitly started after an uncertain live start. */
 internal class QueueRunPolicy {
     var canReplay = true
@@ -45,8 +47,8 @@ internal class QueueRunPolicy {
 }
 
 /**
- * Per invocation, kept across account reconnects. Final reports may repeat a live
- * callback or recover a missing callback. Only newly verified deltas reach the UI.
+ * Per invocation, kept across account reconnects. State-machine results must match
+ * the last live callback. Only newly verified deltas reach the UI.
  */
 internal class LootRunLedger(
     private val requested: Int,
@@ -57,6 +59,30 @@ internal class LootRunLedger(
     private var coins = 0
     private var rate = 0
     private var valid = true
+
+    /** A missing or duplicate live callback cannot be healed by the final report. */
+    fun confirmed(id: String, settled: Int, earned: Int, perHour: Int): Boolean {
+        if (settled != rounds + 1) valid = false
+        return observe(id, settled, earned, perHour)
+    }
+
+    fun matchesFinal(report: JSONObject?): Boolean {
+        if (!valid || report == null || report.opt("mode") != "race" ||
+            report.opt("rounds_requested") != requested || report.opt("race_in_flight") != false ||
+            report.opt("suspected_start") == true) return false
+        val sessions = report.optJSONArray("sessions") ?: return false
+        val id = sessions.opt(0) as? String ?: return false
+        if (report.opt("engine") == "state_machine") {
+            if (id.isBlank() || sessions.length() != 1 || report.opt("session") != id ||
+                (rounds > 0 && session != id) || report.opt("starts_sent") != rounds ||
+                report.opt("rounds_settled") != rounds || report.opt("coins_earned") != coins ||
+                report.opt("coins_per_hour") != rate || report.opt("terminal") == "uncredited") return false
+            return true
+        }
+        // Older runners use their first log directory as the session and may span reconnects.
+        if (report.has("engine") || report.has("starts_sent") || report.has("session")) return false
+        return observe(id, report.opt("rounds_settled"), report.opt("coins_earned"), report.opt("coins_per_hour"))
+    }
 
     fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {
         if (!valid) return false

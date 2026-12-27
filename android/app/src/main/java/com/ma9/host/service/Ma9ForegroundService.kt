@@ -966,7 +966,7 @@ class Ma9ForegroundService : Service() {
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
-                            check(loot?.observe(session, rounds, coins, rate) == true) { "战利品结算进度不一致" }
+                            check(loot?.confirmed(session, rounds, coins, rate) == true) { "战利品结算进度不一致" }
                         },
                         onLogMessage = { line ->
                             if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
@@ -986,10 +986,7 @@ class Ma9ForegroundService : Service() {
                     val status = result.optString("status")
                     val proof = when {
                         result.opt("task_id") != item.taskId -> false
-                        loot != null -> report != null && report.opt("mode") == "race" &&
-                            report.opt("rounds_requested") == (params.opt("rounds") ?: 1) &&
-                            loot.observe(report.optJSONArray("sessions")?.opt(0),
-                                report.opt("rounds_settled"), report.opt("coins_earned"), report.opt("coins_per_hour"))
+                        loot != null -> loot.matchesFinal(report)
                         report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
                         recovering && item.taskId == "daily_events" -> ticketReportMatches(params, report, status)
                         recovering && item.taskId == "multiplayer" ->

@@ -269,7 +269,7 @@
                 android:layout_height="42dp"
                 android:layout_marginTop="8dp"
                 android:backgroundTint="#0F6CBD"
-                android:text="每日车辆战利品"
+                android:text="每日车辆战利品（实车 1 局）"
                 android:textColor="#FFFFFF"
                 android:textSize="13.5sp" />
 

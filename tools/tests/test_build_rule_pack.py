@@ -92,11 +92,12 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             self.assertTrue(str(resolved_loot).startswith(str((data_rp / "overrides").resolve())))
 
             data_local = Path(tmp) / "data_local"
+            compatible_version = f"{latest['min_app_version']}-beta"
             st_local = import_local_override_pack(
                 pack_path,
                 data_local,
                 expected_sha256=res1["pack_sha256"],
-                app_version="0.1.0-beta",
+                app_version=compatible_version,
             )
             self.assertTrue(st_local["active"] and st_local["valid"])
             self.assertEqual(st_local["pack_version"], "2026.12.26-r1")
@@ -118,7 +119,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             pulled = pull_online_override_pack(
                 data_online,
                 url="https://mirror.example.com/ma9/latest.json",
-                app_version="0.1.0-beta",
+                app_version=compatible_version,
                 fetch_fn=fake_fetch,
             )
             self.assertTrue(pulled["ok"] and pulled["updated"], pulled)
@@ -128,7 +129,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             cached = pull_online_override_pack(
                 data_online,
                 url="https://mirror.example.com/ma9/latest.json",
-                app_version="0.1.0-beta",
+                app_version=compatible_version,
                 fetch_fn=fake_fetch,
             )
             self.assertTrue(cached["ok"] and not cached["updated"])

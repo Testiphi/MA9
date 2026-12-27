@@ -326,7 +326,7 @@ class MainActivity : AppCompatActivity() {
         btnLootRaceOne.setOnClickListener {
             launchTaskWithFeedback(
                 "daily_loot",
-                JSONObject().put("mode", "race").put("rounds", -1)
+                JSONObject().put("mode", "race").put("rounds", 1)
                     .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
             )
         }
