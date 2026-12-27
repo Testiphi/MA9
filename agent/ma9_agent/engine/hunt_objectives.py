@@ -1,0 +1,247 @@
+"""Read a single visible strip of daily Car Hunt goals. No navigation or input."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import re
+
+from .. import daily_event_screen as screen
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
+from ..viewport import action_layout
+from .daily_condition_parser import clock_to_ms, normalize_clock, parse_daily_counter, read_header_text
+from .hunt_objectives_geometry import Panel, locate_panels, progress_tone
+
+
+@dataclass(frozen=True)
+class HuntObjective:
+    """A finite blueprint/key count and the last run's repeatable pack badge are distinct."""
+
+    kind: str
+    car: str | None = None
+    target_ms: int | None = None
+    done: int | None = None
+    total: int | None = None
+    label: str = ""
+    reward: str = "unknown"
+    met: bool | None = None
+    cx: int = 0
+    locked: bool = False
+    amount: int | None = None
+    box: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+
+@dataclass(frozen=True)
+class HuntView:
+    title: str
+    cards: tuple[HuntObjective, ...]
+    left_edge: bool
+    right_edge: bool
+    pass_locked: bool = False
+
+
+_PASS = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通行证")
+_EXCLUDE = re.compile(r"精选奖励|车辆选择|TOUCHDRIVE|补充票券|补满票券|补充活动票|购买票券|活动规则|排名奖励")
+_TIME = r"(?:\d{1,2}:[0-5]\d(?:\.\d{3})?秒?|[1-9]\d{1,2}秒)"
+_CAR_TIME = re.compile(rf"使用(.+?)打破({_TIME})[纪记]录")
+_TIME_PACK = re.compile(rf"打破比赛用时[纪记]录:?({_TIME})")
+_FINISH = re.compile(r"(?:使用(.+?))?(完成比赛|赢得比赛|完成整场比赛)")
+_COUNTER = re.compile(r"[:/√✓✔Vv]?[0-9]{1,3}/[0-9]{1,3}")
+
+
+def _read(frame, rect, reader):
+    if not callable(reader):
+        return ()
+    left, top, right, bottom = rect
+    return tuple(reader(frame, (left, top, right - left, bottom - top)) or ())
+
+
+def _title_candidates(words, rect, vehicles):
+    """The timer and recharge meter can touch the header ROI from above."""
+    readings = set()
+    for y, x, text in screen.region(list(words), rect, .76):
+        if not re.match(r"^寻车赛事(?!包)", text) or x > rect[0] + (rect[2] - rect[0]) * .45:
+            continue
+        baseline = rect[0], y - 14, rect[2], y + 14
+        match = re.fullmatch(r"寻车赛事:?([^\u3400-\u9fff]+)", read_header_text(words, baseline, .76))
+        if match and (title := screen.identify(match[1], vehicles)):
+            readings.add(title)
+    return readings
+
+
+def read_hunt_title(frame, rows, vehicles, *, expected_title=None, read_part=None) -> str | None:
+    """Require a unique exact catalog vehicle after the event prefix, also on split OCR baselines."""
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    rows, vehicles = tuple(rows or ()), tuple(vehicles or ())
+    rect = (layout.active_left, round(.134 * layout.canvas_height),
+            layout.active_right - round(.15 * layout.active_width), round(.241 * layout.canvas_height))
+    readings = _title_candidates(rows, rect, vehicles)
+    if not readings:
+        title = screen.event_title(list(rows), vehicles, frame=frame)
+        if title and screen.identify(title, vehicles):
+            readings.add(title)
+        elif read_part:
+            readings = _title_candidates(_read(frame, rect, read_part), rect, vehicles)
+    if len(readings) != 1:
+        return None
+    title = readings.pop()
+    if expected_title is not None and (not isinstance(expected_title, str)
+                                       or screen.identify(expected_title, vehicles) != title):
+        return None
+    return title
+
+
+def _milliseconds(text: str) -> int | None:
+    if text.endswith("秒") and text[:-1].isdigit():
+        return int(text[:-1]) * 1000
+    return clock_to_ms(normalize_clock(text))
+
+
+def _caption(label: str, vehicles) -> HuntObjective:
+    """A broken suffix, unknown car or incomplete clock cannot confer an objective."""
+    unknown = HuntObjective("unknown", label=label)
+    if not label or SPEND.search(label.upper()) or PRICE_OR_CONFIRMATION.search(label):
+        return unknown
+    if match := _CAR_TIME.fullmatch(label):
+        car = screen.identify(match[1], vehicles)
+        ms = _milliseconds(match[2])
+        if car and ms:
+            return HuntObjective("car_timed", car=car, target_ms=ms, label=label)
+        return unknown
+    if match := _TIME_PACK.fullmatch(label):
+        ms = _milliseconds(match[1])
+        return HuntObjective("timed", target_ms=ms, label=label) if ms else unknown
+    if match := _FINISH.fullmatch(label):
+        if not match[1]:
+            return HuntObjective("finish", label=label)
+        car = screen.identify(match[1], vehicles)
+        return HuntObjective("car_finish", car=car, label=label) if car else unknown
+    for kind, pattern in (
+        ("spin", r"(?:累计)?(?:旋转360(?:度|°)|水平螺旋):?([1-9]\d{0,2})次?"),
+        ("drift", r"(?:累计)?漂移(?:米数|距离)?:?([1-9]\d{0,4})米?"),
+        ("other", r"(?:累计)?(?:氮气爆发|完美氮气|撞击|桶滚|腾空时间):?([1-9]\d{0,4})(?:次|秒)?"),
+    ):
+        if match := re.fullmatch(pattern, label):
+            return HuntObjective(kind, amount=int(match[1]), label=label)
+    return unknown
+
+
+def _caption_text(rows, rect):
+    """Overlapping OCR tiles sometimes report a complete line and its last digit again."""
+    words = [r for r in rows if screen.region([r], rect, .75)]
+    unique = []
+    for word in sorted(words, key=lambda r: -r["box"][2]):
+        x, y, w, h = word["box"]
+        text = screen.compact(word["text"])
+        for other in unique:
+            a, b, width, height = other["box"]
+            if (min(x + w, a + width) - max(x, a) >= .82 * w
+                    and abs((y + h / 2) - (b + height / 2)) <= .38 * height
+                    and text in screen.compact(other["text"])):
+                break
+        else:
+            unique.append(word)
+    return read_header_text(unique, rect, .75)
+
+
+def _description(frame, rows, panel, vehicles, read_part):
+    rect = panel.rect(.005, .755, .995, .97)
+    def parse(words):
+        text = _caption_text(words, rect)
+        return _caption(text, vehicles)
+
+    current = parse(rows)
+    if (current.kind != "unknown" or not read_part
+            or SPEND.search(current.label.upper()) or PRICE_OR_CONFIRMATION.search(current.label)):
+        return current
+    # The fast hunt ROI ends partway through some two-line captions. Re-read
+    # only this card, never inherit a suffix from a neighbour.
+    local = parse(_read(frame, rect, read_part))
+    return local if local.kind != "unknown" else current
+
+
+def _reward(frame, rows, panel, read_part):
+    rect = panel.rect(.15, .016, .89, .235)
+    def labels(words):
+        found = set()
+        for y, x, text in screen.region(list(words), rect, .71):
+            if re.fullmatch(r"寻车赛事包[+十]?", text):
+                found.add("pack")
+            elif text == "车钥匙":
+                found.add("key")
+            elif text == "图纸":
+                found.add("blueprint")
+        return found
+
+    found = labels(rows)
+    if not found:
+        found = labels(_read(frame, rect, read_part))
+    return found.pop() if len(found) == 1 else "unknown"
+
+
+def _counter(frame, rows, panel, tone, read_line, read_part):
+    """Only a supported fraction on a matching physical badge can update finite progress."""
+    if tone not in ("complete", "blue", "red"):
+        return None
+    rect = panel.rect(.34, .617, .66, .757)
+    def pairs(words):
+        result = set()
+        for y, _, text in screen.region(list(words), rect, .75):
+            if SPEND.search(text.upper()) or PRICE_OR_CONFIRMATION.search(text):
+                result.add(None)
+            elif _COUNTER.fullmatch(text):
+                pair = parse_daily_counter(text, frame, None, panel.cx, (rect[1], rect[3]), counter_y=y)
+                result.add(pair)
+            elif "/" in text and re.search(r"\d", text):
+                result.add(None)  # A competing incomplete number is not permission to replace it.
+        return result
+
+    counts = pairs(rows)
+    if not counts:
+        counts = pairs(_read(frame, panel.rect(.408, .656, .613, .742), read_line))
+    if not counts:
+        counts = pairs(_read(frame, rect, read_part))
+    if len(counts) != 1:
+        return None
+    pair = counts.pop()
+    return pair if pair and (pair[0] == pair[1]) == (tone == "complete") else None
+
+
+def _objective(frame, rows, vehicles, panel: Panel, read_line, read_part):
+    condition = _description(frame, rows, panel, vehicles, read_part)
+    tone = progress_tone(frame, panel)
+    reward = _reward(frame, rows, panel, read_part)
+    done = total = met = None
+    if reward == "pack":
+        if tone in ("green", "blue") and condition.kind not in ("unknown", "other"):
+            met = tone == "green"
+    elif reward in ("blueprint", "key") and condition.kind not in ("unknown", "other"):
+        pair = _counter(frame, rows, panel, tone, read_line, read_part)
+        if pair:
+            done, total = pair
+            met = done == total
+    return replace(condition, reward=reward, done=done, total=total, met=met, cx=panel.cx,
+                   locked=(tone == "red"), box=(panel.left, panel.top, panel.width, panel.height))
+
+
+def read_hunt_objectives(frame, rows, vehicles, *, expected_title=None, read_line=None, read_part=None) -> HuntView | None:
+    """Read one normalized captured canvas. Readers take (frame, canvas_xywh) and return canvas rows."""
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    rows, vehicles = tuple(rows or ()), tuple(vehicles or ())
+    text = "".join(screen.compact(str(r.get("text", ""))) for r in rows)
+    if not vehicles or _EXCLUDE.search(text.upper()):
+        return None
+    title = read_hunt_title(frame, rows, vehicles, expected_title=expected_title, read_part=read_part)
+    if not title:
+        return None
+    panels, left, right = locate_panels(frame, layout)
+    if not panels:
+        return None
+    cards = tuple(_objective(frame, rows, vehicles, p, read_line, read_part) for p in panels)
+    if all(c.reward == "unknown" for c in cards):
+        return None
+    clean = auto_claim_footnote_rows(list(rows), frame)
+    locked = bool(_PASS.search("".join(screen.compact(str(r.get("text", ""))) for r in clean)))
+    return HuntView(title, cards, left, right, locked)
