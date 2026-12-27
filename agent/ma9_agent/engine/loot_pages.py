@@ -16,6 +16,7 @@ import cv2
 from ..daily_event_screen import (
     gallery,
     gallery_reward_caption,
+    gallery_ticket,
     image_folder,
     locate_loot_tile_points,
     loot_badge_ocr_frame,
@@ -32,8 +33,19 @@ from ..daily_event_screen import (
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows, risk_words, spend_text, store_grid
-from ..viewport import layout_of_frame
+from ..screen_risk import (
+    PRICE_OR_CONFIRMATION,
+    SPEND,
+    auto_claim_footnote_rows,
+    daily_loot_bg_risk_rows,
+    dialog_conflict,
+    event_menu_warning,
+    garage_logo_rows,
+    risk_words,
+    spend_text,
+    store_grid,
+)
+from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
@@ -98,18 +110,47 @@ def _promo_banner_explained(obs: Observation, images: Path | None) -> list[dict]
     return explained if assess_risk(rest, obs.frame).level <= Risk.GLYPH else []
 
 
-def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> bool:
-    if obs.frame is None or float(obs.frame[:50].mean()) >= 65 or "精选奖励" not in obs.text:
+def _overlap(a, b) -> bool:
+    return bool(a and a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1])
+
+
+def _covered_claim_guide(obs: Observation, directory: Path, layout) -> bool:
+    """Identify the tutorial by its panel and highlighted gallery control when the dock covers the heading."""
+    frame = obs.frame
+    cover = capture_overlay(frame)
+    featured = layout.bounds_ltrb_to_canvas((1090, 190, 1240, 260), "right", v_anchor="center")
+    claim = obs.word("领取", (556, 634, 724, 699), anchor="center", v_anchor="bottom", threshold=.95)
+    hint = obs.word("可领取", (450, 380, 823, 447), anchor="center", v_anchor="center", threshold=.95)
+    if (not _overlap(cover, featured) or not hint or not claim or not gallery_ticket(frame, directory)
+            or risk_words(obs.rows) or dialog_conflict(obs.rows, frame) or event_menu_warning(frame, obs.rows)):
         return False
+    area = layout.bounds_ltrb_to_canvas((260, 340, 1020, 485), "center", v_anchor="center")
+    claim_area = layout.bounds_ltrb_to_canvas((556, 634, 724, 699), "center", v_anchor="bottom")
+    x, y = claim.point
+    patch = frame[y-11:y+11, x-35:x+35]
+    gold = cv2.inRange(patch, (0, 180, 225), (140, 255, 255))
+    if (_overlap(cover, area) or _overlap(cover, claim_area)
+            or not gold.size or float((gold > 0).mean()) < .7):
+        return False
+    # The ultrawide tutorial stretches the existing artwork differently by axis.
+    scales = tuple((sx, sy) for sx in (1.14, 1.16, 1.18) for sy in (1.2, 1.22, 1.24))
+    hit = template_peak(frame, directory, "claim_guide", area, scales=scales, unique_above=.95)
+    return bool(hit and hit.score >= .95 and max(abs(a-b) for a, b in zip(hit.center, hint.point)) <= 12)
+
+
+def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> bool:
+    if (obs.frame is None or float(obs.frame[:50].mean()) >= 65
+            or assess_risk(obs.rows, obs.frame).level > Risk.GLYPH):
+        return False
+    if "精选奖励" not in obs.text:
+        return bool(images is not None and layout.is_ultrawide
+                    and _covered_claim_guide(obs, images / "daily_events", layout))
     if images is not None and match_art(
         obs.frame, images / "daily_events", "claim_guide",
         layout.bounds_ltrb_to_canvas((350, 359, 930, 478), "center", v_anchor="center"), .95,
     ):
         return True
-    return (
-        obs.word({"可领取"}, (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.85) is not None
-        and assess_risk(obs.rows, obs.frame).level <= Risk.GLYPH
-    )
+    return obs.word("可领取", (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.85) is not None
 
 
 def _green_enter_stripe(frame, point: tuple[int, int]) -> bool:
@@ -241,7 +282,9 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
     if _is_dimmed_claim_guide(obs, images, layout):
         pt = layout.point_to_canvas((410, 192), "center", v_anchor="center")
-        controls["关闭引导"] = _icon("关闭", pt, (56, 36))
+        target = (pt[0]-28, pt[1]-18, pt[0]+28, pt[1]+18)
+        if not _overlap(capture_overlay(obs.frame), target):
+            controls["关闭引导"] = _icon("关闭", pt, (56, 36))
         return PageRead(("guide",), dict(page_wallet(obs, obs.once(_wallet), read_line),
                                          nav_node="daily.gallery", guide=True), controls)
 

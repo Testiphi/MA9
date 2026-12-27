@@ -12,7 +12,7 @@ from .gallery_ticket import reviewed_scroll
 
 
 def can_scroll_gallery(seen, read_line) -> bool:
-    if seen.page != "daily_gallery":
+    if seen.page != "daily_gallery" or seen.facts.get("guide"):
         return False
     if seen.risk.level <= Risk.GLYPH:
         return True

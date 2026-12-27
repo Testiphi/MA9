@@ -265,8 +265,9 @@ def _scaled_template(directory, name, scale):
     return cv2.resize(base, size, interpolation=cv2.INTER_LINEAR if max(sx, sy) > 1.0 else cv2.INTER_AREA)
 
 
-def template_peak(frame, directory, name, rect, *, fixed_centers=False, smooth=False, unique_above=None):
-    samples = ((s, _scaled_template(directory, name, s)) for s in _tall_scales(frame))
+def template_peak(frame, directory, name, rect, *, fixed_centers=False, smooth=False, unique_above=None,
+                  scales=None):
+    samples = ((s, _scaled_template(directory, name, s)) for s in (_tall_scales(frame) if scales is None else scales))
     return best_template_peak(frame, rect, _template(directory, name), samples,
                               fixed_centers=fixed_centers, smooth=smooth, unique_above=unique_above)
 
