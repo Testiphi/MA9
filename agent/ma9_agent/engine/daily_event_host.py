@@ -16,18 +16,19 @@ import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-import cv2
 import numpy as np
 
 from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
-from ..mp_control import touch_swipe
 from ..race_limits import android_round_limit
+from .canvas_gestures import swipe_canvas
+from .gallery_navigation import GallerySweep
 from ..race_strategy_schema import validate_track_strategy_v2
-from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
+from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
-from ..track_recognizer import TrackRecognizer, canonical_city_of
-from ..viewport import canvas_point_to_controller, layout_of_frame
+from ..track_recognizer import TrackRecognizer
+from .race_loading import read_loading_track
+from ..viewport import layout_of_frame
 from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, GarageScrollDriver,
                          PickerResult, canonical_car_key)
 from .chart import Run
@@ -131,15 +132,6 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     )
 
 
-def _gallery_strip(frame: np.ndarray | None) -> np.ndarray | None:
-    if frame is None or not hasattr(frame, "shape") or frame.ndim != 3:
-        return None
-    layout = layout_of_frame(frame)
-    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
-    patch = frame[max(0, y0):min(frame.shape[0], y1), max(0, x0):min(frame.shape[1], x1)]
-    return patch.copy() if patch.size else None
-
-
 def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) -> list[int]:
     busy: list[tuple[int, int]] = []
     for act in actions:
@@ -237,8 +229,7 @@ class DailyEventHost:
     reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
-    _sweep_dir: int = field(default=-1, init=False)
-    _sweep_edges: int = field(default=0, init=False)
+    _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
@@ -249,7 +240,7 @@ class DailyEventHost:
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._vehicles = self._load_vehicles()
         self._ev_dir = self._resolve_event_image_dir()
-        self._sweep_dir = 1 if self.mode_key in ("daily.hunt", "daily.hunt_native") else -1
+        self._sweep.direction = 1 if self.mode_key in ("daily.hunt", "daily.hunt_native") else -1
 
     def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
         try:
@@ -292,13 +283,7 @@ class DailyEventHost:
         return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
-        ctrl = getattr(getattr(self.host.context, "tasker", None), "controller", None)
-        if ctrl is not None and getattr(ctrl, "supports_multitouch", True) is False and hasattr(ctrl, "post_swipe"):
-            p1 = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
-            p2 = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
-            job = ctrl.post_swipe(p1[0], p1[1], p2[0], p2[1], int(duration_ms), contact=0)
-            return bool(getattr(job.wait() if hasattr(job, "wait") else job, "succeeded", False))
-        return bool(touch_swipe(self.host.context, start, end, duration_ms))
+        return swipe_canvas(self.host, start, end, duration_ms)
 
     def _match_gallery_entry(self, obs: Any) -> Control | None:
         if self.mode_key == "daily.cups":
@@ -331,7 +316,7 @@ class DailyEventHost:
         kind = ("condition" if self.mode_key == "daily.condition" else
                 "hunt" if self.mode_key in ("daily.hunt", "daily.hunt_native") else (self.cup_grade or "cups"))
         choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
-                                             allow_slots=(self._sweep_edges > 0), rows=list(seen.obs.rows)), None)
+                                             allow_slots=(self._sweep.edges > 0), rows=list(seen.obs.rows)), None)
         if choice is None:
             return False
         tile_x, _art, tile_img = choice
@@ -346,35 +331,16 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         """Locate and enter the target daily event card without touching claim/purchase CTAs."""
         seen = self.host.gateway.look(force_ocr=True)
-        if seen.page != "daily_gallery" or seen.risk.level > Risk.GLYPH:
+        if seen.page != "daily_gallery":
             return False
-        if "blue_tokens" in seen.facts or "coins" in seen.facts:
-            self.host.gateway.purse.read(seen.facts)
-        if ctrl := self._match_gallery_entry(seen.obs):
-            return self._tap_confirmed_gallery_entry(ctrl)
-        if self._preview_unvisited_tile(seen):
-            return True
-        before_strip = _gallery_strip(seen.obs.frame)
-        layout = layout_of_frame(seen.obs.frame)
-        left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
-        right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
-        p1, p2 = (right, left) if self._sweep_dir > 0 else (left, right)
-        ok = self._swipe_canvas(p1, p2, 520)
-        self.host.gateway.foreign_input()
-        if not ok:
-            return False
-        self.host.clock.sleep(1.05)
-        after = self.host.gateway.look()
-        self.host.observer.invalidate_cache()
-        after_strip = _gallery_strip(after.obs.frame) if after.obs.frame is not None else None
-        if before_strip is not None and after_strip is not None and before_strip.shape == after_strip.shape:
-            if float(cv2.absdiff(before_strip, after_strip).mean()) < 2.2:
-                self._sweep_dir *= -1
-                self._sweep_edges += 1
-                if self._sweep_edges >= 2:
-                    self._sweep_edges = 0
-                    return False
-        return True
+        if seen.risk.level <= Risk.GLYPH:
+            if "blue_tokens" in seen.facts or "coins" in seen.facts:
+                self.host.gateway.purse.read(seen.facts)
+            if ctrl := self._match_gallery_entry(seen.obs):
+                return self._tap_confirmed_gallery_entry(ctrl)
+            if self._preview_unvisited_tile(seen):
+                return True
+        return self._sweep.scroll(self.host, seen, 520)
 
     def _build_picker_policy_and_reader(self, *args: Any, **kwargs: Any) -> tuple[DailyEventCarPolicy, CardReader]:
         drained = frozenset(self._drained)
@@ -421,37 +387,12 @@ class DailyEventHost:
     def _bind_loading_strategy(
         self, entered: Callable[[], None], *, grade: str | None = None
     ) -> tuple[Any, str]:
-        deadline = self.host.clock.monotonic() + 20.0
-        last_pair: tuple[str, str] | None = None
-        while self.host.clock.monotonic() < deadline:
-            frame = self.host.capture()
-            hud = is_race_hud_alive(frame, bgr=True)
-            if getattr(hud, "entry_signal", hud.alive):
-                entered()
-                break
-            rows = self.host.read(frame)
-            lines = [str(r["text"]).replace("櫻", "樱") for r in rows if r.get("confidence", 0.0) >= 0.80]
-            if (grade in _CUP_GRADES and self._ev_dir is not None
-                    and any(screen.compact(ln) == "城市穿梭" for ln in lines)):
-                if city := screen.cup_loading_city(frame, rows, self._ev_dir, grade):
-                    lines.append(city)
-            hits: set[tuple[str, str]] = set()
-            cities = {c for ln in lines if (c := canonical_city_of(ln))}
-            for seq in (*([ln] for ln in lines), lines):
-                hit = self._recognizer.recognize_from_lines(seq)
-                if hit.in_strategy_catalog and str(hit.method).startswith("exact_"):
-                    hits.add((hit.city, hit.track))
-            pair = next(iter(hits)) if len(hits) == 1 else None
-            if pair and cities and cities != {pair[0]}:
-                pair = None
-            if pair and pair == last_pair and self.catalog is not None:
-                entered()
-                doc = self.catalog.get(*pair, allowed_statuses=("verified_live", "scouted"), allow_leaf_fallback=False)
-                self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision="loading_ocr")
-                return doc, "loading_ocr"
-            last_pair = pair
-            self.host.clock.sleep(0.14 if last_pair else 0.24)
-        return None, "unreadable"
+        pair = read_loading_track(self.host, self._recognizer, entered, grade=grade, ev_dir=self._ev_dir)
+        if pair is None or self.catalog is None:
+            return None, "unreadable"
+        doc = self.catalog.get(*pair, allowed_statuses=("verified_live", "scouted"), allow_leaf_fallback=False)
+        self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision="loading_ocr")
+        return doc, "loading_ocr"
 
     def _gap(self, frame: np.ndarray) -> str | None:
         seen = self.host.identify(frame)

@@ -25,6 +25,7 @@ import numpy as np
 
 from .race_controller import ScreenState, StrategyV2Controller, TDControlCommand, TDHudSnapshot
 from .race_strategy_schema import MAX_PROGRESS_JUMP, progress_is_acceptable
+from .td_progress_anchor import _norm_vec, fixed_anchor, wide_anchor
 from .td_hud_ultrawide import crop_ultrawide_hud_720p, is_race_hud_alive_ultrawide, ultrawide_minimap_rim_hits
 
 
@@ -109,19 +110,6 @@ def _crop_roi_720p_rgb(
     return roi[:, :, ::-1] if bgr else roi
 
 
-def _norm_vec(patch: np.ndarray) -> tuple[np.ndarray, float]:
-    """Zero-mean unit-norm flattened vector plus foreground contrast range."""
-    bg = float(np.percentile(patch, 25))
-    fg = np.clip(patch - bg, 0.0, 255.0)
-    contrast = float(fg.max())
-    flat = fg.reshape(-1)
-    zm = flat - float(flat.mean())
-    norm = float(np.linalg.norm(zm))
-    if norm < 1e-4:
-        return np.zeros_like(zm, dtype=np.float32), contrast
-    return (zm / norm).astype(np.float32), contrast
-
-
 # ---------------------------------------------------------------------------
 # Zero-OCR race progress reader & monotonic tracker
 # ---------------------------------------------------------------------------
@@ -196,40 +184,15 @@ class TDProgressReader:
     ALT_Y0, ALT_Y1 = 22, 54
 
     def _read_roi_band(self, frame: np.ndarray, y0: int, y1: int, *, bgr: bool) -> ProgressReadResult:
-        roi = _crop_roi_720p_rgb(
-            frame, y0, y1, self.ROI_X0, self.ROI_X1, bgr=bgr, anchor="left"
-        ).astype(np.float32)
-        cmin = roi.min(axis=2)
-        cmax = roi.max(axis=2)
-        sat = cmax - cmin
-        # Pure neutral-white foreground emphasis (suppresses bright sky/neon backgrounds)
-        fg = np.clip(cmin - 0.55 * sat, 0.0, 255.0)
-
-        # 1. Locate '%' anchor horizontally across x=32..64 (wider band on ultrawide cutout insets)
-        y0_nom = self.y_lo
-        best_xp, best_yp, best_psc = -1, y0_nom, -1.0
-        for xp in range(32, max(65, fg.shape[1] - self.w_pct + 1)):
-            if xp + self.w_pct > fg.shape[1]:
-                break
-            vec, contrast = _norm_vec(fg[y0_nom : y0_nom + self.h_tpl, xp : xp + self.w_pct])
-            if contrast < 32.0:
-                continue
-            sc = float(self._pct_vec @ vec)
-            if sc > best_psc:
-                best_psc = sc
-                best_xp = xp
-
-        # Refine vertical offset +-1px around best '%' anchor
-        if best_xp >= 0:
-            for dy in (-1, 1):
-                yy = y0_nom + dy
-                if 0 <= yy and yy + self.h_tpl <= fg.shape[0]:
-                    vec, contrast = _norm_vec(fg[yy : yy + self.h_tpl, best_xp : best_xp + self.w_pct])
-                    if contrast >= 32.0:
-                        sc = float(self._pct_vec @ vec)
-                        if sc > best_psc:
-                            best_psc = sc
-                            best_yp = yy
+        params = self.y_lo, self.h_tpl, self.w_pct, self._pct_vec
+        if frame.shape[1] > 1.82 * frame.shape[0]:
+            fg, best_xp, best_yp, best_psc = wide_anchor(frame, y0, *params)
+        else:
+            roi = _crop_roi_720p_rgb(
+                frame, y0, y1, self.ROI_X0, self.ROI_X1, bgr=bgr, anchor="left"
+            ).astype(np.float32)
+            fg = np.clip(roi.min(axis=2) - 0.55 * np.ptp(roi, axis=2), 0.0, 255.0)
+            fg, best_xp, best_yp, best_psc = fixed_anchor(fg, *params)
 
         if best_xp < 0 or best_psc < 0.52:
             return ProgressReadResult(None, 0.0, round(max(best_psc, 0.0), 3), 0.0, 0.0, best_xp)

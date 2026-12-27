@@ -191,6 +191,7 @@ def build_bridged_loot_job(
     else:
         on_settled, meta = make_loot_progress_hook(session_id=loot_sid, on_progress=on_progress)
     port = LootHost(host, strategies, options=dict(daily_options or {}))
+    meta["last_route"] = port.route_info
     job = LootJob(
         host.gateway, host.clock, port, name="daily.loot", preview=preview,
         before_launch=before_launch, on_settled=on_settled, journal=host.journal,
@@ -259,10 +260,18 @@ def format_android_loot_result(
         "balance_after": bal_after,
         "wallet_breaks": [],
         "limit_reason": limit_reason,
+        "last_route": dict(meta.get("last_route") or {}),
     }
     if not live:
         payload["loot_selection"] = _loot_selection_receipt(facts)
 
+    return _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_cls)
+
+
+def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_cls):
+    """Preserve settlement totals on every exit, including a missing route or unreadable progress."""
+    term, facts = payload["terminal"], payload["facts"]
+    has_unresolved, limit_reason = payload["race_in_flight"], payload["limit_reason"]
     if summary.report.status == "stopped":
         return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     if limit_reason == "cycle_emergency_stop":
@@ -281,6 +290,17 @@ def format_android_loot_result(
             "closed": "预演时当前战利品赛事未开放（0 发车）",
         }[term]
         return result_cls(True, "daily_loot", "skipped", f"{label} · {preview_msg}", None, elapsed, payload)
+    if live and (route_error := payload["last_route"].get("error")):
+        payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
+        message = {
+            "route_missing": "缺少本周赛道路线，请在工具中更新规则",
+            "track_unrecognized": "没有确认本局赛道，已停止连跑",
+            "joining": "本局已在进行，已停止连跑",
+            "no_progress": "未读到比赛进度，已停止连跑",
+            "no_actions": "本局路线没有执行，已停止连跑",
+        }.get(route_error, "无法确认本局路线，已停止连跑")
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
+                          route_error, elapsed, payload)
     if live and (summary.report.status == "failed" or summary.starts_sent > summary.booked_rounds
                  or meta.get("settled", summary.booked_rounds) != summary.booked_rounds
                  or meta.get("earned", summary.booked_coins) != summary.booked_coins):
@@ -300,7 +320,7 @@ def format_android_loot_result(
     reason = summary.report.reason or summary.status_code
     if has_unresolved:
         payload["suspected_start"] = True
-    return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 安全停机：{reason}", reason, elapsed, payload)
+    return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 暂时无法确认进度，已停止", reason, elapsed, payload)
 
 
 def run_android_loot_task(
