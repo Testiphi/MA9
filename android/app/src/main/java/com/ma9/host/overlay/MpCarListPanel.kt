@@ -1,0 +1,343 @@
+package com.ma9.host.overlay
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.res.ColorStateList
+import android.text.InputFilter
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.widget.doAfterTextChanged
+
+internal class MpCarListPanel(
+    private val context: Context,
+    rawContext: Context,
+    private val setImeFocusable: (Boolean, View?) -> Unit,
+) {
+    private val clipboard = rawContext.getSystemService(ClipboardManager::class.java)
+    private val store = MpCarListStore(rawContext)
+    private lateinit var lists: MpCarLists
+    private var league = ""
+    private var clipboardRequest = 0
+
+    private val body = column()
+    private val tabs = column()
+    private val suggestions = column()
+    private val order = column()
+    private val preview = column()
+    private val status = note("")
+    private lateinit var search: EditText
+
+    fun build(): LinearLayout = column().apply {
+        addView(OverlayWidgets.makeSectionHeader(context, "我的多人车单"))
+        addView(button("打开车单") { toggle(body) })
+        addView(status)
+        addView(body.apply { visibility = View.GONE })
+    }
+
+    private fun toggle(panel: View) {
+        if (panel.visibility == View.VISIBLE) {
+            panel.visibility = View.GONE
+            preview.removeAllViews()
+            clipboardRequest++
+            setImeFocusable(false, null)
+            return
+        }
+        runCatching {
+            lists = store.load()
+            if (!::search.isInitialized) buildBody()
+            if (league.isEmpty()) league = store.catalog.leagueNames.first()
+            panel.visibility = View.VISIBLE
+            renderLeague()
+            showStatus("修改保存后，下次启动多人任务时生效")
+        }.onFailure { showStatus("车单暂不可用，请确认内置数据已准备好", error = true) }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildBody() {
+        search = EditText(context).apply {
+            isSingleLine = true
+            textSize = 12f
+            hint = "搜索车名或别名"
+            filters = arrayOf(InputFilter.LengthFilter(60))
+            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+            setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_SUBTLE, 1f)
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP) setImeFocusable(true, view)
+                false
+            }
+            doAfterTextChanged { renderSearch() }
+        }
+        body.addView(tabs)
+        body.addView(search, OverlayWidgets.vMargin(context, topDp = 6f))
+        body.addView(suggestions)
+        body.addView(order)
+        body.addView(buttonRow(
+            button("从剪贴板预览") { showClipboardPreview() },
+            button("预览分享") { showShareOptions() },
+        ))
+        body.addView(preview)
+    }
+
+    private fun renderLeague() {
+        tabs.removeAllViews()
+        for (chunk in store.catalog.leagueNames.chunked(3)) {
+            val buttons = chunk.map { key ->
+                button(if (key == "白金") "白金（铂金）" else key, selected = key == league) {
+                    league = key
+                    clipboardRequest++
+                    setImeFocusable(false, null)
+                    preview.removeAllViews()
+                    renderLeague()
+                }
+            }
+            tabs.addView(buttonRow(*buttons.toTypedArray()))
+        }
+        renderOrder()
+        renderSearch()
+    }
+
+    private fun renderOrder() {
+        order.removeAllViews()
+        val preferred = lists.preferred(league)
+        order.addView(note("优先顺序 · ${preferred.size} 辆"))
+        if (preferred.isEmpty()) order.addView(note("本段暂无优先车辆"))
+        for ((index, name) in preferred.withIndex()) {
+            val row = line()
+            row.addView(note("${index + 1}. $name", strong = true), remainder())
+            if (index > 0) {
+                val up = button("↑") { save(lists.move(league, index, index - 1)) }
+                up.contentDescription = "$name 上移"
+                up.setOnLongClickListener {
+                    save(lists.move(league, index, 0))
+                    true
+                }
+                row.addView(up)
+            }
+            if (index < preferred.lastIndex) {
+                val down = button("↓") { save(lists.move(league, index, index + 1)) }
+                down.contentDescription = "$name 下移"
+                row.addView(down)
+            }
+            row.addView(button("禁用") { save(lists.disable(league, name, store.catalog)) })
+            order.addView(row)
+        }
+        val disabled = lists.excluded(league)
+        if (disabled.isNotEmpty()) order.addView(note("禁用 · ${disabled.size} 辆"))
+        for (name in disabled) {
+            order.addView(line().apply {
+                addView(note(name), remainder())
+                addView(button("恢复") { save(lists.restore(league, name, store.catalog)) })
+            })
+        }
+    }
+
+    private fun renderSearch() {
+        if (league.isEmpty()) return
+        suggestions.removeAllViews()
+        val query = search.text.toString().trim()
+        if (query.isEmpty()) return
+        val listed = (lists.preferred(league) + lists.excluded(league)).mapTo(hashSetOf()) {
+            store.catalog.identity(it, league)
+        }
+        val results = store.catalog.search(query, league).filterNot { it.id in listed }
+        if (results.isEmpty()) suggestions.addView(note("没有可加入的匹配车辆"))
+        for (car in results.take(10)) {
+            suggestions.addView(line().apply {
+                addView(note("${car.name} · ${car.league}", strong = true), remainder())
+                addView(button("加入") {
+                    setImeFocusable(false, null)
+                    save(lists.append(league, listOf(car.name), store.catalog))
+                })
+            })
+        }
+        if (results.size > 10) suggestions.addView(note("仅显示前 10 项，可以继续缩小搜索范围"))
+    }
+
+    private fun save(next: MpCarLists) {
+        runCatching {
+            store.save(lists, next)
+            lists = next
+            preview.removeAllViews()
+            renderOrder()
+            renderSearch()
+            showStatus("车单已保存")
+        }.onFailure { showStatus("车单未保存，请重新打开后再试", error = true) }
+    }
+
+    private fun showClipboardPreview() {
+        preview.removeAllViews()
+        setImeFocusable(true, null)
+        val request = ++clipboardRequest
+        preview.postDelayed({
+            if (!preview.isShown || request != clipboardRequest) return@postDelayed
+            val text = runCatching {
+                clipboard?.primaryClip?.let { if (it.itemCount == 1) it.getItemAt(0).text else null }
+                    ?.takeIf { it.length <= MAX_SHARE_SIZE }?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+            setImeFocusable(false, null)
+            if (text.isEmpty()) {
+                preview.addView(note("剪贴板没有可读取的车单文本"))
+                return@postDelayed
+            }
+            runCatching {
+                if (text.startsWith("RP1:")) showRacePickImport(text) else showMa9Import(store.readShare(text))
+            }.onFailure {
+                preview.removeAllViews()
+                preview.addView(note("车单格式无法读取，请检查来源和版本"))
+            }
+        }, 150L)
+    }
+
+    private fun showMa9Import(imported: MpCarLists) {
+        preview.removeAllViews()
+        preview.addView(note("导入后替换九个段位的优先与禁用名单"))
+        showLists(imported)
+        preview.addView(buttonRow(
+            button("取消") { preview.removeAllViews() },
+            button("确认替换", selected = true) { save(imported) },
+        ))
+    }
+
+    private fun showRacePickImport(text: String) {
+        val received = store.racePick.import(text, store.catalog)
+        val target = league
+        val existing = (lists.preferred(target) + lists.excluded(target)).mapTo(hashSetOf()) {
+            store.catalog.identity(it, target)
+        }
+        val available = received.cars.filterNot { it.id in existing }
+        preview.removeAllViews()
+        preview.addView(note("选中要加入「$target」优先名单的车辆"))
+        if (received.unmapped > 0) preview.addView(note("${received.unmapped} 条昵称无法映射"))
+        if (received.cars.size > available.size) preview.addView(note("已在名单或已禁用的车辆已略过"))
+        if (available.isEmpty()) preview.addView(note("没有可加入的车辆"))
+        val checked = linkedSetOf<String>()
+        val confirm = button("加入所选", selected = true) { save(lists.append(target, checked.toList(), store.catalog)) }
+        setEnabled(confirm, false)
+        for (car in available) {
+            preview.addView(CheckBox(context).apply {
+                this.text = "${car.name} · ${car.league}"
+                textSize = 12f
+                setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+                buttonTintList = ColorStateList.valueOf(OverlayTheme.color(OverlayTheme.ACCENT_PRIMARY))
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) checked.add(car.name) else checked.remove(car.name)
+                    setEnabled(confirm, checked.isNotEmpty())
+                }
+            })
+        }
+        preview.addView(buttonRow(button("取消") { preview.removeAllViews() }, confirm))
+    }
+
+    private fun showShareOptions() {
+        clipboardRequest++
+        setImeFocusable(false, null)
+        preview.removeAllViews()
+        preview.addView(buttonRow(
+            button("MA9 全部段位") { showMa9Export() },
+            button("RacePick 本段车名") { showRacePickExport() },
+        ))
+        preview.addView(button("取消") { preview.removeAllViews() })
+    }
+
+    private fun showMa9Export() {
+        preview.removeAllViews()
+        val (text, omitted) = store.share(lists)
+        if (omitted > 0) preview.addView(note("$omitted 辆未收录的车辆未列入分享"))
+        // Preview exactly what will be copied, after the public-catalog filter.
+        showLists(store.readShare(text))
+        copyControls("MA9 多人车单", text)
+    }
+
+    private fun showRacePickExport() {
+        preview.removeAllViews()
+        val result = store.racePick.export(lists.preferred(league), league, store.catalog)
+        preview.addView(note("$league · ${result.count} 辆可映射，${result.unmapped} 辆无法映射"))
+        if (result.count > 0) {
+            preview.addView(note("只分享车名。RacePick 导入时可能填入默认星级，保存前请核对。"))
+            preview.addView(note(result.text.removePrefix(MpRacePickNames.PREFIX), strong = true))
+            copyControls("RacePick 车辆名单", result.text)
+        } else {
+            preview.addView(button("取消") { preview.removeAllViews() })
+        }
+    }
+
+    private fun showLists(value: MpCarLists) {
+        for (key in store.catalog.leagueNames) {
+            val preferred = value.preferred(key)
+            val disabled = value.excluded(key)
+            preview.addView(note("$key · 优先 ${preferred.size} / 禁用 ${disabled.size}", strong = true))
+            if (preferred.isNotEmpty()) preview.addView(note(preferred.joinToString(" → ")))
+            if (disabled.isNotEmpty()) preview.addView(note("禁用：${disabled.joinToString("、")}"))
+        }
+    }
+
+    private fun copyControls(label: String, text: String) {
+        preview.addView(buttonRow(
+            button("取消") { preview.removeAllViews() },
+            button("确认复制", selected = true) {
+                val copied = runCatching {
+                    checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
+                }.isSuccess
+                if (copied) preview.removeAllViews()
+                showStatus(if (copied) "已复制车单" else "暂时无法复制车单", error = !copied)
+            },
+        ))
+    }
+
+    private fun showStatus(text: String, error: Boolean = false) {
+        status.text = text
+        status.setTextColor(OverlayTheme.color(if (error) OverlayTheme.STATE_STOPPED_TEXT else OverlayTheme.TEXT_MUTED))
+    }
+
+    private fun button(label: String, selected: Boolean = false, click: () -> Unit): View =
+        OverlayWidgets.makeButton(
+            context, label,
+            bgHex = if (selected) OverlayTheme.ACCENT_PRIMARY else OverlayTheme.BTN_SECONDARY,
+            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+            fgHex = if (selected) "#FFFFFFFF" else OverlayTheme.TEXT_PRIMARY,
+            heightDp = 36f, hPadDp = 6f, textSizeSp = 11f,
+            onClick = click,
+        )
+
+    private fun buttonRow(vararg buttons: View): LinearLayout = line().apply {
+        buttons.forEach { view ->
+            addView(view, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                marginEnd = dp(3)
+                topMargin = dp(3)
+            })
+        }
+    }
+
+    private fun setEnabled(view: View, allowed: Boolean) {
+        view.isEnabled = allowed
+        view.alpha = if (allowed) 1f else 0.5f
+    }
+
+    private fun remainder() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+    private fun column() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun line() = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun note(value: String, strong: Boolean = false): TextView =
+        OverlayWidgets.makeNote(context, value, if (strong) OverlayTheme.TEXT_PRIMARY else OverlayTheme.TEXT_MUTED)
+            .apply { setPadding(dp(2), dp(3), dp(2), dp(3)) }
+
+    private fun dp(value: Int): Int = OverlayTheme.dp(context, value.toFloat())
+
+    private companion object {
+        const val MAX_SHARE_SIZE = 128 * 1024
+    }
+}

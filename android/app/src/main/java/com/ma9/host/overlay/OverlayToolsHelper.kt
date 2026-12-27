@@ -370,6 +370,10 @@ internal class OverlayToolsHelper(
         tvRouteShareFeedback = tvRouteFb
         inner.addView(routeCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
+        val carListCard = makeCard()
+        carListCard.addView(MpCarListPanel(context, rawContext, actions::onSetImeFocusable).build())
+        inner.addView(carListCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+
         // Card 4: Config share codec
         val codecCard = makeCard()
         codecCard.addView(OverlayWidgets.makeSectionHeader(context, "方案导入与导出"))
