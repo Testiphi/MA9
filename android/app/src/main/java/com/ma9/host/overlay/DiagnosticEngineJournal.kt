@@ -18,6 +18,7 @@ internal object DiagnosticEngineJournal {
         val safeRight: Int,
         val versionName: String,
         val versionCode: Int,
+        val revision: String = "",
     )
 
     private val eventNames = setOf(
@@ -230,6 +231,7 @@ internal object DiagnosticEngineJournal {
         }
         if (versionPattern.matches(canvas.versionName)) fields += "\"app_version\":\"${canvas.versionName}\""
         if (canvas.versionCode in 1..10_000_000) fields += "\"app_version_code\":${canvas.versionCode}"
+        if (canvas.revision.matches(Regex("[0-9a-f]{7,12}"))) fields += "\"revision\":\"${canvas.revision}\""
         return fields.joinToString(",", "{", "}")
     }
 

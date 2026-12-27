@@ -941,7 +941,7 @@ class FloatingOverlayController(
         }
         val verBadge = OverlayWidgets.makePillTag(
             themedContext,
-            "v${BuildConfig.VERSION_NAME.substringBefore("-")}",
+            (if (BuildConfig.DEBUG) "调试 " else "v") + BuildConfig.VERSION_NAME.substringBefore("-"),
             OverlayTheme.ACCENT_SKY_SOFT,
             OverlayTheme.ACCENT_SKY,
         )

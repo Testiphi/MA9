@@ -123,6 +123,20 @@ class DiagnosticBundlePackagerTest {
     }
 
     @Test
+    fun sourceRevisionAllowsOnlyShortLowercaseHashes() {
+        val dir = Files.createTempDirectory("ma9-build-context").toFile()
+        try {
+            for (revision in listOf("", "123456", "TesterPrivate", "../path", "1234567890123", "abc\n1234")) {
+                assertFalse(DiagnosticEngineJournal.collect(dir, canvas.copy(revision = revision)).contains("revision"))
+            }
+            assertTrue(DiagnosticEngineJournal.collect(dir, canvas.copy(revision = "ab12c34"))
+                .contains("\"revision\":\"ab12c34\""))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun keepsFailureStagesAndPickerEvidenceWithoutRawTextOrDate() {
         val dir = Files.createTempDirectory("ma9-stages").toFile()
         try {

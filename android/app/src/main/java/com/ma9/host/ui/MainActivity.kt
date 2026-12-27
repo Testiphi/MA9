@@ -465,7 +465,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appUpdateStatus(message: String, busy: Boolean = false) {
-        tvAppUpdateStatus.text = "当前版本 ${appUpdates.installedVersionName} · $message"
+        val revision = com.ma9.host.BuildConfig.SOURCE_REVISION
+        val suffix = if (revision.isEmpty()) "" else " · $revision"
+        tvAppUpdateStatus.text = "当前版本 ${appUpdates.installedVersionName}$suffix · $message"
         btnAppUpdate.text = if (appRelease == null) "检查更新" else "下载并安装"
         btnAppUpdate.isEnabled = !busy
     }

@@ -206,6 +206,7 @@ internal object DiagnosticBundleExporter {
             safeRight = if (matchingGeometry) captureManager.safeInsetRight720p else -1,
             versionName = BuildConfig.VERSION_NAME,
             versionCode = BuildConfig.VERSION_CODE,
+            revision = BuildConfig.SOURCE_REVISION,
         )
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val outDir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }

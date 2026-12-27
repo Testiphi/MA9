@@ -386,6 +386,7 @@ internal object OverlayDiagnosticSummary {
         return buildString {
             appendLine("【MA9 诊断摘要】")
             appendLine("版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android API ${Build.VERSION.SDK_INT}")
+            if (BuildConfig.SOURCE_REVISION.isNotEmpty()) appendLine("构建编号 ${BuildConfig.SOURCE_REVISION}")
             appendLine("屏幕 ${dw}×${dh} / ${dpi}dpi · 识别画布 ${width}×${height}")
             appendLine("输入通道 $inputLabel")
             append("游戏渠道 ${channel ?: "未指定"}")

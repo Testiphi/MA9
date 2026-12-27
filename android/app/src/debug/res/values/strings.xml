@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MA9 调试版</string>
+    <string name="accessibility_service_label">MA9 调试版触控与急停</string>
+</resources>

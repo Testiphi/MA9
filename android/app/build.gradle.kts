@@ -18,6 +18,15 @@ fun resolveLocalOrEnv(propKey: String, envKey: String): String? =
         ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
 
 val configuredBuildPython = resolveLocalOrEnv("ma9.buildPython", "MA9_BUILD_PYTHON")
+// Several local candidates can share one public version. Include only the short source revision.
+val sourceRevision = providers.gradleProperty("ma9.revision").orNull ?: runCatching {
+    providers.exec {
+        workingDir(rootProject.projectDir.parentFile)
+        commandLine("git", "--no-optional-locks", "rev-parse", "--short=7", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+val revision = sourceRevision.takeIf { it.matches(Regex("[0-9a-f]{7,12}")) }.orEmpty()
 // Enable the shrinker for local release verification before promoting it to the device-tested release path.
 val shrinkRelease = providers.gradleProperty("ma9.shrinkRelease").orNull == "true"
 
@@ -41,6 +50,7 @@ android {
         targetSdk = 34
         versionCode = 103
         versionName = "0.2.0-beta"
+        buildConfigField("String", "SOURCE_REVISION", "\"$revision\"")
 
         ndk {
             // Modern Android phones & tablets (keeps APK size compact with Chaquopy + ONNX Runtime)
