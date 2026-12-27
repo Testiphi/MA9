@@ -52,6 +52,37 @@ def host(*fresh, digit="2"):
 
 
 class GalleryTicketReviewTests(unittest.TestCase):
+    def test_trial_event_description_only_permits_scroll_after_two_independent_full_reads(self):
+        for h in (720, 800):
+            base = view(h)
+            dy = (h - 720) // 2
+            first = row("试驾免费试驾指定豪车，并收集蓝币，为其即将上架的限", (88, 273+dy, 707, 36))
+            last = row("时卡包做好购买准备。", (87, 306+dy, 270, 35))
+            title = row("试驾赛事", (366, 216+dy, 176, 43))
+            obs = replace(base, rows=(base.rows[0], title, first, last))
+            a, b = replace(obs, seq=2, at=1.), replace(obs, seq=3, at=2.)
+            def line(frame, roi):
+                return [r for r in (first, last) if tuple(r["box"]) == roi]
+            def check(new, *, reader=line):
+                port = host(a, new)
+                port.read_line = reader
+                result = reviewed_scroll(port, seen(obs))
+                self.assertEqual(port.gateway.look.call_count, 2 if reader == line else 1)
+                return result
+            result = check(b)
+            self.assertIsNotNone(result)
+            self.assertEqual(result.risk.level, Risk.OFFER)
+            self.assertFalse(can_scroll_gallery(result, line))
+            self.assertIsNone(check(b, reader=lambda f, box: [row("购买准备", box)]))
+            self.assertIsNone(check(replace(b, at=99.)))
+            self.assertIsNone(check(replace(b, ocr_reused=True)))
+            self.assertIsNone(check(replace(b, rows=b.rows[1:])))
+            self.assertIsNone(check(replace(b, rows=b.rows[:-1]+(dict(last, text="时卡包立即购买。"),))))
+            self.assertIsNone(check(replace(b, frame=bind_capture(b.frame.copy(), overlay=(110, 290+dy, 230, 310+dy)))))
+            for extra in ("确认", "立即购买", "蓝币", "购买", "￥6", "充值", "广告", "取消", "付费"):
+                changed = replace(b, rows=b.rows+(row(extra, (482, 311+dy, 140, 32)),))
+                self.assertIsNone(check(changed), extra)
+
     def test_only_two_fresh_matches_allow_a_swipe_without_replacing_the_price_risk(self):
         for height in (720, 800):
             for offset in (12, 222, 405):

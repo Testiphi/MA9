@@ -168,8 +168,91 @@ def _inspect(host, seen, previous=None):
     return (balance_of(seen.facts), digit, ix, iy, tuple(sorted(timed_centers(frame))))
 
 
+_TRIAL_INTRO = "试驾免费试驾指定豪车,并收集蓝币,为其即将上架的限时卡包做好购买准备"
+
+
+def _trial_intro_proof(host, seen):
+    """An informational sentence, never a reason to expose a tap or remove a risk word."""
+    obs = seen.obs
+    frame, rows = obs.frame, obs.rows
+    if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
+            or seen.facts.get("guide") or seen.risk.level != Risk.OFFER
+            or sorted(seen.risk.words) != ["蓝币", "购买"] or not balance_of(seen.facts)
+            or not obs.complete or obs.ocr_reused or obs.reused_from is not None or frame is None
+            or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
+        return None
+    layout = action_layout(frame)
+    if (not layout or not _clear_lane(obs, layout) or event_menu_warning(frame, rows)
+            or dialog_conflict(rows, frame) or not gallery_ticket(frame, image_folder(host.root) / "daily_events")
+            or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY|继续|关闭|广告|[¥￥$£€]", obs.text)):
+        return None
+    centers = tuple(sorted(timed_centers(frame)))
+    if len(centers) < 3:
+        return None
+    clues = [r for r in rows if re.search("蓝币|购买", compact(r.get("text")))]
+    if len(clues) != 2 or any(len(r.get("box") or ()) != 4 or confidence(r) < .97 for r in clues):
+        return None
+    clues.sort(key=lambda r: r["box"][1])
+    texts = [compact(r.get("text")) for r in clues]
+    if ("".join(texts) not in (_TRIAL_INTRO, _TRIAL_INTRO+"。", _TRIAL_INTRO+".")
+            or assess_risk(rows, frame, explained=clues).level != Risk.CLEAR):
+        return None
+    x, y, w, h = clues[0]["box"]
+    a, b, width, height = clues[1]["box"]
+    left = layout.x_to_canvas(84, "left")
+    if (not 20 <= h <= 46 or not .7*h <= height <= 1.35*h
+            or not .65*h <= b-y <= 1.45*h or abs(a-x) > 12 or abs(x-left) > 30
+            or not 14*h <= w <= 28*h or not 3*h <= width <= 14*h
+            or not layout.y_to_canvas(220, "center") <= y < b+height <= layout.y_to_canvas(420, "center")):
+        return None
+    title = only(r for r in rows if compact(r.get("text")).endswith("试驾赛事")
+                 and confidence(r) >= .9 and len(r.get("box") or ()) == 4)
+    featured = only(r for r in rows if compact(r.get("text")) == "精选奖励"
+                    and confidence(r) >= .9 and len(r.get("box") or ()) == 4)
+    if not title or not featured:
+        return None
+    tx, ty, tw, th = title["box"]
+    fx, fy, fw, fh = featured["box"]
+    if (not x-24 <= tx < tx+tw <= x+w+30 or not .9*h <= y-ty <= 3*h
+            or not 20 <= th <= 60 or fx <= x+w or abs(fy-ty) > 3*h or not 16 <= fh <= 52):
+        return None
+    overlay = capture_overlay(frame)
+    for r, text in zip(clues, texts):
+        l, t, rw, rh = roi = tuple(r["box"])
+        if (not 0 <= l < l+rw <= frame.shape[1] or not 0 <= t < t+rh <= frame.shape[0]
+                or overlay and l < overlay[2] and l+rw > overlay[0] and t < overlay[3] and t+rh > overlay[1]
+                or not _line(frame, host.read_line, roi, text)):
+            return None
+    return balance_of(seen.facts), tuple(texts), (x, y, a, b, tx, ty, fx, fy, *centers)
+
+
+def _review_trial_intro(host, seen):
+    obs = seen.obs
+    if (not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or event_menu_warning(obs.frame, obs.rows) or dialog_conflict(obs.rows, obs.frame)
+            or re.search(r"[¥￥$£€]|支付|取消|广告|确认|售价|充值", obs.text)):
+        return None
+    previous = None
+    for _ in range(2):
+        host.clock.sleep(.24)
+        fresh = host.gateway.look(force_ocr=True, force_full=True)
+        if not _stable_gallery(seen, fresh):
+            return None
+        proof = _trial_intro_proof(host, fresh)
+        if not proof or previous and (proof[:2] != previous[:2] or len(proof[2]) != len(previous[2])
+                                      or any(abs(a-b) > 4 for a, b in zip(proof[2], previous[2]))):
+            return None
+        host.gateway.purse.read(fresh.facts)
+        previous, seen = proof, fresh
+    return seen
+
+
 def reviewed_scroll(host, seen):
     """A disputed frame can initiate a review. It cannot provide a control or authorize a swipe."""
+    if (seen.page == "daily_gallery" and seen.risk.level == Risk.OFFER
+            and sorted(seen.risk.words) == ["蓝币", "购买"] and not seen.facts.get("guide")
+            and seen.facts.get("nav_node") == "daily.gallery" and seen.obs.frame is not None):
+        return _review_trial_intro(host, seen)
     if (seen.page != "daily_gallery" or seen.risk.level != Risk.OFFER
             or len(seen.risk.words) != 1 or seen.risk.words[0] not in ("$", "¥", "￥", "£", "€")):
         return None

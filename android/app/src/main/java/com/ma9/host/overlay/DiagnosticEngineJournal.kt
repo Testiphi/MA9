@@ -27,7 +27,7 @@ internal object DiagnosticEngineJournal {
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
-        "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "exception", "picker_step", "choice",
+        "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "gallery_intro_review", "exception", "picker_step", "choice",
         "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward",
     )
     private val states = setOf(

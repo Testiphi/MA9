@@ -85,7 +85,7 @@ class GallerySweep:
             return False
         if reviewed is not None:
             seen = reviewed
-            host.journal("gallery_ticket_review", confirmed=True)
+            host.journal("gallery_intro_review" if "购买" in seen.risk.words else "gallery_ticket_review", confirmed=True)
         before = _gallery_strip(seen.obs.frame)
         layout = layout_of_frame(seen.obs.frame)
         left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
