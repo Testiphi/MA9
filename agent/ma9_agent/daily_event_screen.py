@@ -713,12 +713,12 @@ def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False, 
 
 
 def ticket_cost(frame, directory, detail=False):
-    from .daily_gallery_art import ticket_start_scales
+    from .daily_gallery_art import ticket_start_bounds, ticket_start_scales
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return None
     area = (
-        layout.bounds_ltrb_to_canvas((972, 595, 1205, 692) if layout.is_ultrawide else (1030, 613, 1200, 689), "right", v_anchor="bottom")
+        ticket_start_bounds(layout)
         if detail
         else layout.bounds_ltrb_to_canvas((214, 160, 410 if layout.is_ultrawide else 345, 240 if layout.is_ultrawide else 220), "left", v_anchor="top")
     )

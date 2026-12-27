@@ -22,6 +22,7 @@ import time
 import cv2
 
 from . import daily_event_screen as screen
+from .daily_gallery_art import zero_ticket_cost
 from .daily_events import Hub, HuntResources, Ready, guard_reason, read_balances, require
 from .daily_loot import Loot
 from .mp_classic_screen import MPDetailStatus, read_mp_detail_status
@@ -120,67 +121,6 @@ def return_reward_reference(root, frame, rows, previous=None):
     if not car or not wallet or tickets is None or len(goals) < 2:
         return None
     return x, y, amount, car, wallet, tickets, tuple((k, *v) for k, v in goals.items())
-
-
-def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
-    """Verify a lit lime ``开始 [ticket] 0`` button (e.g. Special Event Stage 1 free trial)."""
-    canvas, layout = try_to_height_720p(frame)
-    if canvas is None:
-        return False
-    if screen.ticket_cost(canvas, directory, detail=True) is not None:
-        return False
-    btn_text = screen.text_in(rows, layout.bounds_ltrb_to_canvas((1030, 609, 1205, 688), "right", v_anchor="bottom"), 0.45)
-    if re.search(r"[1-9]", btn_text):
-        return False
-    rx0, ry0, rx1, ry1 = layout.bounds_ltrb_to_canvas((1030, 613, 1200, 689), "right", v_anchor="bottom")
-    roi = canvas[ry0:ry1, rx0:rx1]
-    matches = []
-    for scale in screen._tall_scales(canvas):
-        sample = screen._scaled_template(directory, "start_one", scale)
-        if sample is None:
-            return False
-        prefix = sample[:, :round(96 * scale)]
-        if roi.shape[0] < prefix.shape[0] or roi.shape[1] < prefix.shape[1]:
-            continue
-        _, score, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(roi, prefix, cv2.TM_CCOEFF_NORMED))
-        if score >= 0.965:
-            matches.append((scale, rx0 + u, ry0 + v))
-    if len(matches) != 1:
-        return False
-    scale, x, y = matches[0]
-    # Sample the digit at exactly the scale of the verified start prefix.
-    # No partial crops. The PC masks and digit topology remain in 720p space.
-    l, t, r, b = (round(value * scale) for value in (99, 12, 120, 42))
-    if scale != 1.0 and (x + r > rx1 or y + b > ry1):
-        return False
-    digit = canvas[y+t:y+b, x+l:x+r]
-    if digit.shape != (b-t, r-l, 3):
-        return False
-    if scale != 1.0:
-        digit = cv2.resize(digit, (21, 30), interpolation=cv2.INTER_AREA)
-    lime_bg = (digit[:, :, 1] > 195) & (digit[:, :, 2] > 145) & (digit[:, :, 0] < 95)
-    if float(lime_bg.mean()) < 0.45:
-        return False
-    dark = ((digit[:, :, 1] < 130) & (digit[:, :, 2] < 130)).astype("uint8")
-    dark_px = int(dark.sum())
-    if not (95 <= dark_px <= 245):
-        return False
-    rx, ry, rw, rh = cv2.boundingRect(dark)
-    if not (10 <= rw <= 20 and 17 <= rh <= 28):
-        return False
-    contours, hierarchy = cv2.findContours(dark, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-    if hierarchy is None:
-        return False
-    outer = 0
-    holes = 0
-    for idx, node in enumerate(hierarchy[0]):
-        area = cv2.contourArea(contours[idx])
-        if node[3] == -1:
-            if area >= 25:
-                outer += 1
-        elif area >= 9:
-            holes += 1
-    return outer == 1 and holes == 1
 
 
 def detail_ticket_cost(frame, rows: list[dict], directory: Path) -> int | None:
