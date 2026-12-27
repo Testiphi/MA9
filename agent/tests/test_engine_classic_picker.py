@@ -395,36 +395,19 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         with patch.object(common_pages, "_wallet", return_value={"blue_tokens": 15514, "coins": 7204499}):
             self.assertFalse(common_pages._hud(Observation(3, 0.0, race_frame, wallet_rows)))
 
-    def test_android_host_restart_without_maa_uses_daily_game_port_or_returns_false_cleanly(self):
-        import sys
+    def test_android_host_has_no_restart_with_foreground_inspection(self):
         from ma9_agent import game_client
         from ma9_agent.engine.host import Host
 
         with TemporaryDirectory() as tmp:
-            # 1) Without daily_game_port and without maa/post_shell: returns False without calling desktop wake.
-            ctx_no_port = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=object()))
-            host = Host(ctx_no_port, ROOT, folder=Path(tmp))
-            with patch.dict(sys.modules, {"maa": None, "maa.controller": None}), \
-                 patch.object(game_client, "wake", side_effect=AssertionError("must not call desktop wake")):
+            legacy = SimpleNamespace(inspect=lambda: game_client.CLIENTS["应用宝"][0])
+            context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=object()),
+                                      daily_game_port=legacy)
+            host = Host(context, ROOT, folder=Path(tmp))
+            with patch.object(game_client, "restart_current") as restart, patch.object(game_client, "wake") as wake:
                 self.assertFalse(host.restart())
-
-            # 2) With daily_game_port bound: restarts natively via Shizuku without importing maa.
-            calls = []
-            pkg = game_client.CLIENTS["应用宝"][0]
-            ctx_port = SimpleNamespace(
-                tasker=SimpleNamespace(stopping=False, controller=object()),
-                daily_game_port=SimpleNamespace(
-                    inspect=lambda: pkg,
-                    close=lambda: calls.append("close") or True,
-                    reopen=lambda: calls.append("reopen") or True,
-                ),
-            )
-            host_port = Host(ctx_port, ROOT, folder=Path(tmp))
-            host_port.clock.sleep = lambda _s: None
-            with patch.dict(sys.modules, {"maa": None, "maa.controller": None}), \
-                 patch("ma9_agent.mp_control.wait_or_stop"):
-                self.assertTrue(host_port.restart())
-            self.assertEqual(calls, ["close", "reopen"])
+            restart.assert_not_called()
+            wake.assert_not_called()
 
     def test_mp_flow_preview_allows_touchdrive_off_while_live_requires_td_on(self):
         from ma9_agent.engine.chart import Fail, Finish

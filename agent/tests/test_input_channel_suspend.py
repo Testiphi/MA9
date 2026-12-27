@@ -298,8 +298,6 @@ class InputChannelSuspendTests(unittest.TestCase):
             isInputReady=lambda: ready[0],
             getSuspendedMillis=lambda: suspended_ms[0],
             inspectCurrentGame=lambda: "com.aligames.kuang.kybc.huawei",
-            closeCurrentGame=lambda: True,
-            reopenSameGame=lambda: True,
         )
         session = SimpleNamespace(context=SimpleNamespace(port=SimpleNamespace(_pause_wait_fn=lambda: False)))
         bind_bridge_runtime_hooks(session, bridge, "multiplayer", ("multiplayer", "daily_loot"))
@@ -308,6 +306,8 @@ class InputChannelSuspendTests(unittest.TestCase):
         ready[0] = False
         self.assertFalse(is_input_channel_ready(session.context))
         self.assertEqual(session.context.daily_game_port.inspect(), "com.aligames.kuang.kybc.huawei")
+        self.assertFalse(hasattr(session.context.daily_game_port, "close"))
+        self.assertFalse(hasattr(session.context.daily_game_port, "reopen"))
 
         # Clock subtracts Kotlin suspended milliseconds cleanly
         raw_t = [100.0]

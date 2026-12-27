@@ -54,26 +54,22 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
 
     // Only the normally granted shell service, with an idle input stream.
     // No command arguments or target identifiers are accepted over AIDL.
-    private val client = BoundGameClient(BuildConfig.APPLICATION_ID, SystemClock::elapsedRealtime, ::localQuery)
+    private val client = BoundGameClient(BuildConfig.APPLICATION_ID, ::localQuery)
 
     override fun inspectCurrentGame(): String = synchronized(lock) {
         if (Process.myUid() != 2000 || activePointers.isNotEmpty()) ""
         else client.inspect(Binder.getCallingUid())
     }
 
-    override fun closeCurrentGame(): Boolean = synchronized(lock) {
-        Process.myUid() == 2000 && activePointers.isEmpty() && client.closeCurrent(Binder.getCallingUid())
-    }
+    // Keep the old binder transaction IDs fail-closed for clients from an earlier build.
+    override fun closeCurrentGame(): Boolean = false
 
-    override fun reopenSameGame(): Boolean = synchronized(lock) {
-        Process.myUid() == 2000 && activePointers.isEmpty() && client.reopen(Binder.getCallingUid())
-    }
+    override fun reopenSameGame(): Boolean = false
 
     private fun localQuery(args: List<String>): String? = runCatching {
         val binary = when (args.first()) {
             "cmd" -> "/system/bin/cmd"
             "dumpsys" -> "/system/bin/dumpsys"
-            "am" -> "/system/bin/am"
             else -> return null
         }
         val proc = ProcessBuilder(listOf(binary) + args.drop(1)).redirectErrorStream(true).start()

@@ -230,6 +230,15 @@ class Challenge(TestCase):
         self.restart.assert_not_called()
         self.assertEqual(self.s.tap.call_count, 2)
 
+    def test_android_verified_gallery_reenters_once_even_if_restart_was_requested(self):
+        self.s.ctx.daily_game_port = SimpleNamespace(inspect=lambda: "com.aligames.kuang.kybc.huawei")
+        with self.assertRaisesRegex(RuntimeError, MISSING):
+            self.s.navigate(recovery=self.r)
+        self.assertEqual(self.visits, 2)
+        self.assertEqual(self.s.tap.call_count, 2)
+        self.s.start_race.assert_not_called()
+        self.restart.assert_not_called()
+
     def test_restart_after_second_proof_rechecks_gate_and_never_drives(self):
         self.arrival = 3
         self.s.gate_wallet = WALLET

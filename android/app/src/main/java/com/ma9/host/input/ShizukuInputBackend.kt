@@ -75,7 +75,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             .daemon(false)
             .processNameSuffix("touch_injector")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 100 + 2) // Rebind when touch service behavior changes.
+            .version(BuildConfig.VERSION_CODE * 100 + 3) // Rebind when touch service behavior changes.
     }
 
     private val connection = object : ServiceConnection {
@@ -445,8 +445,6 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     override fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
-    override fun closeCurrentGame() = withGameService(false) { it.closeCurrentGame() }
-    override fun reopenSameGame() = withGameService(false) { it.reopenSameGame() }
 
     override fun tap(x: Int, y: Int, contact: Int): Boolean {
         if (EmergencyStopBus.captureEpoch() < 0L) return false

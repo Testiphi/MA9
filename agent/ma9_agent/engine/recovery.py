@@ -160,6 +160,8 @@ HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST, Fault
 LOOK_AGAIN = (Rung(Step.RETRY, 5, 6 * HOUR, (10, 60, 300, 600, 1200)), *HALT)
 # When a race is already proven FINISHED on disk, allow at most one clean client restart after read-only retries.
 FINISHED_RECOVERY = (Rung(Step.RETRY, 2, HOUR, (10, 30)), Rung(Step.RESTART, 1, 6 * HOUR, (5,)), *HALT)
+NAVIGATION_FAULTS = frozenset({Fault.TRANSIENT, Fault.LOST, Fault.STUCK})
+NAVIGATION_RETRY = (Rung(Step.RETRY, 2, HOUR, (3, 15)), *HALT)
 _WATCHED = frozenset({Fault.TRANSIENT, Fault.LOST, Fault.STUCK, Fault.NETWORK, Fault.CLIENT, Fault.BUG})
 # What another device can also look like, and what may lead to a new sign-in.
 SYMPTOMS = _WATCHED | {Fault.SPENDING}
@@ -200,12 +202,17 @@ class Recovery:
         return used
 
     def plan(self, job: str, fault: Fault, now: float, *, open_start=False, waited=True,
-             finished_start=False) -> Plan:
+             finished_start=False, navigation_only=False, retry_safe=False) -> Plan:
         """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again.
 
         Waiting costs nothing, so it is not limited while the one attempt to sign in was not used.
         """
         scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
+        if navigation_only:
+            # One budget even when the recognition failure changes category between runs.
+            if not retry_safe or open_start or fault not in NAVIGATION_FAULTS:
+                return Plan(Step.HALT, 0., 1)
+            scope, kind, ladder = job, "navigation", NAVIGATION_RETRY
         if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
             unused = not open_start and any(r.step is Step.RESTART and len(self._spent(scope, kind, r, now)) < r.limit
                                             for r in ladder)

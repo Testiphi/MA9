@@ -14,6 +14,7 @@ import numpy as np
 from . import daily_event_screen as screen
 from .daily_event_tickets import Refill
 from .daily_recovery import MISSING, LootRecovery, _back_arrow, _require, _strip, home_control
+from .game_client import local_android
 from .mp_control import wait_or_stop
 from .screen_risk import PRICE_OR_CONFIRMATION, dialog_conflict, risk_words, spend_text, store_grid
 from .td_hud_reader import is_race_hud_alive
@@ -353,6 +354,8 @@ class MidnightRecovery(LootRecovery):
             session.read(1.6)
             self.verify_home(session)
             return
+        if local_android(session.ctx):
+            raise RuntimeError(MISSING)
         if not (sweep.edges == 2 and sweep.moved_between_edges and self.coverage.complete):
             raise RuntimeError(INCOMPLETE)
         self.attempts = 2

@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from .chart import Outcome
 from .gateway import Stopped
-from .ledger import FINISHED, UNRESOLVED, StartLedger
+from .ledger import CANCELLED, FINISHED, UNRESOLVED, StartLedger
 from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
                        next_game_day, typed)
 
@@ -156,14 +156,16 @@ class Campaign:
     UNREADABLE = 1800.0      # Rest when the account record is damaged or gone. It may have said so.
 
     def __init__(self, plans: Iterable[Plan], ledger: StartLedger, clock, store: Path, *,
-                 restart: Callable[[], bool], stopping: Callable[[], bool] = lambda: False, preview=False,
-                 recovery: Recovery | None = None, ladders=None, journal=lambda event, **fields: None):
+                 restart: Callable[[], bool] | None, stopping: Callable[[], bool] = lambda: False, preview=False,
+                 recovery: Recovery | None = None, ladders=None, journal=lambda event, **fields: None,
+                 retry_navigation: bool = True):
         self.plans = sorted(plans, key=lambda p: p.priority)
         names = [p.job.name for p in self.plans]
         if not names or len(set(names)) != len(names):
             raise ValueError("a campaign needs uniquely named jobs")
         self.ledger, self.clock, self.store, self.preview = ledger, clock, Path(store), preview
         self.restart, self.stopping, self.journal = restart, stopping, journal
+        self.retry_navigation = retry_navigation
         self.account = self.store.with_name("account.json")   # One for the installation, next to any board.
         self._recorded: dict | None = None
         saved = self._load()
@@ -313,6 +315,9 @@ class Campaign:
     def _once(self, plan: Plan, session: dict[str, int]) -> str | None:
         name, slot = plan.job.name, self.board[plan.job.name]
         self.journal("job", name=name)
+        retry_from = max(self.ledger.entries, default=0) if (
+            self.restart is None and self.retry_navigation and not self.ledger.in_flight
+        ) else None
         try:
             outcome = plan.job.run()
         finally:
@@ -326,8 +331,15 @@ class Campaign:
                      fault=outcome.fault.value if outcome.fault else None)
         if outcome.kind == "stopped":
             raise Stopped
+        # A sent or possibly sent start ends automatic recovery for this round, even if
+        # the ledger has since closed it (for example after a refusal or settlement).
+        retry_safe = (outcome.kind != "finished" or outcome.result == "missing") and (
+            retry_from is not None and all(
+                e.phase == CANCELLED for eid, e in self.ledger.entries.items() if eid > retry_from
+            )
+        )
         if outcome.kind != "finished":
-            return self._recover(name, slot, outcome.fault or Fault.BUG, outcome.result)
+            return self._recover(name, slot, outcome.fault or Fault.BUG, outcome.result, retry_safe=retry_safe)
         result, delays = outcome.result, plan.empty_delays
         slot.empties = slot.empties + 1 if result == "empty" else 0
         if result == "round":
@@ -347,7 +359,7 @@ class Campaign:
         elif result == "closed":
             self._park(slot, self._look_later(plan, now), "closed")
         elif result == "missing":
-            return self._missing(plan, slot, now)
+            return self._missing(plan, slot, now, retry_safe=retry_safe)
         elif result == "goal" and plan.goal_is_daily:
             self._park(slot, self._refreshed_at(now) or next_game_day(now), "goal")
         elif result in ("goal", "preview"):
@@ -371,13 +383,17 @@ class Campaign:
         """An event can only change with the daily refresh, but a page can also have been misread."""
         return self._refreshed_at(now) or min(now + plan.closed_delay, next_game_day(now))
 
-    def _missing(self, plan: Plan, slot: Slot, now: float) -> str | None:
-        """Enter once more, after the daily refresh. Then restart the same client once a day, and only then wait."""
+    def _missing(self, plan: Plan, slot: Slot, now: float, *, retry_safe: bool) -> str | None:
+        """One recheck after the daily refresh, then the host's client policy applies."""
+        if self.restart is None and not retry_safe:
+            return "lost: event_missing"
         day = game_day(now)
         if opens := self._refreshed_at(now):
             self._park(slot, opens, "refresh_pending")
         elif slot.rechecked != day:
             slot.rechecked = day
+        elif self.restart is None:
+            return "lost: event_missing"
         elif self.refreshed != day and not self.ledger.in_flight:
             self.refreshed = day
             self._save()  # Used up before it is tried.
@@ -391,17 +407,18 @@ class Campaign:
             raise FaultError(Fault.HOST, "restart with an open start")  # No ladder leads here.
         self.rest.reason = ""
         self._save()
-        if self.restart():
+        if self.restart is not None and self.restart():
             return None
         self.journal("recover", job=name, fault=Fault.CLIENT.value, reason="restart_unavailable",
                      step=Step.HALT.value, attempt=1, delay=0)
         return "client: restart_unavailable" + (f"; {self._by_hand()}" if self.ledger.in_flight else "")
 
-    def _recover(self, name: str, slot: Slot, fault: Fault, reason: str) -> str | None:
+    def _recover(self, name: str, slot: Slot, fault: Fault, reason: str, *, retry_safe=False) -> str | None:
         now = self.clock.wall()
         finished = bool(self.ledger.in_flight and self.ledger.current.phase == FINISHED)
         plan = self.recovery.plan(name, fault, now, open_start=self.ledger.in_flight,
-                                  waited=self.rest.served(fault, now), finished_start=finished)
+                                  waited=self.rest.served(fault, now), finished_start=finished,
+                                  navigation_only=self.restart is None, retry_safe=retry_safe)
         slot.faults += 1
         self.journal("recover", job=name, fault=fault.value, reason=reason, step=plan.step.value,
                      attempt=plan.attempt, delay=plan.delay)

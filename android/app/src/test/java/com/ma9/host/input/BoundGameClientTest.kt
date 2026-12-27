@@ -14,10 +14,8 @@ class BoundGameClientTest {
     private var gameUid = 10512
     private var apk = "package:/data/app/abc/base.apk"
     private var home = "launcher/.Desktop"
-    private var now = 200L
-    private val operations = mutableListOf<List<String>>()
 
-    private val client = BoundGameClient(host, { now }) { a ->
+    private val client = BoundGameClient(host) { a ->
         when {
             a == listOf("cmd", "activity", "get-current-user") -> who
             a == listOf("dumpsys", "activity", "activities") ->
@@ -35,27 +33,16 @@ class BoundGameClientTest {
                     else -> null
                 }
             a.take(3) == listOf("cmd", "package", "path") -> apk
-            a.first() == "am" -> {
-                operations.add(a)
-                if (a[1] == "force-stop") "" else "Starting: Intent { cmp=${a.last()} }"
-            }
             else -> error("Unexpected operation")
         }
     }
 
-    @Test fun exactSameClientAndSingleUse() {
-        assertFalse(client.closeCurrent(user))
-        assertFalse(client.reopen(user))
+    @Test fun inspectionUsesQueriesOnlyAndDoesNotRetainStaleIdentity() {
         assertEquals(game, client.inspect(user))
-        assertTrue(client.closeCurrent(user))
         foreground = home
-        assertTrue(client.reopen(user))
-        assertFalse(client.reopen(user))
-        assertFalse(client.closeCurrent(user))
-        assertEquals(listOf("am", "force-stop", "--user", "0", game), operations.first())
-        assertEquals(listOf("am", "start", "--user", "0", "-a", "android.intent.action.MAIN",
-            "-c", "android.intent.category.LAUNCHER", "-n", "$game/.MainActivity"), operations.last())
-        assertEquals(2, operations.size)
+        assertEquals("", client.inspect(user))
+        foreground = launcher
+        assertEquals(game, client.inspect(user))
     }
 
     @Test fun supportAllTwelveMainlandPackagesAndRejectInternational() {
@@ -65,15 +52,10 @@ class BoundGameClientTest {
         assertTrue("com.aligames.kuang.kybc.tap" in BoundGameClient.MAINLAND_CHANNELS)
         for ((pkg, spec) in BoundGameClient.MAINLAND_CHANNELS) {
             for (fgAct in spec.foregroundActivities) {
-                operations.clear()
                 game = pkg
                 launcher = "$pkg/${spec.launcherActivity}"
                 foreground = "$pkg/$fgAct"
                 assertEquals(pkg, client.inspect(user))
-                assertTrue(client.closeCurrent(user))
-                foreground = home
-                assertTrue(client.reopen(user))
-                assertEquals("$pkg/${spec.launcherActivity}", operations.last().last())
             }
         }
         for (intl in listOf(
@@ -96,54 +78,23 @@ class BoundGameClientTest {
         who = "0"
         second = "mResumedActivity: ActivityRecord{f u10 $foreground t3}"
         assertEquals("", client.inspect(user))
-        assertTrue(operations.isEmpty())
     }
 
-    @Test fun rejectChangedForegroundIdentityAndStaleReview() {
+    @Test fun rejectAmbiguousForegroundAndUnverifiedInstall() {
         assertEquals(game, client.inspect(user))
         foreground = "com.android.settings/.Settings"
-        assertFalse(client.closeCurrent(user))
         assertEquals("", client.inspect(user))
-        foreground = "$game/.MainActivity"
-        assertEquals(game, client.inspect(user))
+        foreground = launcher
+        second = "mResumedActivity: ActivityRecord{f u0 $home t3}"
+        assertEquals("", client.inspect(user))
+        second = ""
         launcher = "$game/.Proxy"
-        assertFalse(client.closeCurrent(user))
         assertEquals("", client.inspect(user))
         launcher = foreground
-        assertEquals(game, client.inspect(user))
-        now += 15001
-        assertFalse(client.closeCurrent(user))
-        assertEquals(game, client.inspect(user))
-        gameUid++
-        assertFalse(client.closeCurrent(user))
-        assertEquals(game, client.inspect(user))
-        second = "mResumedActivity: ActivityRecord{f u0 $home t3}"
-        assertFalse(client.closeCurrent(user))
-        assertTrue(operations.isEmpty())
-    }
-
-    @Test fun noRelaunchFromAnotherAppOrAfterAnUpgrade() {
-        assertEquals(game, client.inspect(user))
-        assertTrue(client.closeCurrent(user))
-        foreground = "other/.Main"
-        assertFalse(client.reopen(user))
-        foreground = home
-        assertFalse(client.reopen(user))
-        foreground = launcher
-        assertEquals(game, client.inspect(user))
-        assertTrue(client.closeCurrent(user))
-        foreground = home
-        apk = "package:/data/app/new/base.apk"
-        assertFalse(client.reopen(user))
-        assertTrue(operations.all { it[1] == "force-stop" })
-    }
-
-    @Test fun reopenAllowedFromOwnHostPackage() {
-        assertEquals(game, client.inspect(user))
-        assertTrue(client.closeCurrent(user))
-        foreground = "$host/com.ma9.host.ui.MainActivity"
-        assertTrue(client.reopen(user))
-        assertEquals(2, operations.size)
-        assertEquals("start", operations.last()[1])
+        apk = "package:/data/local/tmp/base.apk"
+        assertEquals("", client.inspect(user))
+        apk = "package:/data/app/abc/base.apk"
+        gameUid = 2000
+        assertEquals("", client.inspect(user))
     }
 }

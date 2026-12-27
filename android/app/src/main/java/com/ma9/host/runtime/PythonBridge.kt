@@ -11,33 +11,15 @@ import com.ma9.host.input.InputBackend
 import com.ma9.host.ocr.RapidOcrEngine
 import org.json.JSONObject
 
-/**
- * Privileged game lifecycle operations exposed by ShizukuInputBackend (and test fakes).
- */
+/** Read-only inspection of the currently focused mainland game. */
 internal interface GameLifecyclePort {
     fun inspectCurrentGame(): String
-    fun closeCurrentGame(): Boolean
-    fun reopenSameGame(): Boolean
 }
 
-/**
- * Separates frame-bound game inspection/close from post-close reopen:
- * after [closeCurrentGame] force-stops a landscape game, Android returns to a portrait
- * launcher so [ScreenCaptureManager.isCaptureCurrent] flips false. [reopenSameGame]
- * therefore skips the orientation-sensitive capture check while still enforcing
- * [requiresInput], non-stopping/non-paused state, [InputBackend.isReady], and
- * [com.ma9.host.input.BoundGameClient.reopen]'s foreground safe-surface check.
- */
 internal class GameLifecycleGate(
-    private val requiresInput: Boolean,
     private val inputBackend: InputBackend,
     private val mayInput: () -> Boolean,
-    private val waitIfPausedOrStopping: () -> Boolean = EmergencyStopBus::waitIfPausedOrStopping,
-    private val isStopping: () -> Boolean = EmergencyStopBus::isStopping,
-    private val frameEpoch: () -> Long = EmergencyStopBus::captureEpoch,
 ) {
-    private var closedAtEpoch = -1L
-
     private fun lifecyclePort(): GameLifecyclePort? = when (inputBackend) {
         is DualInputRouter -> inputBackend.shizuku as? GameLifecyclePort
         is GameLifecyclePort -> inputBackend
@@ -47,25 +29,6 @@ internal class GameLifecycleGate(
     fun inspectCurrentGame(): String {
         if (!inputBackend.isReady() || !mayInput()) return ""
         return lifecyclePort()?.inspectCurrentGame().orEmpty()
-    }
-
-    fun closeCurrentGame(): Boolean {
-        val epoch = frameEpoch()
-        if (!inputBackend.isReady() || !mayInput() || !EmergencyStopBus.inputStillCurrent(epoch)) return false
-        if (lifecyclePort()?.closeCurrentGame() != true) return false
-        closedAtEpoch = epoch
-        return EmergencyStopBus.inputStillCurrent(epoch)
-    }
-
-    fun reopenSameGame(): Boolean {
-        val epoch = closedAtEpoch
-        closedAtEpoch = -1L
-        if (!requiresInput || isStopping() || epoch < 0 || waitIfPausedOrStopping() ||
-            !EmergencyStopBus.inputStillCurrent(epoch) || !inputBackend.isReady()
-        ) {
-            return false
-        }
-        return lifecyclePort()?.reopenSameGame() == true
     }
 }
 
@@ -163,18 +126,9 @@ class PythonBridge(
             }
         }
 
-        private val gameGate = GameLifecycleGate(
-            requiresInput = requiresInput,
-            inputBackend = inputBackend,
-            mayInput = ::mayInput,
-            waitIfPausedOrStopping = ::waitIfPausedOrStopping,
-            isStopping = ::isStopping,
-            frameEpoch = { captureEpoch },
-        )
+        private val gameGate = GameLifecycleGate(inputBackend, ::mayInput)
 
         fun inspectCurrentGame(): String = gameGate.inspectCurrentGame()
-        fun closeCurrentGame(): Boolean = gameGate.closeCurrentGame()
-        fun reopenSameGame(): Boolean = gameGate.reopenSameGame()
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (inputGeometry?.containsInput(x, y) != true) return false

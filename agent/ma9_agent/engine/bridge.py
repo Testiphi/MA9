@@ -394,7 +394,8 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     plan = Plan(bounded, priority=10, goal_is_daily=bool(wait_when_parked and mode_key != "classic"))
     campaign = Campaign(
         [plan], host.ledger, host.clock, store,
-        restart=host.restart, stopping=host.stopping, preview=preview,
+        restart=None if host.local_android else host.restart, stopping=host.stopping, preview=preview,
+        retry_navigation=(daily_options or {}).get("ticket_refiller") is None,
         ladders=ladders(conflict=conflict, retry_refused=retry_refused),
         journal=host.journal,
     )

@@ -10,6 +10,7 @@ interface ITouchInjectorService {
     boolean touchUp(int contact) = 7;
     void releaseAll() = 8;
     String inspectCurrentGame() = 9;
+    // Reserved for compatibility with earlier clients. Both return false.
     boolean closeCurrentGame() = 10;
     boolean reopenSameGame() = 11;
     void destroy() = 16777114;

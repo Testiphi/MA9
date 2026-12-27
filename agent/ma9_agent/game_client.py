@@ -36,6 +36,13 @@ LAUNCH = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
 _SAFE_WAKE_HOSTS = ("com.ma9.host/", "com.ma9.host.debug/")
 
 
+def local_android(context):
+    """Identify the local Android host independently of Shizuku availability."""
+    from .device_port import AndroidContextBridge
+
+    return isinstance(context, AndroidContextBridge) or getattr(context, "daily_game_port", None) is not None
+
+
 def _is_safe_wake_surface(current, home):
     return bool(current and (current == home or current.startswith(_SAFE_WAKE_HOSTS)))
 
@@ -176,6 +183,8 @@ def wake(context, requested="自动", *, inspect_only=False, checkpoint=None):
                 return finish("unverified", "未核实同服前台")
             result.update(foreground=name, installed=[name], huawei_overlay=False)
             return finish("inspected", "已核对当前游戏")
+        if local_android(context):
+            return finish("unverified", "请手动切换到游戏")
         if not inspect_only and requested != "自动" and requested not in CLIENTS:
             return finish("invalid", "请选择已支持的游戏渠道")
         _bind_shell(context.tasker.controller)
@@ -238,32 +247,7 @@ def restart_current(context, *, confirm, checkpoint):
 
     try:
         check()
-        port = getattr(context, "daily_game_port", None)
-        if port is not None:
-            # No shell fallback, permission request or generic launch on Android.
-            # The service binds package, user, caller, installation and launcher
-            # and consumes the close/open pair once, including failed requests.
-            from .mp_control import wait_or_stop
-            package = port.inspect()
-            name = _HOST_GAMES.get(package)
-            if not name or selected_channel(context, "自动") not in ("自动", name):
-                return None
-            check()
-            if confirm() is not True:
-                return None
-            check()
-            if port.close() is not True:
-                return None
-            wait_or_stop(context, 2.)
-            check()
-            if port.reopen() is not True:
-                return None
-            for _ in range(12):
-                wait_or_stop(context, .5)
-                check()
-                current = port.inspect()
-                if current:
-                    return name if current == package else None
+        if local_android(context):
             return None
         info = wake(context, inspect_only=True, checkpoint=check)
         name = info.get("foreground")

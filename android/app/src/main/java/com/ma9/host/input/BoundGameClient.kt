@@ -3,7 +3,6 @@ package com.ma9.host.input
 /** Local process boundary only. Gallery, day, budget and settlement policy live in Python. */
 internal class BoundGameClient(
     private val hostPackage: String,
-    private val clock: () -> Long,
     private val query: (List<String>) -> String?,
 ) {
     internal data class ChannelSpec(
@@ -20,9 +19,6 @@ internal class BoundGameClient(
 
         val foregroundComponents: Set<String> =
             foregroundActivities.mapTo(linkedSetOf(), ::fullComponent)
-
-        val launchTargetArg: String
-            get() = "$pkg/$launcherActivity"
     }
 
     companion object {
@@ -95,11 +91,6 @@ internal class BoundGameClient(
         )
     }
 
-    private data class Game(val pkg: String, val uid: Int, val base: String, val home: String)
-    private data class Binding(val game: Game, val owner: Int, val until: Long)
-    private var inspected: Binding? = null
-    private var stopped: Binding? = null
-
     private val supported: Map<String, ChannelSpec> = MAINLAND_CHANNELS
     private val main = listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
     private val resolve = listOf("cmd", "package", "resolve-activity", "--brief", "--user", "0")
@@ -132,56 +123,24 @@ internal class BoundGameClient(
         owner in 10000..99999 && uid(hostPackage) == owner &&
             query(listOf("cmd", "activity", "get-current-user"))?.trim() == "0"
 
-    private fun identity(pkg: String): Game? {
-        val spec = supported[pkg] ?: return null
-        if (resolved(main + listOf("-p", pkg)) != spec.launcherComponent) return null
+    private fun verifiedInstall(spec: ChannelSpec): Boolean {
+        val pkg = spec.pkg
+        if (resolved(main + listOf("-p", pkg)) != spec.launcherComponent) return false
         val home = resolved(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
-            ?: return null
-        if (home.substringBefore('/') in supported.keys + hostPackage + "android") return null
-        val paths = query(listOf("cmd", "package", "path", "--user", "0", pkg)) ?: return null
+            ?: return false
+        if (home.substringBefore('/') in supported.keys + hostPackage + "android") return false
+        val paths = query(listOf("cmd", "package", "path", "--user", "0", pkg)) ?: return false
         val base = paths.lineSequence().map(String::trim)
-            .singleOrNull { it.startsWith("package:/data/app/") && it.endsWith("/base.apk") } ?: return null
-        return Game(pkg, uid(pkg) ?: return null, base, home)
+            .singleOrNull { it.startsWith("package:/data/app/") && it.endsWith("/base.apk") }
+        return base != null && uid(pkg) != null
     }
 
     /** The peer cannot submit an application id or command. Always discover the focused game. */
     fun inspect(owner: Int): String {
-        inspected = null
         if (!ownerAllowed(owner)) return ""
         val current = foreground() ?: return ""
         val pkg = current.substringBefore('/')
         val spec = supported[pkg] ?: return ""
-        if (current !in spec.foregroundComponents) return ""
-        val game = identity(pkg) ?: return ""
-        inspected = Binding(game, owner, clock() + 15000)
-        return pkg
-    }
-
-    fun closeCurrent(owner: Int): Boolean {
-        val ticket = inspected ?: return false
-        inspected = null
-        stopped = null
-        val pkg = ticket.game.pkg
-        val spec = supported[pkg] ?: return false
-        if (owner != ticket.owner || !ownerAllowed(owner) || identity(pkg) != ticket.game ||
-            foreground() !in spec.foregroundComponents || clock() > ticket.until) return false
-        if (query(listOf("am", "force-stop", "--user", "0", pkg))?.trim() != "") return false
-        stopped = ticket.copy(until = clock() + 15000)
-        return true
-    }
-
-    /** Consume on the first attempt, even if Android declines to return to the launcher. */
-    fun reopen(owner: Int): Boolean {
-        val ticket = stopped ?: return false
-        stopped = null
-        val pkg = ticket.game.pkg
-        val spec = supported[pkg] ?: return false
-        val fg = foreground()
-        val safeSurface = fg != null && (fg == ticket.game.home || fg.substringBefore('/') == hostPackage)
-        if (owner != ticket.owner || !ownerAllowed(owner) || identity(pkg) != ticket.game ||
-            !safeSurface || clock() > ticket.until) return false
-        val out = query(listOf("am", "start", "--user", "0") + main + listOf("-n", spec.launchTargetArg))
-            ?: return false
-        return out.trim().startsWith("Starting: Intent") && !out.contains("Error") && !out.contains("Warning")
+        return if (current in spec.foregroundComponents && verifiedInstall(spec)) pkg else ""
     }
 }

@@ -614,6 +614,53 @@ class CampaignTests(unittest.TestCase):
                                ladders=ladders(retry_refused=False)).run(seconds=DAY)
         self.assertEqual((report.status, self.restarts, other.runs), ("halted", [], []), Fault.REFUSED)
 
+    def mobile_campaign(self, job, **kwargs):
+        return Campaign([Plan(job)], self.rig.ledger, self.clock, self.rig.folder / "mobile.json",
+                        restart=None, journal=self.rig.journal, **kwargs)
+
+    def test_android_navigation_faults_share_a_small_retry_budget(self):
+        self.at(10)
+        faults = (Fault.TRANSIENT, Fault.LOST, Fault.STUCK)
+        job = self.job(lambda n: failed(faults[n - 1]), seconds=1)
+        report = self.mobile_campaign(job).run(seconds=600)
+        self.assertEqual((report.status, report.reason, len(job.runs)), ("halted", "stuck: r", 3))
+        self.assertFalse(self.rig.ledger.entries)
+        # The backoff budget survives reopening the board.
+        again = self.job(failed(Fault.TRANSIENT))
+        self.assertEqual(self.mobile_campaign(again).run(seconds=600).status, "halted")
+        self.assertEqual(len(again.runs), 1)
+
+    def test_android_other_faults_stop_without_a_restart_or_replay(self):
+        for fault in set(Fault) - {Fault.TRANSIENT, Fault.LOST, Fault.STUCK}:
+            with self.subTest(fault=fault):
+                job = self.job(failed(fault))
+                report = self.mobile_campaign(job).run(seconds=DAY)
+                self.assertEqual((report.status, report.reason, len(job.runs)),
+                                 ("halted", f"{fault.value}: r", 1))
+        job = self.job(failed(Fault.TRANSIENT))
+        self.assertEqual(self.mobile_campaign(job, retry_navigation=False).run(seconds=DAY).status, "halted")
+        self.assertEqual(len(job.runs), 1)
+
+    def test_android_fault_after_start_does_not_replay_even_if_start_was_rejected(self):
+        for close_phase in (L.REJECTED, None):
+            with self.subTest(close_phase=close_phase):
+                def attempt(n):
+                    self.open_start("a")
+                    if close_phase is not None:
+                        self.rig.ledger.advance(close_phase)
+                    return failed(Fault.TRANSIENT)
+
+                job = self.job(attempt)
+                report = self.mobile_campaign(job).run(seconds=DAY)
+                self.assertEqual((report.status, len(job.runs)), ("halted", 1))
+        self.assertEqual(self.rig.ledger.current.phase, L.PRESSED)
+
+    def test_android_missing_event_rechecks_once_then_halts(self):
+        self.at(10)
+        job = self.job(done("missing"))
+        report = self.mobile_campaign(job).run(seconds=DAY)
+        self.assertEqual((report.status, report.reason, len(job.runs)), ("halted", "lost: event_missing", 2))
+
     def test_a_dead_client_halts_after_bounded_restarts(self):
         report = self.campaign(self.job(failed(Fault.CLIENT)), restart=False).run(seconds=7 * DAY)
         self.assertEqual(report.status, "halted")

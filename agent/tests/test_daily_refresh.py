@@ -160,6 +160,17 @@ class RefreshTests(TestCase):
             self.assertEqual(self.s.tap.call_count, 1)
             self.assertEqual(self.cycle.reservations, 0)
 
+    def test_android_midnight_reentry_halts_without_claiming_a_restart(self):
+        self.s.ctx.daily_game_port = SimpleNamespace(inspect=lambda: "com.aligames.kuang.kybc.huawei")
+        self.reenter()
+        self.cover()
+        with patch("ma9_agent.game_client.restart_current") as action:
+            with self.assertRaisesRegex(RuntimeError, "daily_loot_unavailable"):
+                self.f.recover(self.s, self.sweep)
+        action.assert_not_called()
+        self.assertFalse(self.f.claimed)
+        self.assertEqual(self.s.tap.call_count, 1)
+
     def test_live_card_during_wait_and_unreadable_art_are_never_absent(self):
         self.assertEqual(self.f.page(self.s), "reenter")
         self.s.match.return_value = (410, 604)

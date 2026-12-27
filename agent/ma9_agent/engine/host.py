@@ -14,6 +14,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any, Mapping
 
 from ..device_port import ReceiptOverlay, capture_page, session_roots
+from ..game_client import local_android
 from ..mp_control import click, stopping
 from ..mp_event_pool import Event
 from ..mp_event_screen import LIMITS
@@ -69,6 +70,7 @@ class Host:
     def __init__(self, context, root: Path, *, folder: Path | None = None, log=None,
                  registry: ModeRegistry = DEFAULT_REGISTRY, modes: tuple[str, ...] | None = None):
         self.context = context
+        self.local_android = local_android(context)
         self.root, self.data_root = session_roots(context, Path(root))
         self.folder = Path(folder or self.data_root / "debug/engine")
         self.registry = registry
@@ -152,6 +154,9 @@ class Host:
         """Close and reopen the same client. Sends nothing to whatever dialog is open."""
         from .. import game_client
 
+        if self.local_android:
+            self.journal("client_restart", done=False, reason="restart_unavailable")
+            return False
         done, closing = False, []
         may_restart = lambda: not self.ledger.in_flight or self.ledger.current.phase == FINISHED
         if not may_restart():
@@ -159,10 +164,8 @@ class Host:
         if not self.input_guard.is_ready():
             self.journal("client_restart", done=False, reason="input_disconnected")
             return False
-        has_port = getattr(self.context, "daily_game_port", None) is not None
         ctrl = getattr(getattr(self.context, "tasker", None), "controller", None)
-        has_shell = callable(getattr(ctrl, "post_shell", None))
-        if not has_port and ctrl is not None and not has_shell:
+        if ctrl is not None and not callable(getattr(ctrl, "post_shell", None)):
             self.journal("client_restart", done=False, reason="restart_unavailable")
             return False
         try:
@@ -170,7 +173,7 @@ class Host:
                                                confirm=lambda: may_restart() and not closing.append(True))
             if isinstance(done, str):
                 self._last_client = done
-            if not done and not has_port and (ctrl is None or has_shell):
+            if not done:
                 req = self._last_client or "自动"
                 done = (game_client.wake(self.context, req) if self._last_client else game_client.wake(self.context)).get("status") == "launched"
         finally:
@@ -535,8 +538,8 @@ def build_campaign(host: Host, *, classic: Mapping[str, Any] | None = None, dail
                           priority=(sched.priority if sched else 50),
                           goal_is_daily=(sched.goal_is_daily if sched else False)))
     store = host.folder / ("preview.json" if preview else "board.json")
-    return Campaign(plans, host.ledger, host.clock, store, restart=host.restart, stopping=host.stopping,
-                    preview=preview, ladders=ladders(**recovery), journal=host.journal)
+    return Campaign(plans, host.ledger, host.clock, store, restart=None if host.local_android else host.restart,
+                    stopping=host.stopping, preview=preview, ladders=ladders(**recovery), journal=host.journal)
 
 
 _OPTIONS = {"classic", "daily", "series", "hours", "preview", "conflict", "retry_refused", "protect_rating",

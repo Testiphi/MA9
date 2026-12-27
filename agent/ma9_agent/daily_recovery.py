@@ -5,6 +5,7 @@ import cv2
 
 from . import daily_event_screen as screen
 from .daily_event_tickets import Refill
+from .game_client import local_android
 from .mp_event_screen import _back_arrow
 from .screen_risk import risk_words
 from .td_hud_reader import is_race_hud_alive
@@ -290,7 +291,7 @@ class LootRecovery:
 
     def recover(self, session, sweep):
         session.check()
-        if self.attempts >= (2 if self.restart else 1):
+        if self.attempts >= (2 if self.restart and not local_android(session.ctx) else 1):
             raise RuntimeError(MISSING)
         _require(self.eligible and sweep.edges == 2 and sweep.moved_between_edges
                  and self.wallet is not None and self.tickets is not None)
