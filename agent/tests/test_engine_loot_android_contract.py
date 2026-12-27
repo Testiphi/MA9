@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort
-from ma9_agent.engine.evidence import Risk, RiskReport
+from ma9_agent.engine.evidence import Observation, Risk, RiskReport
 from ma9_agent.engine.gallery_navigation import can_scroll_gallery
 from ma9_agent.engine.loot_cycle_bridge import (
     make_loot_progress_hook, make_loot_cycle_hooks, format_android_loot_result,
@@ -135,9 +135,8 @@ class LootContractTests(unittest.TestCase):
     def test_clipped_timer_is_scroll_only_and_fails_closed_on_new_price(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         clipped = dict(text="04元", confidence=.88, box=[1224, 482, 56, 29])
-        rows = [clipped]
         seen = NS(page="daily_gallery", facts={"nav_node": "daily.gallery"},
-                  risk=RiskReport(Risk.OFFER, ("4元",)), obs=NS(frame=frame, rows=rows))
+                  risk=RiskReport(Risk.OFFER, ("4元",)), obs=Observation(1, 0., frame, (clipped,)))
         read = lambda *args: []
         self.assertFalse(can_scroll_gallery(seen, read))
         with patch("ma9_agent.engine.gallery_navigation.clipped_day_strip",
@@ -145,9 +144,9 @@ class LootContractTests(unittest.TestCase):
             self.assertTrue(can_scroll_gallery(seen, read))
             self.assertEqual(seen.risk.level, Risk.OFFER)
             for warning in ("确认购买", "30元", "¥19"):
-                rows.append(dict(text=warning, box=[330, 380, 100, 32]))
+                seen.obs = Observation(2, .1, frame, (clipped, dict(text=warning, box=[330, 380, 100, 32])))
                 self.assertFalse(can_scroll_gallery(seen, read))
-                rows.pop()
+            seen.obs = Observation(3, .2, frame, (clipped,))
             seen.page = "detail"
             self.assertFalse(can_scroll_gallery(seen, read))
 
