@@ -76,8 +76,8 @@ class TicketReconciliation:
 
 
 def _wallet_pair(raw: Any) -> tuple[int, int] | None:
-    if isinstance(raw, (tuple, list)) and len(raw) == 2 and all(type(v) is int for v in raw):
-        return int(raw[0]), int(raw[1])
+    if isinstance(raw, (tuple, list)) and len(raw) == 2:
+        return tuple(v if type(v) is int and v >= 0 else None for v in raw)
     return None
 
 
@@ -101,24 +101,15 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     cup_win = out_facts.get("cup_win") if isinstance(out_facts.get("cup_win"), bool) else None
     net = (t0 - t1) if (t0 is not None and t1 is not None) else None
 
-    ok, reason = True, "ticket_reconciled"
-    allowed_costs = (1,) if mode == "daily.cups" else (1, 2)
-    if b_delta is not None and b_delta < 0:
-        ok, reason = False, "blue_tokens_dropped"
-    elif c_delta is not None and c_delta < 0:
-        ok, reason = False, "coins_dropped"
-    elif before is None or after is None:
-        ok, reason = False, "wallet_unobserved"
-    elif cost not in allowed_costs:
-        ok, reason = False, "unexpected_ticket_cost"
-    elif t0 is not None and t1 is not None:
-        lo, hi = max(0, t0 - cost), min(10, t0 - cost + 1)
-        if t1 < lo:
-            ok, reason = False, "extra_tickets_debited"
-        elif t1 > hi:
-            ok, reason = False, "unexpected_ticket_increase"
-    else:
-        ok, reason = False, "tickets_unobserved"
+    # These fields describe the last observation, never permission to spend.
+    ok = cost in ((1,) if mode == "daily.cups" else (1, 2))
+    reason = "ticket_reconciled" if ok else "unexpected_ticket_cost"
+    if ok and (t0 is None or t1 is None):
+        reason = "tickets_unobserved"
+    elif ok and (net < cost-1 or net > cost):
+        reason = "ticket_reading_changed"
+    elif ok and None in (b0, c0, b1, c1):
+        reason = "wallet_unobserved"
 
     return TicketReconciliation(
         mode=mode, ok=ok, reason=reason,
@@ -458,6 +449,8 @@ class DailyEventHost:
     def on_settled(self, out_facts: Mapping[str, Any]) -> TicketReconciliation:
         rec = reconcile_ticket_round(self.mode_key, out_facts)
         self.reconciliations.append(rec)
+        if rec.reason != "ticket_reconciled":
+            self.ticket_refiller = None  # Never turn a missing meter into an extra purchase.
         self.host.journal("ticket_reconcile", **rec.to_dict())
         detail = out_facts.get("detail") or {}
         sel = out_facts.get("selection") or self._last_car_facts
@@ -537,12 +530,13 @@ def run_android_daily_event_task(
     for rec, facts in zip(recs, summary.settled_facts):
         rec.update(coins=facts.get("coins"), coins_known=facts.get("coins_known") is True,
                    solo_finish=facts.get("solo_finish") is True)
-    unknown = sum(r.get("coins_known") is False for r in recs)
+    played = max(summary.booked_rounds, getattr(summary, "played_rounds", 0))
+    unknown = sum(r.get("coins_known") is False for r in recs) + max(0, played-len(recs))
     payload = {
         "engine": "state_machine", "status_code": summary.status_code, "terminal": summary.terminal,
         "event": ev, "mode": "race" if live else "preview", "session": summary.session,
         "race_in_flight": summary.race_in_flight,
-        "rounds_settled": summary.booked_rounds, "coins_earned": summary.booked_coins,
+        "rounds_settled": played, "coins_earned": summary.booked_coins,
         "unknown_coin_rounds": unknown, "coins_known": unknown == 0,
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
@@ -566,10 +560,8 @@ def run_android_daily_event_task(
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)
     if clean and not live and term == "preview" and summary.starts_sent == 0:
         return result_cls(True, task_id, "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
-    if (clean and live and term in ("round_limit", "empty", "closed", "goal")
-            and summary.starts_sent == summary.booked_rounds == len(recs) > 0
-            and all(row["ok"] is True for row in recs)):
-        note = f"已完成 {summary.booked_rounds} 局"
+    if clean and live and played:
+        note = f"已完成 {played} 局"
         if unknown:
             note += f"，{unknown} 局金币数未确认"
         if ev_arg == "hunt_rank":

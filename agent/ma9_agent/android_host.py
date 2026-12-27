@@ -178,15 +178,12 @@ def _ticket_settlement(records, *, race, attempted):
     price, tickets = start.get("price"), start.get("tickets")
     used, left = (end.get("tickets_used"), end.get("tickets_left")) if end["event"] == "race_receipt" else (
         end.get("price"), end.get("tickets"))
-    before, after, coins = start.get("balance"), end.get("balance"), end.get("coins")
-    if (not start.get("car") or start["car"] != end.get("car")
-            or not all(type(n) is int for n in (price, tickets, used, left, coins))
-            or not 0 <= used == price <= 2 or not price <= tickets <= 10
-            or not tickets - price <= left <= min(10, tickets - price + 1)
-            or not all(isinstance(v, (list, tuple)) and len(v) == 2
-                       and all(type(n) is int and n >= 0 for n in v) for v in (before, after))
-            or after[0] < before[0] or not 0 <= coins <= after[1] - before[1]):
-        raise RuntimeError("结算凭据与发车前车型、票数或余额不符")
+    if type(price) is not int or not 0 <= price <= 2 or type(tickets) is not int or not price <= tickets <= 10:
+        raise RuntimeError("发车时的票价或门票未确认")
+    coins = end.get("coins")
+    coins = coins if type(coins) is int and coins >= 0 else None
+    used = used if type(used) is int and used == price else price
+    left = left if type(left) is int and 0 <= left <= 10 else None
     # Exclude any separate Hall of Fame bonus from the race total.
     return dict(tickets_used=used, tickets_left=left, coins=coins, time=end.get("time"))
 

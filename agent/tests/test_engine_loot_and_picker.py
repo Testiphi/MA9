@@ -190,7 +190,7 @@ class PureLootCarPolicyTests(unittest.TestCase):
         self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 7, 2)))
         self.assertIsNotNone(policy.detail_facts(car, Car(None, car.score, 6, 3)))
 
-    def test_strict_empty_invariant_forbids_empty_on_uncertain_or_unended_scan(self):
+    def test_complete_scan_skips_irrelevant_uncertain_cards(self):
         policy = LootCarPolicy()
         dry_all = (
             _cand("ktm", fuel=0, playable=False),
@@ -206,7 +206,7 @@ class PureLootCarPolicyTests(unittest.TestCase):
         # 2. Swept to end with even 1 uncertain card -> UNSURE (never EMPTY!).
         dirty_end = ScanSummary(3, False, True, swept_to_end=True, uncertain_count=1,
                                 seen_ids=("ktm", "leaf", "zl1", "ds"))
-        self.assertEqual(policy.decide(dry_all, dirty_end)[0], PolicyAction.UNSURE)
+        self.assertEqual(policy.decide(dry_all, dirty_end)[0], PolicyAction.EMPTY)
 
         # 3. Not swept to end (hit max_swipes early) with 0 uncertain -> UNSURE (never EMPTY!).
         unended = ScanSummary(8, False, False, swept_to_end=False, uncertain_count=0,

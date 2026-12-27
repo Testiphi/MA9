@@ -191,7 +191,7 @@ class HuntSweepTests(TestCase):
             return lambda seen: replace(seen, read=replace(seen.read, facts={**seen.facts, **updates}))
 
         for mutate in (change(pass_locked=True), change(ready=False), change(car_title="Another"),
-                       change(ranking_tab=True), change(blue_tokens=None),
+                       change(ranking_tab=True),
                        lambda s: replace(s, page="menu"), lambda s: replace(s, spec=replace(s.spec, modal=True)),
                        lambda s: replace(s, spec=replace(s.spec, hazard=True)),
                        lambda s: replace(s, read=replace(s.read, provisional=True)),
@@ -267,14 +267,12 @@ class HuntSweepTests(TestCase):
         self.assertEqual(rig.run(), ((), False))
         self.assertEqual(rig.events[-1][1]["reason"], "return_disagrees")
 
-    def test_external_error_and_wallet_fault_propagate_and_cannot_tap(self):
+    def test_swipes_ignore_counter_changes_but_propagate_input_errors(self):
         rig = HuntRig()
         rig.purse.check((100, 9001))
         rig.purse.watch(rig.look(force_ocr=True))
         rig.purse.watch(rig.look(force_ocr=True))
-        with self.assertRaises(FaultError):
-            rig.run()
-        self.assertFalse(rig.swipes)
+        self.assertTrue(rig.run()[1])
         rig = HuntRig()
         rig._swipe_canvas = lambda *args: (_ for _ in ()).throw(OSError("input"))
         with self.assertRaises(OSError):

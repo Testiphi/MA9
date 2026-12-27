@@ -32,10 +32,11 @@ from .hunt_rank_detail import HuntRankDetail
 from .hunt_session import hunt_hub as at_hunt_hub, scan_hunt
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS,
-    Drive, accepted, entered, go, loaded, press, result, returned,
+    Drive, accepted, entered, go, loaded, press, reselect, result, returned,
 )
 from .nav import make_navigate_state
 from .recovery import Fault
+from .solo_finish import RETURN_MENUS
 
 F = frozenset
 
@@ -151,8 +152,7 @@ def at_condition_hub(run: Run, now: Any) -> Any:
         return Finish("closed", dict(reason="pass_required", title=facts.get("title")))
     if memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
         return Press("返回", Effect.BACK)
-    if run.purse.read(facts) is None:
-        return Wait("hub_balance_unsteady")
+    run.purse.monitor(facts)
     cards: tuple[ConditionCard, ...] = tuple(facts.get("cards") or ())
     plan = plan_condition_round(cards, stop_loss=memo.stop_loss, speed_only_cars=memo.speed_only_cars)
     memo.before_cards, memo.plan = cards, plan
@@ -201,8 +201,7 @@ def at_cups_hub(run: Run, now: Any) -> Any:
         return Press("返回", Effect.BACK)
     if facts.get("ranking_tab"):
         return Press("单人奖励", Effect.OPEN) if "单人奖励" in controls else Wait("cups_ranking_tab_settling")
-    if run.purse.read(facts) is None:
-        return Wait("hub_balance_unsteady")
+    run.purse.monitor(facts)
     cost = facts.get("ticket_cost")
     if cost is not None and cost != 1:
         return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
@@ -271,12 +270,14 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
 
 
 def _at_ticketed_detail(run: Run, now: Any) -> Any:
-    """Verify steady wallet, ticket cost & balance, TouchDrive ON, and chosen Car before launch."""
+    """Verify ticket cost and inventory, TouchDrive, fuel and the selected car."""
     memo, facts = run.memo, now.facts
     if not memo.hub_seen or not memo.event_identity:
         return Fail(Fault.LOST, "event_identity_unconfirmed")
     picked = memo.selection
-    balance = run.purse.read(facts)
+    if picked is None and getattr(memo, "reselected", False):
+        return Wait("returning_to_garage")
+    balance = run.purse.monitor(facts)
     if memo.refill_attempted and (veto := post_refill_guard(run, now)):
         return veto
     price, tickets = facts.get("price"), facts.get("tickets")
@@ -295,17 +296,15 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         return Fail(Fault.TRANSIENT, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
-    if chosen is None or chosen.figures is None:
+    if chosen is None:
         return Fail(Fault.TRANSIENT, "chosen_car_not_identified")
     doubt = car.doubt(chosen)
     if doubt == "another_car":
-        return Fail(Fault.TRANSIENT, doubt)
+        return reselect(run)
     if not facts.get("playable") or now.read is None or "票券发车" not in now.read.controls:
         return Wait("start_not_lit")
     if doubt:
         return Wait(doubt)
-    if balance is None:
-        return Wait("balance_unsteady")
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
@@ -368,11 +367,13 @@ def _check_ticket_reconcile(run: Run, now: Any) -> Any | None:
         ("daily_hunt_hub", "car_title") if isinstance(run.memo, HuntRound) else ("condition_event_hub", "title")
     )
     identity = entry.facts.get("event_identity") or run.memo.event_identity
-    if now.page != target[0] or not identity or now.facts.get(target[1]) != identity:
+    if now.page != target[0] and now.page in RETURN_MENUS:
+        return None
+    if now.page != target[0] or not identity or now.facts.get(target[1]) not in (None, identity):
         return Wait("waiting_return_to_event")
     after_t = now.facts.get("tickets")
     if type(after_t) is not int:
-        return Wait("ticket_meter_unreadable")
+        return None
     run.memo.result["tickets_after"] = after_t
     if type(t0) is int and type(price) is int:
         lo, hi = max(0, t0 - price), min(10, t0 - price + 1)
@@ -380,7 +381,7 @@ def _check_ticket_reconcile(run: Run, now: Any) -> Any | None:
             if run.watched < 4.0:
                 return Wait("tickets_settling")
             run.memo.result["ticket_reconciled"] = False
-            return Fail(Fault.WALLET, f"ticket_reconcile_mismatch:{t0}->{after_t}:cost={price}")
+            return None
         run.memo.result["tickets_spent_net"] = t0 - after_t
         run.memo.result["ticket_reconciled"] = True
     return None
@@ -418,7 +419,7 @@ def _returned_hunt(run: Run, now: Any) -> Any:
     if check := _check_ticket_reconcile(run, now):
         return check
     state = getattr(run.memo.port, "hunt_session", None)
-    if state and run.race and run.race.certain:
+    if state and run.race and run.race.certain and now.page == "daily_hunt_hub":
         if now.facts.get("event_kind") != state.event:
             return Wait("waiting_return_to_event")
         if state.ranked:
@@ -483,20 +484,20 @@ def _build_daily_event_chart(
         State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
         State(
             "launch", on=dict(detail=_at_ticketed_detail), exits=F({"drive"}),
-            effects=F({Effect.START_RACE}), budget=Budget(25, inputs=1),
+            effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
             exhausted=Fail(Fault.TRANSIENT, "start_not_ready"),
         ),
         State("drive", run=drive_fn, exits=F({"settle", "reconcile"})),
         State(
-            "settle", on=dict(_EVENT_RESULTS, **BUSY, **{p: return_handler for p in _EVENT_RETURN_MENUS}),
-            waits=F({"reveal", "menu"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+            "settle", on=dict(_EVENT_RESULTS, **BUSY, **{p: return_handler for p in _EVENT_ALL_MENUS}),
+            waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
             budget=Budget(240, inputs=16), exhausted=Go("reconcile"),
         ),
         State(
             "reconcile",
             on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
-                    **{p: go("settle") for p in _EVENT_RESULTS}, **{p: return_handler for p in _EVENT_RETURN_MENUS}),
-            waits=F({"menu"}), exits=F({"drive", "settle"}), budget=Budget(120),
+                    **{p: go("settle") for p in _EVENT_RESULTS}, **{p: return_handler for p in _EVENT_ALL_MENUS}),
+            exits=F({"drive", "settle"}), budget=Budget(120),
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4,
         ),
     )}

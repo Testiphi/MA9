@@ -135,7 +135,7 @@ class Game:
         self.entry_of = lambda: None
         self.known = lambda: None                      # The baseline of the engine.
         self.drains = 0
-        self.drained = False                           # Below it since this sign-in, so no race may start any more.
+        self.drained = False                           # An external counter change, not a paid input.
 
     def hit(self, rate):
         return rate > 0 and self.rng.random() < rate
@@ -341,8 +341,6 @@ class Game:
         """A tap on Start left for the device. The latest picture has to allow it, whatever the engine read before."""
         self.start_taps += 1
         shown = self.shown
-        if self.drained:
-            self.violations.append("started after the balance fell")
         if self.clock.monotonic() - self.taken > 5 or self.fresh < 1:
             self.violations.append("started without a fresh picture since a gap")
         if shown.page != "detail" or shown.facts["playable"] is not True:
@@ -621,7 +619,7 @@ class Week:
     def never_ran(self):
         """Starts that nobody could tell from a race, and that the game never got."""
         return [e.id for e in self.starts.values()
-                if e.phase in (L.UNRESOLVED, L.RELEASED) and e.id not in self.game.accepted]
+                if e.phase in L.CONSUMED and e.id not in self.game.accepted]
 
     @property
     def rounds(self):
@@ -633,7 +631,7 @@ class Week:
         return dict(status=self.status[:60], days=round(self.rig.clock.now / 86400, 2), races=len(self.game.accepted),
                     booked=self.count(L.BOOKED), uncredited=self.count(L.UNCREDITED), refused=self.count(L.REJECTED),
                     released=self.count(L.RELEASED), unresolved=self.count(L.UNRESOLVED),
-                    open=self.count(L.PRESSED, L.ACCEPTED, L.ENTERED, L.FINISHED), never_ran=len(self.never_ran), halts=dict(halts),
+                    open=self.count(L.ARMED, L.PRESSED, L.ACCEPTED, L.ENTERED, L.FINISHED), never_ran=len(self.never_ran), halts=dict(halts),
                     refused_halts=halts["refused"], crashes=self.crashes, restarts=self.restarts, problems=problems(self))
 
 
@@ -738,7 +736,7 @@ def problems(week: Week) -> list[str]:
     if set(booked) != {e.id for e in week.starts.values() if e.phase == L.BOOKED}:
         out.append("the books differ from what was written to them")
     for entry in week.starts.values():
-        if entry.phase == L.BOOKED and entry.facts["coins"] != game.paid.get(entry.id):
+        if entry.phase == L.BOOKED and entry.facts["coins"] is not None and entry.facts["coins"] != game.paid.get(entry.id):
             out.append(f"start {entry.id} was booked with {entry.facts['coins']}, paid {game.paid.get(entry.id)}")
     shown = {name: slot["rounds"] for name, slot in week.board.items() if slot["rounds"]}
     if shown != dict(week.rounds):

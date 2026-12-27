@@ -20,6 +20,22 @@ def can_scroll_gallery(seen, read_line) -> bool:
         return False
     if seen.risk.level <= Risk.GLYPH:
         return True
+    # A carousel swipe neither selects an item nor accepts a purchase.
+    # Keep dialog, overlay and input-lane checks independent of descriptive copy.
+    if (seen.facts.get("nav_node") == "daily.gallery" and seen.risk.level <= Risk.OFFER
+            and set(seen.risk.words) <= {"蓝币", "购买"}):
+        from .gallery_semantics import carousel_slots
+        from .menu_evidence import navigation_modal
+        from ..viewport import capture_overlay
+
+        frame = seen.obs.frame
+        layout = layout_of_frame(frame)
+        cover = capture_overlay(frame)
+        x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
+        x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+        if (len(carousel_slots(seen.obs)) >= 2 and not seen.obs.once(navigation_modal)
+                and not (cover and cover[0] < x1+26 and cover[2] > x0-26 and cover[1] < y+26 and cover[3] > y-26)):
+            return True
     if (seen.risk.level != Risk.OFFER or seen.facts.get("nav_node") != "daily.gallery"
             or not callable(read_line) or seen.obs.frame is None):
         return False

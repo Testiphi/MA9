@@ -126,33 +126,34 @@ class NativeLootTests(unittest.TestCase):
         self.assertEqual(reloaded.unknown_coin_rounds(), 1)
         self.assertIsNone(reloaded.last("daily.loot").facts["coins"])
 
-    def test_missing_invalid_timer_unacknowledged_input_or_no_entry_cannot_start_again(self):
-        for timer, changes in ((None, {}), ("00:00.000", {}), ("00:60:000", {}), ("00:01:241 extra", {}),
-                               ("00:30:916", dict(enter=False)), ("00:31.101", dict(uncertain="detail")),
-                               ("00:31.100", dict(uncertain="rewards")),
-                               ("00:32.420", dict(route={"input_failures": 1}))):
-            with self.subTest(timer=timer, changes=changes):
-                script = self.script([(905, 16400), (905, 16800)],
-                                     [dict(race_time=timer, coins_earned=400)] * 2, **changes)
+    def test_partial_timers_still_count_each_entered_race_once(self):
+        for timer in (None, "00:00.000", "00:60:000", "00:01:241 extra"):
+            with self.subTest(timer=timer):
+                script = self.script([(905, 16400), (905, 16800)], [dict(race_time=timer, coins_earned=400)] * 2)
                 result = script.execute()
-                self.assertEqual((result[0], result[2], script.launches), (False, "safety_stopped", 1))
-                self.assertEqual(script.progress, [])
-                self.assertEqual(script.rig.ledger.entries[1].phase, L.UNCREDITED)
+                self.assertEqual((result[0], result[2], script.launches), (True, "completed", 2))
+                self.assertEqual([e.facts["marks"] for e in script.rig.ledger.entries.values()], [[1], [2]])
+                self.assertEqual([p[1:3] for p in script.progress], [(1, 0), (2, 0)])
+                self.assertEqual(script.rig.ledger.unknown_coin_rounds(), 2)
 
-    def test_smart_takeover_is_telemetry_but_does_not_bypass_duplicate_or_wallet_checks(self):
-        for timer, final_wallet, expected in (
-            ("00:34.001", (905, 16800), 2),
-            ("00:33.900", (905, 16800), 1),
-            ("00:34.001", (904, 16800), 1),
-        ):
-            with self.subTest(timer=timer, balance=final_wallet):
-                script = self.script([(905, 16400), final_wallet],
-                                     [dict(race_time=t, coins_earned=400) for t in ("00:33.900", timer)],
-                                     route={"takeover": True})
-                result = script.execute()
-                self.assertEqual((script.launches, len(script.progress)), (2, expected))
-                self.assertEqual(result[0], expected == 2)
-                self.assertEqual(script.rig.ledger.entries[1].phase, L.BOOKED)
+    def test_no_entry_or_unconfirmed_start_cannot_earn_income(self):
+        for changes in (dict(enter=False), dict(uncertain="detail")):
+            script = self.script([(905, 16400)], [dict(race_time="00:31.467", coins_earned=400)], **changes)
+            script.execute()
+            self.assertEqual((script.launches, script.progress), (1, []))
+            self.assertFalse(script.rig.ledger.in_flight)
+            self.assertEqual(script.rig.ledger.entries[1].phase, L.UNCREDITED)
+
+    def test_smart_takeover_and_counter_noise_are_independent_of_completion(self):
+        for route in ({"takeover": True}, {"input_failures": 1}, {"progress": 0}):
+            for final_wallet in ((905, 16800), (904, 16800), (905, None)):
+                with self.subTest(route=route, balance=final_wallet):
+                    script = self.script([(905, 16400), final_wallet],
+                                         [dict(race_time="00:31.467", coins_earned=400)] * 2, route=route)
+                    result = script.execute()
+                    self.assertEqual((script.launches, len(script.progress)), (2, 2))
+                    self.assertTrue(result[0])
+                    self.assertFalse(script.rig.ledger.in_flight)
 
     def test_missed_optional_action_is_not_failed_input(self):
         script = self.script([(905, 16000)], [dict(race_time="00:30:916")],
@@ -160,41 +161,49 @@ class NativeLootTests(unittest.TestCase):
         self.assertTrue(script.execute()[0])
         self.assertEqual(script.rig.ledger.unknown_coin_rounds(), 1)
 
-    def test_duplicate_time_even_with_different_separator_and_rank_does_not_trigger_third_start(self):
-        script = self.script([(905, 16000)] * 3, [dict(race_time="00:32:567", finish_rank=1),
-                                                  dict(race_time="00:32.567"), dict(race_time="00:33.000")])
-        result = script.execute()
-        self.assertEqual((result[0], result[4], script.launches), (False, "duplicate", 2))
-        self.assertEqual([p[1:3] for p in script.progress], [(1, 0)])
-        self.assertEqual(result[-1]["unknown_coin_rounds"], 1)
-
-    def test_live_loot_laps_with_identical_milliseconds_require_distinct_exact_wallet_gains(self):
-        for live, final, earned, expected in (
-            (True, (905, 24400), 4200, 2),
-            (False, (905, 24400), 4200, 1),
-            (True, (905, 20200), 4200, 1),
-            (True, (905, 24400), None, 1),
-            (True, (905, 24401), 4200, 1),
-            (True, (904, 24400), 4200, 1),
-        ):
-            with self.subTest(live=live, after=final, coins=earned):
+    def test_same_time_is_not_a_duplicate_and_does_not_inflate_income(self):
+        for final, earned, total in (((905, 24400), 4200, 8400), ((905, 29400), 4200, 8400),
+                                     ((905, 24400), None, 4200), ((905, None), 4200, 4200),
+                                     ((905, 2000), 4200, 4200), ((904, 24400), 4200, 8400)):
+            with self.subTest(after=final, coins=earned):
                 script = self.script([(905, 20200), final],
                                      [dict(race_time="00:31:467", coins_earned=4200),
-                                      dict(race_time="00:31.467", coins_earned=earned)],
-                                     route={"observed_finish": live})
+                                      dict(race_time="00:31.467", coins_earned=earned)])
                 result = script.execute()
-                self.assertEqual((script.launches, len(script.progress)), (2, expected))
-                self.assertEqual(result[0], expected == 2)
-                self.assertEqual(script.rig.ledger.income()["daily.loot"], (expected, 4200*expected))
+                self.assertTrue(result[0])
+                self.assertEqual([p[1] for p in script.progress], [1, 2])
+                self.assertEqual(script.rig.ledger.income()["daily.loot"], (2, total))
+                self.assertFalse(script.rig.ledger.in_flight)
+                self.assertEqual(script.rig.ledger.used(), 2)
 
-    def test_either_currency_drop_still_halts_with_no_credit(self):
-        for wallet in ((904, 16000), (905, 15999)):
-            with self.subTest(wallet=wallet):
-                script = self.script([wallet] * 2, [dict(race_time="00:30.192")] * 2)
+    def test_unknown_same_time_and_rank_use_the_new_entry_identity(self):
+        script = self.script([(905, 16000)] * 3, [dict(race_time="00:32:567", finish_rank=1),
+                                                   dict(race_time="00:32.567"), dict(race_time="00:33.000")])
+        result = script.execute()
+        self.assertEqual((result[0], result[4], script.launches), (True, None, 3))
+        self.assertEqual([p[1:3] for p in script.progress], [(1, 0), (2, 0), (3, 0)])
+        self.assertEqual(result[-1]["unknown_coin_rounds"], 3)
+
+    def test_three_native_loot_rounds_with_no_wallet_timer_digits_or_figures(self):
+        for price in (0, 1):
+            with self.subTest(price=price):
+                script = self.script([(905, 20200)] * 3, [{}] * 3)
+                script.price = price
+                def obscured():
+                    screen = script.screen()
+                    facts = dict(screen.facts)
+                    for key in ("blue_tokens", "coins", "figures"):
+                        facts.pop(key, None)
+                    return replace(screen, facts=facts)
+                script.rig.screen = obscured
                 result = script.execute()
-                self.assertEqual((result[0], script.launches, script.progress), (False, 1, []))
-                self.assertTrue(script.rig.ledger.in_flight)
-                self.assertTrue(result[-1]["race_in_flight"])
+                self.assertEqual(script.launches, 3 if price == 0 else 0)
+                self.assertEqual(result[0], price == 0)
+                self.assertFalse(script.rig.ledger.in_flight)
+                if not price:
+                    self.assertEqual([p[1:3] for p in script.progress], [(1, 0), (2, 0), (3, 0)])
+                    self.assertEqual(result[-1]["unknown_coin_rounds"], 3)
+                    self.assertTrue(all(e.facts["coins"] is None for e in script.rig.ledger.entries.values()))
 
 
 class NativeDailyTests(unittest.TestCase):
@@ -244,7 +253,7 @@ class NativeDailyTests(unittest.TestCase):
         engine = cls(rig.gateway, rig.clock, Port(), name=job, on_settled=on_settled, journal=rig.journal)
         return rig, engine.run()
 
-    def test_cup_hunt_and_condition_count_the_finish_while_exact_ticket_amounts_still_matter(self):
+    def test_daily_round_counts_even_when_return_meter_changes(self):
         for job in ("daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition"):
             with self.subTest(job=job):
                 receipts = []
@@ -256,9 +265,9 @@ class NativeDailyTests(unittest.TestCase):
                 self.assertFalse(receipts[0]["coins_known"])
                 self.assertEqual(rig.ledger.unknown_coin_rounds(job), 1)
                 bad, failed = self.run_event(job, after_tickets=3)
-                self.assertEqual((failed.kind, failed.fault), ("failed", Fault.WALLET))
-                self.assertTrue(bad.ledger.in_flight)
-                self.assertEqual(bad.ledger.income(), {})
+                self.assertEqual((failed.kind, failed.result), ("finished", "round"))
+                self.assertFalse(bad.ledger.in_flight)
+                self.assertEqual(bad.ledger.income(), {job: (1, 0)})
 
     def test_ticketed_callback_error_after_booking_is_non_retryable(self):
         def error(facts):
@@ -276,9 +285,9 @@ class DirectReceiptTests(unittest.TestCase):
                                        ("season.special", "s", proof, "wrong_finish_mode"),
                                        ("daily.loot", "other", proof, "another_session"),
                                        ("daily.loot", "s", None, "no_result"),
-                                       ("daily.loot", "s", replace(proof, hub="home"), "return_unconfirmed"),
+                                       ("daily.loot", "s", replace(proof, hub="loading"), "return_unconfirmed"),
                                        ("daily.loot", "s", replace(proof, safe=False), "return_unconfirmed"),
-                                       ("daily.loot", "s", replace(proof, timer="00:32.100"), "finish_unconfirmed")):
+                                       ("daily.loot", "s", replace(proof, page="purchase"), "finish_unconfirmed")):
             with self.subTest(job=job, why=why):
                 rig = Rig([])
                 self.addCleanup(rig.close)

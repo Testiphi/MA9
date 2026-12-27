@@ -46,10 +46,7 @@ internal class QueueRunPolicy {
     }
 }
 
-/**
- * Per invocation, kept across account reconnects. State-machine results must match
- * the last live callback. Only newly verified deltas reach the UI.
- */
+/** Live statistics are idempotent. They never decide whether a closed task may continue. */
 internal class LootRunLedger(
     private val requested: Int,
     private val credit: (Int, Int, Int) -> Unit,
@@ -57,49 +54,33 @@ internal class LootRunLedger(
     private var session: String? = null
     private var rounds = 0
     private var coins = 0
-    private var rate = 0
-    private var valid = true
 
-    /** A missing or duplicate live callback cannot be healed by the final report. */
-    fun confirmed(id: String, settled: Int, earned: Int, perHour: Int): Boolean {
-        if (settled != rounds + 1) valid = false
-        return observe(id, settled, earned, perHour)
-    }
+    fun confirmed(id: String, settled: Int, earned: Int, perHour: Int): Boolean =
+        observe(id, settled, earned, perHour)
 
     fun matchesFinal(report: JSONObject?): Boolean {
-        if (!valid || report == null || report.opt("mode") != "race" ||
+        if (report == null || report.opt("engine") != "state_machine" || report.opt("mode") != "race" ||
             report.opt("rounds_requested") != requested || report.opt("race_in_flight") != false ||
             report.opt("suspected_start") == true) return false
+        val id = report.opt("session") as? String ?: return false
         val sessions = report.optJSONArray("sessions") ?: return false
-        val id = sessions.opt(0) as? String ?: return false
-        if (report.opt("engine") == "state_machine") {
-            if (id.isBlank() || sessions.length() != 1 || report.opt("session") != id ||
-                (rounds > 0 && session != id) || report.opt("starts_sent") != rounds ||
-                report.opt("rounds_settled") != rounds || report.opt("coins_earned") != coins ||
-                report.opt("coins_per_hour") != rate || report.opt("terminal") == "uncredited") return false
-            return true
-        }
-        return false
+        val count = report.opt("rounds_settled") as? Int ?: return false
+        if (id.isBlank() || sessions.length() != 1 || sessions.opt(0) != id ||
+            session != null && session != id || count < 0 || requested != -1 && count > requested) return false
+        if (count > rounds) observe(id, count, report.opt("coins_earned"), report.opt("coins_per_hour"))
+        return true
     }
 
     fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {
-        if (!valid) return false
-        if (id !is String || id.isBlank() || (session != null && id != session) ||
-            settled !is Int || earned !is Int || perHour !is Int ||
-            (requested != -1 && (requested !in 1..20 || settled > requested)) ||
-            settled < rounds || earned < coins || perHour < 0 ||
-            earned - coins > 20000L * (settled - rounds) ||
-            (settled == rounds && perHour != rate)
-        ) {
-            valid = false
-            return false
-        }
-        session = id
-        if (settled == rounds) return true
-        credit(settled - rounds, earned - coins, perHour)
+        if (id !is String || id.isBlank() || session != null && id != session || settled !is Int ||
+            settled < 0 || requested != -1 && (requested !in 1..20 || settled > requested)) return false
+        if (settled <= rounds) return true
+        val delta = settled - rounds
+        val amount = (earned as? Int)?.takeIf { it >= coins && it.toLong()-coins <= 20_000L * delta }
+        credit(delta, (amount ?: coins) - coins, (perHour as? Int)?.coerceAtLeast(0) ?: 0)
         rounds = settled
-        coins = earned
-        rate = perHour
+        session = id
+        if (amount != null) coins = amount
         return true
     }
 }

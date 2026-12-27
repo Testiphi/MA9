@@ -112,27 +112,27 @@ class LootAccountingPathTests(unittest.TestCase):
                 self.assertEqual([p[1] for p in script.progress], [1, 2])
                 self.assertFalse(script.rig.ledger.in_flight)
 
-    def test_no_navigation_or_start_after_unreadable_first_settlement(self):
+    def test_partial_wallet_does_not_block_the_next_safe_start(self):
         for after in ((None, None), (905, None)):
             with self.subTest(after=after):
                 script = self.script(after, (905, 16800))
                 result = script.execute()
-                self.assertEqual(script.rig.taps.count("比赛#选车"), 1)
-                self.assertEqual((script.launches, script.progress), (1, []))
-                self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.UNCREDITED])
-                self.assertEqual((result[0], result[2]), (False, "safety_stopped"))
-                if None in after:
-                    self.assertIsNone(result[-1]["balance_after"])
+                self.assertEqual(script.rig.taps.count("比赛#选车"), 2)
+                self.assertEqual((script.launches, len(script.progress)), (2, 2))
+                self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED] * 2)
+                self.assertEqual((result[0], result[2]), (True, "completed"))
+                self.assertIsNone(script.rig.ledger.entries[1].facts["coins"])
 
-    def test_unconfirmed_second_race_preserves_first_callback_and_never_attempts_third(self):
+    def test_one_unknown_receipt_keeps_prior_and_following_callbacks(self):
         script = self.script((905, 16400), (905, None), (905, 17200))
         result = script.execute()
-        self.assertEqual((script.launches, len(script.progress)), (2, 1))
-        self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED, ledger.UNCREDITED])
-        self.assertEqual((result[0], result[2]), (False, "safety_stopped"))
+        self.assertEqual((script.launches, len(script.progress)), (3, 3))
+        self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED]*3)
+        self.assertEqual((result[0], result[2]), (True, "completed"))
         payload = result[-1]
         self.assertEqual((payload["session"], payload["rounds_settled"], payload["coins_earned"],
-                          payload["coins_per_hour"]), script.progress[0])
+                          payload["coins_per_hour"]), script.progress[-1])
+        self.assertEqual(payload["unknown_coin_rounds"], 1)
 
     def test_one_coin_discrepancy_counts_the_finish_without_inventing_income(self):
         for after, index in ((((905, 16399), (905, 16800)), 1),
@@ -162,7 +162,7 @@ class LootAccountingPathTests(unittest.TestCase):
                 self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
                 self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED] * 2)
 
-    def test_uncertain_continue_cannot_erase_a_visible_award_obligation(self):
+    def test_uncertain_continue_never_invents_an_award_or_restarts_the_race(self):
         # The page changed despite an unconfirmed gesture. Only race coins arrived.
         script = self.script((905, 16400), (905, 16800), first_award=dict(passive_blue=28, passive_coins=25000))
 
@@ -173,9 +173,9 @@ class LootAccountingPathTests(unittest.TestCase):
 
         script.rig.tap = uncertain
         result = script.execute()
-        self.assertEqual((script.launches, script.progress), (1, []))
-        self.assertFalse(result[0])
-        self.assertNotIn(ledger.BOOKED, [e.phase for e in script.rig.ledger.entries.values()])
+        self.assertEqual((script.launches, len(script.progress)), (2, 2))
+        self.assertTrue(result[0])
+        self.assertIsNone(script.rig.ledger.entries[1].facts["coins"])
 
     def test_stable_race_only_wallet_does_not_wait_for_an_optional_reward_pack(self):
         script = self.script((933, 41400), (933, 41800), first_award=dict(passive_blue=28, passive_coins=25000))
@@ -196,15 +196,15 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertEqual(script.rig.ledger.entries[1].facts["after"], [905, 16400])
         self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
 
-    def test_either_balance_falling_keeps_start_locked_in_final_report(self):
+    def test_counter_changes_do_not_lock_the_next_start(self):
         for wallet in ((904, 16400), (905, 15999)):
             with self.subTest(wallet=wallet):
                 script = self.script(wallet, (905, 16800))
                 result = script.execute()
-                self.assertEqual((script.launches, len(script.progress)), (1, 0))
-                self.assertTrue(script.rig.ledger.in_flight)
-                self.assertFalse(result[0])
-                self.assertTrue(result[-1]["race_in_flight"])
+                self.assertEqual((script.launches, len(script.progress)), (2, 2))
+                self.assertFalse(script.rig.ledger.in_flight)
+                self.assertTrue(result[0])
+                self.assertFalse(result[-1]["race_in_flight"])
 
     def test_halt_after_first_booked_race_is_not_success(self):
         script = self.script((905, 16400), (905, 16800))

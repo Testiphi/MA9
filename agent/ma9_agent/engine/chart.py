@@ -26,7 +26,7 @@ from .chart_spec import (
 from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
-from .purse import Purse, balance_of
+from .purse import Purse, verified_cost
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
 from .solo_finish import SoloFinish
 
@@ -106,7 +106,7 @@ class Run:
             if seen and seen.page not in pages or car and read.doubt(car) == "another_car":
                 raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_confirmed")
             car = read.or_else(car) if car else read
-            if car.figures is None:
+            if car.figures is None and not verified_cost(facts):
                 raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_identified")
         result = self._engine._start(self, dict(facts, car=car), self._engine._delegated,
                                      lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
@@ -246,9 +246,10 @@ class Engine:
         if self.intent is not None and (violation := self.intent.validate_facts(facts)):
             fault = Fault.SPENDING if violation in ("unexpected_ticket_cost", "unexpected_debit_amount") else Fault.TRANSIENT
             raise FaultError(fault, violation)
-        if not facts.get("before"):
+        before = facts.get("before")
+        if not verified_cost(facts) and (not before or None in before):
             raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
-        run.purse.check(facts["before"])
+        run.purse.check(before)
         tickets, price = facts.get("tickets"), facts.get("price")
         if price and (tickets is None or tickets < price):
             raise FaultError(Fault.TRANSIENT, "tickets_missing")
@@ -257,7 +258,7 @@ class Engine:
             run.permit = self.gateway.ledger.reserve(run.job, session=run.purse.session, **facts)
             run.start = run.permit.entry.id
         run.permit.facts, run.permit.price = dict(facts), price
-        run.permit.doubt = lambda seen: self._doubt(run, facts["before"], seen)
+        run.permit.doubt = lambda seen: self._doubt(run, before, seen)
         run.permit.expired = lambda: self._expired(run)
         result = deliver(run.permit)
         run.launched = result.dispatched
@@ -275,17 +276,16 @@ class Engine:
         return "another_day" if run.day != game_day(self.clock.wall()) else None
 
     @staticmethod
-    def _doubt(run: Run, before: Balance, seen: Sighting) -> str | None:
+    def _doubt(run: Run, before: Balance | None, seen: Sighting) -> str | None:
         """What this frame of a car page leaves unproven. A button and the word on it are not enough."""
         facts, car = seen.facts, Car.of(seen.facts)
         if run.permit.entry.facts.get("session") != run.purse.session:
             return "another_session"
         if facts.get("touchdrive") is not True:
             return "touchdrive_not_on"
-        if not all(type(n) is int for n in (car.fuel, car.tank)) or not 0 < car.fuel <= car.tank:
+        if (type(car.fuel) is not int or car.fuel <= 0 or
+                (car.tank is not None and (type(car.tank) is not int or car.fuel > car.tank))):
             return "fuel_not_confirmed"
-        if balance_of(facts) != tuple(before):
-            return "balance_not_confirmed"
         if doubt := car.doubt(run.car or car):
             return doubt
         price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
@@ -326,10 +326,6 @@ class Engine:
                 if decision.fault is Fault.START_UNKNOWN and ledger.in_flight and run.race.certain:
                     # The game took the start, so only its end is missing. A frozen client looks like this.
                     decision = Fail(Fault.STUCK, "race_never_ended")
-                elif decision.fault is Fault.START_UNKNOWN and ledger.in_flight:
-                    # The menus were in plain view and showed no race. From here only a person can tell.
-                    # Any other failure keeps the entry as it is, so the next run looks again.
-                    ledger.advance(UNRESOLVED, reason=decision.reason)
                 return self._end(Outcome("failed", decision.reason, name, decision.fault))
             elif isinstance(decision, Finish):
                 if ledger.in_flight:

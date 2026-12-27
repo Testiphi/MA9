@@ -145,7 +145,7 @@ class DailyIdentity(unittest.TestCase):
         if "missing" in variant:
             viewed = short
             self.assertIsNone(see(shown, viewed).facts["figures"])
-            self.assertFalse(see(shown, viewed).facts["playable"])
+            self.assertTrue(see(shown, viewed).facts["playable"])
         else:
             viewed = ar
         active = []

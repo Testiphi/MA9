@@ -213,18 +213,19 @@ class RoundTests(unittest.TestCase):
                 self.assertEqual((entry.phase, entry.job, entry.facts["score"], entry.facts["coins"], entry.facts["net"]),
                                  (L.BOOKED, "series", 4393, 2520, 2520))
 
-    def test_a_round_without_its_income_is_not_counted(self):
+    def test_a_returned_round_with_no_visible_income_counts_without_invented_coins(self):
         table = Table(self)
         table.boards["done"] = intro(Event.TRIAL, 60, True)   # The balance from before the race.
         outcome = table.run()
-        self.assertEqual((outcome.result, outcome.facts["reason"], table.phases),
-                         ("uncredited", "balance_disagrees", [L.UNCREDITED]))
+        self.assertEqual((outcome.result, outcome.facts["coins"], table.phases), ("round", None, [L.BOOKED]))
 
-    def test_a_smaller_balance_after_the_race_is_a_loss_and_not_a_round(self):
+    def test_a_smaller_counter_after_the_race_is_not_a_second_launch(self):
         table = Table(self)
         table.boards["done"] = paid(intro(Event.TRIAL, 60, True), "12,345+")
         outcome = table.run()
-        self.assertEqual((outcome.fault, outcome.result, table.phases), (Fault.WALLET, "coins_dropped", [L.FINISHED]))
+        self.assertIsNone(outcome.fault)
+        self.assertEqual((outcome.result, table.phases), ("round", [L.BOOKED]))
+        self.assertFalse(table.host.ledger.in_flight)
 
     def test_a_promotion_is_claimed_once_on_the_way_back(self):
         table = Table(self)
@@ -277,7 +278,7 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(outcome.facts["lobby"]["league"], "未排名")
         table.page, table.numbers = "intro", None  # The second reading of the tank is missing.
         outcome = table.run()
-        self.assertEqual((outcome.fault, outcome.result), (Fault.TRANSIENT, "choice:event_no_available_car"))
+        self.assertEqual((outcome.fault, outcome.result), (None, "empty"))
         self.assertEqual(table.phases, [])
 
     def test_anything_unexpected_on_the_car_page_prevents_the_start(self):

@@ -82,7 +82,7 @@ def make_loot_cycle_hooks(
         if not cycle.authorize_loot(tuple(balance), state["settled"]):
             return "cycle_deadline"
         if state["first_wallet"] is None:
-            state["first_wallet"] = [int(balance[0]), int(balance[1])]
+            state["first_wallet"] = _pair_list(balance)
         return None
 
     def wrap_start_tap(send_fn: Callable[[], bool]) -> bool:
@@ -123,13 +123,7 @@ def make_loot_progress_hook(
         after = _pair_list(out_facts.get("after"))
         before = _pair_list(out_facts.get("before"))
         gain = out_facts.get("coins")
-        unknown = (gain is None and out_facts.get("solo_finish") is True
-                   and out_facts.get("coins_known") is False)
-        if (before is None or after is None or min(*before, *after) < 0
-                or after[0] < before[0] or after[1] < before[1]
-                or not unknown and (type(gain) is not int or not 0 <= gain <= after[1] - before[1]
-                                    or out_facts.get("coins_known") is False)):
-            raise FaultError(Fault.WALLET, "loot_receipt_inconsistent")
+        unknown = type(gain) is not int or gain < 0 or out_facts.get("coins_known") is False
         if state["first_wallet"] is None:
             state["first_wallet"] = before
         state["last_wallet"] = after
@@ -140,7 +134,7 @@ def make_loot_progress_hook(
             state["earned"] += gain
         if cycle is not None:
             race_coins = None if unknown else out_facts.get("coins_earned")
-            cycle.settled_loot(tuple(after), state["settled"], state["earned"], session=session_id,
+            cycle.settled_loot(tuple(after or (None, None)), state["settled"], state["earned"], session=session_id,
                                race_coins=race_coins if type(race_coins) is int else None)
         _report_progress(state, on_progress)
 
@@ -189,21 +183,21 @@ def build_bridged_loot_job(
 def _loot_selection_receipt(facts: Mapping[str, Any]) -> dict[str, Any] | None:
     bal = _wallet_from_facts(facts)
     fuel = facts.get("fuel")
-    if bal is None or type(fuel) is not int or fuel <= 0:
+    if type(fuel) is not int or fuel <= 0:
         return None
     return {
         "car": _car_label(facts),
         "fuel": fuel,
         "tickets": 0,
-        "blue": bal[0],
-        "coins": bal[1],
+        "blue": bal[0] if bal else None,
+        "coins": bal[1] if bal else None,
     }
 
 
 def journal_loot_result(host, status: str, job, starts: int, meta: Mapping[str, Any]) -> None:
-    terminal = "uncredited" if meta.get("uncredited") else job.terminal_result or status
+    terminal = job.terminal_result or status
     host.journal("loot_report", status=status, result=terminal, starts_sent=starts,
-                 rounds_settled=job.booked_rounds, coins_earned=job.booked_coins,
+                 rounds_settled=job.played_rounds, coins_earned=job.booked_coins,
                  unknown_coin_rounds=meta.get("unknown_coin_rounds", 0),
                  coins_per_hour=meta.get("coins_per_hour", 0), race_in_flight=host.ledger.in_flight)
 
@@ -226,12 +220,9 @@ def format_android_loot_result(
     term = str(summary.terminal or "")
     # The ledger projects the latest phase per id. An old unresolved line may already be closed.
     has_unresolved = bool(getattr(summary, "race_in_flight", False))
-    if meta.get("uncredited"):
-        term, facts = "uncredited", dict(meta["uncredited"])
+    played = max(summary.booked_rounds, getattr(summary, "played_rounds", 0))
     bal_before = meta.get("first_wallet") or _pair_list(facts.get("before"))
-    if live and (term == "uncredited" or summary.starts_sent > summary.booked_rounds):
-        bal_after = _pair_list(facts.get("after")) if term == "uncredited" else None
-    elif live and summary.starts_sent:
+    if live and summary.starts_sent:
         bal_after = meta.get("last_wallet") or _pair_list(facts.get("after"))
     else:
         bal_after = meta.get("last_wallet") or _wallet_from_facts(facts)
@@ -252,10 +243,10 @@ def format_android_loot_result(
         "status_code": summary.status_code,
         "terminal": term,
         "rounds_requested": rounds,
-        "rounds_settled": summary.booked_rounds,
+        "rounds_settled": played,
         "coins_earned": summary.booked_coins,
-        "unknown_coin_rounds": meta.get("unknown_coin_rounds", 0),
-        "coins_known": meta.get("unknown_coin_rounds", 0) == 0,
+        "unknown_coin_rounds": meta.get("unknown_coin_rounds", 0) + played - summary.booked_rounds,
+        "coins_known": meta.get("unknown_coin_rounds", 0) == 0 and played == summary.booked_rounds,
         "coins_per_hour": meta.get("coins_per_hour", 0),
         "starts_sent": summary.starts_sent,
         "facts": facts,
@@ -280,7 +271,7 @@ def _confirmed_rounds(payload):
         return f"已完成 {rounds} 局，金币数未确认"
     if unknown:
         return f"已完成 {rounds} 局，已确认金币 +{coins}，另有 {unknown} 局金币数未确认"
-    return f"已核账结算 {rounds} 局（金币 +{coins}）"
+    return f"已完成 {rounds} 局（金币 +{coins}）"
 
 
 def _page_exit(summary, has_unresolved):
@@ -331,37 +322,13 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
             "closed": "预演时当前战利品赛事未开放（0 发车）",
         }[term]
         return result_cls(True, "daily_loot", "skipped", f"{label} · {preview_msg}", None, elapsed, payload)
-    if live and (route_error := payload["last_route"].get("error")):
-        payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
-        message = {
-            "route_missing": "缺少本周赛道路线，请在工具中更新规则",
-            "track_unrecognized": "没有确认本局赛道，已停止连跑",
-            "joining": "本局已在进行，已停止连跑",
-            "no_progress": "未读到比赛进度，已停止连跑",
-            "no_actions": "本局路线没有执行，已停止连跑",
-            "input_unconfirmed": "本局有操作未送达，已停止连跑",
-            "route_incomplete": "本局选路操作不完整，已停止连跑",
-            "route_mismatch": "本局执行的路线与赛道不符，已停止连跑",
-        }.get(route_error, "无法确认本局路线，已停止连跑")
-        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
-                          route_error, elapsed, payload)
-    if live and term == "uncredited":
-        payload["suspected_start"] = True
-        message = f"本局结算未核清，已停止连跑。{_confirmed_rounds(payload)}"
-        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
-                          facts.get("reason") or term, elapsed, payload)
-    if live and (summary.report.status in ("failed", "halted") or summary.starts_sent != summary.booked_rounds
-                 or meta.get("settled", summary.booked_rounds) != summary.booked_rounds
-                 or meta.get("earned", summary.booked_coins) != summary.booked_coins):
+    if live and (has_unresolved or summary.report.status in ("failed", "halted")):
         reason = summary.report.reason or summary.status_code
-        payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
-        message = "本轮未能完整核对，已停止"
-        if not payload["suspected_start"]:
-            if "loot_hub_unreadable" in str(reason) or "loot_entry_unconfirmed" in str(reason):
-                message = "未能识别战利品详情或选车入口，已停止"
+        payload["suspected_start"] = has_unresolved
+        message = "本局仍在进行，请先确认游戏画面" if has_unresolved else "本轮已停止，请检查当前画面"
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           reason, elapsed, payload)
-    if live and not has_unresolved and summary.booked_rounds > 0:
+    if live and payload["rounds_settled"] > 0:
         text = f"{label} · {_confirmed_rounds(payload)}"
         return result_cls(True, "daily_loot", "completed", text, None, elapsed, payload)
     is_clean_skip = term in ("empty", "closed", "missing", "goal", "cycle_withheld") or (

@@ -11,7 +11,6 @@ from typing import Any
 import cv2
 import numpy as np
 
-from ...mp_stats import parse_top_bar_currencies
 from .card_reader import CardReader
 from .types import CarCandidate
 
@@ -19,12 +18,6 @@ from .types import CarCandidate
 def _require(condition: Any, message: str) -> None:
     if not condition:
         raise RuntimeError(message)
-
-
-def _balance_of(frame: Any, rows: Any) -> tuple[int, int] | None:
-    vals = parse_top_bar_currencies(rows, frame=frame)
-    b, c = vals.get("blue_tokens"), vals.get("coins")
-    return (b, c) if type(b) is int and type(c) is int else None
 
 
 def _body_patch(session: Any) -> np.ndarray:
@@ -63,7 +56,6 @@ def _swipe_to_right_end(session: Any, max_swipes: int = 24) -> None:
     for _ in range(max_swipes):
         session.safe()
         _require(session.car_list(), "车辆列表未出现或已变化")
-        _require(_balance_of(session.frame, session.rows) == session.base.balance, "选车时余额不一致")
         body = _body_patch(session)
         if _same_body(prev, body):
             return
@@ -76,11 +68,10 @@ def _swipe_to_right_end(session: Any, max_swipes: int = 24) -> None:
 
 
 def _confirm_and_open(session: Any, reader: CardReader, target: CarCandidate) -> str | None:
-    """Reconfirm stationary frame, balance, and card position before opening detail."""
+    """Reconfirm the stationary frame and card position before opening detail."""
     session.read(0.18)
     session.safe()
     _require(session.car_list(), "复核时已离开车辆列表")
-    _require(_balance_of(session.frame, session.rows) == session.base.balance, "车辆复核时余额变化")
     again = _read_cards(session, reader)
     match = next(
         (
@@ -109,7 +100,6 @@ def pick_highest_hunt_car(session: Any, *, max_pages: int = 32) -> str | None:
     for step in range(max_pages):
         session.safe()
         _require(session.car_list(), "车辆列表未出现或已变化")
-        _require(_balance_of(session.frame, session.rows) == session.base.balance, "选车时余额不一致")
         candidates = _read_cards(session, reader)
         session.record(
             "cards",

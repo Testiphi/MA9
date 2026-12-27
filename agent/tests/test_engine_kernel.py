@@ -509,17 +509,13 @@ class PurseTests(unittest.TestCase):
         self.assertEqual([purse.read(f) for f in (self.balance(), self.balance(), {}, self.balance())], [None] * 4)
         self.assertEqual(self.steady(Purse()), (600, 5000))
 
-    def test_any_steady_fall_is_a_fault_and_a_misread_is_not(self):
-        for facts, reason in ((dict(blue=599), "blue_tokens_dropped"), (dict(coins=4999), "coins_dropped"),
-                              (dict(blue=700, coins=0), "coins_dropped"), (dict(blue=0, coins=9999), "blue_tokens_dropped")):
-            purse = Purse()
-            self.steady(purse)
-            purse.read(self.balance(**facts))
-            self.steady(purse)
-            for _ in range(2):                      # A fall repeats itself, however often it is reported.
-                with self.assertRaises(FaultError) as caught:
-                    self.steady(purse, **facts)
-                self.assertEqual((caught.exception.fault, caught.exception.reason), (Fault.WALLET, reason))
+    def test_counter_spike_and_correction_are_observations_not_authority(self):
+        purse = Purse()
+        for pair in ((42094, 81000323), (48094, 81000323), (42094, 8100323), (42094, 81000323)):
+            self.assertEqual(purse.monitor(self.balance(*pair)), pair)
+            self.assertEqual(self.steady(purse, blue=pair[0], coins=pair[1]), pair)
+        self.assertEqual(purse.monitor(dict(blue_tokens=0)), (0, None))
+        self.assertEqual(purse.monitor({}), (None, None))
 
     def test_a_new_sign_in_begins_with_its_own_baseline(self):
         purse = Purse()

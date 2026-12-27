@@ -345,14 +345,14 @@ class DailyTicketRefillTests(unittest.TestCase):
         self.assertEqual(result.report["ticket_refill"]["paid_used"], 1)
         self.assertTrue(all(r["ok"] for r in result.report["ticket_reconciliations"]))
 
-    def test_no_second_refill_or_race_when_return_to_hub_has_an_unreconciled_start(self):
+    def test_returned_hub_with_suspect_meter_counts_the_race_without_a_second_refill(self):
         s = self.case("condition")
         s.result = "unsettled"
         result = s.execute(rounds=5)
-        self.assertFalse(result.ok)
+        self.assertTrue(result.ok)
         self.assertEqual((s.refill.call_count, s.button.call_count, s.launches), (1, 1, 1))
-        self.assertEqual(result.report["rounds_settled"], 0)
-        self.assertTrue(result.report["race_in_flight"])
+        self.assertEqual(result.report["rounds_settled"], 1)
+        self.assertFalse(result.report["race_in_flight"])
         self.assertEqual(len(s.rig.ledger.entries), 1)
         s.rig.restart.assert_not_called()
 

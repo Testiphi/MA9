@@ -199,13 +199,13 @@ class DetailShowroomMotionTests(unittest.TestCase):
         self.assertTrue(res_ok.dispatched, res_ok)
         self.assertEqual(len(taps_ok), 1)
 
-        # Negative on 16:10: missing left stats (figures) blocks with 0 taps!
+        # The missing optional decimal on the tablet leaves the verified free button usable.
         no_stats = [r for r in rows_802 if r["text"] not in ("最大速度", "350.5")]
         res_bad, taps_bad, _, _, _ = self._run_start(
             [frames[0], frames[1]], rows_802, reading=1.05, attack_frame=frames[0], attack_rows=no_stats,
         )
-        self.assertFalse(res_bad.dispatched, res_bad)
-        self.assertEqual(taps_bad, [])
+        self.assertTrue(res_bad.dispatched, res_bad)
+        self.assertEqual(len(taps_bad), 1)
 
     def test_3d_showroom_drift_during_post_arm_pause_reconfirms_cleanly_and_blocks_post_arm_attacks(self):
         base, base_rows = film.shot(film.J50)

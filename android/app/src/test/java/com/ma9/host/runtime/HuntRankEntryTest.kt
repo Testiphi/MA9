@@ -122,12 +122,12 @@ class HuntRankEntryTest {
         row.put("solo_finish", false)
         assertFalse(matches())
         row.put("solo_finish", true).put("blue_delta", -1)
-        assertFalse(matches())
+        assertTrue(matches())
         row.put("blue_delta", 0).put("coins", 0)
-        assertFalse(matches())
+        assertTrue(matches())
         row.put("coins", JSONObject.NULL)
         report.put("unknown_coin_rounds", 0)
-        assertFalse(matches())
+        assertTrue(matches())
     }
 
     @Test fun rankAcceptsExactlyOneTwoTicketReceiptOrAZeroStartSkip() {

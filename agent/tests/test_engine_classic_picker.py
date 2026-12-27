@@ -430,7 +430,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                 before_launch=None,
                 detail=None,
             )
-            return SimpleNamespace(memo=memo, purse=SimpleNamespace(read=lambda _f: (15514, 7204499)))
+            return SimpleNamespace(memo=memo, purse=SimpleNamespace(monitor=lambda _f: (15514, 7204499)))
 
         # Preview with TD=False & fuel=9 -> Finish("preview") recording touchdrive=False faithfully.
         res_prev = at_detail(_make_run(preview=True), now)

@@ -245,10 +245,10 @@ def mp_goal_for_android(event: str, *, live: bool, cycle: Any, pilot: Any,
     over_cap = bool(continue_after_milestone) and cycle is None
     if event == "classic":
         has_cap = (live and not over_cap) or (cycle is not None and getattr(cycle, "preview", False))
-        return (Goal(milestone=CLASSIC_LIMIT) if has_cap else Goal()), False
+        return (Goal(milestone=CLASSIC_LIMIT, optional_milestone=True) if has_cap else Goal()), False
     ev = Event.TRIAL if event == "trial" else Event.WEEKEND
     has_cap = (live and not over_cap) or (cycle is not None and getattr(cycle, "preview", False))
-    return (Goal(milestone=LIMITS[ev]) if has_cap else Goal()), has_cap
+    return (Goal(milestone=LIMITS[ev], optional_milestone=True) if has_cap else Goal()), has_cap
 
 
 def _standing_dict(raw: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -343,7 +343,7 @@ def _format_mp_settled(label: str, sid: str, summary: Any, facts: Mapping[str, A
     """Format settled multiplayer rounds with the initial and final verified standings."""
     rows = summary.settled_facts or (facts,)
     first, last = rows[0], rows[-1]
-    done = summary.booked_rounds
+    done = max(summary.booked_rounds, getattr(summary, "played_rounds", 0))
     totals = dict(last, lobby=first.get("lobby"), before=first.get("before"), coins=summary.booked_coins)
     st = _build_settled_stats(sid, totals, started=True, booked=done)
     st["start_operations"] = summary.starts_sent
@@ -377,7 +377,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     base = {
         "engine": "state_machine", "event": event, "mode": "race" if live else "preview",
         "session": sid, "status_code": summary.status_code, "terminal": term,
-        "rounds_settled": summary.booked_rounds, "coins_earned": summary.booked_coins,
+        "rounds_settled": max(summary.booked_rounds, getattr(summary, "played_rounds", 0)), "coins_earned": summary.booked_coins,
         "starts_sent": summary.starts_sent, "facts": facts, "race_in_flight": summary.race_in_flight,
         "start_attempted": summary.starts_sent > 0, "start_sent": summary.starts_sent > 0,
     }
@@ -401,10 +401,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         return _format_mp_skip(event, label, sid, term, facts, err_avail, elapsed, base, result_cls)
     if clean and not live and term == "preview" and summary.starts_sent == 0:
         return _format_mp_preview(event, label, sid, facts, elapsed, base, cycle, pilot, evidence_fn, result_cls)
-    if (clean and live and term in ("round_limit", "empty", "closed", "goal")
-            and summary.starts_sent == summary.booked_rounds > 0
-            and (max_rounds is None or summary.booked_rounds <= max_rounds)
-            and len(summary.settled_facts or (facts,)) == summary.booked_rounds):
+    if clean and live and base["rounds_settled"] > 0:
         return _format_mp_settled(label, sid, summary, facts, elapsed, base, result_cls)
 
     if cycle is not None and live and summary.starts_sent == 0 and not summary.race_in_flight and not is_unsettled:
@@ -431,7 +428,7 @@ def bridged_batch_report(summary: Any, *, max_rounds: int, series_event: Event |
                          workflow_offset: int | None = None, blue_fallback: int | None = None) -> dict[str, Any]:
     """Project ``BridgeSummary`` into the bounded batch dict consumed by ``mp_workflows``."""
     facts = dict(summary.facts or {})
-    done = int(summary.booked_rounds)
+    done = max(int(summary.booked_rounds), getattr(summary, "played_rounds", 0))
     starts = int(summary.starts_sent)
     status = summary.status_code
     if series_event is not None and summary.terminal == "empty":

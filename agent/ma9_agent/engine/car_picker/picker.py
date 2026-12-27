@@ -131,7 +131,7 @@ class CarPicker:
                 "has_figures": car.figures is not None,
                 "risk": seen.risk.level.name,
             }
-            if (seen.facts.get("touchdrive") is True and car.figures is not None
+            if (seen.facts.get("touchdrive") is True and (car.figures is not None or seen.facts.get("playable") is True)
                     and type(car.fuel) is int and car.fuel > 0 and self.gateway.tracker.streak >= 2):
                 detail_facts = getattr(self.policy, "detail_facts", None)
                 extra = detail_facts(candidate, car) if detail_facts is not None else {}
@@ -167,8 +167,17 @@ class CarPicker:
 
     def pick(self, run: Run | None = None, *, arrival: Sighting | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""
+        reselected = False
         for attempt in range(self.max_swipes + 1):
             found = self._scan(run, arrival if not attempt else None)
+            if (found.reason == "detail_identity_mismatch" and run is not None and not reselected
+                    and not getattr(run.memo, "reselected", False)):
+                if not self.gateway.press("返回", Effect.BACK).dispatched:
+                    return found
+                reselected = True
+                run.memo.reselected = True
+                self.clock.sleep(.8)
+                continue
             if found.reason != "fuel_temporarily_skipped" or found.candidate is None:
                 return found
             keys = candidate_keys(found.candidate)
@@ -276,7 +285,7 @@ class CarPicker:
                 return self._confirm_detail_landing(target, summary)
 
             if action is PolicyAction.EMPTY:
-                if not summary.swept_to_end or summary.uncertain_count > 0:
+                if not (summary.swept_to_end or summary.at_right_edge or summary.locked_tier_reached):
                     return PickerResult(PickerStatus.UNSURE, "empty_invariant_unmet", summary=summary)
                 return PickerResult(PickerStatus.EMPTY, reason, summary=summary)
 

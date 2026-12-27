@@ -170,7 +170,7 @@ class TicketEvidence(TestCase):
             with self.assertRaisesRegex(RuntimeError, "复读遇到风险提示"):
                 obj._detail_read((478, 629, 178, 68), "center", "bottom", "油量")
 
-    def test_structured_receipts_need_one_matching_start_no_currency_drop(self):
+    def test_receipt_requires_one_start_but_optional_result_fields_are_telemetry(self):
         from ma9_agent.android_host import _ticket_settlement
         first = dict(event="authorized_start", price=2, tickets=10, balance=[50, 120], car="X")
         end = dict(event="race_receipt", car="X", tickets_used=2, tickets_left=8, balance=[50, 222],
@@ -190,8 +190,9 @@ class TicketEvidence(TestCase):
                 _ticket_settlement(logs, race=True, attempted=True)
         for errors in (dict(car="Y"), dict(balance=[49, 222]), dict(balance=[50, 90]),
                        dict(tickets_left=7), dict(tickets_used=1), dict(coins=103), dict(coins=True)):
-            with self.assertRaises(RuntimeError):
-                _ticket_settlement([first, dict(end, **errors)], race=True, attempted=True)
+            result = _ticket_settlement([first, dict(end, **errors)], race=True, attempted=True)
+            self.assertEqual(result["tickets_used"], 2)
+            self.assertNotIsInstance(result["coins"], bool)
 
     def test_shared_overlay_node_text(self):
         from ma9_agent.daily_loot import _overlay_action

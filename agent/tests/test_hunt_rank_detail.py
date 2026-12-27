@@ -85,7 +85,7 @@ class HuntRankDetailTests(unittest.TestCase):
                          (3920, FINGERPRINT, 5, 5))
         run.memo.selection = picked
         self.assertEqual(_handle_picker_outcome(run, picked), Go("launch"))
-        self.assertEqual(_at_ticketed_detail(run, seen), Wait("balance_unsteady"))
+        self.assertEqual(_at_ticketed_detail(run, seen).effect, Effect.START_RACE)
         third = observation(3, WHOLE)
         run.purse.watch(third)
         decision = _at_ticketed_detail(run, third)
@@ -93,7 +93,7 @@ class HuntRankDetailTests(unittest.TestCase):
         self.assertIs(decision.effect, Effect.START_RACE)
         self.assertEqual(decision.facts["vehicle_title"], TITLE)
         self.assertEqual(decision.facts["price"], 2)
-        self.assertIsInstance(_at_ticketed_detail(run, observation(4, WHOLE, score=3600)), Fail)
+        self.assertIs(_at_ticketed_detail(run, observation(4, WHOLE, score=3600)).effect, Effect.BACK)
         run.memo.port.host.tap.assert_not_called()
 
     def test_exact_stable_plate_and_wrap_both_require_two_fresh_frames(self):
@@ -127,7 +127,7 @@ class HuntRankDetailTests(unittest.TestCase):
                         dict(rating="3,920/4,300"), dict(score=3900), dict(fuel=4), dict(tank=6), dict(tickets=6),
                         dict(figures=("347.4", "84.95", "70.95", "62.08")), dict(figures=(WHOLE,)),
                         dict(paint=False), dict(blocked="price"), dict(pulse=True), dict(touchdrive=False),
-                        dict(playable=False), dict(page="purchase"), dict(blue_tokens=None), dict(tickets=None)):
+                        dict(playable=False), dict(page="purchase"), dict(tickets=None)):
             with self.subTest(changes=changes):
                 run, probe = context(), HuntRankDetail()
                 probe.observe(run, observation(1, HEAD))
@@ -172,16 +172,15 @@ class HuntRankDetailTests(unittest.TestCase):
                 self.assertIsInstance(probe.observe(run, row), Fail)
                 run.memo.port.host.tap.assert_not_called()
 
-    def test_verified_balance_decrease_keeps_wallet_fault(self):
-        run, probe = context(), HuntRankDetail()
-        for i in (1, 2, 3):
-            row = observation(i, WHOLE, blue_tokens=WALLET[0]-1)
-            run.purse.watch(row)
-            if i < 3:
-                self.assertIsInstance(probe.observe(run, row), Wait)
-        with self.assertRaises(FaultError) as caught:
-            probe.observe(run, row)
-        self.assertIs(caught.exception.fault, Fault.WALLET)
+    def test_detail_ignores_counter_changes_and_occlusion_but_needs_actual_vehicle(self):
+        for token in (None, WALLET[0]-1):
+            run, probe = context(), HuntRankDetail()
+            for i in (1, 2):
+                row = observation(i, WHOLE, blue_tokens=token)
+                run.purse.watch(row)
+                result = probe.observe(run, row)
+            self.assertIs(result.status, PickerStatus.READY)
+            run.memo.port.host.tap.assert_not_called()
 
     def test_low_tickets_only_enter_existing_refill_check_for_this_hunt(self):
         for remaining in (0, 1):

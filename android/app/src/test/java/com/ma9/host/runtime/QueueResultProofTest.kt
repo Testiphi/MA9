@@ -8,7 +8,7 @@ import org.junit.Test
 
 class QueueResultProofTest {
     @Test
-    fun ticketStageRequiresEveryAuthorizedStartToHaveAValidReceipt() {
+    fun ticketStageRequiresTheAuthorizedPriceButAllowsMissingReturnStats() {
         val params = JSONObject().put("event", "hunt").put("mode", "race").put("rounds", 5)
         val round = JSONObject().put("tickets_before", 8).put("tickets_after", 6)
             .put("ticket_cost", 2).put("coins", 3500).put("coins_delta", 3500)
@@ -20,19 +20,23 @@ class QueueResultProofTest {
         fun matches() = QueueResultProof.matches("daily_events", params, report, "completed")
         assertTrue(matches())
         report.put("terminal", "round_limit")
-        assertFalse(matches())
+        assertTrue(matches())
         report.put("terminal", "empty")
         report.put("starts_sent", 3)
-        assertFalse(matches())
+        assertTrue(matches())
         report.put("starts_sent", 2).put("race_in_flight", true)
         assertFalse(matches())
         report.put("race_in_flight", false)
         round.put("tickets_after", 5)
+        assertTrue(matches())
+        for (key in listOf("tickets_after", "coins_delta", "blue_delta", "coins")) round.remove(key)
+        assertTrue(matches())
+        round.put("ticket_cost", 9)
         assertFalse(matches())
     }
 
     @Test
-    fun trialMultiRaceRequiresThePostRaceRatingForEachSettledRun() {
+    fun trialRatingIsOptionalUnlessExplicitlyProtected() {
         val params = JSONObject().put("event", "trial").put("mode", "race").put("rounds", -1)
         val round = JSONObject().put("session_id", "trial-run").put("start_operations", 1)
             .put("matches_completed", 1).put("balance_confidence", "sampled").put("blue_tokens_spent", 0)
@@ -47,7 +51,11 @@ class QueueResultProofTest {
         fun matches() = QueueResultProof.matches("multiplayer", params, report, "completed")
         assertTrue(matches())
         round.remove("rating_latest")
+        report.put("post_rating_verified", false)
+        assertTrue(matches())
+        params.put("protect_rating", true)
         assertFalse(matches())
+        params.remove("protect_rating")
         round.put("rating_latest", 1500)
         report.put("race_in_flight", true)
         assertFalse(matches())

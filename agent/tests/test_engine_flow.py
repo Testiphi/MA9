@@ -121,14 +121,13 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(sum(played[sim.TRIAL].values()), 100)
         self.assertGreater(monday, 10)
 
-    def test_nothing_starts_after_a_doubtful_start_until_a_person_released_it(self):
+    def test_interrupted_start_is_closed_by_a_real_menu_and_no_two_are_open(self):
         alone = self.check(simulate(2, 3, only(lost_start=.05), person=None))
-        self.assertTrue(alone.status.startswith("halted:start_unknown"), alone.status)
-        *_, last = alone.starts.values()
-        self.assertEqual((alone.count(L.UNRESOLVED), last.phase, alone.restarts), (1, L.UNRESOLVED, 0))
-        self.assertLess(alone.rig.clock.now, 3 * 86400)
+        self.assertEqual(alone.count(L.UNRESOLVED), 0)
+        self.assertTrue(alone.never_ran)
+        self.assertFalse(set(alone.never_ran) & {e.id for e in alone.starts.values() if e.phase == L.BOOKED})
         week = self.check(simulate(2, 3, only(lost_start=.05), person=2.0))
-        self.assertGreater(week.count(L.RELEASED), 3)
+        self.assertGreater(len(week.never_ran), 3)
         for entry in week.starts.values():
             if entry.phase == L.RELEASED:
                 self.assertGreaterEqual(entry.updated - entry.opened, 7200)
@@ -179,8 +178,8 @@ class CampaignTests(unittest.TestCase):
             with mock.patch.object(sim, "Game", Thief):
                 week = simulate(1, 1, Rates.none(), daily=(), series=(), person=None)
             self.addCleanup(week.rig.close)
-            self.assertTrue(week.status.startswith(f"halted:wallet: {reason}"), week.status)
-            self.assertEqual((week.game.start_taps, week.rounds.total()), (1, 0))   # The race is not booked over it.
+            self.assertFalse(week.status.startswith("halted:wallet:"), week.status)
+            self.assertGreater(week.game.start_taps, 1)
             self.assertEqual("blue tokens changed" in problems(week), blue > 0)
 
     def test_the_comparison_notices_a_ledger_that_does_not_record(self):
@@ -257,11 +256,11 @@ class AfterTheStartTests(unittest.TestCase):
             outcome, entry = self.finish(("matching", 8), ("server_error", 40), ("lobby", 1), phase=phase)
             self.assertEqual((outcome.result, entry.phase), ("match_refused", L.REJECTED))
         outcome, entry = self.finish(("unread", 1), phase=L.PRESSED)
-        self.assertEqual((outcome.kind, entry.phase), ("failed", L.UNRESOLVED))
+        self.assertEqual((outcome.kind, entry.phase), ("failed", L.PRESSED))
 
     def test_a_refusal_only_answers_for_a_start_that_was_just_seen_waiting(self):
         """An independent review found it: a late message of the server allowed a second start after a whole race."""
-        for phase, last in ((L.PRESSED, L.UNRESOLVED), (L.ACCEPTED, L.UNCREDITED)):
+        for phase, last in ((L.PRESSED, L.UNCREDITED), (L.ACCEPTED, L.UNCREDITED)):
             for before in ((), (("dark", 40),)):      # Another process, which did not see the search at all.
                 outcome, entry = self.finish(*before, ("server_error", 10), ("lobby", 1), phase=phase)
                 self.assertEqual(entry.phase, last, (phase, before))
@@ -281,7 +280,9 @@ class AfterTheStartTests(unittest.TestCase):
         self.addCleanup(week.rig.close)
         self.assertEqual(problems(week), [])
         self.assertIn("继续", week.rig.taps)
-        self.assertEqual({e.facts.get("reason") for e in week.starts.values()}, {"no_result"})
+        self.assertTrue(all(e.facts.get("coins") is None for e in week.starts.values()))
+        self.assertTrue(all(e.facts.get("coins_known") is False if e.phase == L.BOOKED
+                            else e.facts.get("reason") == "no_result" for e in week.starts.values()))
 
     def test_a_race_without_a_receipt_is_over_after_fifteen_unbroken_seconds_in_the_menus(self):
         """Counted from the last frame that said anything else. One such frame is enough to begin again."""
@@ -308,7 +309,7 @@ class AfterTheStartTests(unittest.TestCase):
     def test_something_that_loads_does_not_answer_for_a_doubtful_start(self):
         outcome, entry = self.finish(("booting", 20), ("home", 1), phase=None)
         self.assertEqual((outcome.fault, entry.phase, "delivered" in entry.facts),
-                         (Fault.START_UNKNOWN, L.UNRESOLVED, False))
+                         (None, L.UNCREDITED, False))
         outcome, entry = self.finish(("matching", 20), ("home", 1), phase=None)
         self.assertEqual((outcome.result, entry.phase), ("uncredited", L.UNCREDITED))
 

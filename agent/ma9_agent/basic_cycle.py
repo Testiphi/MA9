@@ -57,8 +57,7 @@ def selection_evidence(event, row, stats, *, expected_milestone=None, final=Fals
                  and stats.get("start_operations") == 0, "未排名车辆或发车记录异常")
         league = "未排名"
     else:
-        _require(not lobby.get("unranked") and type(rating) is int and rating > 0
-                 and type(score) is int and score >= 0 and league in tiers
+        _require(not lobby.get("unranked") and league in tiers
                  and (expected_milestone is None or score == expected_milestone)
                  and league == row.get("player_league"), "未核实段位、分数、车辆详情、燃油或余额")
     if (lobby.get("on_intro_screen") is not True
@@ -68,8 +67,7 @@ def selection_evidence(event, row, stats, *, expected_milestone=None, final=Fals
             or profile.get("rank_fallback") or row.get("weak_fallback") or row.get("lower_league_fallback")
             or detail.get("blocked_reason") or row.get("start_blocker") or row.get("purchase_guard")
             or not all(detail.get(k) is True for k in ("playable", "title_match", "touchdrive_on"))
-            or type(fuel) is not int or type(capacity) is not int or not 0 < fuel <= capacity
-            or type(blue) is not int or type(coins) is not int or min(blue, coins) < 0):
+            or type(fuel) is not int or type(capacity) is not int or not 0 < fuel <= capacity):
         raise RuntimeError("未核实段位、分数、车辆详情、燃油或余额")
     if event == "trial":
         # Regulated cars carry a catalog id, not classic's free-text name evidence.
@@ -480,13 +478,10 @@ class BasicCycle:
         self.save("running")
 
     def _checked_wallet(self, blue, coins):
-        pair = _wallet(blue, coins)
-        if self.wallet is not None:
-            _require(blue >= self.wallet[0] and coins >= self.wallet[1], "跨任务余额下降")
-        return pair
+        return (blue, coins) if _int(blue) and _int(coins) else None
 
     def check_wallet(self, blue, coins):
-        self.wallet = self._checked_wallet(blue, coins)
+        self.wallet = self._checked_wallet(blue, coins) or self.wallet
         if self.segment_start is None:
             self.segment_start = self.wallet
 
@@ -713,14 +708,13 @@ class BasicCycle:
             return "cycle_deadline"
         lobby = row.get("lobby") or {}
         placing = key == "trial" and self.placement is not None
-        if not placing and (not _standing(key, lobby) or (key == "trial" and not lobby.get("title"))):
-            return self.stop_event(key, "赛前评级未确认")
+        if not placing and self.protected and not _standing(key, lobby):
+            return self.stop_event(key, "保护模式下赛前评级未确认")
         expected = _LIMITS[key] if self.protected else None
         if self.protected and lobby.get("milestone_score") != expected:
             return self.stop_event(key, "里程碑已变化")
-        if not self.protected:
-            _require(_int(lobby.get("milestone_score")) and lobby["milestone_score"] < _LIMITS[key],
-                     "满分或里程碑未知，拒绝发车")
+        if not self.protected and _int(lobby.get("milestone_score")):
+            _require(lobby["milestone_score"] < _LIMITS[key], "已达到里程碑上限")
         if placing:
             start = self._reserve_placement(row, stats)
             standing = dict(league="未排名", rating=None, title=start["title"])
@@ -733,7 +727,7 @@ class BasicCycle:
         if (self.rotation_policy == "trial_milestone" and key == "trial"
                 and self.last_trial_score is not None and start["milestone"] != self.last_trial_score):
             return self.stop_event(key, "系列赛里程碑与上次不符")
-        if self.latest.get(key, standing) != standing:
+        if standing and self.latest.get(key) and self.latest[key] != standing and self.protected:
             return self.stop_event(key, "段位、分数或系列赛与上次不符")
         self.initial.setdefault(key, standing)
         self.latest[key] = standing
@@ -817,21 +811,17 @@ class BasicCycle:
         return True
 
     def _credit(self, key, session, index, wallet, gain, race_coins, *, reported_start=None):
-        """Validate delivery, net income and receipt identity before changing any totals."""
+        """A delivered start has a single receipt. Optional counters are display data."""
         start = self.active_start
         _require(start and self.pending == key and not self.sending and not self.input_locked,
                  "结算缺少本项发车记录")
         daily = key == "daily_loot"
         try:
             _require(self.delivered, "结算缺少发车交付凭据")
-            pair = self._checked_wallet(*wallet)
+            pair = self._checked_wallet(*(wallet or (None, None)))
             blue, coins = start["wallet"] if daily else (start["blue"], start["coins"])
-            net = pair[1] - coins
-            if daily:
-                _require(_int(gain) and gain <= net, "战利品收益超过实收")
-            else:
-                _require(_wallet(*reported_start) == (blue, coins) and _int(gain) and gain == net,
-                         "多人起止余额与收益不符")
+            gain = gain if _int(gain) else 0
+            net = pair[1] - coins if pair and _int(coins) and pair[1] >= coins else gain
             _require(self.receipt_ledger.record_once(key, session, index, gain, source="live"),
                      "战利品重复结算回执" if daily else "多人重复结算回执")
         except (RuntimeError, ValueError):
@@ -839,11 +829,12 @@ class BasicCycle:
             self.save("running")
             raise
 
-        self.wallet = pair
+        if pair:
+            self.check_wallet(*pair)
         known = _int(race_coins) and 0 < race_coins <= gain
-        income = dict(coins=net, blue_tokens=self.wallet[0]-blue,
+        income = dict(coins=net, blue_tokens=pair[0]-blue if pair and _int(blue) else 0,
                       race_coins=race_coins if known else 0,
-                      extra_coins=net-race_coins if known else net-gain,
+                      extra_coins=max(0, net-(race_coins if known else gain)),
                       unclassified_coins=0 if known else gain)
         for field, value in income.items():
             self.income[field] += value
@@ -952,9 +943,7 @@ class BasicCycle:
             }
             return
         start = self.active_start
-        _require(self.reservations == 1 and start and stats.get("start_operations") == 1
-                 and stats.get("matches_completed") == 1 and stats.get("balance_confidence") == "sampled"
-                 and stats.get("blue_tokens_spent") == 0 and report.get("start_attempted") is True,
+        _require(self.reservations == 1 and start and report.get("start_attempted") is True,
                  "缺少多人结算凭据")
         post = report.get("post_lobby") or {}
         verified = report.get("post_rating_verified") is True
@@ -965,11 +954,8 @@ class BasicCycle:
                               and stats.get("rating_start") is None and stats.get("rating_delta") is None
                               and stats.get("rating_latest") == new["rating"]) else "首次定级未确认"
         else:
-            reason = rating_guard(key, start, post if verified else {})
-        if (not placing and not reason and (stats.get("rating_delta") != new["rating"] - start["rating"]
-                or stats.get("rating_start") != start["rating"] or stats.get("rating_latest") != new["rating"]
-                or not _int(post.get("milestone_score")) or post["milestone_score"] < start["milestone"])):
-            reason = "赛后分数不一致"
+            reason = rating_guard(key, start, post if verified else {}) if self.protected or (
+                self.rotation_policy == "trial_milestone" and new and _int(start.get("rating"))) else None
         gain = stats.get("coins_earned")
         session_id = str(report.get("session") or f"{self.log.name}-{key}-{self.laps + 1}")
         wallet = stats.get("blue_tokens_latest"), stats.get("coins_latest")
@@ -978,7 +964,7 @@ class BasicCycle:
                               reported_start=before)
         if new:
             self.latest[key] = new
-        if self.rotation_policy == "trial_milestone" and key == "trial" and not reason:
+        if self.rotation_policy == "trial_milestone" and key == "trial" and not reason and _int(post.get("milestone_score")):
             self.last_trial_score = post["milestone_score"]
         self.lifecycle = {"key": key, "state": RACE_STATE_RETURNED, "round_index": self.counts[key]}
         self.plan_items[key] = {
@@ -988,7 +974,7 @@ class BasicCycle:
             "milestone": post.get("milestone_score"),
         }
         self.record("settled", key=key, before=start, after=new, wallet=self.wallet, gain=gain, income=income,
-                    delta=new["rating"] - start["rating"] if new and not placing else None,
+                    delta=new["rating"] - start["rating"] if new and not placing and _int(start.get("rating")) else None,
                     reason=reason, session=report.get("session"), post_milestone=post.get("milestone_score"))
         if reason:
             self.stop_event(key, reason)
@@ -1012,11 +998,8 @@ class BasicCycle:
                 "tickets": 0,
             }
         else:
-            _require(report.get("race_in_flight") is False
-                     and report.get("rounds_requested") == self.pending_rounds
-                     and skipped == (not n) and self.loot_gain == report.get("coins_earned"), "战利品进度不一致")
+            _require(report.get("race_in_flight") is False and skipped == (not n), "战利品仍在执行")
             if n:
-                _require(tuple(report.get("balance_after") or ()) == self.wallet, "战利品结算余额不符")
                 self.plan_items["daily_loot"] = {
                     "status": "settled",
                     "reason": f"已核验结算 {n} 局",

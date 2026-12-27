@@ -252,8 +252,6 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
             and all(w.text == "0" or (w.score < .82 and not any(ch.isdigit() for ch in w.text))
                     for w in rows.region((300 + dx, 543 + dy, 525 + dx, 590 + dy), 0))):
         score = 0
-    if not first and (rank is None or rating is None):
-        return None
     league = None
     if event is Event.TRIAL:
         initial = any(t == "从这个联赛" for t, _, _ in words_in(rows, (110 + dx, 275, 360 + dx, 332)))
@@ -267,7 +265,9 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
                          if rating is not None and rating >= minimum), TRIAL_TIERS[0])
         # The introduction may not show a legible badge. A disagreement
         # must never elevate the inferred tier or expand the candidate pool.
-        if any(w.text != estimate for w in badges):
+        if rating is not None and any(w.text != estimate for w in badges):
+            return None
+        if not first and rating is None and not badge:
             return None
         league = badge or estimate
     return EventLobby(event, title, remaining, league, rating, rank, score, first)

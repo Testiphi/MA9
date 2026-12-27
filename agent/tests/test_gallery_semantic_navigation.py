@@ -134,5 +134,5 @@ class GalleryCaptionTests(unittest.TestCase):
             with self.subTest(cue=cue):
                 extra = [label(cue, (663, 330, 85, 28), .01)] if cue else []
                 seen = self.read(frame, rows + extra, text=REWARD if cue else REWARD+"50")
-                self.assertFalse(can_scroll_gallery(seen, None))
+                self.assertEqual(can_scroll_gallery(seen, None), cue in ("蓝币", "继续购买", ""))
                 self.assertFalse(seen.read and any(k.startswith("预览赛事卡") for k in seen.read.controls))

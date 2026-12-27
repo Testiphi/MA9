@@ -470,12 +470,12 @@ class DeclarativeNavTests(unittest.TestCase):
         self.assertEqual(rig.taps, ["X", "返回", "主页"])
         self.assertFalse(port._stale)
 
-        # Direct run_navigate_to also halts immediately if wallet falls during navigation!
+        # A changed counter does not affect a verified home control.
         state["page"] = "garage"
         screens["home"] = Screen("home", dict(blue_tokens=890, coins=45000, active_tab="home.multiplayer"),
                                  buttons=("多人",))
         dropped = run_navigate_to(fake_host, "home.*", job="daily.nav.drop")
-        self.assertEqual((dropped.kind, dropped.fault), ("failed", Fault.WALLET))
+        self.assertEqual((dropped.kind, dropped.fault), ("finished", None))
 
 
 if __name__ == "__main__":

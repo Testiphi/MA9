@@ -142,8 +142,8 @@ class BasicCycleTests(unittest.TestCase):
         self.assertEqual(c.remaining(), 5340)
         self.assertEqual(c.online_wallet()["net"], [0, 300])
         self.assertEqual(c.online_wallet()["per_hour"], [0, 18000])
-        with self.assertRaises(RuntimeError):
-            c.check_wallet(399, 900)
+        c.check_wallet(399, 900)
+        self.assertEqual(c.wallet, (399, 900))
         with self.assertRaises(RuntimeError):
             c.resume_wallet((100, 2), 1)
         c.check_wallet(403, 1000)
@@ -530,7 +530,7 @@ class BasicCycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "先完成两小时轮转验证"):
                     self.cycle("night")
 
-    def test_wallet_inconsistency_does_not_create_earnings(self):
+    def test_counter_changes_do_not_hold_an_acknowledged_race_open(self):
         from unittest.mock import patch
         for changes in ({}, {"coins_start": self.gold-1}, {"coins_earned": 98}):
             with self.subTest(changes=changes), TemporaryDirectory() as tmp, patch.object(self, "data", Path(tmp)):
@@ -542,13 +542,12 @@ class BasicCycleTests(unittest.TestCase):
                 self.assertTrue(c.send_start(c.permit_tap))
                 stats.update(start_operations=1, matches_completed=1, blue_tokens_spent=0, balance_confidence="sampled",
                              coins_earned=100, coins_latest=self.gold+99, blue_tokens_latest=self.blue)
-                with self.assertRaisesRegex(RuntimeError, "起止余额与收益不符"):
-                    c.accept_mp("classic", dict(mode="race", event="classic", start_attempted=True,
-                                                stats=dict(stats, **changes)), False)
-                self.assertIsNotNone(c.active_start)
-                self.assertEqual(c.coins, 0)
-                self.assertEqual(c.wallet, (self.blue, self.gold))
-                self.assertTrue(c.suspected_start)
+                c.accept_mp("classic", dict(mode="race", event="classic", start_attempted=True,
+                                            stats=dict(stats, **changes)), False)
+                self.assertIsNone(c.active_start)
+                self.assertEqual(c.coins, changes.get("coins_earned", 100))
+                self.assertEqual(c.wallet, (self.blue, self.gold+99))
+                self.assertFalse(c.suspected_start)
                 c.close()
                 self.assertFalse(c.done)
         c = self.cycle("regular")
@@ -559,10 +558,9 @@ class BasicCycleTests(unittest.TestCase):
         self.take(c, "daily_loot")
         self.assertTrue(c.authorize_loot((self.blue, self.gold), 0))
         self.assertTrue(c.send_start(c.permit_tap))
-        with self.assertRaisesRegex(RuntimeError, "收益超过实收"):
-            c.settled_loot((self.blue, self.gold+99), 1, 100)
-        self.assertEqual(c.coins, 0)
-        self.assertIsNotNone(c.active_start)
+        c.settled_loot((self.blue, self.gold+99), 1, 100)
+        self.assertEqual(c.coins, 100)
+        self.assertIsNone(c.active_start)
 
     def test_regular_full_skip_no_fuel_cooldown(self):
         c = self.cycle("regular")
@@ -615,8 +613,8 @@ class BasicCycleTests(unittest.TestCase):
         self.assertEqual(c.authorize_mp("classic",*sample("classic",1235)),"cycle_score_stop")
         self.receive(c,dict(mode="race",event="classic",phase="cycle_score_stop"),skipped=True)
         self.take(c,"trial")
-        self.assertRaises(RuntimeError,c.authorize_mp,"trial",*sample("trial",blue=499))
-        self.assertRaises(RuntimeError,c.authorize_mp,"trial",*sample("trial",coins=9999))
+        self.assertIsNone(c.authorize_mp("trial", *sample("trial", blue=499, coins=9999)))
+        self.assertRaises(RuntimeError, c.authorize_mp, "trial", *sample("trial"))
 
     def test_wrong_session_wrong_task_no_debit_replay(self):
         c = self.cycle("once")

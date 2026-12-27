@@ -135,6 +135,8 @@ def post_refill_guard(run: Run, now: Sighting) -> Fail | Wait | None:
     current = _detail(memo, req, now)
     if current is None or current.identity != receipt.identity or current.tickets < receipt.tickets:
         return Fail(Fault.WALLET, "refill_resources_changed")
+    if run.streak < 3:
+        return Wait("refill_detail_settling")
     return None
 
 

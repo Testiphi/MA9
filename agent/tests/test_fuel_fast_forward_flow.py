@@ -132,7 +132,7 @@ class FuelFastForwardFlowTests(TestCase):
         self.addCleanup(folder.cleanup)
         return _Fixture(Path(folder.name), *args)
 
-    def test_free_one_on_phone_and_tablet_needs_a_fresh_receipt(self):
+    def test_even_a_free_offer_only_closes_and_returns_to_selection(self):
         for size in ((1280, 720), (1600, 720), (1280, 802), (1280, 880)):
             with self.subTest(size=size):
                 f = self.fixture(size)
@@ -140,9 +140,9 @@ class FuelFastForwardFlowTests(TestCase):
                 f.modal()
                 f.detail(1, n=1)
                 f.detail()
-                self.assertEqual(f.handle(), "refueled")
-                self.assertEqual(f.touches, [f.right])
-                self.assertGreaterEqual(f.seq, 5)
+                self.assertEqual(f.handle(), "skip")
+                self.assertEqual(f.touches, [f.close])
+                self.assertGreaterEqual(f.seq, 4)
                 self.assertEqual(f.run.purse.known, WALLET)
                 self.assertEqual(f.ledger.used(), 0)
                 self.assertEqual(f.gateway.tracker.last.page, "detail")
@@ -161,7 +161,7 @@ class FuelFastForwardFlowTests(TestCase):
                 self.assertTrue(all(call.args[0].size < f.frame.size/5 for call in f.read_part.call_args_list))
                 self.assertEqual(f.ledger.used(), 0)
 
-    def test_cutout_geometry_and_right_free_action_do_not_depend_on_which_edge_is_inset(self):
+    def test_cutout_geometry_and_close_do_not_depend_on_which_edge_is_inset(self):
         for left, right in ((78, 0), (0, 78)):
             with self.subTest(insets=(left, right)):
                 f = self.fixture((1600, 720))
@@ -170,8 +170,8 @@ class FuelFastForwardFlowTests(TestCase):
                 f.modal()
                 f.modal()
                 f.detail()
-                self.assertEqual(f.handle(), "refueled")
-                self.assertEqual(f.touches, [f.right])
+                self.assertEqual(f.handle(), "skip")
+                self.assertEqual(f.touches, [f.close])
 
     def test_only_a_unique_edition_and_the_actual_meter_can_bind_a_template_card(self):
         f = self.fixture()
@@ -182,7 +182,7 @@ class FuelFastForwardFlowTests(TestCase):
         self.assertEqual(f.handle(), "skip")
         self.assertEqual(f.touches, [f.close])
 
-    def test_a_missing_or_conflicting_balance_does_not_authorize_input(self):
+    def test_missing_or_changed_counter_cannot_switch_to_a_refill(self):
         for case in ("missing", "changed"):
             with self.subTest(case=case):
                 f = self.fixture()
@@ -192,9 +192,10 @@ class FuelFastForwardFlowTests(TestCase):
                     f.run.purse.reconnect()
                 else:
                     f.observations[1][2].update(blue_tokens=WALLET[0]-1, coins=WALLET[1])
-                with self.assertRaises(FaultError):
-                    f.handle()
-                self.assertEqual(f.touches, [])
+                f.detail()
+                self.assertEqual(f.handle(), "skip")
+                self.assertEqual(f.touches, [f.close])
+                self.assertNotIn(f.right, f.touches)
 
     def test_misread_ticket_object_is_not_a_fuel_receipt(self):
         f = self.fixture()
@@ -285,20 +286,28 @@ class FuelFastForwardFlowTests(TestCase):
                     f.handle()
                 self.assertEqual(f.touches, [])
 
-    def test_changed_vehicle_wallet_or_wrong_increment_cannot_release_picker(self):
-        for override in (dict(score=4596), dict(tank=6), dict(fuel=1), dict(fuel=3),
-                         dict(blue_tokens=15467), dict(coins=None), dict(make="Bugatti"),
-                         dict(blocked="spend_prompt"), dict(risk=Risk.OFFER), dict(figures=None),
-                         dict(touchdrive=None)):
+    def test_unreadable_counters_and_figures_do_not_block_a_safe_close(self):
+        for override in (dict(blue_tokens=15467), dict(coins=None), dict(figures=None), dict(fuel=1)):
             with self.subTest(override=override):
                 f = self.fixture()
                 f.modal()
                 f.modal()
                 f.detail(**override)
-                with self.assertRaises(FaultError) as caught:
+                self.assertEqual(f.handle(), "skip")
+                self.assertEqual(f.touches, [f.close])
+                self.assertEqual(f.ledger.used(), 0)
+
+    def test_changed_vehicle_or_blocked_detail_never_authorizes_a_start(self):
+        for override in (dict(score=4596), dict(tank=6), dict(fuel=3), dict(make="Bugatti"),
+                         dict(blocked="spend_prompt"), dict(risk=Risk.OFFER), dict(touchdrive=None)):
+            with self.subTest(override=override):
+                f = self.fixture()
+                f.modal()
+                f.modal()
+                f.detail(**override)
+                with self.assertRaises(FaultError):
                     f.handle()
-                self.assertIn(caught.exception.fault, (Fault.HOST, Fault.WALLET))
-                self.assertEqual(f.touches, [f.right])
+                self.assertEqual(f.touches, [f.close])
                 self.assertEqual(f.ledger.used(), 0)
 
     def test_uncertain_delivery_cannot_be_replayed_in_the_same_selection(self):
@@ -310,7 +319,7 @@ class FuelFastForwardFlowTests(TestCase):
             with self.assertRaises(FaultError) as caught:
                 f.handle()
             self.assertEqual(caught.exception.fault, Fault.HOST)
-        self.assertEqual(f.touches, [f.right])
+        self.assertEqual(f.touches, [f.close])
         self.assertEqual(f.ledger.used(), 0)
 
     def test_delivery_after_pause_must_still_match_the_original_proof(self):
@@ -345,8 +354,8 @@ class FuelFastForwardFlowTests(TestCase):
                 f.tap = lambda x, y: before_delivery("tap", wait=pause) and record(x, y)
                 with patch("time.monotonic", new=lambda: real_time[0]):
                     if case == "normal":
-                        self.assertEqual(f.handle(), "refueled")
-                        self.assertEqual(f.touches, [f.right])
+                        self.assertEqual(f.handle(), "skip")
+                        self.assertEqual(f.touches, [f.close])
                     else:
                         with self.assertRaises(FaultError):
                             f.handle()

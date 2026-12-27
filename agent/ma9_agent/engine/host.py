@@ -141,14 +141,14 @@ class Host:
             now = self.clock.monotonic()
             obs = Observation(0, now, verified[0], tuple(verified[1]), done=now, ocr_done=now)
             candidate = self.catalog.read(obs)
-            if candidate.page == "detail" and Car.of(candidate.facts).figures is not None:
+            if candidate.page == "detail" and candidate.facts.get("fuel"):
                 seen = candidate
                 if seen.raw.level < Risk.NOUN:
                     self.observer.hint_page("detail")
         if seen is None:
             seen = self.identify(self.shown)
         car = Car.of(seen.facts)
-        if seen.page != "detail" or car.figures is None or car.doubt(claim) == "another_car":
+        if seen.page != "detail" or not car.fuel or car.doubt(claim) == "another_car":
             return Selection(Choice.UNSURE, "chosen_car_not_confirmed")
         return Selection(Choice.READY, reason, claim.score, facts, car=car.or_else(claim))
 

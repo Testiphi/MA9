@@ -53,6 +53,8 @@ class _HuntPolicy(DailyEventCarPolicy):
         seen = {canonical_car_key(key) for key in summary.seen_ids}
         available = {canonical_car_key(key) for key in summary.fuelled_seen_ids}
         uncertain = bool(summary.uncertain_count) or not (summary.candidates_seen or visible)
+        if (summary.swept_to_end or summary.at_right_edge) and not available and not eligible:
+            return self._finish_without_pick(summary)
         for card in (*summary.candidates_seen, *visible):
             title = canonical_car_key(card.title)
             if (card.uncertain or not title

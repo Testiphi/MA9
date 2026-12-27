@@ -295,7 +295,7 @@ class EngineBridgeTests(unittest.TestCase):
             self.assertEqual(b_cup.terminal_result, "round_limit")
             self.assertEqual(b_cup.played_rounds, 1)
 
-    def test_continuous_trial_stops_before_any_second_start_if_receipt_or_rating_is_missing(self):
+    def test_unprotected_trial_counts_played_rounds_even_when_rating_is_missing(self):
         from engine_kit import VirtualClock
         from ma9_agent.engine.campaign import Campaign, Plan
         from ma9_agent.engine.ledger import Receipt
@@ -321,14 +321,14 @@ class EngineBridgeTests(unittest.TestCase):
                         ledger.settle(Receipt(self.name, "trial", permit.entry.id, 3500, after, ("012345",)))
                         return Outcome("finished", result, "settle", facts={})
 
-                job = _BoundedJob(Trial(), ledger, max_rounds=None, wait_when_parked=False, strict_rounds=True,
+                job = _BoundedJob(Trial(), ledger, max_rounds=2, wait_when_parked=False, strict_rounds=True,
                                   mirror=_StatusMirror(folder, "多人中", emit_log=lines.append))
                 campaign = Campaign([Plan(job)], ledger, clock, folder / "board.json", restart=restart)
                 report = campaign.run(seconds=120)
-                self.assertEqual(report.status, "halted")
-                self.assertEqual(ledger.used("series.trial"), 1)
+                self.assertIn(report.status, ("deadline", "finished"))
+                self.assertEqual((job.played_rounds, ledger.used("series.trial")), (2, 2))
                 restart.assert_not_called()
-                self.assertFalse(any("第 1 局已结算" in line for line in lines))
+                self.assertEqual(any("第 1 局已结算" in line for line in lines), result == "round")
 
     def test_desktop_adapters_write_reports_and_propagate_failure_reasons(self):
         with tempfile.TemporaryDirectory() as tmp:

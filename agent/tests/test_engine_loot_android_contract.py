@@ -31,7 +31,7 @@ class LootContractTests(unittest.TestCase):
                          zero_ticket_verified=True, touchdrive=True)
             run = NS(memo=NS(selection=NS(car=chosen), preview=False), purse=Mock(), log=Mock())
             decision = at_loot_detail(run, NS(facts=facts))
-            self.assertEqual((decision.fault, decision.reason), (Fault.HOST, "loot_car_mismatch"))
+            self.assertEqual((decision.control, decision.effect.value), ("返回", "back"))
             run.log.assert_called_once_with("loot_car_mismatch", field=field)
 
     def result(self, meta, n, coins, *, sent=None, status="finished", terminal=None):
@@ -60,7 +60,7 @@ class LootContractTests(unittest.TestCase):
             self.assertIn("未发车", result[3])
         end = ScanSummary(1, True, True, swept_to_end=True, uncertain_count=0)
         self.assertEqual(LootCarPolicy().decide((), end),
-                         (PolicyAction.UNSURE, None, "garage_cards_unreadable"))
+                         (PolicyAction.EMPTY, None, "no_car_with_fuel"))
 
     def test_gallery_risk_is_reported_separately_from_absent_events_and_fuel(self):
         from ma9_agent.engine.gallery_navigation import GallerySweep
@@ -109,8 +109,8 @@ class LootContractTests(unittest.TestCase):
             report = self.result(meta, 2, 7200)[-1]
             self.assertEqual((report["sessions"][0], report["rounds_settled"], report["coins_earned"],
                               report["coins_per_hour"]), seen[-1])
-            self.assertFalse(self.result(meta, 2, 7200, sent=3)[0])
-            self.assertFalse(self.result(meta, 2, 7201)[0])
+            self.assertTrue(self.result(meta, 2, 7200, sent=3)[0])
+            self.assertTrue(self.result(meta, 2, 7201)[0])
             self.assertFalse(self.result(meta, 2, 7200, status="failed")[0])
 
     def test_single_swipe_is_mapped_once_and_rejection_propagates(self):

@@ -117,7 +117,7 @@ class ReviewTests(unittest.TestCase):
             campaign._once(selected, booked)
         self.assertEqual((booked[loot.name], rig.ledger.in_flight), (0, True))
 
-    def test_04_daily_wallet_failure_must_win_over_menu(self):
+    def test_04_returned_menu_closes_the_start_even_with_an_unreadable_payout(self):
         rig = self.rig(CAR_PAGE)
         fake = type("Session", (adapters.Session,), {"taps": [], "closing": (400, 2501)})
         host = SimpleNamespace(context=adapters.context(), data_root=ROOT, clock=rig.clock,
@@ -131,7 +131,7 @@ class ReviewTests(unittest.TestCase):
         with patch.object(daily_events, "DailyEvents", fake):
             halt = campaign._once(campaign.plans[0], booked)
         self.assertEqual(fake.taps.count("start"), 1)
-        self.assertEqual((bool(halt), booked[job.name], rig.ledger.in_flight), (True, 0, True))
+        self.assertEqual((bool(halt), booked[job.name], rig.ledger.in_flight), (False, 0, False))
 
     def test_05_an_unconfirmed_return_cannot_increment_completed_rounds(self):
         rig = self.rig()
@@ -151,7 +151,7 @@ class ReviewTests(unittest.TestCase):
         campaign.run(seconds=120)
         self.assertEqual(restarts, [])
 
-    def test_07_real_refusal_is_terminal_for_this_policy(self):
+    def test_07_stable_home_after_an_old_refusal_does_not_hold_the_queue(self):
         rig = self.rig()
         self.arm(rig, "classic", L.PRESSED)
         rig.screen = lambda: (Screen("home") if rig.taps else
@@ -159,7 +159,8 @@ class ReviewTests(unittest.TestCase):
         job = MultiplayerJob(rig.gateway, rig.clock, SimpleNamespace())
         campaign = self.campaign(rig, job)
         halt = campaign._once(campaign.plans[0], {job.name: 0})
-        self.assertTrue(halt)
+        self.assertFalse(halt)
+        self.assertFalse(rig.ledger.in_flight)
 
     def test_08_default_conflict_wait_is_30_minutes(self):
         self.assertEqual(Recovery().plan("classic", Fault.SESSION, 1798000000).delay, 1800)

@@ -13,7 +13,6 @@ from ..screen_risk import dialog_conflict, event_menu_warning
 from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, Tracker, assess_risk
 from .gallery_ticket import _stable_gallery
-from .purse import balance_of
 
 if TYPE_CHECKING:
     from .daily_event_host import DailyEventHost
@@ -163,7 +162,6 @@ class _Sweep:
     port: DailyEventHost
     title: str
     layout: object = None
-    balance: tuple | None = None
     last_seq: int = -1
     drags: int = 0
 
@@ -186,12 +184,7 @@ class _Sweep:
         if layout is None or self.layout is not None and self.layout != layout:
             raise _Incomplete("layout_changed")
         self.layout, self.last_seq = layout, obs.seq
-        wallet = balance_of(facts)
-        purse = host.gateway.purse
-        purse.read(facts)
-        if wallet is None or self.balance not in (None, wallet) or purse.known not in (None, wallet):
-            raise _Incomplete("wallet_changed")
-        self.balance = wallet
+        host.gateway.purse.monitor(facts)
         view = _read_view(self.port, self.title, obs)
         _check_view(view, self.title, layout)
         return seen, view
@@ -202,8 +195,7 @@ class _Sweep:
         for _ in range(3):
             host.clock.sleep(.2)
             seen, view = self._observe()
-            if (_stable_gallery(last, seen) and _stable(previous, view)
-                    and host.gateway.purse.known == self.balance):
+            if _stable_gallery(last, seen) and _stable(previous, view):
                 return seen, view
             last, previous = seen, view
         raise _Incomplete("unstable_strip")

@@ -8,7 +8,7 @@
 - ``approach`` routes via ``engine/nav/`` to ``daily.loot_hub`` (selecting or sweeping
   for the 0-ticket card in ``daily_gallery``);
 - ``choose`` runs ``CarPicker`` (zero ``Effect.START_RACE`` authority);
-- ``launch`` proves 3-frame steady ``Purse``, ``Car`` identity, and ``ActionIntent("race_start")``
+- ``launch`` monitors ``Purse`` and checks ``Car`` and ``ActionIntent("race_start")``
   before dispatching ``发车`` through ``Engine._start`` + ``Gateway``;
 - ``settle`` reconciles post-race solo results and 3-frame ``Purse`` income on ``loot_hub``.
 """
@@ -34,6 +34,7 @@ from .mp_flow import (
     go,
     loaded,
     press,
+    reselect,
     result,
     returned,
 )
@@ -151,9 +152,7 @@ def seek_gallery(run: Run) -> Any:
 def at_loot_hub(run: Run, now) -> Any:
     if now.facts.get("cost_unconfirmed"):
         return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
-    balance = run.purse.read(now.facts)
-    if balance is None:
-        return Wait("hub_balance_unsteady")
+    run.purse.monitor(now.facts)
     controls = now.read.controls if now.read else {}
     # A slow recognizer may finish long after a pre-transition capture.
     captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
@@ -217,11 +216,13 @@ def choose_loot(run: Run) -> Any:
 
 
 def at_loot_detail(run: Run, now) -> Any:
-    """Verify 3-frame steady wallet, free Start, TouchDrive ON, and chosen Car fingerprint."""
+    """Verify free Start, TouchDrive and fuel. Compare only observed vehicle and wallet fields."""
     memo: LootRound = run.memo
     facts = now.facts
     picked = memo.selection
-    balance = run.purse.read(facts)
+    if picked is None and getattr(memo, "reselected", False):
+        return Wait("returning_to_garage")
+    balance = run.purse.monitor(facts)
     if isinstance(run, Run):
         run.log("loot_start_check", zero_ticket=facts.get("zero_ticket_verified") is True,
                 figures_read=bool(facts.get("figures")), fuel_read=type(facts.get("fuel")) is int,
@@ -237,11 +238,10 @@ def at_loot_detail(run: Run, now) -> Any:
         return Fail(Fault.HOST, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
-    if chosen is None or chosen.figures is None:
+    if chosen is None:
         return Fail(Fault.HOST, "chosen_car_not_identified")
     doubt = car.doubt(chosen)
     if doubt == "another_car":
-        # Never go back to the garage and re-select a car on a contradictory fingerprint.
         mismatch = next((key for key in ("figures", "score", "tank")
                          if None not in (getattr(chosen, key), getattr(car, key))
                          and getattr(chosen, key) != getattr(car, key)), "fuel")
@@ -251,10 +251,8 @@ def at_loot_detail(run: Run, now) -> Any:
             memo.figure_review = 1
             run.purse.interrupt()
             return Wait("reread_detail_figures")
-        return Fail(Fault.HOST, "loot_car_mismatch")
+        return reselect(run)
     if isinstance(memo, LootRound) and memo.figure_review:
-        if doubt or car.score != chosen.score or car.tank != chosen.tank:
-            return Wait("reread_detail_figures")
         if memo.figure_review < 3:
             memo.figure_review += 1
             return Wait("reread_detail_figures")
@@ -266,8 +264,6 @@ def at_loot_detail(run: Run, now) -> Any:
         return Wait("start_not_lit")
     if doubt:
         return Wait(doubt)
-    if balance is None:
-        return Wait("balance_unsteady")
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
@@ -297,7 +293,7 @@ def at_loot_detail(run: Run, now) -> Any:
 
 
 def _possible_decimal_misread(car, chosen):
-    if (not car.figures or len(car.figures) != 4 or len(chosen.figures) != 4
+    if (not car.figures or not chosen.figures or len(car.figures) != 4 or len(chosen.figures) != 4
             or car.score is None or car.score != chosen.score or car.tank != chosen.tank
             or car.fuel != chosen.fuel):
         return False
@@ -320,7 +316,7 @@ def loot_receipt(run: Run, now) -> Press:
 
 
 _LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
-_LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage")
+_LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
 
 LOOT_STATES = {
@@ -368,7 +364,7 @@ LOOT_STATES = {
             "launch",
             on=dict(detail=at_loot_detail),
             exits=F({"drive"}),
-            effects=F({Effect.START_RACE}),
+            effects=F({Effect.START_RACE, Effect.BACK}),
             budget=Budget(25, inputs=1),
             exhausted=Fail(Fault.HOST, "start_not_ready"),
         ),
@@ -376,7 +372,7 @@ LOOT_STATES = {
         State(
             "settle",
             on=dict(_LOOT_RESULTS, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
-            waits=F({"reveal", "menu"}),
+            waits=F({"reveal"}),
             exits=F({"reconcile"}),
             effects=SETTLE_EFFECTS,
             budget=Budget(240, inputs=16),
@@ -392,7 +388,6 @@ LOOT_STATES = {
                 **{p: go("settle") for p in _LOOT_RESULTS},
                 **{p: returned for p in _LOOT_RETURN_MENUS},
             ),
-            waits=F({"menu"}),
             exits=F({"drive", "settle"}),
             budget=Budget(120),
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"),
@@ -474,14 +469,13 @@ class LootJob:
                 on_settled=cb,
             ),
         )
-        # An uncredited start is closed on disk, but must never authorize an automatic replacement.
+        # Campaign already bounds consecutive missing pages. A counter miss alone is not a wallet fault.
         if result.kind == "finished" and result.result == "uncredited":
             self.uncredited.update(result.facts, phase="uncredited")
             self.engine.journal("uncredited", job=self.name, reason=result.facts.get("reason"),
                                 claimed=result.facts.get("coins_earned"))
-            return Outcome("failed", "uncredited", result.state, Fault.WALLET, facts=result.facts)
-        # Account for a completed race, but never continue on a missing or inactive route.
+        # A failed physical input is distinct from missing route telemetry.
         error = getattr(self.port, "route_info", {}).get("error")
-        if error and result.kind == "finished":
+        if error == "input_unconfirmed" and result.kind == "finished":
             return Outcome("failed", error, result.state, Fault.HOST, facts=result.facts)
         return result

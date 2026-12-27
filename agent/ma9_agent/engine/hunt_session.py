@@ -119,8 +119,7 @@ def hunt_hub(run, now):
         return Press("返回", Effect.BACK)
     if state and state.title and state.title != car:
         return Fail(Fault.HOST, "hunt_changed")
-    if run.purse.read(facts) is None:
-        return Wait("hub_balance_unsteady")
+    run.purse.monitor(facts)
     cost, left = facts.get("ticket_cost"), facts.get("tickets")
     if state:
         if state.stopped:

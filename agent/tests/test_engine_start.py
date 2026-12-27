@@ -41,6 +41,9 @@ WRONG = dict(
     unnamed=dict(figures=None, score=None))
 
 
+OPTIONAL = {"unreadable_tank", "more_tokens", "more_coins", "half_a_balance", "unnamed"}
+
+
 def wrong(name):
     return replace(GOOD, facts={**GOOD.facts, **WRONG[name]})
 
@@ -50,15 +53,15 @@ class CarTests(unittest.TestCase):
         one, other = (read(name).facts for name in (J50, MISSION_R))
         self.assertEqual([(f["score"], f["tank"], f["fuel"]) for f in (one, other)], [(3229, 5, 5)] * 2)
         self.assertEqual(Car.of(other).doubt(Car.of(one)), "another_car")
-        self.assertEqual(Car.of(other).doubt(Car(None, 3229, 5, 5)), "car_unreadable")   # All that a selection reports.
+        self.assertEqual(Car.of(other).doubt(Car(None, 3229, 5, 5)), None)   # All that a selection reports.
 
     def test_what_tells_two_pages_apart(self):
         seen = Car(("1",), 3229, 5, 4)
-        for chosen, doubt in ((seen, None), (Car(None, 3229, None, None), "car_unreadable"), (Car(("1",), None, None, None), None),
-                              (Car(None, 3229, 5, 4), "car_unreadable"),
+        for chosen, doubt in ((seen, None), (Car(None, 3229, None, None), None), (Car(("1",), None, None, None), None),
+                              (Car(None, 3229, 5, 4), None),
                               (Car(("1",), None, 5, 3), None), (Car(("1",), None, 5, 5), "another_car"),
                               (Car(("2",), 3229, 5, 4), "another_car"), (Car(None, 3230, 5, 4), "another_car"),
-                              (Car(None, 3229, 6, 4), "another_car"), (Car(None, None, 5, 4), "car_unreadable")):
+                              (Car(None, 3229, 6, 4), "another_car"), (Car(None, None, 5, 4), None)):
             self.assertEqual(seen.doubt(chosen), doubt, chosen)
         self.assertEqual(Car(None, 3229, 5, 4).or_else(Car(("1",), 1, 1, 1)), Car(("1",), 3229, 5, 4))
 
@@ -72,13 +75,13 @@ class CarTests(unittest.TestCase):
         self.assertEqual((grey.page, grey.facts["playable"], grey.facts["pulse"], "发车" in grey.read.controls),
                          ("detail", False, False, False))
 
-    def test_a_car_without_its_figures_is_not_startable(self):
+    def test_readable_fuel_and_button_survive_partial_figures(self):
         frame, rows = shot(J50)
         for hidden in ("350.5", "氮气"):
             left = tuple(r for r in rows if hidden not in r["text"])
             self.assertEqual(len(left), len(rows) - 1)
             seen = CATALOG.read(Observation(1, 0.0, frame, left))
-            self.assertEqual((seen.page, seen.facts["figures"], seen.facts["playable"]), ("detail", None, False))
+            self.assertEqual((seen.page, seen.facts["figures"], seen.facts["playable"]), ("detail", None, True))
 
     def film(self, after_choice=J50, after_arm=None):
         """The whole route to a start. The car page may change once it was chosen, or while the start is recorded."""
@@ -103,13 +106,13 @@ class CarTests(unittest.TestCase):
         with mock.patch.object(film.ledger, "_write", write), mock.patch.object(film.gateway, "_tap", tap):
             return film.job.run(), sent, film.ledger
 
-    def test_a_choice_that_names_no_figures_starts_nothing(self):
-        """The page that is seen later may be that of a twin, so it does not complete the choice."""
+    def test_only_a_missing_choice_blocks_a_partial_fingerprint(self):
         for car in (None, Car(None, 3229, 5, 5)):
             film = Film(self)
             film.choose = lambda league, car=car: film.show(J50) or Selection(Choice.READY, "selected_ready", 3229, car=car)
             outcome = film.job.run()
-            self.assertEqual((outcome.result, film.ledger.used(), film.ledger.in_flight), ("chosen_car_not_identified", 0, False))
+            expected = ("round", 1, False) if car else ("chosen_car_not_identified", 0, False)
+            self.assertEqual((outcome.result, film.ledger.used(), film.ledger.in_flight), expected)
 
     def test_midnight_ends_the_permit_of_a_multiplayer_start_as_well(self):
         for phase in (L.RESERVED, L.ARMED):
@@ -134,7 +137,7 @@ class CarTests(unittest.TestCase):
     def test_multiplayer_starts_the_car_that_was_chosen_and_no_twin(self):
         self.assertEqual(self.film()[1], [J50])
         outcome, sent, ledger = self.film(after_choice=MISSION_R)
-        self.assertEqual((outcome.result, sent, ledger.used()), ("another_car", [], 0))
+        self.assertEqual((sent, ledger.used()), ([], 0))
         _, sent, ledger = self.film(after_arm=MISSION_R)
         entry = list(ledger.entries.values())[-1]
         self.assertFalse(ledger.in_flight)
@@ -236,14 +239,20 @@ class PermitTests(unittest.TestCase):
             self.outcome = DailyJob("daily.cups", rig.gateway, rig.clock, SimpleNamespace(play=play)).run()
         return len(sent)
 
+    def test_optional_fields_neither_cancel_nor_repeat_a_start(self):
+        for name in OPTIONAL:
+            with self.subTest(name):
+                self.assertEqual(self.start([wrong(name)], car=CAR), 1)
+                self.assertEqual(self.start([GOOD], after_arm=[wrong(name)], car=CAR), 1)
+
     def test_a_page_with_one_thing_wrong_does_not_start(self):
         self.assertEqual(self.start([GOOD], car=CAR), 1)
-        for name in WRONG:
+        for name in WRONG.keys() - OPTIONAL:
             with self.subTest(name):
                 self.assertEqual((self.start([wrong(name)], car=CAR), self.rig.ledger.used()), (0, 0))
 
     def test_nothing_may_go_wrong_while_the_start_is_recorded(self):
-        for name in WRONG:
+        for name in WRONG.keys() - OPTIONAL:
             with self.subTest(name):
                 self.assertEqual(self.start([GOOD], after_arm=[wrong(name)], car=CAR), 0)
                 entry = list(self.rig.ledger.entries.values())[-1]
@@ -554,7 +563,7 @@ class SteadyTests(unittest.TestCase):
             between(rig)
             self.assertEqual(before + self.steady(rig, 3), [False] * 4 + [True])
 
-    def test_what_happened_offline_is_not_counted_and_a_fall_online_is(self):
+    def test_offline_and_in_session_counters_are_telemetry(self):
         purse = Purse()
         purse.check((600, 20000))
         less = dict(zip(("blue_tokens", "coins"), BEFORE))
@@ -562,8 +571,7 @@ class SteadyTests(unittest.TestCase):
         self.assertEqual([purse.read(dict(less)) for _ in range(3)], [None, None, BEFORE])
         fallen = dict(less, blue_tokens=499)
         self.assertEqual([purse.read(dict(fallen)) for _ in range(2)], [None, None])
-        with self.assertRaises(FaultError):
-            purse.read(dict(fallen))
+        self.assertEqual(purse.read(dict(fallen)), (499, BEFORE[1]))
 
 
 if __name__ == "__main__":

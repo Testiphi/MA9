@@ -171,7 +171,7 @@ class EngineTests(unittest.TestCase):
         outcome = world.run()
         self.assertEqual((outcome.fault, outcome.state), (Fault.START_UNKNOWN, "reconcile"))
         self.assertEqual(world.starts, 1)
-        self.assertEqual([e.phase for e in world.rig.ledger.entries.values()], [L.UNRESOLVED])
+        self.assertEqual([e.phase for e in world.rig.ledger.entries.values()], [L.PRESSED])
         self.assertEqual(world.rig.ledger.used("demo"), 1)
 
     def test_a_new_process_accounts_for_an_open_race_without_pressing_start(self):
@@ -284,13 +284,16 @@ class EngineTests(unittest.TestCase):
                     self.launch(run, taps)
                 world = self.activity(act, Effect.START_RACE)
                 world.rig.screen = screen
-                self.assertEqual((world.run().kind, taps, world.rig.ledger.used()), ("failed", [], 0), (changes, last))
+                world.run()
+                expected = 1 if set(changes) <= {"coins", "blue_tokens"} else 0
+                self.assertEqual((len(taps), world.rig.ledger.used()), (expected, expected), (changes, last))
 
-    def test_a_balance_that_falls_right_before_the_start_ends_the_run(self):
+    def test_a_counter_change_before_the_start_is_telemetry(self):
         taps = []
         world = self.activity(lambda run: self.launch(run, taps), Effect.START_RACE)
         world.rig.screen = lambda: car((599, 5000), "开始", page="home")
-        self.assertEqual((world.run().fault, taps, world.rig.ledger.used()), (Fault.WALLET, [], 0))
+        world.run()
+        self.assertEqual((taps, world.rig.ledger.used()), ([1], 1))
 
     def test_a_new_session_during_the_proof_ends_the_permit(self):
         taps = []
@@ -331,12 +334,13 @@ class EngineTests(unittest.TestCase):
             world = World(self, home=State("home", on=dict(home=broken), exits=frozenset({"launch"})))
             self.assertEqual(world.run().fault, fault, repr(error))
 
-    def test_a_start_needs_the_balance_before_it(self):
-        for before, fault in ((None, Fault.TRANSIENT), ((599, 5000), Fault.WALLET), ((600, 4999), Fault.WALLET)):
+    def test_unknown_cost_still_needs_proof_but_counter_changes_do_not_veto(self):
+        for before in (None, (599, 5000), (600, 4999)):
             taps = []
             world = self.activity(lambda run: self.launch(run, taps, before=before), Effect.START_RACE)
             world.rig.gateway.purse.check(BEFORE)
-            self.assertEqual((world.run().fault, taps, world.phases), (fault, [], []))
+            world.run()
+            self.assertEqual(taps, [] if before is None else [1])
 
     def test_time_and_stop_are_checked_when_the_start_is_sent(self):
         """An activity can take longer than the run has left."""

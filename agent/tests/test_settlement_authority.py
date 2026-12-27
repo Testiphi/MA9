@@ -440,13 +440,24 @@ class StartDeliveryTests(unittest.TestCase):
                     stats.update(start_operations=1, matches_completed=1, blue_tokens_spent=0,
                                  balance_confidence="sampled", rating_start=1234, rating_latest=1235,
                                  rating_delta=1, coins_earned=earned, coins_latest=14200, blue_tokens_latest=blue)
-                    with self.assertRaises(RuntimeError):
+                    def acknowledge():
                         if key == "trial":
                             run.accept_mp(key, dict(event=key, session="probe", mode="race", stats=stats,
                                           post_rating_verified=True, start_attempted=True,
                                           post_lobby=dict(entry["lobby"], rating=1235, milestone_score=20)), False)
                         else:
                             run.settled_loot((blue, 14200), 1, earned, session="probe")
+                    if fault in ("decrease", "wrong_gain"):
+                        acknowledge()
+                        self.assertEqual(run.total_settled(), 1)
+                        self.assertFalse(run.active_start or run.suspected_start)
+                        with self.assertRaises(RuntimeError):
+                            acknowledge()
+                        self.assertEqual(run.total_settled(), 1)
+                        run.close()
+                        continue
+                    with self.assertRaises(RuntimeError):
+                        acknowledge()
                     self.assertEqual(snapshot(), prior)
                     self.assertTrue(run.active_start and run.suspected_start)
                     self.assertFalse(run.permit_tap())

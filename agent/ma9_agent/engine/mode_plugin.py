@@ -30,6 +30,7 @@ from .loot_pages import build_daily_loot_page_pack
 from .mp_flow import MULTIPLAYER
 from .mp_pages import build_car_detail_page_pack, build_multiplayer_page_pack
 from .page_pack import PagePack, compose_page_packs
+from .purse import verified_cost
 from .recovery import HOUR
 from .weekend_pages import build_weekend_rewards_page_pack
 
@@ -73,7 +74,7 @@ class ActionIntent:
 
     def validate_facts(self, facts: Mapping[str, Any]) -> str | None:
         """Return a veto/hold reason if ``facts`` violate this transaction contract, else ``None``."""
-        if self.requires_start_lock and not facts.get("before"):
+        if self.requires_start_lock and not facts.get("before") and not verified_cost(facts):
             return "balance_before_start_unknown"
         price = facts.get("price") or 0
         if self.cost_currency is None and price:

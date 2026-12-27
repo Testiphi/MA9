@@ -110,7 +110,7 @@ class Receipt:
     start: int | None            # The entry the caller believes it is accounting for.
     coins: int | None            # Earned according to the result pages.
     after: Balance | None        # Both balances, read steadily after the return.
-    marks: tuple = ()            # Rank and time. A repeated mark needs independent evidence.
+    marks: tuple = ()            # Optional result fields. The actual receipt key is job/session/start.
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
     passive_awards: Balance | None = None  # Informational card amounts, never substituted for race earnings.
     awards_uncertain: bool = False
@@ -246,15 +246,21 @@ class StartLedger:
         if objection := self._objection(entry, receipt):
             self._move(entry, UNCREDITED, reason=objection, marks=list(receipt.marks))
             return entry
-        net = receipt.after[1] - entry.facts["before"][1]
+        before, after = entry.facts.get("before"), receipt.after
+        net = (after[1] - before[1] if before and after and type(after[1]) is int and type(before[1]) is int else None)
         extra = {} if receipt.passive_awards is None else {"passive_awards": list(receipt.passive_awards)}
-        coins = receipt.coins
+        coins, marks = receipt.coins, receipt.marks
         if receipt.solo is not None:
-            # The wallet may also receive packs. Never infer a race payout from its delta.
-            if coins is not None and (coins > net or (entry.job == "daily.loot" and coins > 20_000)):
+            extra.update(solo_finish=True, finish_page=receipt.solo.page)
+            if not marks:
+                marks, coins = (entry.id,), None
+        if receipt.solo is not None or entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent"):
+            # A visible bonus can increase net. Never promote it to race income.
+            if (type(coins) is not int or coins < 0 or net is None or coins > net or receipt.awards_uncertain
+                    or (entry.job == "daily.loot" and coins > 20_000)):
                 coins = None
-            extra.update(solo_finish=True, finish_page=receipt.solo.page, coins_known=coins is not None)
-        self._move(entry, VERIFIED, coins=coins, net=net, after=list(receipt.after), marks=list(receipt.marks),
+            extra["coins_known"] = coins is not None
+        self._move(entry, VERIFIED, coins=coins, net=net, after=list(after) if after else None, marks=list(marks),
                    source=receipt.source, **extra)
         self._move(entry, BOOKED)
         return entry
@@ -266,16 +272,10 @@ class StartLedger:
         if not entry.facts.get("delivered"):
             return "delivery_unconfirmed"
         if receipt.solo is not None:
-            if receipt.awards_uncertain:
-                return "reward_input_unconfirmed"
             if not isinstance(receipt.solo, SoloFinish):
                 return "finish_unconfirmed"
-            if objection := receipt.solo.objection(entry, receipt):
-                return objection
-            previous = self.last(entry.job)
-            if (previous and (previous.facts.get("marks") or [])[:1] == list(receipt.marks[:1])
-                    and not receipt.solo.distinct_loot_payout(entry, previous, receipt)):
-                return "duplicate"
+            return receipt.solo.objection(entry, receipt)
+        if (entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent")) and receipt.source == "result":
             return None
         if receipt.coins is None:
             return "no_result"

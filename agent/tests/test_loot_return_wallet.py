@@ -185,15 +185,13 @@ class PurseCaptureTests(unittest.TestCase):
                 purse.watch(now)
             self.assertEqual(purse.has_steady, expected)
 
-    def test_steady_drop_raises_before_booking(self):
+    def test_steady_changes_update_the_display_without_terminating(self):
         purse = Purse()
         purse.check((630, 10000))
         for i in range(3):
             now = seen(i+1, blue=629)
             purse.watch(now)
-        with self.assertRaises(FaultError) as caught:
-            purse.read(now.facts)
-        self.assertEqual(caught.exception.fault, Fault.WALLET)
+        self.assertEqual(purse.read(now.facts)[0], 629)
 
 
 class ReturnLedgerTests(unittest.TestCase):

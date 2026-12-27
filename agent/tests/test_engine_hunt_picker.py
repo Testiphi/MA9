@@ -82,7 +82,7 @@ class HuntPolicyTests(unittest.TestCase):
         rule = policy(targets=())
         self.assertEqual(scan(rule, [(MIURA,)], left=True)[0], PolicyAction.SCROLL_NEXT)
         self.assertEqual(scan(rule, [(MIURA,)], right=True)[0], PolicyAction.UNSURE)
-        self.assertEqual(scan(rule, [()], swept=True, right=True)[0], PolicyAction.UNSURE)
+        self.assertEqual(scan(rule, [()], swept=True, right=True)[0], PolicyAction.EMPTY)
         self.assertEqual(scan(rule, [(MIURA,), (ROMA,)], swept=True, right=True)[0], PolicyAction.SCROLL_PREV)
         self.assertEqual(scan(rule, [(ROMA,), (MIURA,)], swept=True, right=True)[:2], (PolicyAction.PICK, MIURA))
         for unreadable in (replace(VIPER, title=None), replace(VIPER, uncertain=True),

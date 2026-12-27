@@ -83,7 +83,7 @@ class LootStartGateTests(unittest.TestCase):
         if seen.page != "detail" or "发车" not in seen.read.controls:
             return None
         picked = NS(car=Car.of(seen.facts), facts={})
-        run = NS(purse=NS(read=lambda facts: (facts["blue_tokens"], facts["coins"])),
+        run = NS(purse=NS(monitor=lambda facts: (facts["blue_tokens"], facts["coins"])),
                  memo=NS(selection=picked, preview=False, port=NS(), before_launch=None))
         return at_loot_detail(run, seen)
 

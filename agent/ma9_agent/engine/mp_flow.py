@@ -30,7 +30,7 @@ from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state
 from .recovery import DAY, Fault, FaultError, next_game_day
-from .solo_finish import SoloFinish, clock_mark, native_solo, record_result
+from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
 
 F = frozenset
 
@@ -74,6 +74,7 @@ class Goal:
     leagues: frozenset[str] = F()
     allowed_leagues: frozenset[str] = F()
     combine: str = "any"
+    optional_milestone: bool = False
 
     def reached(self, facts: Mapping) -> bool:
         ms_hit = self.milestone is not None and (facts.get("milestone") or 0) >= self.milestone
@@ -88,7 +89,7 @@ class Goal:
         return bool(ms_hit or rt_hit or rk_hit or lg_hit)
 
     def readable(self, facts: Mapping) -> bool:
-        return ((self.milestone is None or facts.get("milestone") is not None)
+        return ((self.milestone is None or self.optional_milestone or facts.get("milestone") is not None)
                 and (self.rating is None or facts.get("rating") is not None)
                 and (self.rank is None or facts.get("rank") is not None))
 
@@ -176,7 +177,7 @@ def at_lobby(run, now):
     memo, facts = run.memo, now.facts
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
-    run.purse.read(facts)
+    run.purse.monitor(facts)
     if not facts["league"] or not memo.goal.readable(facts):
         return Wait("league_or_goal_unreadable")
     if memo.goal.allowed_leagues and facts["league"] not in memo.goal.allowed_leagues:
@@ -236,24 +237,40 @@ def choose(run):
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
+def reselect(run):
+    """One independent garage pass, never a second start or a blind tap."""
+    memo = run.memo
+    if getattr(memo, "reselected", False):
+        return Finish("empty", dict(reason="another_car"))
+    if getattr(run, "launched", False) or getattr(memo, "refill_attempted", False):
+        return Fail(Fault.SPENDING, "another_car")
+
+    def backed(_facts, sent):
+        memo.reselected = True
+        memo.selection = None
+    # A fresh garage is relocated through the chart's existing unlaunched
+    # recovery. No transition from a launch state can lead to a second start.
+    return Press("返回", Effect.BACK, on_dispatch=backed)
+
+
 def at_detail(run, now):
     """The car page proves the start by itself. Nothing was pressed since the car was chosen."""
     memo, facts, picked = run.memo, now.facts, run.memo.selection
-    balance = run.purse.read(facts)
+    if picked is None and getattr(memo, "reselected", False):
+        return Wait("returning_to_garage")
+    balance = run.purse.monitor(facts)
     if facts["fuel"] == 0 or (not memo.preview and facts["touchdrive"] is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     car, chosen = Car.of(facts), picked.car
-    if chosen is None or chosen.figures is None:
+    if chosen is None:
         return Fail(Fault.TRANSIENT, "chosen_car_not_identified")     # This page may not complete it. Choose again.
     doubt = car.doubt(chosen)
     if doubt == "another_car":
-        return Fail(Fault.TRANSIENT, doubt)
+        return reselect(run)
     if not facts["playable"]:
         return Wait("start_not_lit")
     if doubt:
         return Wait(doubt)
-    if balance is None:
-        return Wait("balance_unsteady")
     memo.detail = dict(facts)
     if memo.preview:
         return Finish("preview", dict(facts, lobby=dict(memo.lobby), selection=dict(picked.facts),
@@ -262,7 +279,7 @@ def at_detail(run, now):
         if veto := memo.before_launch(memo.lobby, picked, facts, balance):
             return Finish("cycle_withheld", dict(facts, phase=veto, lobby=dict(memo.lobby)))
     return Press("发车", Effect.START_RACE, then="matching", facts=dict(
-        before=balance, car=car.or_else(chosen), score=picked.score,
+        before=balance, car=car.or_else(chosen), score=picked.score, price=0, free_play_verified=True,
         **{k: memo.lobby.get(k) for k in ("title", "league", "rating")}))
 
 
@@ -287,6 +304,8 @@ def entered(run):
     if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
         if native_solo(run):
             run.saw(L.ENTERED, solo_start_sent=run.race.phase == L.PRESSED and run.memo.driven is True)
+        elif run.permit and run.permit.used and run.permit.entry is run.race:
+            run.saw(L.ENTERED, mp_start_sent=True)
         else:
             run.saw(L.ENTERED)
 
@@ -371,32 +390,44 @@ def returned(run, now):
     anything of a race begins the wait again.
     """
     memo, entry = run.memo, run.race
-    balance = run.purse.read(now.facts)   # A fall is raised here, before anything is settled.
     if entry is None:
         return Finish("uncredited", dict(reason="no_open_start"))
     if not entry.certain:
-        return Wait("no_evidence_of_a_race")
+        if (now.page == "detail" and not getattr(memo, "driven", False)
+                or now.page not in RETURN_MENUS or run.streak < 3 or run.watched < QUICK
+                or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None
+                or not now.spec or now.spec.modal or now.spec.hazard):
+            return Wait("no_evidence_of_a_race")
+        run.saw(L.FINISHED, witness="menus")
+        return settled(run, None, run.purse.monitor(now.facts), now.facts)
+    native = native_solo(run) or entry.facts.get("mp_start_sent")
+    balance = run.purse.monitor(now.facts) if native else run.purse.read(now.facts)
+    if native and (run.streak < 2 or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None):
+        return Wait("confirming_return")
     if run.job == "daily.loot":
-        balance = _loot_return_balance(run, now, balance)
+        checked = _loot_return_balance(run, now, balance)
+        if not native:
+            balance = checked
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
     solo = None
     if native_solo(run):
-        if min(run.streak, run.purse.samples) < run.purse.STEADY:
-            balance = None
         risk = now.risk
         if run.job == "daily.loot" and now.page == "loot_hub" and (button := now.read.controls.get("选车")):
             risk = navigation_risk(now, button)
-        solo = SoloFinish.at_return(run, now, risk.level <= Risk.GLYPH)
-        arrived = balance is not None and entry.phase == L.FINISHED and solo.safe
+        safe = bool(now.spec and not now.spec.hazard and not now.spec.modal and risk.level < Risk.DIALOG)
+        solo = SoloFinish.at_return(run, now, safe)
+        arrived = solo.safe and (entry.phase == L.FINISHED or entry.phase == L.ENTERED and run.streak >= 3)
+    elif native:
+        arrived = now.page in RETURN_MENUS and (entry.phase == L.FINISHED or run.streak >= 3)
     else:
         arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
     if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
-    if (getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")
+    if (getattr(memo, "guard", None) and getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")
             and (now.facts.get("rating") is None or not now.facts.get("league")) and run.watched < PAYOUT):
         return Wait("post_rating_unreadable")
     if entry.phase != L.FINISHED:
-        run.saw(L.FINISHED, witness="menus")    # Nothing but menus for all that time ends a race. It earns nothing.
+        run.saw(L.FINISHED, witness="menus")
     return settled(run, coins, balance, now.facts, solo=solo)
 
 
@@ -422,7 +453,7 @@ def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result",
         selection=dict(sel.facts) if sel is not None else {},
         detail=dict(getattr(memo, "detail", None) or {}),
     )
-    if solo:
+    if solo or entry.facts.get("mp_start_sent"):
         # Never let an uncertain display amount leak into an earning callback or status message.
         out_facts.update(coins_earned=entry.facts.get("coins"), coins_known=entry.facts.get("coins_known") is True,
                          solo_finish=entry.facts.get("solo_finish") is True)
@@ -493,7 +524,7 @@ STATES = {s.name: s for s in (
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
-    State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE}),
+    State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE, Effect.BACK}),
           budget=Budget(25, inputs=1), exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
     State("matching", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"),
                               server_error=refused),
@@ -503,13 +534,13 @@ STATES = {s.name: s for s in (
                              **{p: lambda run, now: Fail(Fault.REFUSED, "match_refused") for p in (*MENUS, "menu")}),
           effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.REFUSED, "match_refused")),
     State("drive", run=drive, exits=F({"settle", "reconcile"})),
-    State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in MENUS}), waits=F({"reveal"}),
+    State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in (*MENUS, "menu")}), waits=F({"reveal"}),
           exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
           budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
     State("reconcile", on=dict(matching=accepted("matching"), loading=loaded("drive"), race=loaded("drive"),
                                reveal=go("settle"),
-                               **{p: go("settle") for p in RESULTS}, **{p: returned for p in MENUS}),
-          waits=F({"menu"}), exits=F({"matching", "drive", "settle"}), budget=Budget(90),
+                               **{p: go("settle") for p in RESULTS}, **{p: returned for p in (*MENUS, "menu")}),
+          exits=F({"matching", "drive", "settle"}), budget=Budget(90),
           exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4),
 )}
 

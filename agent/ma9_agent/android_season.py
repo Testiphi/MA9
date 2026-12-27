@@ -171,16 +171,17 @@ class _SeasonTransactions:
             raise RuntimeError("赛季发车和赛后凭据未能配对")
         latest = self._pending_rows[-1]
         marks = tuple(filter(str.isdigit, checked["time"] or ""))
-        self.ledger.advance(ENTERED, witness="season_result")
+        after = latest.get("balance") or (None, None)
+        self.ledger.advance(ENTERED, witness="season_result", season_start_sent=True)
         self.ledger.advance(FINISHED, witness="season_return")
         receipt = self.ledger.settle(Receipt(
-            entry.job, self.log.name, entry.id, checked["coins"], tuple(latest["balance"]), marks,
+            entry.job, self.log.name, entry.id, checked["coins"], tuple(after), marks or (entry.id,),
         ))
         if receipt.phase != BOOKED:
             raise RuntimeError("赛季赛后余额或成绩未能核对")
         self.rounds.append(dict(
             settlement=checked, receipt=latest, start_id=entry.id, tickets_before=entry.facts["tickets"],
-            blue_before=entry.facts["before"][0], blue_after=latest["balance"][0],
+            blue_before=(entry.facts.get("before") or (None,))[0], blue_after=after[0],
         ))
         return True
 
@@ -259,7 +260,7 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
             report = dict(mode=mode, event=event, session=session.log.name, rounds=session.rounds,
                           race_in_flight=ledger.in_flight, rounds_settled=len(session.rounds),
                           starts_sent=ledger.used("season." + event) - initial_starts,
-                          coins_earned=sum(row["settlement"]["coins"] for row in session.rounds),
+                          coins_earned=sum(row["settlement"]["coins"] or 0 for row in session.rounds),
                           ticket_refill=ref.report())
             note = str(exc) if isinstance(exc, TicketRefillError) else "补票后续流程未完成，请核对票券和余额"
             return result_cls(False, "season_events", "safety_stopped", f"{label} · {note}",
@@ -278,7 +279,7 @@ def _format_season(session, event, label, live, started, result_cls):
                   race_in_flight=False, starts_sent=count, rounds_settled=count, rounds=session.rounds)
     if session.ticket_refill is not None:
         report["ticket_refill"] = session.ticket_refill.report()
-    coins = sum(row["settlement"]["coins"] for row in session.rounds)
+    coins = sum(row["settlement"]["coins"] or 0 for row in session.rounds)
     if count:
         summary, status = f"{label} · 已核对 {count} 局，金币 +{coins}", "completed"
     elif not live and is_dataclass(session.ready):

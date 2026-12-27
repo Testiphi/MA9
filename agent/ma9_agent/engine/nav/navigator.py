@@ -160,9 +160,7 @@ def build_navigate_chart(
 
     def arrive(run, now: Sighting) -> Decision:
         has_wallet = "blue_tokens" in now.facts or "coins" in now.facts
-        balance = run.purse.read(now.facts) if has_wallet else None
-        if has_wallet and balance is None:
-            return Wait("balance_unsteady")
+        balance = run.purse.monitor(now.facts) if has_wallet else None
         return Finish(
             "arrived",
             dict(page=now.page, nav_node=graph.resolve_node(now, target=target), balance=balance),

@@ -83,40 +83,35 @@ class LootSettlementStopTests(unittest.TestCase):
         return run_android_bridged_task(self.session, "daily_loot", dict(mode="race", rounds=rounds),
                                         0., AndroidTaskResult)
 
-    def test_first_uncredited_stops_before_second_visit_to_garage(self):
+    def test_missing_wallet_is_counted_without_inventing_the_race_amount(self):
         self.fail_at = 1
         result = self.run_task(2)
-        self.assertEqual(self.rig.taps, ["比赛#选车", "开始#发车", "继续", "继续"])
-        self.assertEqual((result.ok, result.status, result.stop_reason),
-                         (False, "safety_stopped", "balance_unreadable"))
-        self.assertEqual(result.report["terminal"], "uncredited")
-        self.assertEqual(result.report["balance_before"], [500, 10000])
-        self.assertIsNone(result.report["balance_after"])
-        self.assertFalse(result.report["race_in_flight"])
-        self.assertEqual(self.rig.ledger.last("daily.loot").phase, "uncredited")
-        self.assertEqual(self.callbacks, [])
-        self.assertEqual(result.report["coins_per_hour"], 0)
-        self.rig.restart.assert_not_called()
-
-    def test_uncredited_second_keeps_only_first_callback_and_no_third_start(self):
-        self.fail_at = 2
-        result = self.run_task(3)
+        self.assertEqual((result.ok, result.status), (True, "completed"))
         self.assertEqual(self.number, 2)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.report["terminal"], "uncredited")
-        self.assertEqual(result.report["facts"]["reason"], "balance_unreadable")
-        self.assertIsNone(result.report["balance_after"])
-        self.assertEqual(self.rig.ledger.income()["daily.loot"], (1, 4200))
-        self.assertEqual(len(self.callbacks), 1)
-        self.assertEqual(self.callbacks[0][1:3], (1, 4200))
+        self.assertEqual([v[1:3] for v in self.callbacks], [(1, 0), (2, 4200)])
+        self.assertEqual(result.report["unknown_coin_rounds"], 1)
+        self.assertFalse(result.report["race_in_flight"])
+        self.assertIsNone(self.rig.ledger.entries[1].facts["coins"])
         self.assert_snapshot(result)
         self.rig.restart.assert_not_called()
 
-    def test_unbounded_stops_at_first_uncredited_even_outside_android(self):
+    def test_missing_middle_amount_does_not_break_the_last_callback(self):
+        self.fail_at = 2
+        result = self.run_task(3)
+        self.assertEqual(self.number, 3)
+        self.assertTrue(result.ok)
+        self.assertEqual(self.rig.ledger.income()["daily.loot"], (3, 8400))
+        self.assertEqual([v[1:3] for v in self.callbacks], [(1, 4200), (2, 4200), (3, 8400)])
+        self.assert_snapshot(result)
+        self.rig.restart.assert_not_called()
+
+    def test_unbounded_continues_to_deadline_through_missing_stats(self):
         self.fail_at = 1
         summary = execute_bridged_job(self.session.context, self.rig.folder, mode_key="daily.loot",
                                       module_label="车辆战利品", preview=False, max_rounds=None, hours=.1)
-        self.assertEqual((summary.report.status, summary.starts_sent, summary.booked_rounds), ("halted", 1, 0))
+        self.assertEqual(summary.report.status, "deadline")
+        self.assertEqual(summary.starts_sent, summary.booked_rounds)
+        self.assertGreater(summary.booked_rounds, 2)
         self.rig.restart.assert_not_called()
 
     def test_two_confirmed_rounds_count_only_race_coins(self):
@@ -136,10 +131,10 @@ class LootSettlementStopTests(unittest.TestCase):
 
     def assert_rejected_reward(self):
         result = self.run_task(2)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.stop_reason, "reward_input_unconfirmed")
-        self.assertEqual(self.number, 1)
-        self.assertEqual(self.callbacks, [])
+        self.assertTrue(result.ok)
+        self.assertEqual(self.number, 2)
+        self.assertIsNone(self.rig.ledger.entries[1].facts["coins"])
+        self.assertEqual([v[1:3] for v in self.callbacks], [(1, 0), (2, 4200)])
         self.assertFalse(self.rig.ledger.in_flight)
 
     def assert_only_race_coins(self):
@@ -193,13 +188,13 @@ class LootSettlementStopTests(unittest.TestCase):
         self.assertFalse(any(event == "loot_progress" for event, _ in self.rig.events))
         self.rig.restart.assert_not_called()
 
-    def test_an_old_uncredited_race_remains_closed_on_a_new_manual_invocation(self):
+    def test_unknown_income_stays_unknown_on_the_next_invocation(self):
         self.fail_at = 1
-        self.assertFalse(self.run_task(2).ok)
+        self.assertTrue(self.run_task(2).ok)
         result = self.run_task(2)
         self.assertEqual((result.ok, result.status), (True, "completed"))
         self.assertEqual([e.phase for e in self.rig.ledger.entries.values()],
-                         ["uncredited", "booked", "booked"])
+                         ["booked"] * 4)
         self.assertEqual(result.report["starts_sent"], 2)
         self.assert_snapshot(result)
 
@@ -218,6 +213,6 @@ class LootSettlementStopTests(unittest.TestCase):
 
     def test_missing_race_coins_never_credits_wallet_delta(self):
         notify, meta = make_loot_progress_hook(session_id="s", on_progress=self.session._loot_progress_fn)
-        with self.assertRaises(FaultError):
-            notify(dict(before=[500, 10000], after=[528, 102200], coins=None))
-        self.assertEqual((meta["settled"], meta["earned"], self.callbacks), (0, 0, []))
+        notify(dict(before=[500, 10000], after=[528, 102200], coins=None))
+        self.assertEqual((meta["settled"], meta["earned"], meta["unknown_coin_rounds"]), (1, 0, 1))
+        self.assertEqual(self.callbacks[0][1:3], (1, 0))

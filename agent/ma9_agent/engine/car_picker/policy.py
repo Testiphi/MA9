@@ -3,7 +3,7 @@
 Defines ``CarSelectionPolicy`` and the first concrete policy ``LootCarPolicy``.
 Because this module operates strictly on ``CarCandidate`` and ``ScanSummary``,
 every edge case (priority order, rewind to fallback, drained-tank rotation,
-and the ``swept_to_end and uncertain_count == 0`` ``EMPTY`` invariant) is 100%
+and the end-of-list ``EMPTY`` outcome) is 100%
 unit-testable without synthetic images.
 """
 from __future__ import annotations
@@ -77,8 +77,7 @@ class LootCarPolicy:
       orders by ``priority_ids`` (pushing ``drained_ids`` behind fresh priority cars).
     - Full stars and over 90% performance are ranking preferences. A confirmed
       playable car with fuel remains eligible regardless of upgrade progress.
-    - Returns ``PolicyAction.EMPTY`` **only** when ``summary.swept_to_end`` is ``True``
-      and ``summary.uncertain_count == 0``.
+    - A verified list end with no eligible car ends the job, even with unknown edge cards.
     """
 
     priority_ids: tuple[str, ...] = DEFAULT_LOOT_PRIORITY
@@ -110,9 +109,7 @@ class LootCarPolicy:
         return {"preferred": self.preferred(candidate), "max_score": candidate.max_score}
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
-        if summary.swept_to_end and summary.uncertain_count == 0:
-            if not summary.seen_ids and not summary.candidates_seen:
-                return PolicyAction.UNSURE, None, "garage_cards_unreadable"
+        if summary.swept_to_end or summary.at_right_edge:
             return PolicyAction.EMPTY, None, "no_car_with_fuel"
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason
@@ -238,8 +235,7 @@ class TrialCarPolicy:
       fuelled cars only when ``allow_weak=True``.
     - Ranks candidates by ``(-score, -fuel, vehicle_id)`` and rewinds left when the
       strongest eligible car was seen on an earlier viewport.
-    - Never returns ``EMPTY`` unless the unlocked range was completely swept with 0
-      uncertain cards.
+    - An unrelated unreadable card cannot hold a completed survey open.
     """
 
     player_league: str
@@ -319,7 +315,7 @@ class TrialCarPolicy:
 
         ranked, had_weak_only = self._rank_pool(tuple(by_key.values()))
         if not ranked:
-            if summary.swept_to_end and summary.uncertain_count == 0:
+            if survey_done:
                 reason = "event_no_recommended_car" if had_weak_only else "event_no_available_car"
                 return PolicyAction.EMPTY, None, reason
             return PolicyAction.UNSURE, None, "event_no_available_car"
@@ -352,7 +348,7 @@ class DailyEventCarPolicy:
     - ``allow_any_fallback``: ``False`` for Cups (never race a non-goal car); ``True``
       for Car Hunt and general Condition goals.
     - ``prefer_highest_score``: sweeps to select the strongest fuelled car in general pool.
-    - Strictly enforces ``EMPTY`` only when ``swept_to_end and uncertain_count == 0``.
+    - Returns ``EMPTY`` after the sweep or at the right edge when no eligible target remains.
     """
 
     priority_cars: tuple[str, ...] = ()
@@ -379,7 +375,7 @@ class DailyEventCarPolicy:
         return True
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
-        if summary.swept_to_end and summary.uncertain_count == 0:
+        if summary.swept_to_end or summary.at_right_edge:
             return PolicyAction.EMPTY, None, "no_car_with_fuel"
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason

@@ -124,7 +124,7 @@ def _stable_gallery(older, newer):
 def _inspect(host, seen, previous=None):
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery" or seen.facts.get("guide")
             or seen.obs.frame is None or not getattr(seen.obs, "complete", False)
-            or getattr(seen.obs, "ocr_reused", True) or not balance_of(seen.facts)
+            or getattr(seen.obs, "ocr_reused", True)
             or seen.obs.reused_from is not None
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
         return None
@@ -188,10 +188,10 @@ def _trial_intro_proof(host, seen, *, body_x=None):
 
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
             or seen.facts.get("guide") or seen.risk.level != Risk.OFFER
-            or sorted(seen.risk.words) != ["蓝币", "购买"] or not balance_of(seen.facts)
+            or sorted(seen.risk.words) != ["蓝币", "购买"]
             or not obs.complete or obs.ocr_reused or obs.reused_from is not None or frame is None
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
-        return reject("wallet_unreadable" if not balance_of(seen.facts) else "trial_context")
+        return reject("trial_context")
     layout = action_layout(frame)
     if (not layout or not _clear_lane(obs, layout, body_x=body_x) or event_menu_warning(frame, rows)
             or dialog_conflict(rows, frame) or not gallery_ticket(frame, image_folder(host.root) / "daily_events")

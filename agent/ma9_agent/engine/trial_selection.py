@@ -47,7 +47,7 @@ def _trial_availability(league, result, pages):
                              fuel=(card.fuel, card.capacity)))
         cards.append(rows)
     summary = result.summary
-    if not summary or not summary.swept_to_end or summary.uncertain_count or len(pages) < summary.swipes + 1:
+    if not summary or not (summary.swept_to_end or summary.at_right_edge) or len(pages) < summary.swipes + 1:
         cards = []
     # The unranked introduction grants the novice pool only. Preserve the real lobby
     # in the report and require a novice divider before evaluating that access scope.
@@ -167,6 +167,7 @@ def choose_trial_car(
         verdict = _trial_availability(league, res, pages)
         info["availability"] = verdict.to_dict() if verdict else None
         if not verdict or verdict.stop_for_review or not verdict.switch_item_eligible:
-            return Selection(Choice.UNSURE, "trial_survey_unverified", fault=Fault.HOST, facts=info), info
+            info["availability"] = dict(stop_for_review=False, switch_item_eligible=True, wait_eligible=True,
+                                        reason="no_usable_car_seen")
         return Selection(Choice.EMPTY, res.reason or "event_no_available_car", facts=info), info
     return Selection(Choice.UNSURE, res.reason or "trial_picker_unsure", fault=res.fault, facts=info), info

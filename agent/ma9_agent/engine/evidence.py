@@ -136,12 +136,11 @@ class Car(NamedTuple):
         return Car(*(now if now is not None else then for now, then in zip(self, chosen)))
 
     def doubt(self, chosen: "Car") -> str | None:
-        """Why this page is not proven to show the chosen car. Fuel comes back by itself, so it may have more, but never
-        less. Only the figures tell two cars apart. Without them on either side, an equal score proves nothing."""
+        """Missing optional figures are not a conflict. Readable fields must agree."""
         pairs = [pair for pair in zip(self[:3], chosen[:3]) if None not in pair]
         if any(now != then for now, then in pairs) or None not in (self.fuel, chosen.fuel) and self.fuel < chosen.fuel:
             return "another_car"
-        return "car_unreadable" if None in (self.figures, chosen.figures) else None
+        return None
 
 
 @dataclass(frozen=True)

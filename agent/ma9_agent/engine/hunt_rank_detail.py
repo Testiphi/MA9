@@ -116,12 +116,9 @@ def _resources(run, now):
     if not 0 <= memo.tickets_before <= tickets <= min(10, memo.tickets_before+1):
         return Fail(Fault.LOST, "rank_ticket_count_changed")
     wallet = balance_of(facts)
-    known = run.purse.known
-    if run.purse.has_steady:
-        run.purse.read(facts)  # Let a confirmed drop raise the ordinary wallet fault.
-    if wallet is None or known != wallet:
-        return Wait("rank_detail_wallet_unconfirmed")
     if tickets < cost:
+        if wallet is None or run.purse.known != wallet:
+            return Wait("rank_detail_wallet_unconfirmed")
         req = memo.refill_request
         if (not req or memo.preview or memo.refill_attempted or req.event != "hunt_rank"
                 or req.identity != memo.car_title or req.cost != cost or req.tickets != tickets
@@ -159,8 +156,7 @@ class HuntRankDetail:
             return issue
         car = Car.of(now.facts)
         if (not all(type(v) is int for v in (car.fuel, car.tank, car.score))
-                or not 0 < car.fuel <= car.tank or car.score <= 0 or not car.figures or len(car.figures) != 4
-                or not all(isinstance(value, str) and re.fullmatch(r"\d{1,3}(?:\.\d{1,2})?", value) for value in car.figures)
+                or not 0 < car.fuel <= car.tank or car.score <= 0
                 or now.facts.get("touchdrive") is not True or now.facts.get("playable") is not True):
             return Wait("rank_car_unready")
         vehicles = getattr(memo.port, "_vehicles", ())
@@ -174,7 +170,7 @@ class HuntRankDetail:
             return Wait("rank_name_unconfirmed")
         stamp = (run.purse.session, run.state_visits, run.inputs, run.last_input_at, layout,
                  memo.event_identity, vehicle["id"], car, plate.make, plate.model, plate.cap,
-                 now.facts["price"], now.facts["tickets"], balance_of(now.facts))
+                 now.facts["price"], now.facts["tickets"])
         timing = Observation(obs.seq, obs.at, done=obs.done, ocr_done=obs.ocr_done)
         self._previous = timing, stamp, plate.spans
         if (previous is None or previous[1] != stamp or obs.seq != previous[0].seq+1

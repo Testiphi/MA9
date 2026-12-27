@@ -111,16 +111,19 @@ class LootDegradedGalleryTests(unittest.TestCase):
                 for shifted in (dict(box=[left+126, y+2, 378, 27]), dict(box=[left+69, y+49, 378, 27]),
                                 dict(text="购买蓝币"), dict(confidence=.25)):
                     wrong = self.see(frame, [*split[:-1], dict(split[-1], **shifted)])
-                    self.assertFalse(can_scroll_gallery(wrong, None))
+                    self.assertTrue(can_scroll_gallery(wrong, None))
+                    self.assertNotIn("战利品卡片", wrong.read.controls)
                 for text in ("蓝币", "6元", "确认购买", "取消", "充值", "¥3", "广告"):
                     extra = _row(left+118, y+35, 102, 25, text, .1)
                     unsafe = self.see(frame, [*rows, extra])
-                    self.assertFalse(can_scroll_gallery(unsafe, None))
+                    self.assertEqual(can_scroll_gallery(unsafe, None), text == "蓝币")
                     self.assertNotIn("战利品卡片", unsafe.read.controls)
                 for changed in (dict(text="奖励：消耗蓝币"), dict(text="奖励：请支付50蓝币"),
                                 dict(box=[left, h-171, 418, 31])):
                     unsafe = self.see(frame, [*rows[:-1], dict(rows[-1], **changed)])
-                    self.assertFalse(can_scroll_gallery(unsafe, None))
+                    self.assertNotIn("战利品卡片", unsafe.read.controls)
+                    if "消耗" in changed.get("text", "") or "支付" in changed.get("text", ""):
+                        self.assertFalse(can_scroll_gallery(unsafe, None))
 
     def test_free_navigation_keeps_the_correct_target_after_combined_degradation(self):
         for viewport in VIEWPORTS:

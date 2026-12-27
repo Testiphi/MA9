@@ -419,7 +419,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if seen.fuel_cur is None and not seen.blocked_reason and (more := _fuel(obs, seen, start, images, read_part)):
         seen = read_mp_detail_status(obs.frame, [*rows, *more], require_verified_fuel=True)
     score, figures = _score(obs, read_part), _figures(obs)
-    usable = figures is not None and start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
+    usable = start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
     playable = bool(usable and seen.playable)
     provisional = bool(price and read_line is None and read_part is None)
     ticket_cnt = _tickets(obs, images, read_line, read_part) if price and not provisional else None

@@ -127,10 +127,8 @@ class LootHost:
             if preview_loot_from_trial(self.host, seen, self._trial_previews):
                 self.host.journal("gallery_intro_review", confirmed=True)
                 return True
-            self.last_error_facts = dict(phase="gallery_risk")
-            self.host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
-                              risk_band="description", reason="gallery_risk")
-            return False
+            # An unavailable preview is not a purchase. The sweep still checks
+            # the actual modal and drag lane before issuing a horizontal swipe.
         moved = self._sweep.scroll(self.host, seen, 480)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)
@@ -176,12 +174,13 @@ class LootHost:
         self._fuel_skipped.clear()
         detail = out_facts.get("detail") or {}
         before, after = out_facts.get("before"), out_facts.get("after")
-        if before is not None and after is not None:
-            award = out_facts.get("passive_awards") or (0, 0)
-            self.host.journal("loot_booked", settlement="booked", race_coins=out_facts.get("coins"),
-                              zero_ticket=detail.get("zero_ticket_verified") is True,
-                              blue_delta=after[0] - before[0], passive_blue=award[0],
-                              passive_coins=award[1], coin_delta=after[1] - before[1])
+        def delta(i):
+            return after[i]-before[i] if before and after and None not in (before[i], after[i]) else None
+        award = out_facts.get("passive_awards") or (0, 0)
+        self.host.journal("loot_booked", settlement="booked", race_coins=out_facts.get("coins"),
+                          zero_ticket=detail.get("zero_ticket_verified") is True,
+                          blue_delta=delta(0), passive_blue=award[0],
+                          passive_coins=award[1], coin_delta=delta(1))
         sel = out_facts.get("selection") or self._last_car_facts
         car_key = canonical_car_key(str(sel.get("vehicle_title") or sel.get("vehicle_id") or ""))
         if not car_key:
@@ -221,11 +220,6 @@ class LootHost:
         failures, counts = evidence["input_failures"], evidence["touch_counts"]
         expected = self.route_info.get("strategy_sha256_12")
         self.route_info.update(evidence)
-        self.route_info["observed_finish"] = (
-            done.status == "finished_race" and done.stop_reason == "screen:result"
-            and (getattr(done, "lifecycle", None) or {}).get("confirmed_s") is not None
-            and getattr(done, "hud_liveness_hits", 0) >= 2 and (evidence["progress"] or 0) >= 90 and not failures
-        )
         self.host.journal("race", status=done.status, reason=done.stop_reason, **evidence)
         if failures:
             return "input_unconfirmed"

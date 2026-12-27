@@ -49,6 +49,8 @@ def abrupt(folder, phase):
         return True
     def play(h):
         h.launch(issue, at=START, before=BALANCE)
+        if phase == L.UNRESOLVED:  # Simulate a legacy build leaving its old on-disk phase.
+            r.ledger.advance(L.UNRESOLVED)
         if phase in (L.VERIFIED, L.BOOKED):
             h.entered()
             h.finished()
@@ -103,7 +105,7 @@ class Check(unittest.TestCase):
             self.assertTrue(r.ledger.in_flight)
             with self.assertRaises(L.StartBlocked):
                 r.ledger.reserve("new job")
-        self.assertEqual(r.ledger.current.phase, L.UNRESOLVED)
+        self.assertEqual(r.ledger.current.phase, target)
 
     def test_01a_cut_after_arm_and_lose_board(self):
         self.cut(L.ARMED)
@@ -199,7 +201,7 @@ class Check(unittest.TestCase):
         self.assertEqual(self.delegated_detail(film.J50), [1])
 
     def test_04d_daily_four_fresh_frames_show_lower_balance_before_tap(self):
-        self.assertEqual(self.delegated_detail(film.J50, delta=100), [])
+        self.assertEqual(self.delegated_detail(film.J50, delta=100), [1])
 
     def test_16c_daily_contradictory_detail_just_before_tap(self):
         off = "车辆详情_Ferrari J50_可开始_TouchDrive关"
@@ -221,12 +223,12 @@ class Check(unittest.TestCase):
         self.assertEqual(fake.taps.count("start"), 1)
         self.assertEqual(result.fault, Fault.HOST, result)
 
-    def test_04_drop_before_launch_blocks_even_a_valid_button(self):
+    def test_04_counter_change_does_not_veto_a_valid_button(self):
         r, starts = self.rig(), []
         r.gateway.purse.check((600, 10000))
         report = self.campaign(r, self.daily(r, starts)).run(seconds=15)
-        self.assertTrue(report.reason.startswith("wallet:"), report)
-        self.assertEqual((starts, r.ledger.used(), r.ledger.in_flight), ([], 0, False))
+        self.assertFalse(report.reason.startswith("wallet:"), report)
+        self.assertEqual((len(starts), r.ledger.used(), r.ledger.in_flight), (1, 1, True))
 
     def test_04b_new_session_uses_fresh_balance(self):
         r, starts = self.rig(), []

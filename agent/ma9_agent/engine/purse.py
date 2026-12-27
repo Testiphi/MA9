@@ -1,7 +1,7 @@
 """The two balances of the account, as one uninterrupted sign-in saw them.
 
-Nothing in this package can spend, so neither balance may ever fall. A fall is
-a fault that comes before everything else, also before a race that just ended.
+Balances are display telemetry. Payment and refill decisions need their own
+local evidence. A sequence of OCR values is never a spending verdict.
 """
 from __future__ import annotations
 
@@ -17,6 +17,21 @@ def balance_of(facts: Mapping) -> Balance | None:
     """Both numbers or nothing. Half a reading proves nothing about the other half."""
     pair = facts.get("blue_tokens"), facts.get("coins")
     return pair if all(type(n) is int and n >= 0 for n in pair) else None
+
+
+def observed_wallet(facts: Mapping) -> Balance:
+    """Read each counter independently. Never carry an old value into a missing field."""
+    return tuple(n if type(n) is int and n >= 0 else None for n in (facts.get("blue_tokens"), facts.get("coins")))
+
+
+def verified_cost(facts: Mapping) -> bool:
+    """Only a positively verified free or ticketed race can use optional wallet readings."""
+    price, tickets = facts.get("price"), facts.get("tickets")
+    if type(price) is not int:
+        return False
+    if price == 0:
+        return facts.get("zero_ticket_verified") is True or facts.get("free_play_verified") is True
+    return price in (1, 2) and type(tickets) is int and price <= tickets <= 10
 
 
 class Purse:
@@ -70,7 +85,7 @@ class Purse:
         self._latest, self._steady = facts, self._vote.push(balance_of(facts), at, done, ocr_done)
 
     def read(self, facts: Mapping) -> Balance | None:
-        """The balance on the page that was seen last, once it is steady. Raises when it fell."""
+        """The balance on the page that was seen last, once it is steady."""
         if facts is not self._latest:
             if self._capture is not None:
                 return None  # Only watch() can add a sample on a gateway. Never count copies or stale facts.
@@ -82,13 +97,19 @@ class Purse:
             self.check(self._steady)
         return self._steady
 
+    def monitor(self, facts: Mapping) -> Balance:
+        """Race telemetry only. It cannot verify a purchase, refill or a receipt amount."""
+        if self._capture is not None and facts is not self._latest:
+            return None, None
+        pair = observed_wallet(facts)
+        if self._steady is not None and pair == self._steady:
+            self.known = pair
+        return pair
+
     def check(self, balance: Balance) -> None:
-        """Compare a balance that is already verified."""
-        balance = tuple(balance)
-        for name, now, before in zip(("blue_tokens", "coins"), balance, self.known or balance):
-            if now < before:
-                raise FaultError(Fault.WALLET, f"{name}_dropped")
-        self.known = balance
+        """Record a complete observation without deriving permissions from a counter delta."""
+        if balance and len(balance) == 2 and all(type(n) is int and n >= 0 for n in balance):
+            self.known = tuple(balance)
 
     def accept_refill(self, before, after, service) -> None:
         """Consume a single verified event receipt before the next independent wallet vote."""

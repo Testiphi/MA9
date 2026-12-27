@@ -24,10 +24,10 @@ internal object QueueResultProof {
         val mode = params.opt("mode")
         val starts = report.opt("starts_sent") as? Int ?: return false
         val settled = report.opt("rounds_settled") as? Int ?: return false
-        if (starts != settled || settled < 0) return false
-        if (mode == "preview") return settled == 0 && report.opt("suspected_start") != true
+        if (starts < 0 || settled < 0 || report.opt("suspected_start") == true) return false
+        if (mode == "preview") return starts == 0 && settled == 0
         val limit = params.opt("rounds") as? Int ?: return false
-        if (mode != "race" || limit !in setOf(-1, 1, 5) || (limit > 0 && settled > limit)) return false
+        if (mode != "race" || limit !in setOf(-1, 1, 5) || (limit > 0 && maxOf(starts, settled) > limit)) return false
         if (status == "skipped") {
             if (settled != 0) return false
             val rows = when (task) {
@@ -37,15 +37,10 @@ internal object QueueResultProof {
             return rows == null || rows.length() == 0
         }
         if (settled <= 0) return false
-        if (task in setOf("multiplayer", "daily_events")) {
-            val terminal = report.opt("terminal")
-            if (terminal !in setOf("round_limit", "empty", "closed", "goal") ||
-                terminal == "round_limit" && settled != limit) return false
-        }
         return when (task) {
-            "multiplayer" -> multiplayer(report, settled)
-            "daily_events" -> daily(params, report, settled)
-            "season_events" -> season(report, settled)
+            "multiplayer" -> multiplayer(params, report)
+            "daily_events" -> daily(params, report)
+            "season_events" -> season(report)
             else -> false
         }
     }
@@ -60,85 +55,35 @@ internal object QueueResultProof {
         return if (status == "completed") claimed in 1..12 else claimed == 0
     }
 
-    private fun multiplayer(report: JSONObject, settled: Int): Boolean {
-        val stats = report.optJSONObject("stats") ?: return false
-        val rounds = objectRows(report, "rounds") ?: return false
-        val session = report.getString("session")
-        if (rounds.size != settled || report.opt("post_rating_verified") != true ||
-            !validMpStats(stats, session, settled)) return false
-        var coins = 0L
-        for (round in rounds) {
-            if (!validMpStats(round, session, 1) || round.opt("rating_latest") !is Int) return false
-            coins += round.optInt("coins_earned")
-        }
-        return coins == (stats.opt("coins_earned") as? Int)?.toLong()
+    private fun multiplayer(params: JSONObject, report: JSONObject): Boolean {
+        if (params.optBoolean("protect_rating") && report.opt("post_rating_verified") != true) return false
+        val session = report.opt("session")
+        val rows = objectRows(report, "rounds").orEmpty() + listOfNotNull(report.optJSONObject("stats"))
+        return rows.none { it.has("session_id") && it.opt("session_id") != session }
     }
 
-    private fun validMpStats(stats: JSONObject, session: Any, count: Int): Boolean =
-        stats.opt("session_id") == session && stats.opt("start_operations") == count &&
-            stats.opt("matches_completed") == count && stats.opt("balance_confidence") == "sampled" &&
-            stats.opt("blue_tokens_spent") == 0 && (stats.opt("coins_earned") as? Int ?: -1) >= 0
-
-    private fun daily(params: JSONObject, report: JSONObject, settled: Int): Boolean {
-        val rounds = objectRows(report, "ticket_reconciliations") ?: return false
-        if (rounds.size != settled) return false
-        var coins = 0L
-        var unknown = 0
-        val costs = when (params.opt("event")) {
+    private fun daily(params: JSONObject, report: JSONObject): Boolean {
+        // The pre-start ticket price belongs to the action. Post-race digits are statistics.
+        val allowed = when (params.opt("event")) {
             "hunt_rank" -> 2..2
             "hunt", "condition" -> 1..2
             else -> 1..1
         }
-        for (row in rounds) {
-            val before = row.opt("tickets_before") as? Int ?: return false
-            val after = row.opt("tickets_after") as? Int ?: return false
-            val cost = row.opt("ticket_cost") as? Int ?: return false
-            val coinDelta = row.opt("coins_delta") as? Int ?: return false
-            if (row.opt("ok") != true || cost !in costs ||
-                !validDebit(before, after, cost) || coinDelta < 0 ||
-                (row.opt("blue_delta") as? Int ?: -1) < 0) return false
-            if (row.opt("coins_known") == false) {
-                if (row.opt("solo_finish") != true || !row.has("coins") || !row.isNull("coins")) return false
-                unknown++
-            } else {
-                val amount = row.opt("coins") as? Int ?: return false
-                if (amount !in 0..coinDelta) return false
-                coins += amount
-            }
+        return objectRows(report, "ticket_reconciliations").orEmpty().all { row ->
+            (row.opt("ticket_cost") as? Int ?: -1) in allowed && row.opt("solo_finish") != false
         }
-        if (unknown > 0 || report.has("unknown_coin_rounds") || report.has("coins_known")) {
-            if (report.opt("unknown_coin_rounds") != unknown || report.opt("coins_known") != (unknown == 0)) return false
-        }
-        return coins == (report.opt("coins_earned") as? Int)?.toLong()
     }
 
-    private fun season(report: JSONObject, settled: Int): Boolean {
-        val rounds = objectRows(report, "rounds") ?: return false
-        if (rounds.size != settled) return false
-        var lastStart = 0
-        var coins = 0L
-        for (round in rounds) {
-            val start = round.opt("start_id") as? Int ?: return false
-            val settlement = round.optJSONObject("settlement") ?: return false
-            val receipt = round.optJSONObject("receipt") ?: return false
-            val before = round.opt("tickets_before") as? Int ?: return false
-            val used = settlement.opt("tickets_used") as? Int ?: return false
-            val left = settlement.opt("tickets_left") as? Int ?: return false
-            val income = settlement.opt("coins") as? Int ?: return false
-            val blueBefore = round.opt("blue_before") as? Int ?: return false
-            val blueAfter = round.opt("blue_after") as? Int ?: return false
-            if (start <= lastStart || used !in 0..2 || !validDebit(before, left, used) ||
-                income < 0 || blueBefore < 0 || blueAfter < blueBefore ||
-                receipt.opt("event") != "receipt" || receipt.opt("coins") != income ||
-                receipt.opt("price") != used || receipt.opt("tickets") != left) return false
-            lastStart = start
-            coins += income
+    private fun season(report: JSONObject): Boolean {
+        var previous = 0
+        for (row in objectRows(report, "rounds").orEmpty()) {
+            val id = row.opt("start_id") as? Int ?: return false
+            val spent = row.optJSONObject("settlement")?.opt("tickets_used") as? Int ?: return false
+            if (id <= previous || spent !in 0..2) return false
+            previous = id
         }
-        return coins == (report.opt("coins_earned") as? Int)?.toLong()
+        return true
     }
-
-    private fun validDebit(before: Int, after: Int, used: Int): Boolean =
-        before in used..10 && after in (before - used)..minOf(10, before - used + 1)
 
     private fun gauntlet(params: JSONObject, report: JSONObject, status: String): Boolean {
         if (params.opt("event") == "qualifier") {

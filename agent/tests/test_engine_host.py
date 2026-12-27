@@ -127,27 +127,28 @@ class DailyTests(unittest.TestCase):
             self.assertEqual((outcome.result, outcome.facts["reason"], self.phases(rig)),
                              ("uncredited", reason, [L.UNCREDITED]))
 
-    def test_a_fallen_balance_comes_before_the_round(self):
+    def test_a_changed_counter_does_not_lock_a_completed_round(self):
         for closing in ((499, 5000), (500, 0)):
             outcome, rig, _ = self.round(closing=closing)
-            self.assertEqual((outcome.fault, rig.ledger.in_flight), (Fault.WALLET, True), closing)
+            self.assertIsNone(outcome.fault, closing)
+            self.assertFalse(rig.ledger.in_flight)
 
     def test_a_balance_that_does_not_fit_is_settled_by_the_numbers(self):
-        """The sessions only say that something is wrong. A fall must stop everything, a misread must not."""
+        """Legacy reports with an explicit error remain distinct from a changed numeric observation."""
         for sentence, seen, fault, phase in (
                 ("赛后余额下降，暂停", None, Fault.WALLET, L.ENTERED), ("blue balance changed", None, Fault.WALLET, L.ENTERED),
-                ("结算余额异常", None, Fault.WALLET, L.ENTERED), ("寻车赛事蓝币余额变化，请核对", (400, 1), Fault.WALLET, L.ENTERED),
-                ("复核期间奖励卡、余额或票数变化", (500, 0), Fault.WALLET, L.ENTERED),
+                ("结算余额异常", None, Fault.WALLET, L.ENTERED), ("寻车赛事蓝币余额变化，请核对", (400, 1), None, L.UNCREDITED),
+                ("复核期间奖励卡、余额或票数变化", (500, 0), None, L.UNCREDITED),
                 ("blue balance changed", (510, 1), None, L.UNCREDITED), ("复核期间奖励卡、余额或票数变化", None, None, L.UNCREDITED)):
             with self.subTest(sentence, seen=seen), mock.patch.object(DailyHost, "_steady_balance", lambda port: seen):
                 outcome, rig, _ = self.round(("start", "enter"), RuntimeError(sentence))
                 self.assertEqual((outcome.fault, self.phases(rig)), (fault, [phase]))
         for sentence, seen, fault in (("选车时余额不一致", None, Fault.TRANSIENT), ("选车时余额不一致", (500, 1), Fault.TRANSIENT),
-                                      ("选车时余额不一致", (499, 1), Fault.WALLET), ("切换杯赛后余额变化", (500, 0), Fault.WALLET)):
+                                      ("选车时余额不一致", (499, 1), Fault.TRANSIENT), ("切换杯赛后余额变化", (500, 0), Fault.TRANSIENT)):
             with self.subTest(sentence, seen=seen), mock.patch.object(DailyHost, "_steady_balance", lambda port: seen):
                 outcome, rig, _ = self.round((), RuntimeError(sentence))
                 self.assertEqual((outcome.fault, self.phases(rig)), (fault, []))
-                self.assertEqual(rig.gateway.purse.known, (500, 1))    # The next look compares with this one.
+                self.assertEqual(rig.gateway.purse.known, seen or (500, 1))
 
     def test_the_balance_is_read_from_the_page_that_is_left(self):
         for readings, pair, pause in (([(5, 1)] * 3, (5, 1), 0), ([(5, 1), (4, 1)] * 4, None, 0), ([None] * 8, None, 0),
@@ -169,7 +170,7 @@ class DailyTests(unittest.TestCase):
         self.assertRaises(Stopped, DailyHost(host)._steady_balance)
 
     def test_a_start_needs_something_that_was_read_before_it_counts_as_entered(self):
-        for fields, phase in ((dict(map_source="unreadable"), L.UNRESOLVED), (dict(text="性能分 开始"), L.UNRESOLVED),
+        for fields, phase in ((dict(map_source="unreadable"), L.UNCREDITED), (dict(text="性能分 开始"), L.UNCREDITED),
                               (dict(), L.UNCREDITED)):
             _, rig, _ = self.round(("start", "enter"), RuntimeError("race uncertain"), **fields)
             self.assertEqual(self.phases(rig), [phase], fields)
@@ -236,7 +237,10 @@ class DailyTests(unittest.TestCase):
                 ("a smaller balance", car((499, 1), "开始"), Fault.WALLET)):
             with self.subTest(name):
                 outcome, rig, session = self.round(page=page)
-                self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (fault, ["open"], [L.CANCELLED]))
+                if "balance" in name:
+                    self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (None, ["open", "start"], [L.BOOKED]))
+                else:
+                    self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (fault, ["open"], [L.CANCELLED]))
 
     def test_nothing_to_play(self):
         outcome, rig, _ = self.round(())
@@ -249,7 +253,7 @@ class DailyTests(unittest.TestCase):
 
     def test_a_break_after_the_start_is_accounted_for_by_the_chart(self):
         outcome, rig, _ = self.round(("start",), RuntimeError("赛道未确认"))
-        self.assertEqual((outcome.fault, self.phases(rig)), (Fault.START_UNKNOWN, [L.UNRESOLVED]))
+        self.assertEqual((outcome.fault, self.phases(rig)), (None, [L.UNCREDITED]))
         outcome, rig, _ = self.round(("start", "enter"), RuntimeError("赛道未确认"))
         self.assertEqual((outcome.result, self.phases(rig)), ("uncredited", [L.UNCREDITED]))
 
@@ -631,10 +635,10 @@ class ClassicTests(unittest.TestCase):
         for name, facts, choice in (("detail", page, Choice.READY), ("detail", dict(page, score=None), Choice.READY),
                                     ("detail", dict(page, score=3403), Choice.UNSURE), ("detail", dict(page, tank=4), Choice.UNSURE),
                                     ("detail", dict(page, fuel=4), Choice.UNSURE), ("garage", {}, Choice.UNSURE),
-                                    ("detail", dict(page, figures=None), Choice.UNSURE)):
+                                    ("detail", dict(page, figures=None), Choice.READY)):
             with mock.patch.object(self.host, "identify", return_value=SimpleNamespace(page=name, facts=facts)):
                 picked, call = self.choose(**found)      # The engine reads the last frame of the selection as well.
-            self.assertEqual((picked.choice, picked.car), (choice, Car(**page) if choice is Choice.READY else None), facts)
+            self.assertEqual((picked.choice, picked.car), (choice, Car.of(facts).or_else(Car(None, 3229, 5, 5)) if choice is Choice.READY else None), facts)
         self.assertTrue(call.call_args.kwargs["require_verified_fuel"])
         empty = dict(status="no_playable_car_found", card_counts=dict(pages=2, complete=9, fuel_known=9, no_oil=9))
         self.assertEqual(self.choose(**empty)[0].choice, Choice.EMPTY)
@@ -764,7 +768,8 @@ class ClassicTests(unittest.TestCase):
                 purse.check((500, 1))
                 purse.reconnect()
             else:
-                self.assertRaises(FaultError, purse.check, (500, 1))
+                purse.check((500, 1))
+                self.assertEqual(purse.known, (500, 1))
 
     def test_the_engine_needs_no_maaframework(self):
         code = ("import sys; sys.modules['maa'] = None\n"

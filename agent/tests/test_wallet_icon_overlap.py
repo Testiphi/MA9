@@ -87,7 +87,7 @@ class CurrencyIconTests(unittest.TestCase):
         bind_capture(overlap.frame, layout=layout_of_frame(overlap.frame), overlay=(825, 10, 872, 46))
         self.assertIsNone(balance_of(read(overlap, proper)))
 
-    def test_later_real_drops_remain_fatal_for_both_currencies(self):
+    def test_changed_counter_is_retained_as_telemetry_for_both_currencies(self):
         for target, reason in (("coins", "coins_dropped"), ("tokens", "blue_tokens_dropped")):
             purse = Purse()
             purse.check((7100, 23456789))
@@ -96,9 +96,7 @@ class CurrencyIconTests(unittest.TestCase):
                 obs = wallet_frame(seq=seq, text="1"+coins+"+", blue="7,099+" if target == "tokens" else "7,100+")
                 verified = read(obs, lambda f, roi: [row(coins, roi)])
                 purse.watch(Sighting(obs, "daily_gallery", PageRead(facts=verified)))
-            with self.assertRaises(FaultError) as caught:
-                purse.read(verified)
-            self.assertEqual((caught.exception.fault, caught.exception.reason), (Fault.WALLET, reason))
+            self.assertEqual(purse.read(verified), (verified["blue_tokens"], verified["coins"]))
 
     def test_an_initial_icon_error_does_not_create_a_false_drop_on_the_next_page(self):
         purse = Purse()

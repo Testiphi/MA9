@@ -241,9 +241,7 @@ class _BoundedJob:
         self.terminal_result = outcome.result
         self.terminal_facts = dict(outcome.facts or {})
         if self.strict_rounds:
-            if outcome.result == "uncredited":
-                raise FaultError(Fault.WALLET, "有一局未能核对结算，已停机")
-            if outcome.result == "round" and (self.name == "classic" or self.name.startswith("series.")):
+            if outcome.result == "round" and getattr(self.inner, "guard", None):
                 post = outcome.facts.get("post_lobby") or {}
                 if not post.get("league") or type(post.get("rating")) is not int:
                     raise FaultError(Fault.TRANSIENT, "赛后评级未确认，已停机")
@@ -274,6 +272,7 @@ class BridgeSummary:
     port_error: dict[str, Any] = field(default_factory=dict)
     loot_meta: dict[str, Any] = field(default_factory=dict)
     settled_facts: tuple[Mapping[str, Any], ...] = ()
+    played_rounds: int = 0
     race_in_flight: bool = False
     session: str = ""
 
@@ -395,7 +394,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         ladders=ladders(conflict=conflict, retry_refused=retry_refused),
         journal=host.journal,
     )
-    mirror.log("正在预演，不发车" if preview else "开始比赛任务，每局结算后核对余额")
+    mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")
     report = campaign.run(seconds=max(0.1, float(hours)) * HOUR)
     new_starts = [
         e for eid, e in host.ledger.entries.items()
@@ -403,18 +402,19 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     ]
     if preview and new_starts:
         raise RuntimeError("状态机预演出现异常发车账本记录")
-    ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.booked_rounds,
+    ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.played_rounds,
                                     preview=preview, max_rounds=(1 if preview else max_rounds))
     if mode_key == "daily.loot":
         journal_loot_result(host, report.status, bounded, len(new_starts), loot_meta)
     else:
         host.journal("round_report", mode=mode_key, status=report.status, result=bounded.terminal_result,
-                     starts_sent=len(new_starts), rounds_settled=bounded.booked_rounds, race_in_flight=host.ledger.in_flight)
+                     starts_sent=len(new_starts), rounds_settled=bounded.played_rounds, race_in_flight=host.ledger.in_flight)
     return BridgeSummary(
         ok=ok,
         status_code=code,
         terminal=bounded.terminal_result or report.status,
         booked_rounds=bounded.booked_rounds,
+        played_rounds=bounded.played_rounds,
         booked_coins=bounded.booked_coins,
         starts_sent=len(new_starts),
         report=report,
@@ -422,7 +422,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
         port_error=dict(getattr(port, "last_error_facts", None) or {}),
         loot_meta=loot_meta,
-        settled_facts=tuple(row.facts for row in bounded.history if row.result == "round"),
+        settled_facts=tuple(row.facts for row in bounded.history if row.result in ("round", "uncredited")),
         race_in_flight=host.ledger.in_flight,
         session=f"engine-{time.time_ns()}",
     )

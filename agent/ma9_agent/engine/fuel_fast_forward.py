@@ -1,4 +1,4 @@
-"""One free fuel unit, only when a verified fast-forward dialog interrupts car selection.
+"""Dismiss a verified fuel dialog without selecting any refill or advertising option.
 
 The caller still owns selection, any return to the garage and all launch checks.
 This adapter never opens a dialog or returns permission to start a race.
@@ -19,7 +19,6 @@ from ..viewport import action_layout, capture_overlay
 from .car_picker import CarCandidate
 from .evidence import Car, Risk, Sighting
 from .gateway import Stopped, Verdict
-from .purse import balance_of
 from .recovery import Fault, FaultError, game_day
 
 if TYPE_CHECKING:
@@ -115,7 +114,7 @@ def _same(a, b):
 
 
 def _target(first, second, layout, frame):
-    """Only a stable, independently recognized right-hand free control or the safe close mark."""
+    """Never tap a refill. Require the same verified upper-right close mark twice."""
     left = max(layout.active_left, layout.safe_inset_left)
     right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
     mid, height = (left+right)/2, layout.canvas_height
@@ -136,7 +135,10 @@ def _target(first, second, layout, frame):
     overlay = capture_overlay(frame)
     if (overlay and overlay[0]-12 <= point[0] <= overlay[2]+12 and overlay[1]-12 <= point[1] <= overlay[3]+12):
         raise FaultError(Fault.HOST, "燃油快进按钮被遮挡，未操作")
-    return point
+    x, y = second.close_point
+    if overlay and overlay[0]-12 <= x <= overlay[2]+12 and overlay[1]-12 <= y <= overlay[3]+12:
+        raise FaultError(Fault.HOST, "关闭按钮被遮挡，未操作")
+    return second.close_point
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,6 @@ class _Visit:
     run: Run
     candidate: CarCandidate
     session: str
-    wallet: tuple[int, int]
     layout: object
     began: float
 
@@ -156,7 +157,7 @@ class _Visit:
             raise FaultError(Fault.INPUT, "输入通道已断开，未继续补油")
         if (run.memo.preview is not False or getattr(run.memo.port, "preview", False) is not False
                 or run.memo.port.host is not host or host.gateway.purse is not run.purse
-                or run.purse.session != self.session or self.wallet is None or run.purse.known != self.wallet
+                or run.purse.session != self.session
                 or host.ledger.current is not None or host.ledger.veto() or run.permit is not None
                 or run.launched or run.race is not None or run.day != game_day(run.clock.wall())
                 or run.clock.monotonic()-self.began >= 30):
@@ -171,8 +172,6 @@ class _Visit:
                 or obs.ocr_done is not None and self.run.clock.monotonic()-obs.ocr_done > 3.
                 or not 0 <= self.run.clock.monotonic()-obs.at <= 8):
             raise FaultError(Fault.HOST, "燃油快进画面过期或尺寸变化，未继续")
-        if balance_of(seen.facts) not in (None, self.wallet):
-            raise FaultError(Fault.WALLET, "燃油快进过程中余额变化，已停止")
 
     def next(self, previous, delay):
         self.check()
@@ -182,8 +181,8 @@ class _Visit:
         self.fresh(seen, previous)
         return seen
 
-    def confirm(self, previous, before: _Vehicle, *, free: bool):
-        """Leave the gateway on a fresh detail, with both balances independently confirmed."""
+    def confirm(self, previous, before: _Vehicle):
+        """Confirm that the dialog is gone. Only a subsequent selection may launch."""
         last = None
         for step in range(10):
             seen = self.next(previous, .60 if not step else .30)
@@ -193,19 +192,14 @@ class _Visit:
                     or seen.spec is not None and (seen.spec.modal or seen.spec.hazard)):
                 last = None
                 continue
-            car, wallet = Car.of(seen.facts), balance_of(seen.facts)
-            if wallet is None or None in car or not car.figures:
-                last = None
-                continue
-            if (type(car.tank) is not int or car.tank != before.tank or car.score != before.score
-                    or type(car.fuel) is not int
-                    or not before.fuel <= car.fuel <= before.fuel+1):
+            car = Car.of(seen.facts)
+            if (car.tank not in (None, before.tank) or car.score not in (None, before.score)
+                    or car.fuel is not None and not before.fuel <= car.fuel <= before.fuel+1):
                 raise FaultError(Fault.HOST, "燃油快进返回后车辆或油量不符，已停止")
-            if ((free and car.fuel != before.fuel+1)
-                    or not _matches_title(seen.obs.rows, self.layout, before.title, screen.catalog(self.host.root))):
+            if not _matches_title(seen.obs.rows, self.layout, before.title, screen.catalog(self.host.root)):
                 last = None
                 continue
-            if last == car and self.run.purse.read(seen.facts) == self.wallet:
+            if last == car:
                 return
             last = car
         raise FaultError(Fault.HOST, "燃油快进后未能核实原车详情和余油，不重复操作")
@@ -220,12 +214,8 @@ class _Visit:
         point = _target(panel, second, self.layout, current.obs.frame)
         if _vehicle(self.host, self.candidate, current, self.layout) != before:
             raise FaultError(Fault.HOST, "燃油快进复核时车辆或油量变化")
-        free = second.right == "free"
-        if free:
-            # Run lives for one selection and race. Mark before dispatch, even on a lost acknowledgement.
-            if getattr(self.run, "_fuel_fast_forward_used", False):
-                raise FaultError(Fault.HOST, "本次已尝试免费补油，不重复操作")
-            self.run._fuel_fast_forward_used = True
+        if getattr(self.run, "_fuel_close_uncertain", False):
+            raise FaultError(Fault.HOST, "上次关闭未确认，不重复操作")
 
         def validate():
             self.fresh(current, seen.obs)
@@ -241,12 +231,12 @@ class _Visit:
         finally:
             self.run.purse.interrupt()
         if sent.verdict is not Verdict.SENT:
+            self.run._fuel_close_uncertain = True
             raise FaultError(Fault.HOST, "燃油快进操作未确认，不重复操作")
-        self.confirm(current.obs, before, free=free)
+        self.confirm(current.obs, before)
         self.check()
-        result = "refueled" if free else "skip"
-        self.run.log("fuel_fast_forward", result=result)
-        return result
+        self.run.log("fuel_fast_forward", result="skip")
+        return "skip"
 
 
 def handle_fuel_fast_forward(
@@ -260,7 +250,7 @@ def handle_fuel_fast_forward(
         panel = _panel(host, seen)
         if panel is None:
             return None
-        visit = _Visit(host, run, candidate, run.purse.session, run.purse.known,
+        visit = _Visit(host, run, candidate, run.purse.session,
                        action_layout(seen.obs.frame), run.clock.monotonic())
         return visit.handle(seen, panel)
     except Stopped:
