@@ -167,4 +167,192 @@ class OverlayConfigStorePolicyTest {
             ),
         )
     }
+
+    private fun OverlayConfigStore.pickLive(taskId: String, event: String) {
+        selectRaceEvent(taskId, event)
+        selectRaceMode(taskId, "race", fromTaskPicker = true)
+    }
+
+    @Test
+    fun ticketRefillsDefaultOffAndNeverReadLegacySettings() {
+        val prefs = InMemorySharedPreferences(mapOf(
+            "refill" to true, "refill_limit" to -1, "ticket_refill" to "blue",
+            "daily_event_refill" to true, "season_event_refill" to true,
+        ))
+        val store = OverlayConfigStore(prefs)
+        for ((task, events) in mapOf(
+            "daily_events" to listOf("D", "C", "B", "A", "S", "hunt", "condition"),
+            "season_events" to listOf("special", "rampage"),
+        )) {
+            for (event in events) {
+                store.pickLive(task, event)
+                val params = store.buildParamsFor(task)
+                assertFalse(params.has("refill"))
+                assertFalse(params.has("ticket_refill"))
+                assertEquals(null, store.ticketRefillLimit(task, event))
+            }
+        }
+    }
+
+    @Test
+    fun nineEventsKeepIndependentLimitsAndOnlyEmitOnTheLiveSelection() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val byTask = mapOf(
+            "daily_events" to mapOf("D" to 1, "C" to 2, "B" to 3, "A" to 4, "S" to 99, "hunt" to 0, "condition" to -1),
+            "season_events" to mapOf("special" to 7, "rampage" to 8),
+        )
+        for ((task, events) in byTask) for ((event, limit) in events) {
+            store.pickLive(task, event)
+            store.selectTicketRefill(task, event, limit)
+            assertEquals(limit, OverlayConfigStore(prefs).ticketRefillLimit(task, event))
+        }
+        val restored = OverlayConfigStore(prefs)
+        for ((task, events) in byTask) for ((event, limit) in events) {
+            restored.selectRaceEvent(task, event)
+            assertEquals("preview", restored.raceMode(task))
+            assertFalse(restored.buildParamsFor(task).has("ticket_refill"))
+            restored.selectTicketRefill(task, event, 51)
+            restored.selectRaceMode(task, "race", fromTaskPicker = true)
+            val params = restored.buildParamsFor(task)
+            val refill = params.getJSONObject("ticket_refill")
+            assertEquals(3, refill.length())
+            assertEquals(event, refill.getString("event"))
+            assertEquals(if (limit == 0) "free" else "blue", refill.getString("mode"))
+            assertEquals(limit, refill.get("limit"))
+            assertFalse(params.has("refill"))
+            assertEquals(null, restored.ticketRefillLimit(task, events.keys.first { it != event }))
+        }
+    }
+
+    @Test
+    fun wrongEventAndOtherTaskTypesCannotAcquireTicketRefills() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.pickLive("daily_events", "hunt")
+        store.selectTicketRefill("daily_events", "D", -1)
+        store.selectTicketRefill("daily_events", "special", -1)
+        assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        store.pickLive("daily_events", "D")
+        assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        store.pickLive("season_events", "special")
+        store.selectTicketRefill("season_events", "D", 99)
+        assertFalse(store.buildParamsFor("season_events").has("ticket_refill"))
+        store.dailyLootMode = "race"
+        for ((task, event) in listOf("multiplayer" to "classic", "multiplayer" to "trial",
+            "multiplayer" to "weekend", "gauntlet" to "ranked", "gauntlet" to "qualifier",
+            "daily_loot" to "loot", "free_rewards" to "shop", "other" to "D")) {
+            if (event in OverlayConfigStore.RACE_OPTIONS[task]?.events.orEmpty()) store.pickLive(task, event)
+            store.selectTicketRefill(task, event, 1)
+            assertFalse(store.buildParamsFor(task).has("ticket_refill"))
+        }
+    }
+
+    @Test
+    fun customPaidCountRejectsZeroUnlimitedAndMalformedInputWithoutKeepingOldLimit() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.pickLive("daily_events", "C")
+        for (n in 1..99) assertEquals(n, OverlayConfigStore.parseBlueRefillLimit(n.toString()))
+        for (raw in listOf("", "0", "01", "-1", "-5", "100", "999999999999", "2.5", " 3", "+4", "1 次", "２")) {
+            store.selectTicketRefill("daily_events", "C", 8)
+            val value = OverlayConfigStore.parseBlueRefillLimit(raw)
+            assertEquals(null, value)
+            store.selectTicketRefill("daily_events", "C", value)
+            assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        }
+        for (limit in listOf(-2, 100, Int.MAX_VALUE)) {
+            store.selectTicketRefill("daily_events", "C", limit)
+            assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        }
+    }
+
+    @Test
+    fun presetsImportModeAndSettlementDoNotInheritSavedRefills() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        for (preset in listOf("daily", "daily_multiplayer", "harvest", "all_unlocked", "clear")) {
+            store.pickLive("daily_events", "hunt")
+            store.selectTicketRefill("daily_events", "hunt", -1)
+            store.pickLive("season_events", "special")
+            store.selectTicketRefill("season_events", "special", 3)
+            store.applyPreset(preset)
+            assertTrue(store.buildCheckedQueue().none { it.params.has("ticket_refill") })
+            for (task in listOf("daily_events", "season_events")) {
+                assertFalse(OverlayConfigStore(prefs).buildParamsFor(task).has("ticket_refill"))
+            }
+        }
+        store.pickLive("daily_events", "hunt")
+        assertEquals(-1, store.ticketRefillLimit("daily_events", "hunt"))
+        val recovery = store.dailySettlementParams("hunt")
+        assertEquals(0, recovery.getInt("rounds"))
+        assertEquals("settle", recovery.getString("mode"))
+        assertFalse(recovery.has("ticket_refill"))
+        // The clipboard codec sets the mode even if the event itself didn't change.
+        store.selectRaceMode("daily_events", "race")
+        assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        store.pickLive("season_events", "special")
+        store.specialStage = 2
+        assertFalse(store.buildParamsFor("season_events").has("ticket_refill"))
+    }
+
+    @Test
+    fun explicitQueueSnapshotIsBoundToEachEventAndNotConsumedByRepeatedUiReads() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.applyPreset("clear")
+        store.setTaskChecked("daily_events", true)
+        store.setTaskChecked("season_events", true)
+        store.pickLive("daily_events", "A")
+        store.selectTicketRefill("daily_events", "A", 0)
+        store.pickLive("season_events", "rampage")
+        store.selectTicketRefill("season_events", "rampage", 12)
+        repeat(3) {
+            val snapshot = OverlayConfigStore.deserializeQueue(OverlayConfigStore.serializeQueue(store.buildCheckedQueue()))
+            assertEquals(2, snapshot.size)
+            for (task in snapshot) {
+                val refill = task.params.getJSONObject("ticket_refill")
+                assertEquals(task.params.getString("event"), refill.getString("event"))
+                assertEquals(if (task.taskId == "daily_events") 0 else 12, refill.getInt("limit"))
+                refill.put("limit", -1)
+            }
+        }
+        store.selectTicketRefill("daily_events", "A", null)
+        assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+        assertEquals(12, store.ticketRefillLimit("season_events", "rampage"))
+        store.selectRaceMode("season_events", "preview", fromTaskPicker = true)
+        assertTrue(store.buildCheckedQueue().none { it.params.has("ticket_refill") })
+    }
+
+    @Test
+    fun corruptStoredLimitOrMismatchedSelectionCannotTriggerPaidMode() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        store.pickLive("daily_events", "S")
+        store.selectTicketRefill("daily_events", "S", 9)
+        val saved = prefs.all
+        val limitKey = saved.keys.single { it.endsWith(".limit") }
+        val selectionKey = saved.keys.single { it.endsWith(".selected") }
+        for (invalid in listOf("9", 9L, true, -2, 100)) {
+            val broken = OverlayConfigStore(InMemorySharedPreferences(saved + (limitKey to invalid)))
+            assertFalse(broken.buildParamsFor("daily_events").has("ticket_refill"))
+        }
+        prefs.edit().putString(selectionKey, "hunt").apply()
+        assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
+    }
+
+    @Test
+    fun explicitOffPersistsAndNoOtherEventLosesItsSavedChoice() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        store.pickLive("season_events", "special")
+        store.selectTicketRefill("season_events", "special", 1)
+        store.pickLive("season_events", "rampage")
+        store.selectTicketRefill("season_events", "rampage", -1)
+        assertTrue("蓝币不限次" in store.badgeSummaryFor("season_events"))
+        store.selectTicketRefill("season_events", "rampage", null)
+        val restored = OverlayConfigStore(prefs)
+        assertFalse(restored.buildParamsFor("season_events").has("ticket_refill"))
+        restored.pickLive("season_events", "special")
+        assertEquals(1, restored.ticketRefillLimit("season_events", "special"))
+        restored.pickLive("season_events", "rampage")
+        assertEquals(null, restored.ticketRefillLimit("season_events", "rampage"))
+    }
 }

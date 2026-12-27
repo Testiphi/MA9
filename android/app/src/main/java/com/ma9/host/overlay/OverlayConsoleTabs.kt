@@ -1,21 +1,17 @@
 package com.ma9.host.overlay
 
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.provider.Settings
-import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -84,6 +80,7 @@ internal class OverlayConsoleTabs(
     // Tab 1 refs
     private var taskListContainer: LinearLayout? = null
     private var taskDetailContainer: LinearLayout? = null
+    private var selectedSummary: TextView? = null
 
     // Tab 2 refs
     private var statsBodyContainer: LinearLayout? = null
@@ -381,6 +378,7 @@ internal class OverlayConsoleTabs(
 
             col.addView(
                 TextView(context).apply {
+                    if (slot.taskId == selectedId) selectedSummary = this
                     text = config.badgeSummaryFor(slot.taskId)
                     textSize = 10.5f
                     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
@@ -505,7 +503,7 @@ internal class OverlayConsoleTabs(
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
             "multiplayer" -> null
-            "season_events", "daily_events" -> "使用现有活动票和燃油"
+            "season_events", "daily_events" -> "只用现有燃油，各赛事单独设置补票"
             "daily_loot" -> null
             else -> null
         }
@@ -672,7 +670,7 @@ internal class OverlayConsoleTabs(
                 host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
                 host.addView(OverlayWidgets.makeSegmentedControl(context,
                     listOf("preview" to "预演（不发车）", "race" to live), mode) { key ->
-                    config.selectRaceMode(slot.taskId, key)
+                    config.selectRaceMode(slot.taskId, key, fromTaskPicker = true)
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
@@ -686,6 +684,9 @@ internal class OverlayConsoleTabs(
                         refreshTasksUi()
                         actions.onConfigMutated()
                     })
+                    addTicketRefillControls(host, config, slot.taskId, selected, actions) { redraw ->
+                        if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
+                    }
                 }
                 if (slot.taskId == "multiplayer" && mode == "race") {
                     host.addView(
@@ -739,8 +740,7 @@ internal class OverlayConsoleTabs(
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                         fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
                         onClick = {
-                            actions.onRunSingleTask("daily_events", config.buildParamsFor("daily_events")
-                                .put("event", selected).put("mode", "settle").put("rounds", 0))
+                            actions.onRunSingleTask("daily_events", config.dailySettlementParams(selected))
                         },
                     ), 0)
                 }

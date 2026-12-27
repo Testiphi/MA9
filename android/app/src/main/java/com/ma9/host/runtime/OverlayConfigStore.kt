@@ -68,6 +68,16 @@ class OverlayConfigStore internal constructor(
         val DAILY_EVENTS = linkedMapOf("D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯",
             "S" to "S杯", "hunt" to "寻车", "condition" to "条件赛")
 
+        // Never infer refill eligibility from the existence of a RaceOptions entry.
+        internal fun supportsTicketRefill(taskId: String, event: String): Boolean = when (taskId) {
+            "daily_events" -> event in DAILY_EVENTS
+            "season_events" -> event in SEASON_EVENTS
+            else -> false
+        }
+
+        internal fun parseBlueRefillLimit(input: String): Int? =
+            input.toIntOrNull()?.takeIf { it in 1..99 && it.toString() == input }
+
         // One descriptor supplies the UI, persisted choices, queue and clipboard.
         val RACE_OPTIONS = mapOf(
             "daily_events" to RaceOptions("daily_event", DAILY_EVENTS),
@@ -232,10 +242,57 @@ class OverlayConfigStore internal constructor(
         prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds).apply()
     }
 
-    fun selectRaceMode(taskId: String, mode: String) {
+    fun selectRaceMode(taskId: String, mode: String, fromTaskPicker: Boolean = false) {
         val key = RACE_OPTIONS.getValue(taskId).key
-        prefs.edit().putString(key, raceEvent(taskId))
-            .putString(key + "_mode", if (mode == "race") "race" else "preview").apply()
+        val event = raceEvent(taskId)
+        val update = prefs.edit().putString(key, event)
+            .putString(key + "_mode", if (mode == "race") "race" else "preview")
+        if (supportsTicketRefill(taskId, event)) {
+            // Presets and clipboard imports select race mode too. They must not activate a saved preference.
+            if (fromTaskPicker && mode == "race") update.putString(refillSelectionKey(taskId), event)
+            else update.remove(refillSelectionKey(taskId))
+        }
+        update.apply()
+    }
+
+    private fun refillSelectionKey(taskId: String) = "overlay_ticket_refill_v1.$taskId.selected"
+    private fun refillLimitKey(taskId: String, event: String) = "overlay_ticket_refill_v1.$taskId.$event.limit"
+
+    /** Per-event preference only. Payment approval belongs to the service for each invocation. */
+    internal fun ticketRefillLimit(taskId: String, event: String): Int? {
+        if (!supportsTicketRefill(taskId, event)) return null
+        val key = RACE_OPTIONS.getValue(taskId).key
+        val saved = prefs.all
+        if (saved[key] != event || saved[key + "_mode"] != "race" ||
+            saved[refillSelectionKey(taskId)] != event) return null
+        return (saved[refillLimitKey(taskId, event)] as? Int)?.takeIf { it in -1..99 }
+    }
+
+    /** null disables, 0 is free only, 1..99 caps paid refills, -1 requires the explicit unlimited control. */
+    internal fun selectTicketRefill(taskId: String, event: String, limit: Int?) {
+        if (!supportsTicketRefill(taskId, event) || raceEvent(taskId) != event || raceMode(taskId) != "race") return
+        val update = prefs.edit()
+        val key = refillLimitKey(taskId, event)
+        if (limit == null || limit !in -1..99) {
+            update.remove(key).remove(refillSelectionKey(taskId))
+        } else {
+            update.putInt(key, limit).putString(refillSelectionKey(taskId), event)
+        }
+        update.apply()
+    }
+
+    /** Build from scratch so a stale detail view cannot copy a race's refill options into recovery. */
+    internal fun dailySettlementParams(event: String): JSONObject {
+        require(event in DAILY_EVENTS && event != "condition")
+        return JSONObject().put("event", event).put("mode", "settle").put("rounds", 0)
+            .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
+    }
+
+    private fun ticketBadge(taskId: String): String = when (val limit = ticketRefillLimit(taskId, raceEvent(taskId))) {
+        null -> ""
+        0 -> " · 仅免费补满"
+        -1 -> " · 蓝币不限次"
+        else -> " · 蓝币最多 ${limit} 次"
     }
 
     var specialStage: Int
@@ -334,6 +391,9 @@ class OverlayConfigStore internal constructor(
         }
 
     fun applyPreset(preset: String) {
+        if (preset in setOf("daily", "daily_multiplayer", "harvest", "all_unlocked", "clear")) {
+            prefs.edit().remove(refillSelectionKey("daily_events")).remove(refillSelectionKey("season_events")).apply()
+        }
         if (preset in setOf("daily", "daily_multiplayer")) {
             val enabled = presetCheckedTaskIds(preset)
             for (slot in ALL_TASK_SLOTS) setTaskChecked(slot.taskId, slot.taskId in enabled)
@@ -419,6 +479,13 @@ class OverlayConfigStore internal constructor(
                 if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
                     put("stage", specialStage)
                 }
+                if (opt("mode") == "race") {
+                    val event = getString("event")
+                    ticketRefillLimit(taskId, event)?.let { limit ->
+                        put("ticket_refill", JSONObject().put("event", event)
+                            .put("mode", if (limit == 0) "free" else "blue").put("limit", limit))
+                    }
+                }
             }
         "daily_loot" -> JSONObject()
             .put("mode", dailyLootMode)
@@ -465,6 +532,7 @@ class OverlayConfigStore internal constructor(
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
         in RACE_OPTIONS -> (if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
             else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
+            ticketBadge(taskId) +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
             (if (raceMode(taskId) == "race") {
                 val options = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
