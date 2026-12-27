@@ -72,8 +72,10 @@ class SoloFinish:
         result = run.memo.result
         hub, identity = _HUBS[run.job]
         route = getattr(run.memo.port, "route_info", None) or {}
-        # A missed optional stunt is not an input failure. A takeover or failed dispatch is.
-        route_error = route.get("error") or route.get("input_failures") or route.get("takeover")
+        # Driving telemetry never replaces the delivered start and the actual result.
+        route_error = route.get("error") or route.get("input_failures")
+        if run.job != "daily.loot":
+            route_error = route_error or route.get("takeover")
         acknowledged = (not run.input_unconfirmed and not route_error and run.permit is not None
                         and run.permit.entry is run.race and run.permit.used)
         timer = None if result.get("finish_conflict") else result.get("race_time")

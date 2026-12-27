@@ -9,26 +9,18 @@ import numpy as np
 from .. import daily_event_screen as screen
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import TrackRecognizer, canonical_city_of
-from ..viewport import bind_capture, capture_overlay, layout_of_frame
-from .closeup import add_rows
+from ..viewport import capture_overlay, layout_of_frame
 
 # The event card covers the left side. The loading title and its context sit
 # to its right, anchored to the middle of the screen across phone and tablet.
 _LOADING_COPY = (395, 75, 555, 340)
+_LOOT_TITLE = (375, 211, 568, 202)
 _CUP_GRADES = frozenset(screen.GRADES)
 
 
-def loading_text_roi(frame: np.ndarray) -> tuple[int, int, int, int]:
+def loading_text_roi(frame: np.ndarray, *, loot=False) -> tuple[int, int, int, int]:
     layout = layout_of_frame(frame)
-    return layout.roi_xywh_to_canvas(_LOADING_COPY, "center", v_anchor="top")
-
-
-def _retry_banner(frame: np.ndarray, roi: tuple[int, int, int, int]) -> np.ndarray:
-    """Change detector scale while retaining the origin for OCR boxes and overlay exclusion."""
-    x, y, w, h = roi
-    banner = np.zeros_like(frame[:y+h, :x+w])
-    banner[y:, x:] = frame[y:y+h, x:x+w]
-    return bind_capture(banner, overlay=capture_overlay(frame))
+    return layout.roi_xywh_to_canvas(_LOOT_TITLE if loot else _LOADING_COPY, "center", v_anchor="top")
 
 
 def _loading_observation(
@@ -37,16 +29,20 @@ def _loading_observation(
     recognizer: TrackRecognizer,
     grade: str | None,
     ev_dir: Path | None,
+    *, loot=False, minimum=.80,
 ) -> tuple[tuple[str, str] | None, bool]:
     """Return one exact catalog match and an independent conflict flag."""
-    left, top, width, height = loading_text_roi(frame)
+    left, top, width, height = loading_text_roi(frame, loot=loot)
+    overlay = capture_overlay(frame)
     lines = []
     for row in sorted(rows, key=lambda row: (row["box"][1], row["box"][0])):
-        if not .80 <= row.get("confidence", 0.0) <= 1.0:
+        if not minimum <= row.get("confidence", 0.0) <= 1.0:
             continue
         x, y, w, h = row["box"]
         if not (left <= x + w / 2 < left + width and top <= y + h / 2 < top + height):
             return None, True
+        if overlay and overlay[0] < x+w and overlay[2] > x and overlay[1] < y+h and overlay[3] > y:
+            continue
         lines.append(str(row["text"]).replace("櫻", "樱"))
     cities = {city for line in lines if (city := canonical_city_of(line))}
     sequences = [(line,) for line in lines]
@@ -81,29 +77,37 @@ def read_loading_track(
     *,
     grade: str | None = None,
     ev_dir: Path | None = None,
+    loot: bool = False,
+    report: dict | None = None,
 ) -> tuple[str, str] | None:
-    """Return a catalog identity only after two consecutive matching captures.
+    """One strong exact local match is enough. Lower-confidence conflicts still veto that frame."""
+    started = host.clock.monotonic()
+    deadline = started + (6.0 if loot else 20.0)
+    attempts, conflict, hud_seen = 0, False, False
+    def finish(pair=None):
+        if report is not None:
+            report.update(attempts=attempts, elapsed_ms=round((host.clock.monotonic()-started)*1000),
+                          confirmed=pair is not None, method="roi_ocr")
+            if not pair:
+                report["cause"] = "map_conflict" if conflict else "early_hud" if hud_seen else "map_missing"
+        return pair
 
-    A weak crop gets one local re-read at a different scale on the same capture.
-    Conflicting evidence rejects the capture. A retry never counts as a second vote.
-    """
-    deadline = host.clock.monotonic() + 20.0
-    previous = None
     while host.clock.monotonic() < deadline:
         frame = host.capture()
         hud = is_race_hud_alive(frame, bgr=True)
         if getattr(hud, "entry_signal", hud.alive):
             entered()
-            return None
-        roi = loading_text_roi(frame)
+            hud_seen = True
+            return finish()
+        roi = loading_text_roi(frame, loot=loot)
         rows = host.read_part(frame, roi)
-        pair, conflict = _loading_observation(frame, rows, recognizer, grade, ev_dir)
-        if pair is None and not conflict:
-            rows = add_rows(rows, host.read(_retry_banner(frame, roi)))
-            pair, _ = _loading_observation(frame, rows, recognizer, grade, ev_dir)
-        if pair is not None and pair == previous:
-            entered()
-            return pair
-        previous = pair
-        host.clock.sleep(.14 if pair is not None else .24)
-    return None
+        attempts += 1
+        pair, disputed = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot)
+        conflict |= disputed
+        if pair and not disputed:
+            high, ambiguous = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot, minimum=.94)
+            if high == pair and not ambiguous:
+                entered()
+                return finish(pair)
+        host.clock.sleep(.08 if loot else .16)
+    return finish()

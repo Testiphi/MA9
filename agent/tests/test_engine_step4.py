@@ -318,6 +318,12 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 for ev in ("D", "hunt", "condition"):
+                    from ma9_agent.engine.daily_event_host import reconcile_ticket_round
+                    receipt = dict(fake_ok.facts, tickets_before=8, tickets_after=7, ticket_cost=1,
+                                   coins_known=True, solo_finish=True)
+                    mode = "daily.cups" if ev == "D" else f"daily.{ev}"
+                    fake_ok.loot_meta["reconciliations"] = [reconcile_ticket_round(mode, receipt)]
+                    fake_ok.settled_facts = (receipt,)
                     res_de = host_a11y.run_task(
                         "daily_events",
                         {"mode": "race", "event": ev, "rounds": 1},

@@ -121,9 +121,10 @@ class RecordedLootChain(unittest.TestCase):
         self.assertIsNotNone(balance_of(hub.facts))
         garage = self.read(56, "loot_garage")
         frame = garage.obs.frame
+        def unexpected_retry(roi):
+            self.fail("A priority car with explicit fuel must use the fresh garage OCR")
         cards = CardReader(ROOT, grade_filter="D", use_loot_templates=True).read_visible(
-            frame, garage.obs.rows, read_line=lambda roi: self.line(frame, roi),
-            reread_roi=lambda roi: self.ocr(frame, roi))
+            frame, garage.obs.rows, read_line=unexpected_retry, reread_roi=unexpected_retry)
         policy = LootCarPolicy()
         action, chosen, _ = policy.decide(cards, ScanSummary(0, True, False, False, 0))
         self.assertIs(action, PolicyAction.PICK)

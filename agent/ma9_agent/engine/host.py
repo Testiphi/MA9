@@ -92,7 +92,8 @@ class Host:
         self.input_guard = InputChannelGuard(
             context, self.clock, journal=self.journal, on_resume=self.observer.invalidate_cache,
         )
-        self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
+        self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal,
+                               diagnostics=self.local_android)
 
     def stopping(self) -> bool:
         return stopping(self.context)

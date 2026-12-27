@@ -417,15 +417,18 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
                           batch_roi=lambda f, rects: partial, roi_provider=DEFAULT_ROI_PROVIDER)
         reader.hint_page("detail")
         clipped = reader.look()
-        self.assertIsNone(clipped.facts["figures"])
-        self.assertNotIn("发车", clipped.read.controls)
+        self.assertEqual(reader.last_roi_mode, "full")
+        self.assertEqual(clipped.obs.seq, 1)
+        self.assertEqual(clipped.facts["figures"], seen.facts["figures"])
+        self.assertEqual((reader.roi_ocr_calls, reader.full_ocr_calls), (1, 1))
         for seq in (2, 3, 4):
             fresh = reader.look()
             self.assertEqual((fresh.obs.seq, reader.last_roi_mode), (seq, "full"))
             self.assertIn("发车", fresh.read.controls)
         reader.invalidate_cache()
         reader.hint_page("detail")
-        self.assertNotIn("发车", reader.look().read.controls)
+        self.assertIn("发车", reader.look().read.controls)
+        self.assertEqual(reader.last_roi_mode, "full")
         self.assertEqual(reader.roi_ocr_calls, 2)
 
         # Split OCR boxes ('开始今' + separate '0' inside start_zero badge) normalize cleanly,

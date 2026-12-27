@@ -426,12 +426,18 @@ def parse_fuel(items: list[dict[str, Any]]) -> int | None:
 def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
               catalog: list[dict[str, Any]],
               retry_ocr: Callable[[tuple[int, int, int, int]], list[dict[str, Any]]] | None = None,
-              *, paired_loot: bool = False,
               ) -> list[dict[str, Any]]:
+    """The public garage reader retains its original four-argument contract."""
+    return read_card_records(image, ocr, catalog, retry_ocr)
+
+
+def read_card_records(image, ocr, catalog, retry_ocr=None, *, boxes=None, paired_loot=False, retry_fuel=True):
+    """Read measured cards once. A dedicated fuel reader can own all fraction retries."""
     frame, layout = to_height_720p(image)
     league = selected_league(frame)
     result = []
-    boxes = detect_cards(frame)
+    if boxes is None:
+        boxes = detect_cards(frame)
     if not boxes and paired_loot and layout.is_standard_16_9 and league is None:
         boxes = _paired_loot_boxes(frame, ocr)
     for x, y, width, height in boxes:
@@ -450,7 +456,7 @@ def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
             local = match_vehicle(retry_ocr(name_roi), card_catalog, league)
             if local is not None and (vehicle is None or local["confidence"] >= .9):
                 vehicle = local
-        if fuel is None and retry_ocr is not None:
+        if fuel is None and retry_ocr is not None and retry_fuel:
             fuel = parse_fuel(retry_ocr(fuel_roi))
         result.append({"vehicle": vehicle,
                        "fuel": fuel,

@@ -176,7 +176,7 @@ class OcrPipelineChecks(TestCase):
         self.assertIsNone(owner())
         self.assertNotIn(key,viewport._CAPTURES)
 
-    def test_dark_edge_maxima_match_the_original_on_non_contiguous_rgba(self):
+    def test_dark_edge_outliers_do_not_define_content_on_non_contiguous_rgba(self):
         from ma9_agent.viewport import detect_pillarbox_span
         rng = np.random.default_rng(5628)
         for w,h in ((1600,720),(1680,720),(2520,1080)):
@@ -187,7 +187,10 @@ class OcrPipelineChecks(TestCase):
             band = pixels[int(h*.10):int(h*.90),:,:3]
             peaks = band.max(axis=(0,2))
             self.assertTrue(np.array_equal(peaks,band.max(axis=0).max(axis=1)))
-            self.assertEqual(detect_pillarbox_span(pixels),(83,w-67))
+            self.assertEqual(detect_pillarbox_span(pixels), (0, w))
+            pixels[:, 83:w-67, :3] = 34
+            pixels[h//2-22:h//2+23, 3:7, :3] = 150
+            self.assertEqual(detect_pillarbox_span(pixels), (83, w-67))
 
     def test_wide_controller_scans_pillars_once_per_capture_even_if_buffer_reused(self):
         from ma9_agent import viewport

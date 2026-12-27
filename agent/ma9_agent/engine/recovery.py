@@ -210,9 +210,14 @@ class Recovery:
         scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
         if navigation_only:
             # One budget even when the recognition failure changes category between runs.
-            if not retry_safe or open_start or fault not in NAVIGATION_FAULTS:
+            if not retry_safe or open_start:
                 return Plan(Step.HALT, 0., 1)
-            scope, kind, ladder = job, "navigation", NAVIGATION_RETRY
+            if fault is Fault.REFUSED:
+                ladder = tuple(r for r in ladder if r.step is Step.RETRY) + HALT
+            elif fault in NAVIGATION_FAULTS:
+                scope, kind, ladder = job, "navigation", NAVIGATION_RETRY
+            else:
+                return Plan(Step.HALT, 0., 1)
         if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
             unused = not open_start and any(r.step is Step.RESTART and len(self._spent(scope, kind, r, now)) < r.limit
                                             for r in ladder)

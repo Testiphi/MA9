@@ -44,6 +44,21 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     patch = frame[y0:y1, x0:x1]
     if patch.size == 0:
         return False
+    # A warm display can lower even pure white beneath the nominal blue threshold.
+    # Require matching highlights on the earned cards, away from both the button
+    # and the overlay. A coloured button cannot calibrate itself.
+    import numpy as np
+
+    if int(patch[:, :, 0].max()) < 205:
+        cards = frame[h//4:2*h//3:3, ::3, :3]
+        white_point = np.percentile(cards, 99.5, axis=(0, 1))
+        blue, green, red = white_point
+        if not (110 <= blue <= green+4 and green <= red+4 and 145 <= red <= 249
+                and blue >= .62*red and green >= .78*red):
+            return False
+        if not all((half >= white_point-6).all(axis=2).sum() >= 20 for half in np.array_split(cards, 2, axis=1)):
+            return False
+        patch = np.clip(patch * (255. / white_point), 0, 255).astype(np.uint8)
     b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
     white = (b >= 205) & (g >= 205) & (r >= 205)
     dark_ink = (b <= 115) & (g <= 115) & (r <= 115) & (abs(r - b) <= 35)
@@ -125,8 +140,12 @@ def style_part_trade_strip(frame, rows, caption) -> bool:
 def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None) -> tuple:
     """Match 1..N verified `(pink '交易价格:' pill + paired red-T value)` pairs on passive receipts."""
     frame = obs.frame
-    if frame is None or not is_passive or "蓝币" in obs.text or not _is_white_continue_button(frame, button):
+    if frame is None or not is_passive or not _is_white_continue_button(frame, button):
         return ()
+    if "蓝币" in obs.text:
+        from .receipt_mixed import blueprint_row
+        if not obs.once(blueprint_row):
+            return ()
     if _FORBID_REAL_MONEY_RE.search(obs.text.upper()):
         return ()
     layout = layout_of_frame(frame)

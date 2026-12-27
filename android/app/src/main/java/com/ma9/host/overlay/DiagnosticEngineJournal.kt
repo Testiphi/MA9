@@ -23,7 +23,7 @@ internal object DiagnosticEngineJournal {
 
     private val eventNames = setOf(
         "job", "job_end", "state", "page", "relocated", "press", "veto", "hold", "gap", "stage_result",
-        "not_sent", "track", "race", "route_bound", "route_unavailable", "ticket_reconcile", "end", "uncredited", "guarded",
+        "not_sent", "track", "race", "route_bound", "route_quality", "route_unavailable", "ticket_reconcile", "end", "uncredited", "guarded",
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
@@ -56,7 +56,7 @@ internal object DiagnosticEngineJournal {
     )
     private val methods = setOf(
         "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
-        "loading", "candidates", "exact", "cached", "strategy", "smart_drive",
+        "loading", "candidates", "exact", "cached", "strategy", "smart_drive", "scheduled_weekday",
         "manual_replay", "replay", "generic_td", "fallback", "known_track", "fallback_track",
     )
     private val knownValues = mapOf(
@@ -159,7 +159,7 @@ internal object DiagnosticEngineJournal {
                 fields += "\"capacity\":$capacity"
             }
         }
-        if (kind in setOf("race", "route_unavailable", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
+        if (kind in setOf("race", "route_unavailable", "route_quality", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
             val reason = field("reason") as? String
             val choices = when (kind) {
                 "race" -> raceReasons
@@ -219,7 +219,7 @@ internal object DiagnosticEngineJournal {
         }
         if (kind == "route_bound") {
             val routeKind = field("kind") as? String
-            if (routeKind == "replay" || routeKind == "strategy") fields += "\"kind\":\"$routeKind\""
+            if (routeKind in setOf("replay", "strategy", "smart_drive")) fields += "\"kind\":\"$routeKind\""
             addCounter(fields, "event_id", field("event_id"), 1..1_000_000_000)
             addCounter(fields, "actions", field("actions"), 0..25_000)
         }

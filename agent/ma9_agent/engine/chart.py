@@ -34,6 +34,10 @@ from .solo_finish import SoloFinish
 def _failure_category(exc: Exception) -> str:
     """Keep bridge exception text local. A failed recheck need not be a capture failure."""
     message = str(exc)
+    for marker in ("capture_format", "capture_size", "capture_stride", "capture_buffer",
+                   "capture_stale", "capture_blank"):
+        if marker in message:
+            return marker
     for marker, category in (
         ("等待录屏新帧超时", "frame_timeout"), ("录屏未就绪", "projection_unavailable"),
         ("录屏尺寸已变化", "geometry_changed"), ("另一个录屏请求尚未完成", "capture_busy"),
@@ -200,6 +204,10 @@ class Engine:
         except Exception as exc:
             if self.gateway.observer.stopping():  # Services answer a stop request with exceptions of their own.
                 return self._end(Outcome("stopped", "stopped", self._name))
+            category = _failure_category(exc)
+            if category != "unclassified":
+                stage = "viewport" if category == "geometry_changed" else "capture"
+                self.journal("stage_result", stage=stage, state=self._name, cause=category, confirmed=False)
             import traceback
             frames = traceback.extract_tb(exc.__traceback__)[-4:]
             where = [f"{f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno}" for f in frames]

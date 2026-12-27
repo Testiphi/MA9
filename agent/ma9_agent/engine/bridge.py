@@ -582,7 +582,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
             preview=not live, max_rounds=max_rounds, wait_when_parked=False,
             hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35), goal=goal,
-            strict_rounds=cycle is None, retry_refused=cycle is not None,
+            strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
             use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=False,
             selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log,
         )

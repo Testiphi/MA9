@@ -69,6 +69,8 @@ class LootRound:
     preview_requested: bool = False
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
+    figure_review: int = 0
+    optional_reads: int = 0
     selection: PickerResult | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
@@ -183,11 +185,15 @@ def _await_loot_hub(run: Run, now) -> Any:
 
 
 def choose_loot(run: Run) -> Any:
+    began = run.clock.monotonic() if isinstance(run, Run) else None
     picked = run.memo.selection = run.memo.port.choose(run)
     score = picked.car.score if picked.car is not None else (
         picked.candidate.score if picked.candidate is not None else None
     )
     model = canonical_car_key(picked.facts.get("vehicle_title") or picked.facts.get("vehicle_id"))
+    if began is not None:
+        run.log("stage_result", stage="business", page="loot_garage", method="ocr",
+                confirmed=picked.status is PickerStatus.READY, elapsed_ms=round((run.clock.monotonic()-began)*1000))
     run.log("choice", choice=picked.status.value, reason=picked.reason, score=score,
             model=model if model in ("ktm", "leaf", "ds", "zl1") else "other",
             fuel=picked.car.fuel if picked.car else None, capacity=picked.car.tank if picked.car else None)
@@ -231,7 +237,22 @@ def at_loot_detail(run: Run, now) -> Any:
                          if None not in (getattr(chosen, key), getattr(car, key))
                          and getattr(chosen, key) != getattr(car, key)), "fuel")
         run.log("loot_car_mismatch", field=mismatch)
+        if (mismatch == "figures" and isinstance(memo, LootRound) and memo.figure_review == 0
+                and _possible_decimal_misread(car, chosen) and not run.race):
+            memo.figure_review = 1
+            run.purse.interrupt()
+            return Wait("reread_detail_figures")
         return Fail(Fault.HOST, "loot_car_mismatch")
+    if isinstance(memo, LootRound) and memo.figure_review:
+        if doubt or car.score != chosen.score or car.tank != chosen.tank:
+            return Wait("reread_detail_figures")
+        if memo.figure_review < 3:
+            memo.figure_review += 1
+            return Wait("reread_detail_figures")
+    if (isinstance(memo, LootRound) and chosen.score is not None and car.score is None
+            and memo.optional_reads < 2):
+        memo.optional_reads += 1
+        return Wait("reread_detail_score")
     if not facts.get("playable"):
         return Wait("start_not_lit")
     if doubt:
@@ -264,6 +285,16 @@ def at_loot_detail(run: Run, now) -> Any:
             vehicle_title=sel_facts.get("vehicle_title"),
         ),
     )
+
+
+def _possible_decimal_misread(car, chosen):
+    if (not car.figures or len(car.figures) != 4 or len(chosen.figures) != 4
+            or car.score is None or car.score != chosen.score or car.tank != chosen.tank
+            or car.fuel != chosen.fuel):
+        return False
+    diffs = [(str(a), str(b)) for a, b in zip(car.figures, chosen.figures) if a != b]
+    return (len(diffs) == 1 and all("." in v for v in diffs[0])
+            and diffs[0][0].split(".")[0] == diffs[0][1].split(".")[0])
 
 
 def drive_loot(run: Run) -> Any:

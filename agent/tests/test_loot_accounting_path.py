@@ -102,6 +102,16 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertIs(type(payload["coins_per_hour"]), int)
         self.assertEqual(payload["balance_after"], [933, 41800])
 
+    def test_drive_quality_is_not_a_second_receipt_gate(self):
+        for quality in ("no_progress", "no_actions", "route_mismatch", "route_incomplete"):
+            with self.subTest(quality=quality):
+                script = self.script((905, 16400), (905, 16800))
+                script.route_info.update(quality=quality, takeover=quality == "route_mismatch")
+                result = script.execute()
+                self.assertEqual((result[0], result[2], script.launches), (True, "completed", 2))
+                self.assertEqual([p[1] for p in script.progress], [1, 2])
+                self.assertFalse(script.rig.ledger.in_flight)
+
     def test_no_navigation_or_start_after_unreadable_first_settlement(self):
         for after in ((None, None), (905, None)):
             with self.subTest(after=after):

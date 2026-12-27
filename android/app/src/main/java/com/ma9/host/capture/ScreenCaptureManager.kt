@@ -54,6 +54,7 @@ class ScreenCaptureManager(
     @Volatile internal var frameGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
         private set
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
+    @Volatile private var lastUpdateMs = 0L
 
     fun isCaptureCurrent(): Boolean {
         if (!isActive()) return false
@@ -171,13 +172,27 @@ class ScreenCaptureManager(
             val request = frames.waiting(r)
             val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
             try {
+                if (r === imageReader) lastUpdateMs = android.os.SystemClock.elapsedRealtime()
                 if (request == null || r !== imageReader) return@setOnImageAvailableListener
-                if (img.width != cw || img.height != ch) return@setOnImageAvailableListener
+                if (img.width != cw || img.height != ch) {
+                    request.dropped = "capture_size"
+                    return@setOnImageAvailableListener
+                }
+                if (img.format != PixelFormat.RGBA_8888 || img.planes.size != 1) {
+                    request.dropped = "capture_format"
+                    return@setOnImageAvailableListener
+                }
                 val stamp = img.timestamp
-                if (stamp > 0L && stamp <= previousTimestamp) return@setOnImageAvailableListener
+                if (stamp > 0L && stamp <= previousTimestamp) {
+                    request.dropped = "capture_stale"
+                    return@setOnImageAvailableListener
+                }
                 val plane = img.planes[0]
-                if (plane.pixelStride != 4) return@setOnImageAvailableListener
                 val buffer = plane.buffer
+                CaptureGeometry.planeError(cw, ch, plane.pixelStride, plane.rowStride, buffer.remaining())?.let {
+                    request.dropped = it
+                    return@setOnImageAvailableListener
+                }
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
                 val frame = RgbaFrame(cw, ch, plane.rowStride, bytes, stamp)
@@ -199,14 +214,21 @@ class ScreenCaptureManager(
         }
         val reader = imageReader ?: error("录屏未就绪")
         val firstTimeout = if (onPokeDisplay != null && timeoutMs > 1000L) 1000L else timeoutMs
-        val firstFrame = frames.await(frames.request(reader), firstTimeout, stopping)
+        val first = frames.request(reader)
+        if (!stopping() && android.os.SystemClock.elapsedRealtime() - lastUpdateMs > 350L) {
+            runCatching { onPokeDisplay?.invoke() }
+        }
+        val firstFrame = frames.await(first, firstTimeout, stopping)
         val frame = firstFrame ?: if (onPokeDisplay != null && timeoutMs > firstTimeout && !stopping()) {
             val retryReq = frames.request(reader)
             runCatching { onPokeDisplay?.invoke() }
-            frames.await(retryReq, timeoutMs - firstTimeout, stopping)
+            frames.await(retryReq, timeoutMs - firstTimeout, stopping).also {
+                if (retryReq.dropped != null) first.dropped = retryReq.dropped
+            }
         } else {
             null
-        } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面")
+        } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面" +
+            first.dropped?.let { " ($it)" }.orEmpty())
         check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
             geometry == frameGeometry && geometry == readResolvedGeometry()) {
             "录屏尺寸已变化，请重新确认画面"
@@ -275,6 +297,8 @@ class ScreenCaptureManager(
         capW: Int,
         capH: Int,
     ) {
+        lastCapturedFrame = null
+        lastUpdateMs = 0L
         displayWidth = geometry.displayWidth
         displayHeight = geometry.displayHeight
         displayDpi = geometry.displayDpi

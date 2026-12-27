@@ -331,10 +331,10 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     safe = (not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame)
             and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH)
     tile_diag: dict = {}
-    if title and safe:
-        if enter_btn := enter_control(obs):
+    if title:
+        if (enter_btn := enter_control(obs)) and not button_risk(obs, enter_btn.point, size=enter_btn.size):
             controls["战利品入口"] = enter_btn
-        elif images is not None and "领取" in obs.text:
+        elif safe and images is not None and "领取" in obs.text:
             claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
             badge = selected_loot(obs.frame, obs.text, images, minimum=.95)
             if claim_btn and badge and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
@@ -460,7 +460,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
             explained = (note,)
     auto_claim = None if play is not None else _safe_auto_claim_button(obs, rest_rows)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    if play is not None and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH:
+    if play is not None:
         controls["选车"] = Control("比赛", play.point, play.size, navigates=True)
     elif auto_claim is not None:
         controls["自动领取"] = auto_claim

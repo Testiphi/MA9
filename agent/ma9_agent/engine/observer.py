@@ -18,7 +18,7 @@ import math
 from typing import Any, Callable, Sequence
 
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
-from .page_rois import PageRoiProvider, Rect, read_roi_list
+from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list
 
 
 class Outdated(RuntimeError):
@@ -60,6 +60,7 @@ class Observer:
         self.full_ocr_calls = 0
         self.last_pixel_ratio = 1.0
         self.last_roi_mode = ""
+        self.capture_ms = 0
         self.invalidate_cache()
 
     def invalidate_cache(self) -> None:
@@ -98,6 +99,7 @@ class Observer:
         self.check()
         self.seq += 1
         at = self.clock.monotonic()
+        self.capture_ms = max(0, round(1000*(at-began)))
         return Observation(self.seq, began if at - began > self.SLOW else at, frame, done=at)
 
     def _run_roi_ocr(self, frame: Any, rects: Sequence[Rect]) -> tuple[dict, ...]:
@@ -117,7 +119,11 @@ class Observer:
         if not rects:
             return None
         began = self.clock.monotonic()
-        rows = self._run_roi_ocr(shot.frame, rects)
+        try:
+            rows = self._run_roi_ocr(shot.frame, rects)
+        except UnmappedRegion:
+            self.check()
+            return None
         finished = self.clock.monotonic()
         self.reading = finished - began
         self.ocr_calls += 1
@@ -131,7 +137,7 @@ class Observer:
             # captures stay on full OCR until a page change or an input resets the hint.
             if seen.read.prefer_full_ocr:
                 self._full_only = seen.page
-            if (seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
+            if (seen.read.incomplete_fields() or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
                     or (seen.spec is not None and seen.spec.modal and not seen.read.controls)
                     or (not self._is_covered(hint) and self._is_covered(seen.page))):
                 return None  # Immediate L2 safety/fidelity escalation on risk, modal, or covered fallback.
@@ -158,7 +164,7 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
-        if seen.read.prefer_full_ocr:
+        if seen.read.prefer_full_ocr or seen.read.incomplete_fields():
             self._full_only = seen.page
         self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
         return seen

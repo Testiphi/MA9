@@ -691,6 +691,25 @@ class CampaignTests(unittest.TestCase):
         self.campaign(self.job(lambda n: order.append("a") or done("goal")), self.job(close, "b")).run(seconds=900)
         self.assertEqual(order, ["b", "a"])
 
+    def test_mobile_refusal_retries_only_a_new_confirmed_rejection(self):
+        def refuse(n):
+            self.open_start("a")
+            self.rig.ledger.advance(L.REJECTED, code="no_opponents")
+            return failed(Fault.REFUSED)
+        job = self.job(refuse, seconds=1)
+        scheduler = self.campaign(job)
+        scheduler.restart = None
+        self.assertEqual(scheduler.run(seconds=600).status, "halted")
+        self.assertEqual(len(job.runs), 4)
+        self.assertEqual([b-a for a, b in zip(job.runs, job.runs[1:])], [16, 46, 121])
+        self.assertEqual(self.rig.ledger.used(), 0)
+        self.assertFalse(self.rig.ledger.in_flight)
+        unproven = self.job(failed(Fault.REFUSED), "b")
+        scheduler = self.campaign(unproven)
+        scheduler.restart = None
+        self.assertEqual(scheduler.run(seconds=600).status, "halted")
+        self.assertEqual(len(unproven.runs), 1)
+
     def test_no_job_runs_and_no_client_restarts_while_a_start_is_unresolved(self):
         """Not after a restart of the process, not on another day and not without the board."""
         entry = self.open_start("a", L.UNRESOLVED)

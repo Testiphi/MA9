@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from .chart import Outcome
 from .gateway import Stopped
-from .ledger import CANCELLED, FINISHED, UNRESOLVED, StartLedger
+from .ledger import CANCELLED, FINISHED, REJECTED, UNRESOLVED, StartLedger
 from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
                        next_game_day, typed)
 
@@ -332,13 +332,16 @@ class Campaign:
                      fault=outcome.fault.value if outcome.fault else None)
         if outcome.kind == "stopped":
             raise Stopped
-        # A sent or possibly sent start ends automatic recovery for this round, even if
-        # the ledger has since closed it (for example after a refusal or settlement).
-        retry_safe = (outcome.kind != "finished" or outcome.result == "missing") and (
-            retry_from is not None and all(
-                e.phase == CANCELLED for eid, e in self.ledger.entries.items() if eid > retry_from
-            )
-        )
+        # A server-confirmed refusal is the only delivered start that may retry.
+        # Require this job's own rejection record, never infer it from a timeout.
+        retry_safe = False
+        if retry_from is not None and (outcome.kind != "finished" or outcome.result == "missing"):
+            attempts = [e for eid, e in self.ledger.entries.items() if eid > retry_from and e.phase != CANCELLED]
+            if outcome.fault is Fault.REFUSED:
+                retry_safe = (len(attempts) == 1 and attempts[0].job == name and attempts[0].phase == REJECTED
+                              and bool(attempts[0].facts.get("code")))
+            else:
+                retry_safe = not attempts
         if outcome.kind != "finished":
             return self._recover(name, slot, outcome.fault or Fault.BUG, outcome.result, retry_safe=retry_safe)
         result, delays = outcome.result, plan.empty_delays

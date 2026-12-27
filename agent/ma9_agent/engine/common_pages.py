@@ -40,7 +40,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_mixed import needs_bundle, single_continue, wide_trade_bundle
+from .receipt_mixed import blueprint_row, needs_bundle, single_continue, wide_trade_bundle
 from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -339,7 +339,7 @@ def offer(obs: Observation, *, read_line=None):
     return PageRead((values.get("coins_earned"),), values, {"错失机会": refuse})
 
 
-_RECEIPT = re.compile("你获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
+_RECEIPT = re.compile("获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
 _NOT_PASSIVE = re.compile("确认|确定|是否|取消|重试|领取|账号|解锁|再抽|兑换|售价|放弃|CONFIRM|CANCEL|PRICE")
 
 
@@ -423,7 +423,7 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    paired = obs.has("交易价格", "蓝币")
+    paired = obs.has("交易价格", "蓝币") and not obs.once(blueprint_row)
     full = needs_bundle(obs)
     if paired or full:
         if not _passive(obs) or not single_continue(obs, button):

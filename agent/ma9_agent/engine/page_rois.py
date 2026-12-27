@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 import numpy as np
 
 from ..currency_guard import is_forbidden_purchase_visual
-from ..viewport import Anchor, VAnchor, ViewportLayout, layout_of_frame
+from ..viewport import Anchor, VAnchor, ViewportLayout, capture_overlay, layout_of_frame
 from .closeup import add_rows
 
 Rect = tuple[int, int, int, int]  # Half-open (left, top, right, bottom) on canvas.
@@ -371,35 +371,20 @@ def build_roi_atlas(frame: np.ndarray, rects: Sequence[Rect]) -> tuple[np.ndarra
     _, slots, aw, ah = best
     atlas = np.zeros((ah, aw, frame.shape[2]), dtype=frame.dtype)
     mapping: list[tuple[Rect, tuple[int, int]]] = []
+    overlay = capture_overlay(frame)
     for rect, (sx, sy) in zip(clean, slots):
         l, t, r, b = rect
         atlas[sy:sy + (b - t), sx:sx + (r - l)] = frame[t:b, l:r]
+        if overlay is not None:
+            x0, y0, x1, y1 = max(l, overlay[0]), max(t, overlay[1]), min(r, overlay[2]), min(b, overlay[3])
+            if x0 < x1 and y0 < y1:
+                atlas[sy+y0-t:sy+y1-t, sx+x0-l:sx+x1-l] = 0
         mapping.append((rect, (sx, sy)))
     return atlas, mapping
 
 
-def _in_any_slot(cx: float, cy: float, mapping: Sequence[tuple[Rect, tuple[int, int]]]) -> bool:
-    return any(sx <= cx < sx + (r - l) and sy <= cy < sy + (b - t) for (l, t, r, b), (sx, sy) in mapping)
-
-
-def _is_canned_full_frame(raw_rows: Sequence[Any], atlas: np.ndarray,
-                          mapping: Sequence[tuple[Rect, tuple[int, int]]]) -> bool:
-    """Detect canned full-frame test mocks that ignore ``atlas`` and emit unshifted coordinates."""
-    ah, aw = atlas.shape[:2]
-    checked = flat = 0
-    for row in raw_rows:
-        box = row.get("box") if isinstance(row, Mapping) else None
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        bx, by, bw, bh = (int(round(v)) for v in box)
-        if not _in_any_slot(bx + bw / 2.0, by + bh / 2.0, mapping):
-            return True
-        patch = atlas[max(0, by - 2):min(ah, by + max(1, bh) + 2),
-                      max(0, bx - 2):min(aw, bx + max(1, bw) + 2)]
-        checked += 1
-        if patch.size and int(patch.max()) == int(patch.min()):
-            flat += 1
-    return checked > 0 and flat == checked
+class UnmappedRegion(ValueError):
+    """An OCR result fell in atlas padding and cannot be attributed to a source region."""
 
 
 def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: Sequence[Rect]) -> list[dict]:
@@ -408,22 +393,12 @@ def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: S
     if not mapping:
         return list(recognize(frame) or ())
     raw_rows = list(recognize(atlas) or ())
-    if _is_canned_full_frame(raw_rows, atlas, mapping):
-        filtered: list[dict] = []
-        for row in raw_rows:
-            box = row.get("box") if isinstance(row, Mapping) else None
-            if not isinstance(box, (list, tuple)) or len(box) != 4:
-                continue
-            cx, cy = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
-            if any(l <= cx <= r and t <= cy <= b for (l, t, r, b), _ in mapping):
-                filtered = add_rows(filtered, [dict(row)])
-        return filtered
     mapped: list[dict] = []
     meta: list[tuple[int, bool]] = []
     for row in raw_rows:
         box = row.get("box") if isinstance(row, Mapping) else None
         if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
+            raise UnmappedRegion()
         bx, by, bw, bh = box
         cx, cy = bx + bw / 2.0, by + bh / 2.0
         for slot_idx, ((l, t, r, b), (sx, sy)) in enumerate(mapping):
@@ -439,6 +414,8 @@ def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: S
                 if len(mapped) > prev_len:
                     meta.append((slot_idx, clipped))
                 break
+        else:
+            raise UnmappedRegion()
     if len(mapped) <= 1 or len(mapped) != len(meta):
         return mapped
     keep: list[dict] = []

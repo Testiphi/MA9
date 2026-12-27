@@ -179,7 +179,10 @@ class Observation:
         """Share one expensive reading of this frame between several page readers."""
         cache = self.__dict__.setdefault("_shared", {})
         if read not in cache:
-            cache[read] = read(self)
+            value = read(self)
+            if value is self:
+                return self  # Never keep the captured image alive via a self-reference.
+            cache[read] = value
         return cache[read]
 
     def has(self, *labels: str) -> bool:
@@ -212,6 +215,14 @@ class PageRead:
     explained: tuple[Mapping, ...] = ()   # Single rows whose meaning the page proves by layout or pixels.
     provisional: bool = False             # Good for confirming other frames. No input is based on this one.
     prefer_full_ocr: bool = False         # An anchor crop missed critical evidence on this otherwise known page.
+
+    def incomplete_fields(self) -> bool:
+        """A partial recognition is a reason to localize again, never a second observation."""
+        facts = self.facts
+        wallet = facts.get("ready") or facts.get("auto_claim") or facts.get("zero_ticket_verified")
+        return bool(self.provisional or facts.get("cost_unconfirmed") or
+                    wallet and any(facts.get(k) is None for k in ("blue_tokens", "coins")) or
+                    any(k in facts and facts[k] is None for k in ("figures", "fuel", "tank")))
 
 
 @dataclass(frozen=True)

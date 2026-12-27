@@ -1,4 +1,4 @@
-"""Resolve all seven daily tracks before a start. Only loading-screen evidence selects one."""
+"""Validate the seven daily routes. Loading OCR takes precedence over the calendar fallback."""
 from __future__ import annotations
 
 from dataclasses import dataclass

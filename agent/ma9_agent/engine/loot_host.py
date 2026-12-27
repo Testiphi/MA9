@@ -21,7 +21,7 @@ from .gallery_preview import preview_loot_from_trial
 from .gallery_ticket import _clear_lane
 from ..viewport import action_layout
 from .fuel_fast_forward import handle_fuel_fast_forward
-from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
+from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
@@ -97,9 +97,7 @@ class LootHost:
         self.host.journal("route_unavailable", reason=reason)
 
     def preflight_routes(self) -> bool:
-        if not self._routes:
-            self._route_failure("route_missing")
-        return not self.route_info.get("error")
+        return self.route_info.get("error") != "input_unconfirmed"
 
     def _scheduled_weekday_pair(self) -> tuple[str, str] | None:
         week = self._loot_rules.get("week")
@@ -195,12 +193,18 @@ class LootHost:
             self._drained.discard(car_key)
 
     def _bind_loading_strategy(self, entered: Callable[[], None]) -> tuple[Any, str]:
-        pair = read_loading_track(self.host, self._recognizer, entered)
-        if pair is None:
-            return None, "unreadable"
-        source = "loading_ocr_weekly" if self._scheduled_weekday_pair() == pair else "loading_ocr"
-        self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision=source)
-        return self._routes.get(pair), source
+        review = {}
+        pair = read_loading_track(self.host, self._recognizer, entered, loot=True, report=review)
+        self.host.journal("stage_result", stage="page", page="loading", **review)
+        scheduled = self._scheduled_weekday_pair()
+        if pair:
+            source = "loading_ocr_weekly" if scheduled == pair else "loading_ocr"
+        else:
+            pair, source = scheduled, "scheduled_weekday"
+        doc = self._routes.get(pair)
+        self.host.journal("track", decision=source if doc else "smart_drive",
+                          confirmed=review.get("confirmed", False))
+        return doc, source if doc else "smart_drive"
 
     def _gap(self, frame: np.ndarray) -> str | None:
         seen = self.host.identify(frame)
@@ -211,21 +215,6 @@ class LootHost:
             return "receipt:rewards"
         return seen.page if seen.page in _DRIVE_BREAKS else None
 
-    def _observe_until_result(self) -> Drive:
-        """After a delivered start we still owe a receipt, even when no route is safe to run."""
-        stop = self.host.clock.monotonic() + self.max_race_s
-        try:
-            while self.host.clock.monotonic() < stop:
-                frame = self.host.capture()
-                if not is_race_hud_alive(frame, bgr=True).alive:
-                    signal = self._overlay.gap(frame, self.host.capture, self._gap)
-                    if signal:
-                        return Drive.FINISHED if signal.startswith("receipt:") else Drive.LOST
-                self.host.clock.sleep(0.55)
-        finally:
-            self._overlay.restore()
-        return Drive.LOST
-
     def _record_drive(self, done, actions) -> str | None:
         """Keep controller progress separate from acknowledged gestures on the active input channel."""
         evidence = drive_evidence(done)
@@ -233,11 +222,15 @@ class LootHost:
         expected = self.route_info.get("strategy_sha256_12")
         self.route_info.update(evidence)
         self.host.journal("race", status=done.status, reason=done.stop_reason, **evidence)
+        if failures:
+            return "input_unconfirmed"
+        if self.route_info.get("kind") == "smart_drive":
+            return None if any(counts.values()) else "no_actions"
         if not done.accepted_progress or not done.fired_actions:
             return "no_progress" if not done.accepted_progress else "no_actions"
         if done.fallback_takeover_triggered or not expected or evidence["strategy_sha256_12"] != expected:
             return "route_mismatch"
-        if failures or not any(counts.values()):
+        if not any(counts.values()):
             return "input_unconfirmed"
         for direction in ("swipe_left", "swipe_right"):
             needed = sum(1 for action in actions if action.get("op", action.get("action")) == direction)
@@ -246,21 +239,19 @@ class LootHost:
         return None
 
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive:
-        doc, source = (None, "joining") if joining else self._bind_loading_strategy(entered)
-        if doc is None:
-            self._route_failure("joining" if joining else "track_unrecognized")
-            return self._observe_until_result()
-        route = route_for_car(doc, self._last_car_facts, source, self._loot_rules)
-        replay = route.replay
+        doc, source = (None, "smart_drive") if joining else self._bind_loading_strategy(entered)
+        route = route_for_car(doc, self._last_car_facts, source, self._loot_rules) if doc else None
+        replay = route.replay if route else None
         self.route_info.clear()
-        self.route_info.update(route.evidence())
+        self.route_info.update(route.evidence() if route else dict(kind="smart_drive", actions=0))
+        self.route_info["decision"] = source
         plan = replay.plan if replay is not None else doc
         self.route_info["strategy_sha256_12"] = compute_strategy_fingerprint(plan)
         self.host.journal("route_bound", **self.route_info)
         reader = TDHudReader(
             resolve_progress_template_path(self.host.root),
             detect_icons=True,
-            detect_minimap=False,
+            detect_minimap=doc is None,
         )
         try:
             done = run_td_strategy_race(
@@ -268,8 +259,8 @@ class LootHost:
                 doc,
                 hud_reader=reader,
                 manual_replay=replay,
-                smart_drive_fallback=False,
-                join_in_progress=False,
+                smart_drive_fallback=doc is None,
+                join_in_progress=joining,
                 tick_interval_s=(0.02 if replay else 0.05),
                 max_duration_s=self.max_race_s,
                 start_timeout_s=85.0,
@@ -282,11 +273,14 @@ class LootHost:
             )
         finally:
             self._overlay.restore()
-        error = self._record_drive(done, plan["actions"])
+        error = self._record_drive(done, plan["actions"] if plan else ())
         if done.status == "stopped":
             raise Stopped
-        if error:
+        if error == "input_unconfirmed":
             self._route_failure(error)
+        elif error:
+            self.route_info["quality"] = error
+            self.host.journal("route_quality", reason=error)
         if done.status != "finished_race":
             return Drive.LOST
         return Drive.FINISHED

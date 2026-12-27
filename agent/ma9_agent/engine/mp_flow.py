@@ -26,6 +26,7 @@ from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
 from .evidence import Car, Risk, Vote
 from .gateway import Effect, Gateway, Stopped
+from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state
 from .recovery import DAY, Fault, FaultError, next_game_day
@@ -356,6 +357,7 @@ def _loot_return_balance(run, now, balance):
     samples = min(run.streak, run.purse.samples)
     missing = [k for k in ("blue_tokens", "coins") if now.facts.get(k) is None]
     run.log("loot_return_wallet", page=now.page, missing=missing, samples=samples,
+            blue_read="blue_tokens" not in missing, coins_read="coins" not in missing,
             reused=obs.ocr_reused, rechecked=bool(now.facts.get("wallet_rechecked")),
             capture_ms=round(1000*(end-obs.at)), ocr_ms=round(1000*(recognized-end)),
             watched_ms=round(1000*run.watched))
@@ -381,7 +383,10 @@ def returned(run, now):
     if native_solo(run):
         if min(run.streak, run.purse.samples) < run.purse.STEADY:
             balance = None
-        solo = SoloFinish.at_return(run, now, now.risk.level <= Risk.GLYPH)
+        risk = now.risk
+        if run.job == "daily.loot" and now.page == "loot_hub" and (button := now.read.controls.get("选车")):
+            risk = navigation_risk(now, button)
+        solo = SoloFinish.at_return(run, now, risk.level <= Risk.GLYPH)
         arrived = balance is not None and entry.phase == L.FINISHED and solo.safe
     else:
         arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins

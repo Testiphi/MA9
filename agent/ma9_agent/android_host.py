@@ -582,7 +582,7 @@ class AndroidHostSession:
                 and (res.status == "safety_stopped" or self._task_guard)):
             detail = self._task_guard or stop_detail("entry", res.stop_reason)
             res.report["guard_detail"] = detail
-            self._emit_log("[停机复核] " + stop_label(detail))
+            self._emit_log("[安全停机] " + stop_label(detail))
             cycle = getattr(self.context, "basic_cycle", None)
             if cycle is not None:
                 cycle.guard_detail = detail

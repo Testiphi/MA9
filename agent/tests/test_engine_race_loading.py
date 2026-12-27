@@ -61,11 +61,11 @@ class RaceLoadingTests(TestCase):
                         return_value=SimpleNamespace(alive=False, entry_signal=False)):
             return read_loading_track(host, self.recognizer, host.on_entry, **options)
 
-    def test_cutout_loading_copy_selects_the_map_after_two_local_captures(self):
+    def test_cutout_loading_copy_selects_the_map_in_one_local_capture(self):
         rows = [row("每日车辆战利品", y=285), row("铁道迷", y=337)]
         replay = _Replay([rows, rows])
         self.assertEqual(self.read_track(replay), RAIL)
-        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (2, 0, 1))
+        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (1, 0, 1))
         x, y, w, h = replay.last_roi
         self.assertLess(x, 590)
         self.assertGreater(x + w, 895)
@@ -73,19 +73,19 @@ class RaceLoadingTests(TestCase):
         self.assertGreater(y + h, 367)
         self.assertLess(w * h, 1600 * 720 // 4)
 
-    def test_conflicting_exact_tracks_reset_the_pair_without_full_frame_override(self):
+    def test_conflicting_exact_tracks_require_a_new_frame_without_full_frame_override(self):
         exact = [row("铁道迷")]
         conflict = [row("铁道迷"), row("曲直高速", y=374)]
-        replay = _Replay([exact, conflict, exact, exact])
+        replay = _Replay([conflict, exact])
         self.assertEqual(self.read_track(replay), RAIL)
-        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (4, 0, 1))
+        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (2, 0, 1))
 
-    def test_fallback_requires_exact_text_and_preserves_a_conflicting_city(self):
+    def test_weak_text_and_conflicting_city_are_not_allowed_to_select_a_route(self):
         exact = [row("铁道迷")]
-        low = [row("铁道迷", confidence=.79), row("樱花港", y=299)]
-        replay = _Replay([low, [row("限时赛事")], exact], {1: exact, 2: exact})
+        low = [row("铁道迷", confidence=.85)]
+        replay = _Replay([low, [row("铁道迷"), row("樱花港", y=299)], exact])
         self.assertEqual(self.read_track(replay), RAIL)
-        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (3, 2, 1))
+        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (3, 0, 1))
 
     def test_cup_alias_needs_the_shared_landmark_decoder(self):
         rows = [row("限时赛事", y=125), row("D级杯", y=247), row("城市穿梭")]

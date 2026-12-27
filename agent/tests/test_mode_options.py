@@ -313,7 +313,8 @@ class TicketModeTest(unittest.TestCase):
         ]:
             self.ctx.tasker.stopping = False
             args = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(raw))
-            with self.subTest(entry=entry), patch("ma9_agent." + family + ".run", return_value=True) as run:
+            with self.subTest(entry=entry), patch("ma9_agent.engine.bridge.gray_engine_enabled", return_value=False), \
+                    patch("ma9_agent." + family + ".run", return_value=True) as run:
                 self.assertFalse(run_ticket_task(self.ctx, self.root, args, "wrong_family"))
                 run.assert_not_called()
                 self.assertTrue(run_ticket_task(self.ctx, self.root, args, family))
@@ -326,6 +327,14 @@ class TicketModeTest(unittest.TestCase):
                 with patch("ma9_agent.mp_continuation.exclusive", lock):
                     self.assertFalse(run_ticket_task(self.ctx, self.root, args, family))
                     run.assert_called_once()
+        self.ctx.tasker.stopping = False
+        hunt = SimpleNamespace(node_name="每日寻车_入口", custom_action_param='{"kind":"hunt","rounds":0}')
+        with patch("ma9_agent.engine.bridge.run_desktop_daily", return_value=True) as bridged_hunt:
+            self.assertTrue(run_ticket_task(self.ctx, self.root, hunt, "daily_events"))
+            self.assertEqual(bridged_hunt.call_args.args[-1].mode, "preview")
+            with patch("ma9_agent.mp_continuation.exclusive", lock):
+                self.assertFalse(run_ticket_task(self.ctx, self.root, hunt, "daily_events"))
+            bridged_hunt.assert_called_once()
         # daily_loot defaults to the state-machine engine (bridge.run_desktop_daily) and respects lock handoff
         self.ctx.tasker.stopping = False
         loot_args = SimpleNamespace(node_name="每日车辆战利品_入口", custom_action_param='{"rounds": 0}')

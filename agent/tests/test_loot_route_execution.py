@@ -57,8 +57,8 @@ class LootRouteTests(unittest.TestCase):
             driver.return_value.accepted_progress = 0
             driver.return_value.fired_actions = 0
             self.assertIs(port.drive(Mock(), joining=False), Drive.FINISHED)
-            self.assertEqual(port.route_info["error"], "no_progress")
-            self.assertFalse(port.preflight_routes())
+            self.assertEqual(port.route_info["quality"], "no_progress")
+            self.assertTrue(port.preflight_routes())
 
     def test_route_proof_requires_acknowledged_inputs_and_expected_strategy(self):
         port = self.port()
@@ -114,15 +114,34 @@ class LootRouteTests(unittest.TestCase):
         self.assertFalse(weekly_routes(cat, self.rules))
         self.assertFalse(cat.get.call_args.kwargs["allow_leaf_fallback"])
 
-    def test_lost_identity_observes_receipt_without_any_driving(self):
+    def test_missing_banner_uses_the_weekday_route_and_a_recognized_map_takes_precedence(self):
         port = self.port()
-        port._bind_loading_strategy = Mock(return_value=(None, "unreadable"))
-        port._observe_until_result = Mock(return_value=Drive.FINISHED)
+        port._recognizer = Mock()
+        port.host.clock.wall.return_value = 1798356000
+        pair = port._scheduled_weekday_pair()
+        actual = next(p for p in port._routes if p != pair)
+        with patch("ma9_agent.engine.loot_host.read_loading_track", side_effect=[None, actual, pair]):
+            doc, source = port._bind_loading_strategy(Mock())
+            self.assertIs(doc, port._routes[pair])
+            self.assertEqual(source, "scheduled_weekday")
+            self.assertEqual(port._bind_loading_strategy(Mock()), (port._routes[actual], "loading_ocr"))
+            self.assertEqual(port._bind_loading_strategy(Mock()), (port._routes[pair], "loading_ocr_weekly"))
+
+    def test_without_a_document_smart_drive_runs_and_checks_the_real_finish(self):
+        port = self.port()
+        port._bind_loading_strategy = Mock(return_value=(None, "smart_drive"))
         with patch("ma9_agent.engine.loot_host.run_td_strategy_race") as driver:
+            driver.return_value = SimpleNamespace(status="finished_race", stop_reason="screen:result",
+                accepted_progress=97, fired_actions=0, touch_counts=dict(nitro_tap=4))
             for joining in (True, False):
                 self.assertIs(port.drive(Mock(), joining=joining), Drive.FINISHED)
-                self.assertFalse(port.preflight_routes())
-            driver.assert_not_called()
+                self.assertTrue(port.preflight_routes())
+                self.assertEqual(port.route_info["kind"], "smart_drive")
+                self.assertIsNone(driver.call_args.args[1])
+                self.assertTrue(driver.call_args.kwargs["smart_drive_fallback"])
+                self.assertTrue(driver.call_args.kwargs["verify_settlement"])
+                self.assertEqual(driver.call_args.kwargs["join_in_progress"], joining)
+            self.assertEqual(driver.call_count, 2)
 
 
 class CounterTests(unittest.TestCase):

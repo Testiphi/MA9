@@ -9,6 +9,15 @@ import kotlin.math.roundToInt
 internal object CaptureGeometry {
     private const val ASPECT = 16.0 / 9.0
 
+    /** A valid plane may omit padding after the last pixel of the last row. */
+    fun planeError(width: Int, height: Int, pixelStride: Int, rowStride: Int, remaining: Int): String? {
+        if (width !in 1..8192 || height !in 1..8192) return "capture_size"
+        if (pixelStride != 4 || rowStride < width*4 || rowStride > width*4+8192) return "capture_stride"
+        val end = rowStride.toLong() * (height-1) + width*4L
+        if (remaining < end || remaining.toLong() > rowStride.toLong()*height) return "capture_buffer"
+        return null
+    }
+
     fun surfaceSize(w: Int, h: Int): Pair<Int, Int> {
         require(w > 0)
         require(h > 0)

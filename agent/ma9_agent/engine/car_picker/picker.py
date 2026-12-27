@@ -15,7 +15,7 @@ from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
 from ..recovery import Fault, FaultError
 from .card_reader import CardReader
-from .policy import CarSelectionPolicy, candidate_keys
+from .policy import CarSelectionPolicy, LootCarPolicy, candidate_keys
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
 
@@ -180,8 +180,34 @@ class CarPicker:
             self.clock.sleep(.8)
         return PickerResult(PickerStatus.UNSURE, "fuel_skip_budget", fault=Fault.HOST)
 
+    def _visible_priority(self, run):
+        """Use the arrival frame for discovery. A fresh frame must still authorize the tap."""
+        if not isinstance(self.policy, LootCarPolicy) or self.policy.slot_order or self.fuel_skipped:
+            return None
+        seen = getattr(getattr(self.gateway, "tracker", None), "last", None)
+        if (not seen or seen.page != "loot_garage" or seen.risk.level > Risk.GLYPH
+                or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
+                or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):
+            return None
+        visible = self.reader.read_visible(seen.obs.frame, seen.obs.rows)
+        memory = ViewportMemory()
+        count = memory.observe(0, visible, is_eligible=self.policy.is_eligible)
+        snapshot = ScanSummary(0, False, False, False, count, tuple(memory.resolved), tuple(memory.fuelled),
+                               candidates_seen=memory.resolved_candidates())
+        action, target, reason = self.policy.decide(visible, snapshot)
+        if action != PolicyAction.PICK or not target or not self.policy.preferred(target):
+            return None
+        if not self._reconfirm_and_tap_card(seen, target):
+            return None
+        if run is not None:
+            run.log("picker_step", action="pick", reason=reason, swipes=0, visible=len(visible),
+                    uncertain=count, swept=False)
+        return self._confirm_detail_landing(target, snapshot)
+
     def _scan(self, run: Run | None) -> PickerResult:
         try:
+            if early := self._visible_priority(run):
+                return early
             seen, saw_left = self.scroller.ensure_origin()
         except FaultError as exc:
             return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)

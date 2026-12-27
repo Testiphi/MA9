@@ -8,6 +8,7 @@ Any unreadable or conflicting field sets ``uncertain=True, playable=False``.
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 from pathlib import Path
 import re
 from typing import Any, Callable, Mapping
@@ -23,7 +24,7 @@ from ...vehicle_screen import (
     card_roi,
     current_score,
     detect_cards,
-    read_page,
+    read_card_records,
 )
 from ...viewport import layout_of_frame, template_scales
 from .policy import DEFAULT_LOOT_TITLES, canonical_car_key
@@ -32,6 +33,16 @@ from .types import CarCandidate
 _BLOCKED = re.compile(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告")
 _FUEL_FRACTION = re.compile(r"(\d{1,2})\s*[/／|｜Il]\s*(\d{1,2})")
 _LOOT_KEYS: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
+
+
+def _pending_fuel(card: CarCandidate) -> CarCandidate:
+    return replace(card, fuel=None, capacity=None, playable=False, uncertain=True, reason="fuel_unverified")
+
+
+def _explicit_fuel(ev, box, pair):
+    area = card_region(box, 6, 177, 97, 224)
+    return any(re.fullmatch(r"\d{1,2}[/／]\d{1,2}", t) and _parse_fuel(t) == pair
+               for t, _, _ in words_in(ev, area, .90))
 
 
 def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
@@ -202,6 +213,16 @@ def _read_card_fuel(
         return None, True
     observed = only(seen)
     obs_inferred = bool(observed is not None and all(inf for _, p, inf in parsed_words if p == observed))
+    pill = card_patch(frame, box, 12, 190, 68, 24)
+    if observed and observed[0] > 0 and not obs_inferred and pill.size:
+        if _explicit_fuel(ev, box, observed):
+            b, g, r = np.moveaxis(pill[:, :, :3].astype(np.int16), 2, 0)
+            pink = (r-g > 65) & (r > 2*g) & (r > 115)
+            green = (g > b+15) & (2*b < g) & (g+8 >= r) & (2*r >= g) & (g > 75)
+            if pink.mean() >= .25 or green.mean() < .25:
+                return None, True
+            if not any(p is None and re.search(r"\d", t) for t, p, _ in parsed_words):
+                return observed, False
     local_roi = card_roi(box, 30, 183, 45, 35)
     local_text = read_number(local_roi) or ""
     local, local_inferred = _parse_fuel_detail(local_text)
@@ -213,16 +234,11 @@ def _read_card_fuel(
         inferred = obs_inferred and not (local == observed and not local_inferred)
     else:
         pair, inferred = local, local_inferred
-    pill = card_patch(frame, box, 12, 190, 68, 24)
     lime = _lime_ratio(pill)
     if pill.size and pair is not None and pair[0] > 0:
         b, g, r = np.moveaxis(pill[:, :, :3].astype(np.int16), 2, 0)
         if ((r-g > 65) & (r > 2*g) & (r > 115)).mean() >= .25:
             return None, True
-        explicit = any(re.fullmatch(r"\d{1,2}[/／]\d{1,2}", t) and _parse_fuel(t) == pair
-                       for t, _, _ in words_in(ev, area, .90))
-        if explicit and not inferred:
-            lime = float(((g > b+15) & (2*b < g) & (g+8 >= r) & (2*r >= g) & (g > 75)).mean())
     if pair is not None:
         if pair[0] == 0:
             confirmed_zero = (local == pair) or (lime < 0.20)
@@ -301,7 +317,7 @@ class CardReader:
         self.use_loot_templates = use_loot_templates
         self.tap_offset = tap_offset
 
-    def _template_hits(self, frame: np.ndarray) -> dict[str, tuple[tuple[int, int], float]]:
+    def _template_hits(self, frame: np.ndarray, boxes=()) -> dict[str, tuple[tuple[int, int], float]]:
         if not self.use_loot_templates:
             return {}
         loot_dir = self.images / "daily_loot"
@@ -312,9 +328,16 @@ class CardReader:
         fh = int(frame.shape[0])
         bounds = (x0, min(190, y0), x1, max(y1, fh - 36)) if fh > 730 else (x0, y0, x1, y1)
         hits: dict[str, tuple[tuple[int, int], float]] = {}
+        # On a measured grid the blueprints occupy only the right section of each card.
+        # Keep the full-strip fallback when the border detector did not find a complete row.
+        regions = [(x+int(w*.60), y, x+w, y+int(h*.9)) for x, y, w, h in boxes]
+        if not regions or len(regions) < 2:
+            regions = [bounds]
         for key in _LOOT_KEYS:
             try:
-                peak = template_peak(frame, loot_dir, key, bounds, fixed_centers=True, unique_above=0.90)
+                peaks = (template_peak(frame, loot_dir, key, area, fixed_centers=True, unique_above=.90)
+                         for area in regions)
+                peak = only(p for p in peaks if p and p.score >= .90)
             except Exception:
                 peak = None
             if peak is not None and peak.score >= 0.90:
@@ -392,14 +415,33 @@ class CardReader:
             frame = menu_pixels(frame)
         row_list = list(rows)
         ev = Evidence.for_frame(row_list, frame)
-        read_num = self._number_reader(frame, reread_roi, read_line)
-        tmpl_hits = self._template_hits(frame)
-        used_tmpls: set[str] = set()
         boxes = detect_cards(frame)
+        tmpl_hits = self._template_hits(frame, boxes)
         paired = self.use_loot_templates and not boxes and not tmpl_hits and _clear_loot_garage(frame, row_list, self.root)
-        records = (read_page(frame, row_list, list(self.catalog.values()), retry_ocr=reread_roi, paired_loot=paired)
-                   if boxes or paired else [])
+        def records(retry):
+            return read_card_records(frame, row_list, list(self.catalog.values()), retry, boxes=boxes,
+                                     paired_loot=paired, retry_fuel=False) if boxes or paired else ()
 
+        read_num = self._number_reader(frame, reread_roi, read_line)
+        # Evaluate the entire screen before asking ONNX to read individual crops. A
+        # verified priority candidate makes retries on unrelated cards unnecessary.
+        if self.use_loot_templates:
+            first = records(None)
+            fast = self._candidates(frame, ev, first, tmpl_hits, lambda roi: "", slot_offset)
+            if not reread_roi and not read_line:
+                return fast
+            if any(c.playable and not c.uncertain and canonical_car_key(c.title) in _LOOT_KEYS
+                   and _explicit_fuel(ev, c.box, (c.fuel, c.capacity)) for c in fast):
+                # Do not promote an ambiguous reading when a different card was verified.
+                return tuple(c if not c.playable or _explicit_fuel(ev, c.box, (c.fuel, c.capacity))
+                             else _pending_fuel(c) for c in fast)
+            if not any(c.uncertain or c.playable and (c.score is None or
+                       not _explicit_fuel(ev, c.box, (c.fuel, c.capacity))) for c in fast):
+                return fast
+        return self._candidates(frame, ev, records(reread_roi), tmpl_hits, read_num, slot_offset)
+
+    def _candidates(self, frame, ev, records, tmpl_hits, read_num, slot_offset):
+        used_tmpls: set[str] = set()
         # Order column-major (left-to-right, top-to-bottom) matching Asphalt 9 1-based slot numbering.
         records_sorted = sorted(records, key=lambda rec: (rec["card"][0] // 40, rec["card"][1]))
         candidates: list[CarCandidate] = []

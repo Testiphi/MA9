@@ -26,8 +26,13 @@ class SemanticNavigationTests(unittest.TestCase):
             read = daily_gallery(Observation(1, 0., frame, rows), root=ROOT)
             self.assertEqual(set(read.controls), {"战利品入口"})
             self.assertEqual(read.controls["战利品入口"].point, (363, h-57))
-            for suspect in ("限时充值奖励", "确认", "购买", "¥19", "价格", "蓝币"):
+            for suspect in ("限时充值奖励", "确认", "购买", "¥19", "价格"):
                 bad = daily_gallery(Observation(2, .3, frame, rows+(_row(350, 260, 120, 28, suspect),)), root=ROOT)
+                self.assertFalse(bad and "战利品入口" in bad.controls)
+            for caption in ("蓝币", "活动期间购买通行证", "交易价格："):
+                view = daily_gallery(Observation(2, .3, frame, rows+(_row(350, 260, 120, 28, caption),)), root=ROOT)
+                self.assertIn("战利品入口", view.controls)
+                bad = daily_gallery(Observation(2, .3, frame, rows+(_row(400, h-71, 88, 28, caption),)), root=ROOT)
                 self.assertFalse(bad and "战利品入口" in bad.controls)
             occluded = bind_capture(frame.copy(), overlay=(320, h-84, 440, h-30))
             hidden = daily_gallery(Observation(3, .6, occluded, rows), root=ROOT)

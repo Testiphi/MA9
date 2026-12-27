@@ -15,8 +15,22 @@ from ..viewport import action_layout, capture_overlay, layout_of_frame
 from .receipt_trade import _FORBID_REAL_MONEY_RE, _has_pink_trade_pill, _is_white_continue_button
 
 
+def blueprint_row(obs):
+    """Printed quantities and red trade values alone are not a currency bundle."""
+    if not obs.has("图纸", "交易价格") or re.search(r"\d,\d{3}", obs.text):
+        return False
+    words = obs.evidence.words
+    if sum("交易价格" in word.text for word in words) < 2:
+        return False
+    return not any(w.text in ("金币", "蓝币") and any(
+        re.fullmatch(r"[1-9]\d*", n.text) and 115 < n.y-w.y < 335 and abs(n.x-w.x) < 145
+        for n in words) for w in words)
+
+
 def needs_bundle(obs):
     """A missing risk label must not turn a damaged bundle into a plain receipt."""
+    if obs.once(blueprint_row) or "交易价格" in obs.text and not re.search(r"蓝币|金币|\d,\d{3}", obs.text):
+        return False  # Blueprint multipliers and trade values are not a currency bundle.
     if obs.has("交易价格", "蓝币") and layout_of_frame(obs.frame).is_ultrawide:
         return True
     has_gold = "金币" in obs.text or re.search(r"\d,\d{3}", obs.text)
@@ -34,14 +48,15 @@ def _action_strip(frame, button, scale):
     import cv2
 
     x, y = button.point
-    # Only the word occupies the middle. The full outline around it must
-    # stay white, even if the word itself still matches through a dialog.
-    w, h = round(80*scale), round(32*scale)
+    # The outer edge can meet a diagonal stripe. Verify the interior, including
+    # both margins beside the text, independently of the surrounding artwork.
+    w, h = round(74*scale), round(27*scale)
     a, b = round(42*scale), round(20*scale)
     plate = frame[y-h:y+h, x-w:x+w]
     white = cv2.inRange(plate, (196, 196, 196), (255, 255, 255))
     white[h-b:h+b, w-a:w+a] = 255
-    if cv2.countNonZero(white) < .99*white.size:
+    if (not white.size or cv2.countNonZero(white) < .94*white.size
+            or any(cv2.countNonZero(edge) < .87*edge.size for edge in (white[:, :w-a], white[:, w+a:]))):
         return False
     foot = frame[y-86:min(y+76, frame.shape[0])]
     if cv2.countNonZero(cv2.inRange(foot, (0, 168, 0), (100, 255, 255))) >= 28:

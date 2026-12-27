@@ -23,6 +23,7 @@ from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
 from .evidence import Control, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
+from .menu_evidence import navigation_risk
 from .observer import Observer, Outdated, Stopped
 from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
@@ -159,6 +160,7 @@ class Gateway:
         *,
         changed: Callable[[Any, Any], bool] | None = None,
         journal: Callable[..., Any] = lambda event, **fields: None,
+        diagnostics: bool = False,
         **_legacy: Any,
     ):
         del _legacy  # Legacy keyword compatibility only.
@@ -166,11 +168,41 @@ class Gateway:
         self.tracker, self.purse = Tracker(), Purse()
         self._changed = _frame_differs if changed is None else changed
         self._journal = journal
+        self._diagnostics = diagnostics
+        self._last_geometry = self._last_page = self._pending = None
+
+    def _observe_stages(self, seen):
+        from ..viewport import action_layout
+        obs = seen.obs
+        layout = action_layout(obs.frame)
+        if layout and layout != self._last_geometry:
+            self._journal("stage_result", stage="capture", capture_ms=self.observer.capture_ms, confirmed=True)
+            self._journal("stage_result", stage="viewport", confirmed=True, canvas_width=layout.canvas_width,
+                          canvas_height=layout.canvas_height, content_left=layout.active_left,
+                          content_right=layout.active_right, safe_left=layout.safe_inset_left,
+                          safe_right=layout.safe_inset_right)
+            self._last_geometry = layout
+        if self._last_page != (seen.page, seen.note):
+            cause = None if seen.page else ("ambiguous_page" if seen.note.startswith("conflict:") else "unknown_page")
+            self._journal("stage_result", stage="page", confirmed=bool(seen.page), cause=cause, page=seen.page,
+                          method="roi_ocr" if self.observer.last_roi_mode == "roi" else "full_ocr",
+                          ocr_ms=round(self.observer.reading*1000), capture_ms=self.observer.capture_ms)
+            self._last_page = seen.page, seen.note
+        if self._pending and seen.page:
+            old, effect, at = self._pending
+            elapsed = max(0, round((obs.at-at)*1000))
+            if old != seen.key or elapsed >= 3000:
+                self._journal("stage_result", stage="transition", page=seen.page, effect=effect,
+                              elapsed_ms=elapsed, confirmed=old != seen.key,
+                              cause=None if old != seen.key else "no_change")
+                self._pending = None
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
         sighting = self.observer.look(force_ocr=force_ocr, force_full=force_full)
         self.tracker.push(sighting)
         self.purse.watch(sighting)
+        if self._diagnostics:
+            self._observe_stages(sighting)
         return sighting
 
     def foreign_input(self) -> None:
@@ -220,6 +252,8 @@ class Gateway:
         if not starting and _START_LABEL.fullmatch(label) and not target.navigates:
             return veto("start_label")
         risk = now.raw if starting else now.risk
+        if effect in (Effect.OPEN, Effect.CONTINUE):
+            risk = navigation_risk(now, target)
         if now.spec.hazard:
             if effect is not Effect.DISMISS or not _HAZARD_LABEL.fullmatch(label):
                 return veto("hazard_page")
@@ -268,6 +302,11 @@ class Gateway:
         sent = self._send(lambda: send(proof.target), ask)
         if sent.verdict is Verdict.SENT and request.permit:
             self.ledger.advance(PRESSED)
+        if self._diagnostics:
+            self._journal("stage_result", stage="input", page=proof.seen.page, effect=request.effect.value,
+                          verdict=sent.verdict.value, confirmed=sent.verdict is Verdict.SENT)
+            if sent.dispatched:
+                self._pending = proof.seen.key, request.effect.value, self.observer.clock.monotonic()
         self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
                       seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
         if sent.dispatched:

@@ -14,6 +14,7 @@ internal class FrameGate<T : Any> {
     class Request<T : Any>(val owner: Any) {
         val ready = CountDownLatch(1)
         var value: T? = null
+        @Volatile var dropped: String? = null
     }
 
     private val pending = AtomicReference<Request<T>?>(null)
