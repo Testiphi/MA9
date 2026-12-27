@@ -165,6 +165,46 @@ class RotationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("MA9_PS_SAMPLES"), "Local event replay requires private inputs")
 class RecordedPairTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("MA9_PS_LIVE"), "local post-race carousel and loading frames")
+    def test_post_trial_card_recheck_and_loading_after_long_title(self):
+        import cv2
+        import numpy as np
+        from unittest.mock import Mock
+        from engine_kit import VirtualClock
+        from ma9_agent.daily_event_screen import image_folder
+        from ma9_agent.engine.daily_event_host import DailyEventHost
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+        from ma9_agent.engine.race_loading import read_loading_track
+        from ma9_agent.race_strategy_schema import RaceStrategyCatalog
+        from ma9_agent.track_recognizer import TrackRecognizer
+        from tools.replay_android_ocr import AndroidReplayOcr
+
+        def frame(number):
+            path = Path(os.environ["MA9_PS_LIVE"])/f"s{number:04}.png"
+            return cv2.resize(cv2.imdecode(np.fromfile(path, np.uint8), 1), (1280, 720))
+
+        root = Path(__file__).resolve().parents[2]
+        ocr = AndroidReplayOcr(root / "android/app/src/main/assets/ma9_bundle/ocr")
+        pages = DEFAULT_REGISTRY.catalog_for(("daily.condition",), root=root, read_part=ocr,
+                                            read_line=lambda f, r, **kw: ocr(f, r, only_rec=True, **kw))
+        clock, frames = VirtualClock(), iter((frame(51), frame(58), frame(60)))
+        observer = Observer(lambda: next(frames), ocr, pages, clock, lambda: False,
+                            roi_provider=DEFAULT_ROI_PROVIDER, batch_roi=lambda f, r: read_roi_batch(ocr, f, r))
+        host = NS(clock=clock, journal=Mock(), tap=Mock(return_value=True), observer=observer,
+                  gateway=Gateway(observer, self.fail, None))
+        rotation = ConditionRotation(set(), set(), parked=TRIAL)
+        port = NS(_ev_dir=image_folder(root)/"daily_events", _inspected_tiles=[], _sweep=GallerySweep(),
+                  host=host, condition_rotation=rotation)
+        self.assertEqual(host.gateway.look().page, "daily_gallery")
+        self.assertTrue(DailyEventHost.seek_gallery(port))
+        self.assertEqual(rotation.pending, DEBUT)
+        self.assertEqual((observer.full_ocr_calls, host.tap.call_count), (3, 1))
+        loader = NS(clock=clock, capture=Mock(return_value=frame(8)), read_part=ocr)
+        tracks = RaceStrategyCatalog.load(root/"data/generated/all_261_strategies_v2.json")
+        self.assertEqual(read_loading_track(loader, TrackRecognizer(tracks), Mock()), ("神山垭口", "坠落"))
+        loader.capture.assert_called_once()
+
     def test_current_gallery_both_hubs_and_the_prescribed_and_selected_car(self):
         import cv2
         import numpy as np

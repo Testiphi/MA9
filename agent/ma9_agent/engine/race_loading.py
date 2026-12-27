@@ -13,7 +13,8 @@ from ..viewport import capture_overlay, layout_of_frame
 
 # The event card covers the left side. The loading title and its context sit
 # to its right, anchored to the middle of the screen across phone and tablet.
-_LOADING_COPY = (395, 75, 555, 340)
+# A wrapped three-line event title pushes the track below the second line.
+_LOADING_COPY = (395, 75, 555, 405)
 _LOOT_TITLE = (375, 211, 568, 202)
 _CUP_GRADES = frozenset(screen.GRADES)
 

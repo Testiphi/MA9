@@ -297,7 +297,10 @@ class DailyEventHost:
 
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
-        seen = self.host.gateway.look(force_ocr=True)
+        # The standard gallery ROI intersects a wrapped title twice. Compare
+        # complete captures on both sides of a condition-card selection.
+        seen = (self.host.gateway.look(force_full=True) if self.condition_rotation
+                else self.host.gateway.look(force_ocr=True))
         if seen.page != "daily_gallery":
             return False
         if self.condition_rotation:

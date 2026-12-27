@@ -117,4 +117,11 @@ class RaceLoadingTests(TestCase):
     def test_ocr_region_remains_local_on_taller_design_canvas(self):
         frame, _ = capture_canvas(np.full((802, 1280, 3), 16, np.uint8))
         x, y, w, h = loading_text_roi(frame)
-        self.assertEqual((x, y, w, h), (395, 75, 555, 340))
+        self.assertEqual((x, y, w, h), (395, 75, 555, 405))
+        self.assertGreater(y+h, 435)
+
+    def test_three_line_event_copy_keeps_the_track_and_stays_in_one_roi(self):
+        replay = _Replay([[row("LEGO TECHNIC BUGATTI", y=240), row("试驾赛事", y=338), row("坠落", y=400)]])
+        self.assertEqual(self.read_track(replay), ("神山垭口", "坠落"))
+        self.assertEqual((replay.captures, replay.local_calls, replay.full_calls), (1, 1, 0))
+        self.assertLess(replay.last_roi[2]*replay.last_roi[3], 1600*720//4)

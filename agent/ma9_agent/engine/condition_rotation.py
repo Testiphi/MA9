@@ -188,7 +188,7 @@ class ConditionRotation:
             host.clock.sleep(.18)
             fresh = host.gateway.look(force_full=True)
             check = self._next(port, fresh)
-            if not check or not control.same(check[0]) or check[1] != title:
+            if not check or not control.same(check[0]) or title and check[1] and check[1] != title:
                 return True  # Observe the new position again before any input.
             if image is not None and (check[2] is None or image.shape != check[2].shape
                                       or cv2.absdiff(image, check[2]).mean() >= 12):
@@ -202,7 +202,7 @@ class ConditionRotation:
                 port._inspected_tiles.append(image.copy())
                 self.prefer_neighbour = False
             else:
-                self.pending = title
+                self.pending = check[1] or title
                 self.prefer_neighbour = False
             host.journal("condition_gallery", action="preview" if image is not None else "enter")
             host.clock.sleep(1.1)
