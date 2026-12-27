@@ -462,10 +462,11 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         controls["发车"] = start
     elif ticket_offered:
         controls["票券发车"] = start
-    # Keep the fingerprint reader identical from selection through free-start confirmation.
-    # A clipped numeric prefix can still look like a complete decimal to a local OCR pass.
+    # The standard detail ROIs omit the prescribed-vehicle banner. Keep its proof
+    # and the start price in the same complete observation through hand-off.
     return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price),
-                    facts, controls, provisional=provisional, prefer_full_ocr=bool(zero_verified))
+                    facts, controls, provisional=provisional,
+                    prefer_full_ocr=bool(zero_verified or "规定车辆" in obs.text))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:

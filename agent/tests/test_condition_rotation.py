@@ -177,7 +177,19 @@ class RecordedPairTests(unittest.TestCase):
                 self.assertEqual(seen.facts["price"], 2)
                 self.assertIn("票券发车", seen.read.controls)
                 if name == "ps-trial-select":
+                    from engine_kit import VirtualClock
                     from ma9_agent.engine.condition_rotation import direct_condition_car
+                    from ma9_agent.engine.observer import Observer
+                    from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+
+                    reader = Observer(lambda: f.copy(), ocr, catalog, VirtualClock(), lambda: False,
+                                      roi_provider=DEFAULT_ROI_PROVIDER,
+                                      batch_roi=lambda frame, rois: read_roi_batch(ocr, frame, rois))
+                    first = reader.look()
+                    seen = reader.look()
+                    self.assertIn("规定车辆", first.obs.text)
+                    self.assertIn("规定车辆", seen.obs.text)
+                    self.assertEqual(reader.full_ocr_calls, 2)
                     memo = NS(hub_seen=True, event_identity=TRIAL, port=port)
                     result = direct_condition_car(NS(memo=memo, log=lambda *a, **kw: None), seen)
                     self.assertEqual(result.state, "launch")
