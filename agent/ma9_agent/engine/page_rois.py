@@ -219,6 +219,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "daily_gallery": PageRoiSet("daily_gallery", (
         WALLET_ROI,
         AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top", ultrawide_stretch=True, ultrawide_pad=(48, 0, 0, 0)),
+        # Keep the full description around the modal guard. Its right-hand
+        # fragment alone cannot distinguish prize text from a currency offer.
+        AnchorRoi("gallery_rules", (48, 260, 845, 429), "left", "center",
+                  ultrawide_stretch=True, ultrawide_pad=(45, 0, 0, 0)),
         AnchorRoi("gallery_featured", (1040, 116, 1266, 290), "right", "center", ultrawide_stretch=True),
         AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom", ultrawide_pad=(-52, 36, -44, 8)),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),

@@ -684,6 +684,23 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
                     self.assertTrue(res.dispatched, res)
                     self.assertEqual(len(taps), 1)
 
+    def test_daily_gallery_keeps_rule_and_prize_context_with_the_modal_guard(self):
+        for h, w in ((720, 1280), (800, 1280), (802, 1280), (882, 1280),
+                     (720, 1360), (720, 1440), (720, 1560), (720, 1600)):
+            f = np.zeros((h, w, 3), dtype=np.uint8)
+            layout = layout_of_frame(f)
+            rects = DEFAULT_ROI_PROVIDER.rois_for("daily_gallery", f)
+            for box, anchor in (((85, 272, 712, 144), "left"), ((440, 272, 400, 138), "center")):
+                x, y, width, height = _project_box(box, layout, anchor, "center")
+                self.assertTrue(any(l <= x and t <= y and r >= x + width and b >= y + height
+                                    for l, t, r, b in rects), (h, w, box, rects))
+            # The complete text stays local, including on expanded ultrawide layouts.
+            spec = PAGE_ROI_TABLE["daily_gallery"]
+            from ma9_agent.engine.page_rois import DefaultRoiProvider, PageRoiSet
+            before = PageRoiSet(spec.page, tuple(r for r in spec.rois if r.name != "gallery_rules"))
+            old_ratio = DefaultRoiProvider({spec.page: before}).pixel_ratio(spec.page, f)
+            self.assertLess(DEFAULT_ROI_PROVIDER.pixel_ratio(spec.page, f) - old_ratio, .075)
+
     def test_daily_gallery_featured_and_loot_hub_club_tabs_stay_inside_l1_rois(self):
         """Real 16:9/16:10/20:9 daily_gallery '精选奖励' and loot_hub '俱乐部奖励' must never drop off L1 ROI."""
         for label, shape in (("16:9", (720, 1280, 3)), ("16:10", (802, 1280, 3)), ("20:9", (720, 1600, 3))):
