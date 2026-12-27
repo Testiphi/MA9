@@ -52,6 +52,49 @@ def host(*fresh, digit="2"):
 
 
 class GalleryTicketReviewTests(unittest.TestCase):
+    def test_text_on_the_swipe_lane_only_allows_a_rechecked_different_timed_body(self):
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.evidence import PageRead, PageSpec, PageCatalog
+        from ma9_agent.engine.gallery_preview import preview_loot_from_trial
+        from ma9_agent.engine.gateway import Gateway
+        from ma9_agent.engine.observer import Observer
+
+        base = view(720, 205)
+        base.frame[537:614, 231:342] = (170, 68, 32)
+        first = row("试驾免费试驾指定豪车，并收集蓝币，为其即将上架的限", (88, 273, 707, 36))
+        last = row("时卡包做好购买准备。", (87, 306, 270, 35))
+        rows = (base.rows[0], row("试驾赛事", (366, 216, 176, 43)), first, last,
+                base.rows[2], row("03天08小时", (398, 483, 114, 26)),
+                row("TECHNIC", (444, 562, 84, 18)), row("进入", (666, 643, 58, 31)))
+        def attempt(more=(), *, change=False):
+            port = host()
+            port.read_line = lambda f, roi: [r for r in (first, last) if tuple(r["box"]) == roi]
+            port.clock, port.stopping = VirtualClock(), lambda: False
+            port.tap = Mock(return_value=True)
+            port.journal = Mock()
+            port.catalog = PageCatalog((PageSpec("daily_gallery", lambda _: PageRead(
+                ("browse",), dict(nav_node="daily.gallery", blue_tokens=30, coins=4000))),))
+            port.read = Mock(side_effect=(rows, rows, (*rows, *more)))
+            changed = base.frame.copy()
+            if change:
+                changed[537:614, 231:342] = (10, 43, 226)
+            port.capture = Mock(side_effect=(base.frame, base.frame, changed))
+            port.gateway = Gateway(Observer(port.capture, port.read, port.catalog, port.clock, port.stopping),
+                                   port.tap, None)
+            initial = port.gateway.look()
+            self.assertEqual(initial.risk.level, Risk.OFFER)
+            self.assertFalse(can_scroll_gallery(initial, port.read_line))
+            outcome = preview_loot_from_trial(port, initial, [])
+            if not outcome:
+                port.tap.assert_not_called()
+            else:
+                port.tap.assert_called_once_with(286, 575)
+            return outcome
+        self.assertTrue(attempt())
+        self.assertFalse(attempt(change=True))
+        for word in ("确认", "取消", "立即购买", "充值", "广告", "¥1", "关闭", "继续"):
+            self.assertFalse(attempt((row(word, (240, 550, 94, 31), .05),)), word)
+
     def test_trial_event_description_only_permits_scroll_after_two_independent_full_reads(self):
         for h in (720, 800):
             base = view(h)

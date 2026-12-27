@@ -17,6 +17,9 @@ from ..device_port import ReceiptOverlay
 from ..loot_replay import load_loot_rules
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
+from .gallery_preview import preview_loot_from_trial
+from .gallery_ticket import _clear_lane
+from ..viewport import action_layout
 from .fuel_fast_forward import handle_fuel_fast_forward
 from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
 from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
@@ -78,6 +81,7 @@ class LootHost:
     _drained: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
+    _trial_previews: list = field(default_factory=list, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
@@ -120,6 +124,15 @@ class LootHost:
         seen = self.host.gateway.look(force_ocr=True, force_full=True)
         if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
             self.host.gateway.purse.read(seen.facts)
+        if (seen.page == "daily_gallery" and sorted(seen.risk.words) == ["蓝币", "购买"]
+                and (layout := action_layout(seen.obs.frame)) and not _clear_lane(seen.obs, layout)):
+            if preview_loot_from_trial(self.host, seen, self._trial_previews):
+                self.host.journal("gallery_intro_review", confirmed=True)
+                return True
+            self.last_error_facts = dict(phase="gallery_risk")
+            self.host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
+                              risk_band="description", reason="gallery_risk")
+            return False
         moved = self._sweep.scroll(self.host, seen, 480)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)

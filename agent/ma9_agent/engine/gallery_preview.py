@@ -7,6 +7,7 @@ from ..screen_evidence import compact, confidence, only
 from ..viewport import action_layout, capture_overlay
 from .evidence import Control, PageCatalog, PageRead, PageSpec, Risk
 from .gallery_ticket import _TIME, _trial_intro_proof
+from .gallery_semantics import carousel_slots, safe_card_body
 from .gateway import Effect, Gateway, Verdict
 from .observer import Observer
 from .recovery import Fault, FaultError
@@ -58,23 +59,67 @@ def _proof(host, seen, directory, visited):
     return (x, y), tile, timer, intro
 
 
+def _loot_proof(host, seen, visited):
+    """For loot, prove a different timed body, never the trial's own CTA or a swipe lane."""
+    import cv2
+    from .gallery_ticket import _clear_lane
+
+    if (seen.page != "daily_gallery" or not seen.spec or seen.spec.hazard or seen.spec.modal
+            or seen.read.provisional or seen.risk.level != Risk.OFFER
+            or sorted(seen.risk.words) != ["蓝币", "购买"]):
+        return None
+    obs = seen.obs
+    layout = action_layout(obs.frame)
+    if not layout:
+        return None
+    centers = tuple(screen.timed_centers(obs.frame))
+    if len(centers) < 3:
+        return None
+    for x, y in carousel_slots(obs):
+        if (not any(abs(x-c) < 10 for c in centers) or not safe_card_body(obs, (x, y))
+                or not _clear_lane(obs, layout, body_x=x)):
+            continue
+        timer = only(w for w in obs.evidence.words if w.score >= .90 and _TIME.fullmatch(w.text)
+                     and abs(w.x-x) < 45 and 56 <= y-w.y <= 158)
+        if not timer:
+            continue
+        tile = obs.frame[y-34:y+34, x-50:x+50]
+        if (tile.shape[:2] != (68, 100) or float(tile.std()) < 16
+                or any(old.shape == tile.shape and cv2.absdiff(old, tile).mean() < 12 for old in visited)):
+            continue
+        intro = _trial_intro_proof(host, seen, body_x=x)
+        if intro:
+            return (x, y), tile.copy(), timer.text, intro
+    return None
+
+
+def preview_loot_from_trial(host, initial, visited):
+    if len(visited) >= 3:
+        return False
+    return _preview(host, initial, visited, lambda seen: _loot_proof(host, seen, visited))
+
+
 def preview_from_trial(port, initial):
     """Only a new card's art can be selected. No enter, claim, refill or start control exists here."""
-    import cv2
-
     if (port.mode_key not in ("daily.hunt", "daily.hunt_native", "daily.condition")
             or not port._ev_dir or initial.risk.level != Risk.OFFER
             or sorted(initial.risk.words) != ["蓝币", "购买"]):
         return False
-    host = port.host
-    first = _proof(host, initial, port._ev_dir, port._inspected_tiles)
+    return _preview(port.host, initial, port._inspected_tiles,
+                    lambda seen: _proof(port.host, seen, port._ev_dir, port._inspected_tiles))
+
+
+def _preview(host, initial, visited, inspect):
+    import cv2
+
+    first = inspect(initial)
     if not first:
         return False
     point, tile, timer, intro = first
 
     def read(obs):
         fresh = host.catalog.read(obs)
-        candidate = _proof(host, fresh, port._ev_dir, port._inspected_tiles)
+        candidate = inspect(fresh)
         if not candidate or action_layout(obs.frame) != action_layout(initial.obs.frame):
             return None
         pt, art, stamp, proof = candidate
@@ -106,6 +151,6 @@ def preview_from_trial(port, initial):
         host.gateway.foreign_input()
     if sent.verdict is not Verdict.SENT:
         raise FaultError(Fault.HOST, "gallery_preview_unconfirmed")
-    port._inspected_tiles.append(tile.copy())
+    visited.append(tile.copy())
     host.clock.sleep(1.1)
     return True
