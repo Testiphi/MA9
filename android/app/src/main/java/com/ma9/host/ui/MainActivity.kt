@@ -2,6 +2,7 @@ package com.ma9.host.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -23,7 +24,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ma9.host.Ma9Application
@@ -45,7 +48,7 @@ import java.util.concurrent.Executors
 
 /**
  * Open-Beta dual-theme Android host main screen:
- *   - Non-root out-of-the-box readiness (Overlay + Accessibility + MediaProjection) & 8-channel picker;
+ *   - First-run permissions (overlay, either input backend, and screen capture) & 8-channel picker;
  *   - 3 flagship pure-engine entries on the primary screen + collapsible experimental fold;
  *   - Dual-channel pure-data rule-pack hot-updater + loopback-only LocalDashboardWebView.
  */
@@ -66,7 +69,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvRunStateDetail: TextView
     private lateinit var tvPermissionSummary: TextView
     private lateinit var tvChannelSummary: TextView
-    private lateinit var tvShizukuOptional: TextView
+    private lateinit var tvEmergencyStopHint: TextView
     private lateinit var tvRulePackStatus: TextView
     private lateinit var tvLogOutput: TextView
 
@@ -133,7 +136,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(svc)
             }
-            Toast.makeText(this, "悬浮窗已启动，请切回游戏点开始", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "悬浮台正在启动，就绪后可切回游戏点开始", Toast.LENGTH_LONG).show()
         }
         refreshPermissions()
     }
@@ -211,7 +214,7 @@ class MainActivity : AppCompatActivity() {
         tvRunStateDetail = findViewById(R.id.tvRunStateDetail)
         tvPermissionSummary = findViewById(R.id.tvPermissionSummary)
         tvChannelSummary = findViewById(R.id.tvChannelSummary)
-        tvShizukuOptional = findViewById(R.id.tvShizukuOptional)
+        tvEmergencyStopHint = findViewById(R.id.tvEmergencyStopHint)
         tvRulePackStatus = findViewById(R.id.tvRulePackStatus)
         tvLogOutput = findViewById(R.id.tvLogOutput)
 
@@ -281,7 +284,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
         findViewById<Button>(R.id.btnGrantAccessibility).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openPermissionSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "无障碍设置")
+        }
+        findViewById<Button>(R.id.btnRestrictedSettingsHelp).apply {
+            visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) View.VISIBLE else View.GONE
+            setOnClickListener { showRestrictedSettingsHelp() }
         }
         findViewById<Button>(R.id.btnGrantShizuku).setOnClickListener { handleShizukuClick() }
         findViewById<Button>(R.id.btnGrantShizuku).setOnLongClickListener {
@@ -293,7 +300,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnStartProjection).setOnClickListener {
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "请先点「1.悬浮窗」开启悬浮窗权限", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请先点「悬浮窗权限」开启权限", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -308,7 +315,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnToggleOverlayConsole).setOnClickListener {
             if (!Ma9ForegroundService.isProjectionReady) {
-                Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请先点「授权屏幕捕获」", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             startService(
@@ -318,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // 3 Flagship Core Buttons (Non-root Accessibility ready!)
+        // Flagship task controls.
         btnLootDryRun.setOnClickListener {
             val mode = if (cbInspectOnly.isChecked) "inspect" else "select"
             launchTaskWithFeedback(
@@ -429,8 +436,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPauseResume.setOnClickListener {
-            if (EmergencyStopBus.isWaitingForInput() && !Ma9AccessibilityService.isConnected()) {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            if (EmergencyStopBus.isWaitingForInput() && !Ma9Application.inputRouter.isReady()) {
+                showMissingInput()
                 return@setOnClickListener
             }
             startService(Intent(this, Ma9ForegroundService::class.java).apply {
@@ -615,7 +622,7 @@ class MainActivity : AppCompatActivity() {
             findViewById<TextView>(id).setTextColor(textPri)
         }
         for (id in listOf(
-            R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvShizukuOptional,
+            R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvEmergencyStopHint,
             R.id.tvRulePackStatus, R.id.tvAppUpdateStatus,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
@@ -636,7 +643,8 @@ class MainActivity : AppCompatActivity() {
             btn.setTextColor(if (active) Color.WHITE else idleFg)
         }
         for (secId in listOf(
-            R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnToggleOverlayConsole,
+            R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnRestrictedSettingsHelp,
+            R.id.btnToggleOverlayConsole,
             R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
             R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
             R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
@@ -651,16 +659,52 @@ class MainActivity : AppCompatActivity() {
         renderStatusBanner(Ma9ForegroundService.currentSnapshot)
     }
 
+    private fun showRestrictedSettingsHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("遇到受限设置？")
+            .setMessage(
+                "Android 13 及以上的部分手机可能限制开启无障碍服务。MA9 无障碍可模拟游戏内点击和滑动，" +
+                    "也能在任务运行时监听音量下键以便急停。这是敏感权限，请确认用途后在系统设置中手动授权。\n\n" +
+                    "在 MA9 的应用信息页，点右上角三个点 → 允许受限制的设置 → 按系统提示验证身份，" +
+                    "然后返回无障碍设置开启 MA9。各品牌的菜单名称和位置可能不同。\n\n" +
+                    "如果应用信息页没有这个选项，请先到无障碍设置尝试开启一次 MA9，再回应用信息页查看。",
+            )
+            .setPositiveButton("打开应用信息") { _, _ ->
+                openPermissionSettings(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                    "应用信息",
+                )
+            }
+            .setNeutralButton("打开无障碍设置") { _, _ ->
+                openPermissionSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "无障碍设置")
+            }
+            .show()
+    }
+
+    private fun openPermissionSettings(intent: Intent, label: String) {
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "请在系统设置中手动打开${label}", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "请在系统设置中手动打开${label}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun handleShizukuClick() {
         val sz = Ma9Application.shizukuBackend
         when {
-            !sz.isBinderAlive() ->
-                Toast.makeText(this, "未开启 Shizuku（免 Root 无障碍已可直接开跑）", Toast.LENGTH_LONG).show()
             sz.isReady() ->
-                Toast.makeText(this, "Shizuku 多指加速已启用", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Shizuku 输入已就绪", Toast.LENGTH_SHORT).show()
+            !sz.isBinderAlive() -> {
+                val opened = sz.openShizukuManagerApp()
+                val message = if (opened) "请启动 Shizuku 服务，再返回 MA9 授权"
+                    else "请先安装并启动 Shizuku，或使用无障碍输入"
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
             sz.hasPermission() -> {
                 sz.ensureBound(force = true)
-                Toast.makeText(this, "正在连接 Shizuku 加速...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "正在连接 Shizuku 输入…", Toast.LENGTH_SHORT).show()
             }
             sz.shouldShowRationale() -> {
                 Toast.makeText(this, "请在 Shizuku 应用中勾选 MA9", Toast.LENGTH_LONG).show()
@@ -688,18 +732,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchMediaProjectionPrompt() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            AlertDialog.Builder(this)
+                .setTitle("系统弹窗请务必选择【整个屏幕】")
+                .setMessage("请勿选择单个应用。MA9 需要在你切回游戏后持续识别游戏画面。")
+                .setPositiveButton("继续授权") { _, _ -> requestScreenCapture() }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            requestScreenCapture()
+        }
+    }
+
+    private fun requestScreenCapture() {
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projectionLauncher.launch(pm.createScreenCaptureIntent())
+    }
+
+    private fun showMissingInput() {
+        Toast.makeText(this, "请开启 MA9 无障碍，或启动并授权 Shizuku", Toast.LENGTH_LONG).show()
+        rootScroll.smoothScrollTo(0, cardPermissions.top)
     }
 
     private fun launchTrialContinuousCycle() {
         val snap = Ma9ForegroundService.currentSnapshot
         if (!snap.projectionReady) {
-            Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先点「授权屏幕捕获」", Toast.LENGTH_SHORT).show()
             return
         }
         if (!Ma9Application.inputRouter.isReady()) {
-            Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
+            showMissingInput()
             return
         }
         if (snap.state == HostRunState.RUNNING ||
@@ -729,14 +791,14 @@ class MainActivity : AppCompatActivity() {
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
         if (taskId != "webhook_test" && !snap.projectionReady) {
-            Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先点「授权屏幕捕获」", Toast.LENGTH_SHORT).show()
             return
         }
         if (taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
             params.optString("mode") != "inspect" &&
             !Ma9Application.inputRouter.isReady()
         ) {
-            Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
+            showMissingInput()
             return
         }
         if (snap.state == HostRunState.RUNNING ||
@@ -813,8 +875,7 @@ class MainActivity : AppCompatActivity() {
             HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT,
         )
         btnPauseResume.text = when (snap.state) {
-            HostRunState.WAITING_INPUT -> if (Ma9AccessibilityService.isConnected()) "▶ 继续" else "无障碍设置"
-            HostRunState.PAUSED -> "▶ 继续"
+            HostRunState.WAITING_INPUT, HostRunState.PAUSED -> "▶ 继续"
             else -> "⏸ 暂停"
         }
         btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING ||
@@ -827,15 +888,23 @@ class MainActivity : AppCompatActivity() {
         val overlayOk = Settings.canDrawOverlays(this)
         val a11yOk = Ma9AccessibilityService.isConnected()
         val projOk = Ma9ForegroundService.isProjectionReady
-        val sz = Ma9Application.shizukuBackend
+        val shizukuOk = Ma9Application.shizukuBackend.isReady()
+        val inputDetail = when {
+            shizukuOk && a11yOk -> "Shizuku 和无障碍均已就绪，优先使用 Shizuku"
+            shizukuOk -> "Shizuku 已就绪，无障碍可保持关闭"
+            a11yOk -> "无障碍已就绪，可另外授权 Shizuku 启用多指输入"
+            else -> "待配置，开启无障碍或授权 Shizuku 即可"
+        }
         tvPermissionSummary.text =
-            "悬浮窗：${if (overlayOk) "已开" else "未开"}  ·  " +
-                "无障碍：${if (a11yOk) "已开" else "未开"}  ·  " +
-                "悬浮台：${if (projOk) "运行中" else "未启动"}"
-        tvShizukuOptional.text = if (sz.isReady()) {
-            "进阶竞速加速（可选）：Shizuku 多指已启用"
+            "悬浮窗（必需）：${if (overlayOk) "已授权" else "待授权"}\n" +
+                "屏幕捕获（必需）：${if (projOk) "运行中" else "待授权"}\n" +
+                "输入方式（二选一）：$inputDetail"
+
+        val stopControls = if (a11yOk) "音量下键、悬浮红键" else "悬浮红键"
+        tvEmergencyStopHint.text = if (NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            "任务急停：$stopControls、通知栏「停止」"
         } else {
-            "进阶竞速加速（可选）：未开启也可跑战利品与多人"
+            "任务急停：$stopControls。允许 MA9 通知后，也可在通知栏点「停止」。"
         }
     }
 

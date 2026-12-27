@@ -62,7 +62,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="1. 开权限  →  2. 启动悬浮窗  →  3. 回游戏点开始"
+            android:text="开启悬浮窗，配置任一输入方式，再授权屏幕捕获。切回游戏后，在悬浮台点开始。"
             android:textSize="12.5sp" />
 
         <!-- Live Run Status + Stop Controls -->
@@ -87,7 +87,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:text="开启无障碍与悬浮窗后点「启动悬浮窗」"
+                android:text="完成启动准备后，切回游戏点开始"
                 android:textSize="12sp" />
 
             <LinearLayout
@@ -177,31 +177,65 @@
                 <Button
                     android:id="@+id/btnGrantOverlay"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="1.悬浮窗"
-                    android:textSize="12.5sp" />
-
-                <Button
-                    android:id="@+id/btnGrantAccessibility"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:text="2.无障碍"
+                    android:minHeight="48dp"
+                    android:text="悬浮窗权限"
                     android:textSize="12.5sp" />
 
                 <Button
                     android:id="@+id/btnStartProjection"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
-                    android:layout_weight="1.35"
+                    android:layout_weight="1"
                     android:backgroundTint="#0F6CBD"
-                    android:text="3.启动悬浮窗"
+                    android:minHeight="48dp"
+                    android:text="授权屏幕捕获"
                     android:textColor="#FFFFFF"
                     android:textSize="12.5sp" />
             </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnGrantAccessibility"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:text="无障碍设置"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnGrantShizuku"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:text="Shizuku 授权"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnRestrictedSettingsHelp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="遇到受限设置？"
+                android:textSize="12.5sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvEmergencyStopHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textSize="12.5sp" />
 
             <Button
                 android:id="@+id/btnToggleOverlayConsole"
@@ -210,30 +244,6 @@
                 android:layout_marginTop="6dp"
                 android:text="☰ 展开 / 收起悬浮面板"
                 android:textSize="12.5sp" />
-
-            <!-- Optional Shizuku Acceleration Strip -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvShizukuOptional"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="进阶竞速加速（可选）：未开启也可直接开跑"
-                    android:textSize="11.5sp" />
-
-                <Button
-                    android:id="@+id/btnGrantShizuku"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:text="Shizuku 加速"
-                    android:textSize="11.5sp" />
-            </LinearLayout>
         </LinearLayout>
 
         <!-- Card 2: 3 Pure-Engine Flagship Entries -->
