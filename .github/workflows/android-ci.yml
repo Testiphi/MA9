@@ -57,13 +57,22 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Ensure Android SDK Platform 34 and Build-Tools
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK is missing}}"
+          missing=()
+          if [[ ! -s "$sdk/platforms/android-34/android.jar" ]]; then
+            missing+=("platforms;android-34")
+          fi
+          if [[ ! -x "$sdk/build-tools/34.0.0/aapt2" ]]; then
+            missing+=("build-tools;34.0.0")
+          fi
+          if (( ${#missing[@]} )); then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "${missing[@]}"
+          fi
+          test -s "$sdk/platforms/android-34/android.jar"
+          test -x "$sdk/build-tools/34.0.0/aapt2"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4

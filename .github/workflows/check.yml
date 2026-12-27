@@ -6,6 +6,7 @@ on:
       - "**"
     paths:
       - ".github/workflows/check.yml"
+      - "android/app/build.gradle.kts"
       - "assets/**"
       - "agent/**"
       - "tools/**"
@@ -16,6 +17,7 @@ on:
       - "**"
     paths:
       - ".github/workflows/check.yml"
+      - "android/app/build.gradle.kts"
       - "assets/**"
       - "agent/**"
       - "tools/**"

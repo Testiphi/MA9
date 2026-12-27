@@ -148,6 +148,8 @@ jobs:
           }
           python -m unittest tools/tests/test_verify_runtime_bundle.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest tools/tests/test_baseline_packager.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/build_rule_pack.py build --version "2026.01.01-ci1" --out-dir build/ci-rule-pack --pack-out build/ci-rule-pack/ma9-rules-ci.ma9p --manifest-out build/ci-rule-pack/latest.json --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/build_rule_pack.py verify build/ci-rule-pack/ma9-rules-ci.ma9p --manifest build/ci-rule-pack/latest.json --sandbox-test --json
