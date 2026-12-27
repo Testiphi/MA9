@@ -137,6 +137,8 @@ def at_loot_detail(run: Run, now) -> Any:
     balance = run.purse.read(facts)
     if facts.get("price"):
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
+    if facts.get("zero_ticket_verified") is not True:
+        return Wait("zero_ticket_unconfirmed")
     if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     chosen = picked.car if picked is not None else None
@@ -174,6 +176,7 @@ def at_loot_detail(run: Run, now) -> Any:
             car=car.or_else(chosen),
             score=car.score,
             price=0,
+            zero_ticket_verified=True,
             vehicle_title=sel_facts.get("vehicle_title"),
         ),
     )

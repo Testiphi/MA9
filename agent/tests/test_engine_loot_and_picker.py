@@ -340,6 +340,7 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         self.assertIn("发车", seen.read.controls)
         self.assertEqual(seen.read.controls["发车"].label, "开始")
         self.assertIsNone(seen.facts["price"])
+        self.assertIs(seen.facts["zero_ticket_verified"], True)
 
         # Split OCR boxes ('开始今' + separate '0' inside start_zero badge) normalize cleanly,
         # while any non-zero digit ('5') on the button remains blocked!
@@ -350,6 +351,7 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         seen_split = cat.read(Observation(2, 0.2, frame, split_rows))
         self.assertEqual(seen_split.page, "detail")
         self.assertIn("发车", seen_split.read.controls)
+        self.assertIs(seen_split.facts["zero_ticket_verified"], True)
 
         priced_rows = tuple(
             dict(r, text="开始") if r["text"].strip() == "开始" else r
@@ -357,6 +359,7 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         ) + ({"text": "5", "confidence": 0.92, "box": [1142, 635, 18, 26]},)
         seen_priced = cat.read(Observation(3, 0.4, frame, priced_rows))
         self.assertNotIn("发车", seen_priced.read.controls)
+        self.assertIs(seen_priced.facts["zero_ticket_verified"], False)
 
     def test_loot_chart_preview_and_multi_round_live_bookkeeping_with_fuel_rotation(self):
         loot_pages = DEFAULT_REGISTRY.catalog_for(("daily.loot",)).pages
@@ -386,7 +389,7 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
             if p == "detail":
                 fuel_now = 1 if "ktm" not in drained else 6
                 score_now = 2153 if "ktm" not in drained else 1318
-                scr = car((b, c), "开始#发车", score=score_now, fuel=fuel_now, tank=6)
+                scr = car((b, c), "开始#发车", score=score_now, fuel=fuel_now, tank=6, zero_ticket_verified=True)
                 return Screen("detail", scr.facts, buttons=("开始#发车", "返回"))
             if p == "solo_result":
                 return Screen("solo_result", dict(race_time=f"00:3{state['round']}.500"), buttons=("继续",))

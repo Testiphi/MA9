@@ -262,6 +262,8 @@ class Engine:
         price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
         if (facts.get("price") or 0) != price:
             return "another_price"
+        if run.permit.facts.get("zero_ticket_verified") is True and facts.get("zero_ticket_verified") is not True:
+            return "zero_ticket_unconfirmed"
         if price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
             return "tickets_not_confirmed"          # One may have come back by itself.
         if facts.get("playable") is not True:

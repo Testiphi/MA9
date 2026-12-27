@@ -267,6 +267,8 @@ class Gateway:
         sent = self._send(lambda: send(proof.target), ask)
         if sent.verdict is Verdict.SENT and request.permit:
             self.ledger.advance(PRESSED)
+        self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
+                      seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
         return sent
 
     def _prove(self, request: Request) -> Proof | Dispatch:

@@ -220,26 +220,44 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
         cx, cy = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
         text = compact(str(word.get("text", "")))
         if bx0 < cx < bx1 and by0 < cy < by1 and text:
-            if (re.search(r"[1-9¥￥$€£元円]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
+            if (re.search(r"[1-9¥￥$€£元円+＋]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
                     or SPEND.search(text.upper())):
                 return None
             if (re.fullmatch(r"开始(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小全人合会食])?[0oO]?", text)
                     and word.get("confidence", 0) >= .60):
+                if saw_start or abs(cy - (zy + zh / 2)) > zh * .55 or not zx - 2 * zw <= cx <= zx + zw * .5:
+                    return None
                 saw_start = True
                 clean.append(dict(word, text="开始"))
                 continue
             if (re.fullmatch(r"(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小全人合会食])?[0oO]|[今令又A小全人合会食]", text)
                     and (zx - 12 <= cx <= zx + zw + 12 and zy - 12 <= cy <= zy + zh + 12)):
                 continue
-            if re.search(r"\d", text):
-                return None
+            return None
         clean.append(word)
     return tuple(clean) if saw_start else None
+
+
+def _zero_digit(frame, images: Path, peak) -> bool:
+    """Check the digit at the scale and offset of the badge. Its ticket icon alone is ambiguous."""
+    import cv2
+    from ..daily_event_screen import _scaled_template
+
+    x, y, width, height = peak.box
+    template = _scaled_template(images / "daily_loot", "start_zero", peak.scale)
+    left = round(width * .66)
+    digit = frame[y:y + height, x + left:x + width]
+    expected = template[:, left:]
+    if digit.shape != expected.shape or not digit.size:
+        return False
+    return bool(cv2.matchTemplate(digit, expected, cv2.TM_CCOEFF_NORMED).item() >= .89
+                and cv2.absdiff(digit, expected).mean() <= 15)
 
 
 def _start(obs: Observation, images: Path | None):
     """The printed Start, the tickets it takes, and the rows without their verified ticket number."""
     layout = layout_of_frame(obs.frame)
+    zero_verified = False
     price, rows = ticket_cost(obs.frame, images / "daily_events", True) if images else None, obs.rows
     if price:
         rows = verified_start_rows(layout, obs.rows, price) or obs.rows
@@ -250,11 +268,14 @@ def _start(obs: Observation, images: Path | None):
         )
         peak = template_peak(obs.frame, images / "daily_loot", "start_zero", z_area)
         if peak is not None and peak.score >= (.88 if tall else .92):
-            rows = _normalize_zero_start_rows(layout, obs.rows, peak.box) or verified_start_rows(layout, obs.rows, 0) or obs.rows
+            normalized = _normalize_zero_start_rows(layout, obs.rows, peak.box)
+            zero_verified = normalized is not None and _zero_digit(obs.frame, images, peak)
+            rows = normalized or verified_start_rows(layout, obs.rows, 0) or obs.rows
     clean_obs = obs if rows is obs.rows else replace(obs, rows=tuple(rows))
     plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
     printed = {f"开始{mark}{number}" for mark in ("", *"今令又A") for number in ("", price or "")}
-    return plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows
+    control = plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM)
+    return control, price, rows, zero_verified
 
 
 def _pulsing(frame, start: Control | None) -> bool:
@@ -304,9 +325,9 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if obs.frame is None or "TOUCHDRIVE" not in obs.text or obs.once(_result).confirmed or _is_duel_defense(obs):
         return None
     images = image_folder(root) if root else None
-    start, price, rows = _start(obs, images)
+    start, price, rows, zero_verified = _start(obs, images)
     if start is None and read_part and (more_start := _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom")):
-        start, price, rows = _start(replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images)
+        start, price, rows, zero_verified = _start(replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images)
     seen = read_mp_detail_status(obs.frame, rows, require_verified_fuel=True)
     if seen.touchdrive_on is None and read_part and not seen.blocked_reason:
         if more_td := _local_detail_rows(obs.frame, read_part, (780, 606, 968, 700), "right", "bottom"):
@@ -326,6 +347,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         wallet = parse_top_bar_currencies(add_rows(list(obs.rows), more_wallet), frame=obs.frame)
     facts = dict(wallet, fuel=seen.fuel_cur, tank=seen.fuel_max, touchdrive=seen.touchdrive_on,
                  score=score, figures=figures, price=price, tickets=ticket_cnt, playable=playable,
+                 zero_ticket_verified=zero_verified,
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     ticket_offered = (
