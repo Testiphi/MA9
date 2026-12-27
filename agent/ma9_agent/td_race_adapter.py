@@ -303,12 +303,20 @@ class MaaTDTouchActuator:
         bx, by = self.coords["brake_drift"]
         nx, ny = self.coords["nitro"]
 
-        # 1. Drift / brake channel (contact=1)
-        if cmd.drift_cmd == "hold":
-            if not self.drift_held:
-                self._touch_down(bx, by, contact=CONTACT_BRAKE)
-                self.drift_held = True
-                self.touch_counts["drift_down"] += 1
+        # A single contact cannot hold the brake over a second gesture.
+        # If both begin on this tick, do not start and immediately cancel a hold.
+        extra = cmd.nitro_cmd != "none" or cmd.route_cmd in ("swipe_left", "swipe_right") or (
+            cmd.route_cmd == "tap" and cmd.route_target is not None
+        )
+        defer = extra and not self.supports_multitouch and (
+            cmd.drift_cmd == "hold" or self.drift_held and cmd.drift_cmd == "none"
+        )
+        if defer:
+            self._release_drift_if_held()
+        elif cmd.drift_cmd == "hold" and not self.drift_held:
+            self._touch_down(bx, by, contact=CONTACT_BRAKE)
+            self.drift_held = True
+            self.touch_counts["drift_down"] += 1
         elif cmd.drift_cmd == "release":
             self._release_drift_if_held()
         elif cmd.drift_cmd == "double_tap_360":
@@ -328,16 +336,6 @@ class MaaTDTouchActuator:
                 finally:
                     self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
-
-        # Single-touch dispatch cancels active holds. Release the brake around other gestures.
-        concurrent_extra = cmd.nitro_cmd != "none" or (
-            cmd.route_cmd in ("swipe_left", "swipe_right")
-            or (cmd.route_cmd == "tap" and cmd.route_target is not None)
-        )
-        rehold_drift_after = False
-        if not self.supports_multitouch and self.drift_held and concurrent_extra and cmd.drift_cmd in ("none", "hold"):
-            self._release_drift_if_held()
-            rehold_drift_after = True
 
         # 2. Nitro channel (contact=2)
         if cmd.nitro_cmd == "tap_1":
@@ -365,7 +363,7 @@ class MaaTDTouchActuator:
             self._click(int(tx), int(ty), contact=CONTACT_ROUTE)
             self.touch_counts["route_tap"] += 1
 
-        if rehold_drift_after and not self.drift_held:
+        if defer:
             self._touch_down(bx, by, contact=CONTACT_BRAKE)
             self.drift_held = True
             self.touch_counts["drift_down"] += 1

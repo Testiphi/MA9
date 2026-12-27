@@ -241,6 +241,14 @@ print("ANDROID_ZERO_MAA_OK", len(modules))
             [("up", CONTACT_BRAKE), ("tap", CONTACT_NITRO), ("tap", CONTACT_NITRO)],
         )
 
+        # Starting several gestures on one tick must not generate a spurious brake pulse.
+        events.clear()
+        actuator.apply(TDControlCommand(drift_cmd="hold", nitro_cmd="tap_1", route_cmd="swipe_left"))
+        self.assertEqual(events, [("tap", CONTACT_NITRO), ("swipe", CONTACT_ROUTE), ("down", CONTACT_BRAKE)])
+        self.assertTrue(actuator.drift_held)
+        actuator.release_all()
+        self.assertEqual(events[-1], ("up", CONTACT_BRAKE))
+
 
 if __name__ == "__main__":
     unittest.main()
