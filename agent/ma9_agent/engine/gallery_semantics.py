@@ -153,14 +153,40 @@ def passive_reward_row(obs, slots, read_line=None):
     return only(r for r in parts if "蓝币" in compact(r["text"]))
 
 
-def enter_control(obs):
+def _read_entry_face(obs, band, read_line):
+    """A missing or clipped OCR box can be recovered from one complete highlighted footer."""
+    if not read_line or not obs.complete or obs.ocr_reused:
+        return None
+    left, top, right, bottom = band
+    face = cv2.inRange(obs.frame[top:bottom, left:right], (0, 122, 92), (92, 255, 245))
+    boxes = cv2.connectedComponentsWithStats(face)[2][1:].tolist()
+    box = only((x+left, y+top, w, h) for x, y, w, h, area in boxes
+               if 100 <= w <= 320 and 25 <= h <= 83 and 2.6 <= w/h <= 6 and area > .71*w*h
+               and x and y and x+w < right-left and y+h < bottom-top)
+    if not box:
+        return None
+    x, y, w, h = box
+    pt = (x+w//2, y+h//2)
+    # Re-read the complete face, including any price. Never recover a purchase from its centre text.
+    if _covered(obs.frame, *pt, w//2, h//2):
+        return None
+    line = only(read_line(obs.frame, box) or ())
+    if line and compact(line.get("text")) == "进入" and confidence(line) >= .90:
+        return Control("进入", pt, (w, h), navigates=True)
+    return None
+
+
+def enter_control(obs, read_line=None):
     layout = action_layout(obs.frame)
     if not layout:
         return None
     band = layout.bounds_ltrb_to_canvas((0, 618, 1280, 706), "stretch", v_anchor="bottom")
-    hit = only(w for w in obs.evidence.region(band, .80) if w.text == "进入")
-    if not hit or hit.score < .85 or not 24 <= hit.width <= 135 or not 14 <= hit.height <= 65:
+    hits = [w for w in obs.evidence.region(band, .80) if w.text == "进入"]
+    if len(hits) > 1:
         return None
+    hit = only(hits)
+    if not hit or hit.score < .85 or not 24 <= hit.width <= 135 or not 14 <= hit.height <= 65:
+        return _read_entry_face(obs, band, read_line)
     x, y = hit.point
     if (not layout.active_left+45 <= x <= layout.active_right-45 or _covered(obs.frame, x, y, 60, 25)
             or any(w is not hit and abs(w.x-x) < 80 and abs(w.y-y) < 28

@@ -476,6 +476,14 @@ class SeasonSpecialUnitTests(unittest.TestCase):
 
         self.assertTrue(se.play_one())
         self.assertFalse(se.no_tickets)
+        for before, after in ((None, None), ((None, None), (39032, 21556872)), ((49032, 21556872), (39032, 2155687))):
+            se.base = Hub("SE-1", 0, 0, before, ())
+            se.settle = lambda _, value=after: setattr(se, "after", Hub("SE-1", 0, 0, value, ()))
+            se.record = MagicMock()
+            self.assertTrue(se.play_one())
+            receipt = next(c.kwargs for c in se.record.call_args_list if c.args[0] == "receipt")
+            self.assertEqual(receipt["balance"], after)
+            self.assertEqual(receipt["coins"], None if before is None or None in before else 0)
 
     def test_checkpoint_isolated_by_featured_car_slug(self) -> None:
         import tempfile

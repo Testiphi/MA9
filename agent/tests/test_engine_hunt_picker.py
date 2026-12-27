@@ -11,7 +11,7 @@ from ma9_agent.engine.car_picker import (
     CarCandidate, CarPicker, DailyEventCarPolicy, PickerStatus, PolicyAction, ScanSummary,
     ViewportMemory, canonical_car_key,
 )
-from ma9_agent.engine.evidence import Car, Risk, RiskReport
+from ma9_agent.engine.evidence import Car, Observation, PageRead, Risk, RiskReport, Sighting
 from ma9_agent.engine.hunt_picker import hunt_policy
 
 
@@ -108,11 +108,11 @@ class HuntSelectionEvidenceTests(unittest.TestCase):
         rule = policy(targets=() if general else (candidate.title,))
         clock = VirtualClock()
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        garage = NS(page="daily_event_garage", obs=NS(frame=frame, rows=()), risk=RiskReport(Risk.CLEAR))
-        detail = NS(page="detail", spec=None, risk=RiskReport(Risk.CLEAR), facts=dict(
+        garage = Sighting(Observation(1, 0., frame), "daily_event_garage")
+        detail = Sighting(Observation(2, .1, frame), "detail", PageRead(facts=dict(
             score=candidate.score if detail_score is None else detail_score, figures=FIGURES,
             fuel=candidate.fuel, tank=candidate.capacity, touchdrive=True,
-        ))
+        )))
         tapped = []
         gateway = NS(look=lambda **kwargs: detail if tapped else garage, foreign_input=lambda: None,
                      tracker=NS(streak=2))

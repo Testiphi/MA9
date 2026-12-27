@@ -1,7 +1,7 @@
 """Dynamic, position-independent entry into Season Events (特殊赛事 & 周末爆冲).
 
 Never relies on hardcoded card ordinal positions in the ``赛季赛事`` left sidebar:
-1. Switches to ``赛季赛事`` if needed after two-frame confirmation and wallet checks.
+1. Switches to ``赛季赛事`` if needed after two-frame confirmation.
 2. Verifies the right hero panel (vehicle title + mode subtitle + lit green ``开始``/``进入`` CTA)
    before pressing ``(1100, 532)``.
 3. If the right hero shows a different event, locates the matching thumbnail in the left sidebar
@@ -15,7 +15,7 @@ from typing import Iterable
 import cv2
 
 from . import daily_event_screen as screen
-from .daily_loot import guard_reason, read_balances, require
+from .daily_loot import guard_reason, require
 from .screen_risk import event_menu_warning
 from .viewport import action_layout, layout_of_frame, try_to_height_720p
 from .navigation import navigation_template, route
@@ -247,7 +247,6 @@ def open_season_event(
     tab_point = layout.point_to_canvas((325, 666), "center", v_anchor="bottom")
     upper = layout.point_to_canvas((210, 160), "left", v_anchor="top")
     lower = layout.point_to_canvas((210, 520), "left", v_anchor="bottom")
-    wallet = None
     previous_action = None
     scroll_dir = -1  # -1 = swipe up (scroll down list), +1 = swipe down (scroll up list)
     reversals = 0
@@ -260,7 +259,6 @@ def open_season_event(
         require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
         require(not event_menu_warning(s.frame, s.rows), "赛季入口有价格、确认提示或商店，未操作")
         if inside_predicate is not None and inside_predicate():
-            require(wallet is None or read_balances(s.frame, s.rows) == wallet, "赛季入口余额变化")
             return getattr(s, "featured_car", None)
         reason = guard_reason(s.frame, s.rows)
         if reason:
@@ -272,13 +270,6 @@ def open_season_event(
         ):
             previous_action = None
             continue
-        balance = read_balances(s.frame, s.rows)
-        if not balance:
-            previous_action = None
-            continue
-        require(wallet is None or wallet == balance, "赛季入口余额变化")
-        wallet = balance
-
         selected = season_tab_selected(s.frame, folder, layout)
         if selected is not True:
             if selected is False and not switched_tab:
@@ -307,7 +298,7 @@ def open_season_event(
                     require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
                     require(not guard_reason(s.frame, s.rows) or (inside_predicate and inside_predicate()),
                             f"进入{hero.subtitle}时检测到异常提示")
-                    if (inside_predicate is None or inside_predicate()) and read_balances(s.frame, s.rows) == wallet:
+                    if inside_predicate is None or inside_predicate():
                         return hero.car
                     s.read(0.55)
                 raise RuntimeError(f"未确认进入 {hero.car} {hero.subtitle}，已停止")

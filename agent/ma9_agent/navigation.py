@@ -598,7 +598,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             reference = (return_reward_reference(root, frame, words, reward_reference)
                          if not result and _home_icon(frame, home) else None)
             if reward_reference and reference != reward_reference:
-                raise Halt("赛季奖励卡、票数或余额发生变化，未操作")
+                raise Halt("赛季奖励卡或票数发生变化，未操作")
             if reference:
                 reward_reference = reference
                 if risk_words(words):

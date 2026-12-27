@@ -78,7 +78,7 @@ def _two_buttons(frame, layout):
     def blocks(mask):
         solid = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 25), np.uint8))
         return [(x, y+h/2, w, h) for x, y, w, h, n in cv2.connectedComponentsWithStats(solid)[2][1:].tolist()
-                if 115 <= w <= 470 and 30 <= h <= 149 and w > 2*h and n > w*h*.48]
+                if y+h < mask.shape[0] and 115 <= w <= 470 and 30 <= h <= 149 and w > 2*h and n > w*h*.48]
     middle = (r-l)/2
     return any(x+w <= middle+32 and a >= middle-32 and abs(y-cy) < min(h, bh)*.35
                and min(w, bw) > .55*max(w, bw) for x, y, w, h in blocks(white)
@@ -105,6 +105,12 @@ def navigation_modal(obs):
         if len(row.get("box") or ()) != 4 and (SPEND.search(text) or "价格" in text):
             return True
     return False
+
+
+def navigation_blocked(seen):
+    """Background offers do not grant or forbid a gesture. Never waive an active decision."""
+    return (seen.risk.level >= Risk.DIALOG or bool(seen.spec and (seen.spec.hazard or seen.spec.modal))
+            or seen.obs.once(navigation_modal))
 
 
 def button_risk(obs, point, *, size=None):

@@ -1405,10 +1405,10 @@ class DailyEvents(Loot):
                 missing.append("剩余油量")
         if tickets is None:
             missing.append("剩余票数")
-        if balance is None:
+        if balance is None and not hasattr(self, "season_kind"):
             missing.append("余额")
         if (self.hunt and rating and det and not det.blocked_reason and det.touchdrive_on
-                and det.fuel_cur == 0 and det.fuel_max and balance == self.base.balance
+                and det.fuel_cur == 0 and det.fuel_max and (hasattr(self, "season_kind") or balance == self.base.balance)
                 and tickets is not None and self.base.tickets <= tickets <= self.base.tickets+1):
             # Some events open a single car directly, without a list to filter.
             # A verified empty tank can end the task, never authorize a start.
@@ -1421,7 +1421,7 @@ class DailyEvents(Loot):
                         tickets=tickets, balance_read=bool(balance), field=self.detail_issue,
                         detail=det.to_dict() if det else None)
             return None
-        require(balance == self.base.balance, "开赛前蓝币或金币与赛事页不符", kind="wallet")
+        require(hasattr(self, "season_kind") or balance == self.base.balance, "开赛前蓝币或金币与赛事页不符", kind="wallet")
         require(self.base.tickets <= tickets <= self.base.tickets+1, "票数与赛事页不符")
         self.detail_issue = "车辆详情连续两次读取不一致"
         figures = read_performance_figures(self.frame, self.rows)

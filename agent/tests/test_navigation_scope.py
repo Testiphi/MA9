@@ -158,6 +158,40 @@ class NavigationScopeTests(TestCase):
             frame[477:555, 886:1210] = (20, 239, 188)
             self.assertFalse(can_scroll_gallery(seen, None))
 
+    def test_garage_and_trial_scope_offers_to_the_target_and_refuse_modals(self):
+        from unittest.mock import Mock
+        from ma9_agent.engine.car_picker import GarageScrollDriver
+        from ma9_agent.engine.evidence import Sighting, assess_risk
+        from ma9_agent.engine.recovery import FaultError
+        from ma9_agent.engine.trial_selection import _open_trial_garage
+        from ma9_agent.mp_event_pool import Event
+        frame = np.full((720, 1280, 3), 27, np.uint8)
+        frame[:58] = 223
+        frame[615:688, 980:1240] = (15, 235, 157)
+        def see(page, extra=(), image=frame):
+            rows = (word("礼包", 164, 335), *extra)
+            raw = assess_risk(rows, image)
+            return Sighting(Observation(1, .2, image, rows), page,
+                            PageRead(facts={"series": Event.TRIAL.value}), risk=raw, raw=raw)
+        lobby, garage = see("series"), see("garage")
+        self.assertGreater(garage.risk.level, Risk.GLYPH)
+        host = Mock()
+        host.gateway.look.side_effect = [lobby, garage]
+        self.assertIsNone(_open_trial_garage(host))
+        host.tap.assert_called_once_with(1110, 650)
+        driver = GarageScrollDriver(host.gateway, host.clock, self.fail)
+        driver._validate_sighting(garage)
+        for label in ("6", "购买", "￥", "蓝币", "广告"):
+            host = Mock()
+            host.gateway.look.return_value = see("series", (word(label, 1098, 640),))
+            self.assertEqual(_open_trial_garage(host).reason, "trial_lobby_spend_risk")
+            host.tap.assert_not_called()
+        modal = frame.copy()
+        modal[476:535, 199:479] = 249
+        modal[476:535, 782:1062] = (14, 233, 173)
+        with self.assertRaises(FaultError):
+            driver._validate_sighting(see("garage", image=modal))
+
     def test_partial_wallet_gets_exactly_one_full_read_of_the_same_capture(self):
         def page(obs):
             return PageRead((), {"ready": True, "coins": 1200, "blue_tokens": 5 if obs.rows else None},

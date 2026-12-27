@@ -115,12 +115,11 @@ def return_reward_reference(root, frame, rows, previous=None):
     if amount not in ("18", "38"):
         return None
     car = featured_vehicle(rows, layout, screen.catalog(root))
-    wallet = read_balances(frame, rows)
     tickets = screen.tickets(frame, rows, directory)
     goals = season_conditions(rows, frame, directory)
-    if not car or not wallet or tickets is None or len(goals) < 2:
+    if not car or tickets is None or len(goals) < 2:
         return None
-    return x, y, amount, car, wallet, tickets, tuple((k, *v) for k, v in goals.items())
+    return x, y, amount, car, tickets, tuple((k, *v) for k, v in goals.items())
 
 
 def detail_ticket_cost(frame, rows: list[dict], directory: Path) -> int | None:
@@ -309,14 +308,12 @@ class DynamicSeasonBase(Season):
         balance = read_balances(self.frame, self.rows)
         if (
             not columns
-            or not balance
             or not self.valid_stage(expected)
             or condition_dialog(rows)
             or guard_reason(self.frame, [r for r in rows if screen.compact(r["text"]) != "¥"])
             or self.stage() != expected
         ):
             return False
-        require(all(balance == b for _, _, b in reviews), "余额变化")
         self.save()
         reviews.extend((*column, balance) for column in columns)
         self.record("star_recheck", frame=self.n, count=len(columns))
@@ -352,7 +349,8 @@ class DynamicSeasonBase(Season):
         for attempt in range(6):
             if attempt:
                 self.read(0.6)
-                require(self.stable() == b and self.stage() == self.level, "静止复读票数时页面变化")
+                b = self.stable()
+                require(self.stage() == self.level, "静止复读票数时页面变化")
             n = self.current_tickets()
             if n is not None:
                 require(prior is None or prior == n, "静止复读票数时页面变化")
@@ -465,7 +463,6 @@ class DynamicSeasonBase(Season):
         self.read(.25)
         self.safe()
         require(self.car_list(), "复核时已离开车辆列表")
-        require(read_balances(self.frame, self.rows) == self.base.balance, "车辆复核时余额变化")
         matches = [c for c in screen.fueled_cards(self.frame, self.rows)
                    if abs(c.x-chosen.x) <= 4 and c.y == chosen.y]
         if len(matches) != 1 or matches[0].trial != chosen.trial:
@@ -486,7 +483,6 @@ class DynamicSeasonBase(Season):
         for step in range(10):
             self.safe()
             require(self.car_list(), "车辆列表未出现或已变化")
-            require(read_balances(self.frame, self.rows) == self.base.balance, "选车时余额不一致")
             cards = screen.fueled_cards(self.frame, self.rows)
             self.record("support_car_cards", page=step, visible=[c.title for c in cards])
             if cards:
@@ -660,15 +656,11 @@ class DynamicSeasonBase(Season):
         try:
             require(self.drive(None), "比赛结果未确认")
             self.settle(self.base.balance)
-            balance = self.after.balance
-            require(
-                all(x >= y for x, y in zip(self.without_hall(balance), self.base.balance)),
-                "赛后余额下降",
-            )
             low_expected = self.ready.tickets - price
             high_expected = min(10, self.ready.tickets - price + 1)
             require(low_expected <= self.after.tickets <= high_expected, "赛后票数异常")
-            checked = balance
+            checked = self.after.balance
+            known = self.base.balance and checked and None not in (*self.base.balance, *checked)
             self.hunt_resources.settled(self.ready, self.after)
             self.controls.settled(self.bound_map.get("track"))
             self.ramps = ramp_ends(self.tape.rows) if self.tape else []
@@ -681,7 +673,7 @@ class DynamicSeasonBase(Season):
                 track=self.bound_map.get("track"),
                 time=self.race_time,
                 tickets=self.after.tickets,
-                coins=self.without_hall(checked)[1] - self.base.balance[1],
+                coins=max(0, self.without_hall(checked)[1] - self.base.balance[1]) if known else None,
                 balance=checked,
             )
             self.note(
@@ -704,12 +696,12 @@ class DynamicSeasonBase(Season):
                 )
 
     def read_card_page(self, goals, step):
-        balance = self.stable()
+        self.stable()
         for attempt in range(3):
             if attempt:
                 self.record("card_recheck", frame=self.n, stage=self.level)
                 self.read(0.25 * attempt)
-                require(self.stable(self.level) == balance, "余额变化")
+                self.stable(self.level)
                 require(self.stage() == self.level, "stage mismatch")
             self.save()
             requirements = {}

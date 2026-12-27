@@ -16,7 +16,8 @@ import cv2
 import numpy as np
 
 from ...viewport import layout_of_frame, template_scales, try_to_height_720p
-from ..evidence import Risk, Sighting
+from ..evidence import Sighting
+from ..menu_evidence import navigation_blocked
 from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
@@ -164,10 +165,8 @@ class GarageScrollDriver:
             raise FaultError(fault, f"garage_overlay:{seen.page}")
         if seen.page not in self.garage_pages:
             raise FaultError(Fault.TRANSIENT, f"garage_unexpected_page:{seen.page}")
-        if seen.risk.level >= Risk.OFFER:
+        if navigation_blocked(seen):
             raise FaultError(Fault.SPENDING, f"garage_spend_risk:{','.join(seen.risk.words)}")
-        if seen.risk.level >= Risk.ASK:
-            raise FaultError(Fault.TRANSIENT, f"garage_dialog_risk:{','.join(seen.risk.words)}")
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
 

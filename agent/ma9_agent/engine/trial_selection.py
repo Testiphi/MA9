@@ -23,7 +23,7 @@ from .car_picker import (
     trial_swipe_points,
 )
 from .classic_selection import switch_detail_touchdrive_on
-from .evidence import Risk
+from .menu_evidence import button_risk, navigation_blocked
 from .mp_flow import Choice, Selection
 from .recovery import Fault
 
@@ -65,33 +65,33 @@ def _open_trial_garage(host: Any) -> Selection | None:
         if attempt:
             host.clock.sleep(0.25)
         seen = host.gateway.look(force_ocr=True)
-        if seen.page == "garage":
-            return None
         if seen.spec is not None and seen.spec.hazard:
             return Selection(Choice.UNSURE, f"trial_lobby_hazard:{seen.page}", fault=Fault.SPENDING)
-        if seen.risk.level >= Risk.OFFER:
+        if navigation_blocked(seen):
             return Selection(Choice.UNSURE, "trial_lobby_spend_risk", fault=Fault.SPENDING)
+        if seen.page == "garage":
+            return None
         if seen.page != "series":
             continue
         if seen.facts.get("series") != Event.TRIAL.value:
             return Selection(Choice.UNSURE, "another_series")
-        if seen.risk.level != Risk.CLEAR:
-            continue
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             host.gateway.purse.read(seen.facts)
         pt = layout_of_frame(seen.obs.frame).point_to_canvas((1110, 650), "right", v_anchor="bottom")
+        if button_risk(seen.obs, pt):
+            return Selection(Choice.UNSURE, "trial_lobby_spend_risk", fault=Fault.SPENDING)
         if not host.tap(*pt):
             return Selection(Choice.UNSURE, "trial_open_list_failed")
         host.gateway.foreign_input()
         for wait_idx in range(18):
             host.clock.sleep(0.35 if wait_idx else 0.70)
             after = host.gateway.look(force_ocr=True)
-            if after.page == "garage":
-                return None
             if after.spec is not None and after.spec.hazard:
                 return Selection(Choice.UNSURE, f"trial_list_hazard:{after.page}", fault=Fault.SPENDING)
-            if after.risk.level >= Risk.OFFER:
+            if navigation_blocked(after):
                 return Selection(Choice.UNSURE, "trial_list_spend_risk", fault=Fault.SPENDING)
+            if after.page == "garage":
+                return None
         return Selection(Choice.UNSURE, "trial_garage_not_opened")
     return Selection(Choice.UNSURE, "trial_lobby_unverified")
 

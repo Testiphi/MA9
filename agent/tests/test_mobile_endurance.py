@@ -168,16 +168,16 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(len(self.credits), 1)
         self.assertEqual(self.credits[0][1:3], (1, 4200))
 
-    def test_invalid_payout_does_not_advance_stats_or_emit_a_settlement(self):
+    def test_invalid_payout_is_not_counted_but_does_not_strand_a_finished_race(self):
         def malicious(s, before):
             return before[0], before[1]+20001
         with patch.object(Loot, "settle", malicious):
             result = self.run_loot(2)
-        self.assertFalse(result.ok)
-        self.assertTrue(result.report["race_in_flight"])
-        self.assertFalse(self.credits)
-        self.assertFalse(any("累计" in line for line in self.logs))
-        self.assertEqual(len(self.starts), 1)
+        self.assertTrue(result.ok, result.summary)
+        self.assertFalse(result.report["race_in_flight"])
+        self.assertEqual(result.report["coins_earned"], 0)
+        self.assertEqual(result.report["rounds_settled"], 2)
+        self.assertEqual(len(self.starts), 2)
 
     def test_confirmation_sink_failure_never_replays_a_confirmed_race(self):
         def failed(*_):
@@ -221,7 +221,7 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.report["coins_per_hour"], 1680000)
         self.assertEqual(result.report["wallet_rebases"], [dict(wallet=(220, 1000), offline_seconds=1800)])
 
-    def _reject_ambiguous_reconnect(self, copies):
+    def _optional_reconnect_sample(self, copies):
         def choose(s, order):
             if not self.reconnect.called:
                 raise AccountConflictInterruption("concurrent_login")
@@ -235,29 +235,32 @@ class MobileEnduranceTests(TestCase):
         self.reconnect.side_effect = online
         with patch.object(Loot, "choose", choose):
             result = self.run_loot(2)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.status, "safety_stopped")
-        self.assertIn("余额", result.summary)
-        self.assertEqual(self.starts, [])
-        self.assertEqual(self.credits, [])
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(self.starts), 2)
+        self.assertEqual(len(self.credits), 2)
+        self.assertEqual(len(result.report.get("wallet_rebases", [])), int(bool(copies)))
 
-    def test_unchanged_wallet_still_requires_a_confirmed_baseline(self):
-        self._reject_ambiguous_reconnect(0)
+    def test_clean_reconnect_does_not_require_a_wallet(self):
+        self._optional_reconnect_sample(0)
 
-    def test_duplicate_wallet_callbacks_do_not_establish_a_baseline(self):
-        self._reject_ambiguous_reconnect(2)
+    def test_duplicate_wallet_callbacks_set_just_one_baseline(self):
+        self._optional_reconnect_sample(2)
 
-    def test_drift_without_verified_reconnect_wallet_cannot_start_again(self):
+    def test_missing_reconnect_wallet_retains_budget_and_starts_only_the_remaining_round(self):
+        first = [True]
         def choose(s, order):
-            if len(self.starts) == 1:
+            if len(self.starts) == 1 and first:
+                first.pop()
                 self.wallet = (299, self.wallet[1])
                 raise AccountConflictInterruption("concurrent_login")
             return order[0]
         with patch.object(Loot, "choose", choose):
             result = self.run_loot(2)
-        self.assertEqual(len(self.starts), 1)
-        self.assertEqual(result.status, "safety_stopped")
-        self.assertIn("余额", result.summary)
+        self.reconnect.assert_called_once()
+        self.assertEqual(len(self.starts), 2)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.report["rounds_settled"], 2)
 
     def test_report_io_failure_halts_queue_and_invalid_rounds_do_not_start(self):
         for rounds in (True, "3", 0, 21, -2):

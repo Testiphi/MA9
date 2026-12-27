@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import re
 import threading
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from .resource_updater import _NoRedirect, validate_https_rule_url
@@ -79,8 +80,11 @@ def _deliver(root, envelope):
     if settings(root) != cfg:
         return
     post = Request(url, gzip.compress(raw, mtime=0), {"Content-Type": "application/json", "Content-Encoding": "gzip"})
-    with build_opener(_NoRedirect()).open(post, timeout=5):
-        pass
+    try:
+        with build_opener(_NoRedirect()).open(post, timeout=5):
+            pass
+    except HTTPError as error:
+        error.close()
 
 def _drain():
     while True:

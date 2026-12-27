@@ -639,7 +639,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             tracker.streak = 2 if force_full else 1
             return SimpleNamespace(
                 page="detail",
-                spec=SimpleNamespace(hazard=False),
+                spec=None, obs=Observation(1, 0., np.zeros((720, 1280, 3), dtype=np.uint8)),
                 risk=SimpleNamespace(level=Risk.CLEAR),
                 facts={
                     "touchdrive": True,
@@ -668,7 +668,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             tracker.streak = 1
             return SimpleNamespace(
                 page="detail",
-                spec=SimpleNamespace(hazard=False),
+                spec=None, obs=Observation(1, 0., np.zeros((720, 1280, 3), dtype=np.uint8)),
                 risk=SimpleNamespace(level=Risk.CLEAR),
                 facts={"touchdrive": True, "fuel": None, "tank": None, "score": 4963, "figures": None},
             )

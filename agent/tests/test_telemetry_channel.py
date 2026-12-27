@@ -165,8 +165,9 @@ class TelemetryTests(TestCase):
         self.assertEqual(self.posted()["payload"]["car"], {"vehicle_id": CAR})
         handler = self.opener.call_args.args[0]
         for code in (301, 302, 303, 307, 308):
-            with self.assertRaises(HTTPError):
+            with self.assertRaises(HTTPError) as raised:
                 handler.redirect_request(self.send.call_args.args[0], None, code, "", {}, "https://other.example/")
+            raised.exception.close()
         self.assertEqual(self.send.call_count, 1)
 
     def test_offline_http_errors_and_bounded_recent_complete_lines(self):

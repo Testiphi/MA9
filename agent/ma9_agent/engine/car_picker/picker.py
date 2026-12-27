@@ -13,6 +13,7 @@ from typing import Any, Callable
 from ..chart import Run
 from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
+from ..menu_evidence import button_risk, navigation_blocked
 from ..recovery import Fault, FaultError
 from .card_reader import CardReader
 from .policy import CarSelectionPolicy, LootCarPolicy, candidate_keys
@@ -58,7 +59,7 @@ class CarPicker:
         """Re-observe one fresh stationary garage frame before tapping the card body."""
         self.clock.sleep(0.18)
         fresh = self.gateway.look()
-        if (fresh.page not in self.scroller.garage_pages or fresh.risk.level > Risk.GLYPH
+        if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0):
             return False
         rechecked = self.reader.read_visible(
@@ -77,6 +78,8 @@ class CarPicker:
             None,
         )
         if same is None or max(abs(same.point[0] - candidate.point[0]), abs(same.point[1] - candidate.point[1])) > 14:
+            return False
+        if fresh.risk.level > Risk.GLYPH and button_risk(fresh.obs, same.point):
             return False
         ok = bool(self.tap_fn(*same.point))
         self.gateway.foreign_input()
@@ -115,7 +118,7 @@ class CarPicker:
                 continue
             if "blue_tokens" in seen.facts or "coins" in seen.facts:
                 self.gateway.purse.read(seen.facts)
-            if seen.risk.level >= Risk.OFFER:
+            if navigation_blocked(seen):
                 return PickerResult(PickerStatus.UNSURE, "detail_spend_risk", fault=Fault.SPENDING)
             if seen.facts.get("blocked"):
                 if self.gateway.tracker.streak < 2:
@@ -207,7 +210,7 @@ class CarPicker:
             # Chart transitions deliberately reset the tracker. Inspect the first
             # stationary view before rewinding past the currently selected car.
             seen = self.scroller.wait_settled_garage()
-        if (not seen or seen.page != "loot_garage" or seen.risk.level > Risk.GLYPH
+        if (not seen or seen.page != "loot_garage" or navigation_blocked(seen)
                 or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
                 or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):
             return None

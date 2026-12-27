@@ -99,12 +99,12 @@ class ConflictEvidence(TestCase):
             self.assertEqual(port.reconnect([sight("unknown", None)]), (False, why))
             self.assertFalse(port.taps)
 
-    def test_already_online_requires_same_page_and_wallet_without_clicks(self):
-        for second in (sight(), sight("daily"), sight(balances=(240, 1235)), sight("unknown", None)):
+    def test_already_online_requires_the_same_page_but_not_wallet_without_clicks(self):
+        for second in (sight(), sight("daily"), sight(balances=(240, 1235)), sight("unknown", None), sight(balances=None)):
             port = ConflictPort()
-            expected = (True, "already_online") if second == sight() else (False, "post_wait_screen_changed")
+            expected = (True, "already_online") if second.is_home else (False, "post_wait_screen_changed")
             self.assertEqual(port.reconnect([sight(), second]), expected)
-            self.assertEqual(port.wallets, [(240, 1234)] if expected[0] else [])
+            self.assertEqual(port.wallets, [second.balances] if expected[0] and second.balances else [])
             self.assertFalse(port.taps)
             self.assertGreaterEqual(port.elapsed, 1800)
             self.assertTrue(any("] 顶号剩29分" in s for s in port.messages))
@@ -116,10 +116,18 @@ class ConflictEvidence(TestCase):
         result = port.reconnect([sight("unknown", None), promo, sight("unknown", None),
                                  promo, promo, sight(), sight(balances=(240, 1235)), sight(balances=(240, 1235))])
         self.assertEqual(result, (True, "reconnected"))
-        self.assertEqual(port.count, 11)
+        self.assertEqual(port.count, 10)
         self.assertEqual(port.wallets, [(240, 1235)])
         self.assertEqual([(x, y) for x, y, _ in port.taps], [(100, 100), (150, 150)])
         self.assertGreaterEqual(port.taps[0][2], 1800)
+
+    def test_both_login_paths_accept_two_clean_pages_with_covered_counters(self):
+        for prefix in ([], [sight("unknown", None)]):
+            port = ConflictPort()
+            result = port.reconnect([*prefix, sight(balances=None), sight(balances=None)])
+            self.assertEqual(result, (True, "reconnected" if prefix else "already_online"))
+            self.assertEqual(len(port.taps), len(prefix))
+            self.assertFalse(port.wallets)
 
     def test_price_and_confirmation_cannot_be_ignored(self):
         for text in ("确认", "充值", "购买", "￥6", "切换账号"):

@@ -1328,7 +1328,7 @@ class Season(DailyEvents):
             self.record("reward_recheck", frame=self.n)
             return None
         require(not reason, str(reason))
-        return read_balances(self.frame, self.rows)
+        return read_balances(self.frame, self.rows) or ((None, None) if hasattr(self, "season_kind") else None)
 
     def wait_for_card_shine(self, x, *, count=5):
         """Time a new OCR capture only. These visual samples never count as clean reads."""
@@ -1448,9 +1448,9 @@ class Season(DailyEvents):
             seen += 1
             if fresh:
                 if reviews:
-                    require(all(fresh == b and requirement_stars(self.frame, x) == count
+                    require(all((hasattr(self, "season_kind") or fresh == b) and requirement_stars(self.frame, x) == count
                                 for x, count, b in reviews) and self.stage() == expected, "¥")
-                require(balance is None or fresh == balance, "余额变化")
+                require(hasattr(self, "season_kind") or balance is None or fresh == balance, "余额变化")
                 balance = fresh
                 clean += 1
                 if clean == 2:

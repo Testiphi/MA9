@@ -88,6 +88,20 @@ class LootDegradedGalleryTests(unittest.TestCase):
         gateway.tracker.push(seen)
         return gateway.review(control, Effect.OPEN).verdict
 
+    def test_gallery_recovers_a_missing_enter_box_from_only_one_unpriced_button_face(self):
+        from ma9_agent.engine.loot_pages import daily_gallery
+        frame, rows, (x, y) = _fixture((1600, 720, 80), "selected")
+        rows = [r for r in rows if r["text"] != "进入"]
+        def read(label, extras=(), picture=frame):
+            return daily_gallery(Observation(1, 0., picture, (*rows, *extras)), root=ROOT,
+                                 read_line=lambda image, roi: [_row(*roi, label, .99)])
+        self.assertEqual(read("进入").controls["战利品入口"].label, "进入")
+        for label in ("￥5", "进入2", "确认", "补油", "领取"):
+            self.assertNotIn("战利品入口", read(label).controls)
+        self.assertNotIn("战利品入口", read("进入", [_row(x+33, y, 25, 20, "2")]).controls)
+        frame[y-22:y+22, 1270:1440] = (33, 240, 166)
+        self.assertNotIn("战利品入口", read("进入").controls)
+
     def test_tablet_guide_over_reward_paragraph_only_dismisses_the_background(self):
         from ma9_agent.engine.gallery_navigation import can_scroll_gallery
         frame, rows, _ = _fixture((1280, 800, 0), "browse")

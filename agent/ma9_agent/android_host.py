@@ -501,25 +501,17 @@ class AndroidHostSession:
                             res = AndroidTaskResult(True, tid, "completed", summary,
                                                     elapsed_s=time.monotonic() - started)
                             break
-                        if cycle is not None or self._loot_progress is not None:
-                            # Never replace an in-flight reservation. A new session directory
-                            # alone is not proof that the player went offline.
+                        if confirmed_wallets and confirmed_wallets[-1] is not None and (cycle is not None or self._loot_progress is not None):
                             try:
-                                if len(confirmed_wallets) != 1:
-                                    raise ValueError("必须取得唯一一组双帧确认的重连余额")
-                                wallet = confirmed_wallets[0]
+                                wallet = confirmed_wallets[-1]
                                 offline = time.monotonic() - disconnected
                                 if cycle is not None:
                                     cycle.resume_wallet(wallet, offline)
                                 if self._loot_progress is not None:
                                     self._loot_progress.resume_wallet(wallet, offline)
                                 wallet_rebases.append(dict(wallet=wallet, offline_seconds=offline))
-                            except (ValueError, RuntimeError, TypeError, OSError) as error:
-                                summary = f"重连余额未核准，已停止：{error}"
-                                res = AndroidTaskResult(False, tid, "safety_stopped", summary, summary,
-                                                        time.monotonic() - started)
-                                self._emit_log("[MA9] " + summary)
-                                break
+                            except (ValueError, RuntimeError, TypeError, OSError):
+                                pass  # Optional statistics must not interrupt a verified login.
                         continue
 
                     if self._stop_fn() or rec_status == "stopped":

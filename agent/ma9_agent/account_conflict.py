@@ -140,6 +140,14 @@ def verified_conflict_close_target(
     return None
 
 
+def _online_menu(obs, frame, rows):
+    """Trust the identified lobby/menu, never just a balance or a top bar behind a popup."""
+    return ((obs.is_home or obs.has_top_bar) and obs.node_id not in ("unknown", "race", "loading", "matching")
+            and not obs.node_id.startswith(("modal.", "reward.", "shop.", "race."))
+            and not account_conflict_from_ocr(rows)["detected"] and not _unsafe_dialog(frame, rows)
+            and not is_race_hud_alive(frame, bgr=True).alive)
+
+
 def handle_account_conflict_reconnect(
     port: DevicePort,
     storage: StoragePaths,
@@ -161,7 +169,7 @@ def handle_account_conflict_reconnect(
       2. Requires two stationary confirmations before waiting and two fresh stationary
          confirmations after waiting before tapping the pink close ``[X]`` once.
       3. Waits in cancellable chunks via ``port.sleep(...)`` so Pause / Emergency Stop work instantly.
-      4. Polls until two consecutive clean game-lobby observations with readable balances confirm re-entry.
+      4. Polls until two consecutive clean observations of the same game lobby confirm re-entry.
     """
     from .nav_index import identify_screen
 
@@ -183,11 +191,10 @@ def handle_account_conflict_reconnect(
     def _online(status, balances):
         # An automatic login observed after the wait starts a new online segment
         # just like a confirmed login after closing the conflict dialog.
-        blue, coins = balances
-        if on_stable_wallet is not None:
-            on_stable_wallet((blue, coins))
+        if balances is not None and on_stable_wallet is not None:
+            on_stable_wallet(balances)
         state = "已在线" if status == "already_online" else "重连成功"
-        emit(f"[顶号处理] {state} · 两帧核对页面及余额（蓝币 {blue:,} · 金币 {coins:,}），恢复任务")
+        emit(f"[顶号处理] {state} · 已连续两次确认同一菜单，恢复任务")
         return True, status
 
     def _observe_canvas():
@@ -249,14 +256,13 @@ def handle_account_conflict_reconnect(
         # Re-verify two fresh stationary frames after waiting!
         c3, r3 = _observe_canvas()
         obs3 = identify_screen(c3, r3, root=storage.bundle_root)
-        if (obs3.is_home or obs3.has_top_bar) and obs3.balances is not None and not account_conflict_from_ocr(r3)["detected"]:
+        if _online_menu(obs3, c3, r3):
             port.sleep(0.35)
             if port.stopping():
                 return False, "stopped"
             fresh, words = _observe_canvas()
             online = identify_screen(fresh, words, root=storage.bundle_root)
-            if (account_conflict_from_ocr(words)["detected"] or not (online.is_home or online.has_top_bar)
-                    or online.balances != obs3.balances or online.node_id != obs3.node_id):
+            if not _online_menu(online, fresh, words) or online.node_id != obs3.node_id:
                 emit("[顶号处理] 等待结束后在线画面不稳定，已安全停机")
                 return False, "post_wait_screen_changed"
             return _online("already_online", online.balances)
@@ -330,12 +336,11 @@ def handle_account_conflict_reconnect(
         finally:
             overlay.restore()
         obs_f = identify_screen(cf, rf, root=storage.bundle_root)
-        if (obs_f.is_home or obs_f.has_top_bar) and obs_f.balances is not None:
+        if _online_menu(obs_f, cf, rf):
             promo_frame = pending_promo_pt = None
-            lobby = (obs_f.node_id, obs_f.balances)
-            if previous_lobby == lobby:
+            if previous_lobby == obs_f.node_id:
                 return _online("reconnected", obs_f.balances)
-            previous_lobby = lobby
+            previous_lobby = obs_f.node_id
             continue
         previous_lobby = None
         if (

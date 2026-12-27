@@ -625,7 +625,7 @@ class BasicCycleTests(unittest.TestCase):
         self.take(c, "trial")
         self.assertRaises(RuntimeError, self.receive,c,dict(data,event="trial"),skipped=True)
 
-    def test_no_fallback_and_distinct_detail_formats(self):
+    def test_fueled_fallback_and_distinct_detail_formats(self):
         for event in ("classic", "trial"):
             row, stats = sample(event)
             self.assertEqual(selection_evidence(event,row,stats)["model"],"TEST")
@@ -633,7 +633,13 @@ class BasicCycleTests(unittest.TestCase):
                                ("touchdrive_on",False),("playable",False),("blocked_reason","refill")]:
                 bad = dict(row,detail_check=dict(row["detail_check"],**{field:val}))
                 self.assertRaises(RuntimeError,selection_evidence,event,bad,stats)
-            self.assertRaises(RuntimeError,selection_evidence,event,dict(row,weak_fallback=True),stats)
+            for flag in ("weak_fallback", "lower_league_fallback"):
+                partial = dict(row, detail_check=dict(row["detail_check"], fuel_max=None, rating=None), **{flag: True})
+                self.assertEqual(selection_evidence(event, partial, stats)["fuel"], 3)
+            partial = dict(row, selection=dict(row["selection"], performance=None))
+            self.assertEqual(selection_evidence(event, partial, stats)["performance"], 3312)
+            with self.assertRaises(RuntimeError):
+                selection_evidence(event, dict(row, detail_check=dict(row["detail_check"], fuel_max=2)), stats)
             field = "vehicle_id" if event=="trial" else "model_and_rating_match"
             row["final_detail"][field] = None
             self.assertRaises(RuntimeError,selection_evidence,event,row,stats,final=True)

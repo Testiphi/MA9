@@ -36,7 +36,7 @@ from .task_options import action_object, attachment
 
 def selection_evidence(event, row, stats, *, expected_milestone=None, final=False, unranked_preview=False,
                        placement=False):
-    """Bind lobby, selection, actual detail, oil and wallet, without inferring a missing field."""
+    """Require positive fuel and a playable matching vehicle. Compare available readings only."""
     if event not in ("classic", "trial"):
         raise ValueError("不支持此多人项目")
     lobby = row.get("lobby") or {}
@@ -46,7 +46,10 @@ def selection_evidence(event, row, stats, *, expected_milestone=None, final=Fals
     detail = row.get("final_detail" if final else "detail_check") or {}
     tiers = [t.label for t in League] if event == "classic" else TRIAL_TIERS
     rating, score, league = lobby.get("rating"), lobby.get("milestone_score"), lobby.get("league")
-    model, performance = profile.get("model"), profile.get("rating")
+    model, performance = profile.get("model") or card.get("vehicle_title"), profile.get("rating")
+    measured = detail.get("performance") or {}
+    scores = (performance, detail.get("rating"), card.get("rating") if event == "trial" else measured.get("rating"))
+    known = [n for n in scores if n is not None]
     fuel, capacity = detail.get("fuel_cur"), detail.get("fuel_max")
     blue, coins = stats.get("blue_tokens_start"), stats.get("coins_start")
     if unranked_preview or placement:
@@ -63,25 +66,21 @@ def selection_evidence(event, row, stats, *, expected_milestone=None, final=Fals
     if (lobby.get("on_intro_screen") is not True
             or selection.get("status") != "selected_ready" or selection.get("league") != league
             or not model or not card.get("vehicle_title")
-            or type(performance) is not int or performance <= 0 or performance != detail.get("rating")
-            or profile.get("rank_fallback") or row.get("weak_fallback") or row.get("lower_league_fallback")
+            or any(type(n) is not int or n <= 0 or n != known[0] for n in known)
             or detail.get("blocked_reason") or row.get("start_blocker") or row.get("purchase_guard")
             or not all(detail.get(k) is True for k in ("playable", "title_match", "touchdrive_on"))
-            or type(fuel) is not int or type(capacity) is not int or not 0 < fuel <= capacity):
-        raise RuntimeError("未核实段位、分数、车辆详情、燃油或余额")
+            or type(fuel) is not int or fuel <= 0 or capacity is not None and (type(capacity) is not int or fuel > capacity)):
+        raise RuntimeError("未核实段位、车辆详情或燃油")
     if event == "trial":
         # Regulated cars carry a catalog id, not classic's free-text name evidence.
         if (not lobby.get("title") or not card.get("vehicle_id") or detail.get("vehicle_id") != card["vehicle_id"]
-                or model != card["vehicle_title"] or performance != card.get("rating")
+                or model != card["vehicle_title"]
                 or not detail.get("access") or detail["access"] != card.get("access")):
             raise RuntimeError("多人中车池与详情不一致")
-    else:
-        measured = detail.get("performance") or {}
-        if (not detail.get("model_and_rating_match") or measured.get("rank_fallback")
-                or (measured.get("model"), measured.get("rating")) != (model, performance)):
-            raise RuntimeError("多人上车辆名称或性能分不一致")
+    elif measured.get("model") not in (None, model) or all(n is not None for n in scores) and not detail.get("model_and_rating_match"):
+        raise RuntimeError("多人上车辆名称或性能分不一致")
     return dict(title=lobby.get("title"), league=league, rating=rating, milestone=score,
-                model=model, performance=performance, fuel=fuel, capacity=capacity, blue=blue, coins=coins)
+                model=model, performance=known[0] if known else None, fuel=fuel, capacity=capacity, blue=blue, coins=coins)
 
 
 _NAMES = {"classic": "多人上", "trial": "多人中", "daily_loot": "车辆战利品"}

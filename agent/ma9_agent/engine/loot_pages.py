@@ -338,7 +338,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH)
     tile_diag: dict = {}
     if title:
-        if (enter_btn := enter_control(obs)) and not button_risk(obs, enter_btn.point, size=enter_btn.size):
+        if (enter_btn := enter_control(obs, read_line)) and not button_risk(obs, enter_btn.point, size=enter_btn.size):
             controls["战利品入口"] = enter_btn
         elif safe and images is not None and "领取" in obs.text:
             claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
@@ -366,7 +366,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         }
     ident = ("selected" if title else ("tile" if "战利品卡片" in controls else "browse"),)
     return PageRead((*ident, controls["战利品卡片"].point) if "战利品卡片" in controls else ident,
-                    facts, controls, tuple(explained))
+                    facts, controls, tuple(explained), prefer_full_ocr=bool(title and "战利品入口" not in controls))
 
 
 def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control | None:
