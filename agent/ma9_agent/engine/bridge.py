@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from ..device_port import session_roots
+from ..game_client import local_android
 from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
@@ -24,13 +25,8 @@ from .campaign import Campaign, Plan, Report
 from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
 from .cycle_bridge import (
-    classic_goal_from_params,
-    clear_single_run_park,
-    execute_bridged_batch,
-    format_android_mp_result,
-    make_cycle_hooks,
-    map_bridge_stop_code,
-    mp_goal_for_android,
+    classic_goal_from_params, clear_single_run_park, execute_bridged_batch,
+    format_android_mp_result, make_cycle_hooks, map_bridge_stop_code, mp_goal_for_android,
 )
 from .daily_event_host import (
     build_bridged_daily_event_job,
@@ -38,7 +34,6 @@ from .daily_event_host import (
     run_android_daily_event_task,
 )
 from .daily_flow import DailyJob
-from ..game_client import local_android
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_android_loot_task
 from .mp_flow import Goal, MultiplayerJob
