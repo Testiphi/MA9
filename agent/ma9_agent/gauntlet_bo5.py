@@ -5,6 +5,7 @@ import re
 
 from .gauntlet_guard import compact, merged
 from .gauntlet_controls import credible, history_headers
+from .viewport import layout_of_frame
 
 _DEFENSE = ("未能提升", "已提升")
 _OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED|" + "|".join(_DEFENSE)
@@ -22,32 +23,34 @@ _INCOMPLETE = re.compile(
 )
 
 
-def attack_receipt(words):
+def attack_receipt(words, *, frame=None):
     """Read the local player's right side of a numbered attack result."""
-    return _race_receipt(words, attack=True)
+    return _race_receipt(words, attack=True, frame=frame)
 
 
-def qualification_receipt(words):
-    return _race_receipt(words, attack=False)
+def qualification_receipt(words, *, frame=None):
+    return _race_receipt(words, attack=False, frame=frame)
 
 
-def _race_receipt(words, *, attack):
+def _race_receipt(words, *, attack, frame):
     from .gauntlet_controls import center, inside
-    def region(box):
-        return [r for r in words if inside(center(r), box) and r.get("confidence", 0) >= .70]
-    def single(box, pattern):
-        hits = [compact(r["text"]) for r in region(box) if re.fullmatch(pattern, compact(r["text"]))]
+    layout = layout_of_frame(frame)
+    def region(box, anchor="center"):
+        roi = layout.roi_xywh_to_canvas(box, anchor, v_anchor="top")
+        return [r for r in words if inside(center(r, frame=frame), roi) and r.get("confidence", 0) >= .70]
+    def single(box, pattern, anchor="center"):
+        hits = [compact(r["text"]) for r in region(box, anchor) if re.fullmatch(pattern, compact(r["text"]))]
         return hits[0] if len(hits) == 1 else None
     clock = r"\d{2}:[0-5]\d[.]\d{3}"
     if not attack:
         return dict(race_time=single((420,200,215,65), clock),
-                    city=single((45,100,185,35), r"[一-龥]+"),
-                    track=single((235,100,300,35), r"[一-龥]+"),
+                    city=single((45,100,185,35), r"[一-龥]+", "left"),
+                    track=single((235,100,300,35), r"[一-龥]+", "left"),
                     car_words=region((535,145,325,61)))
     return dict(race_time=single((695,200,240,65), clock),
                 opponent_time=single((325,200,240,65), clock),
-                city=single((45,100,185,35), r"[一-龥]+"),
-                track=single((235,100,300,35), r"[一-龥]+"),
+                city=single((45,100,185,35), r"[一-龥]+", "left"),
+                track=single((235,100,300,35), r"[一-龥]+", "left"),
                 car_words=region((845,145,305,60)))
 
 

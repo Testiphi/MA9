@@ -42,7 +42,7 @@ def board_identity(page):
                 times=[round(t * 1000) for t in times], states=list(states))
 
 
-def qualifier_board(page, words):
+def qualifier_board(page, words, *, frame=None):
     """Only exact completed clocks in their own columns can identify a played prefix."""
     layout = page.layout_result or {}
     slots = layout.get("slots", [])
@@ -54,8 +54,8 @@ def qualifier_board(page, words):
     if not all(tracks) or [s.get("slot") for s in slots] != [1,2,3,4,5]:
         return None
     times = []
-    for row in sorted(words, key=lambda r: (center(r) or (0,0))[0]):
-        point, text = center(row), compact(row["text"])
+    for row in sorted(words, key=lambda r: (center(r, frame=frame) or (0,0))[0]):
+        point, text = center(row, frame=frame), compact(row["text"])
         if not point or not 165 <= point[1] < 600 or not re.search(r"\d[:.]\d", text):
             continue
         t = _ms(text)
@@ -70,12 +70,12 @@ def qualifier_board(page, words):
     return dict(tracks=tracks, times=times, states=["completed"]*len(times)+["pending"]*(5-len(times)))
 
 
-def record_result(board, page, words, day):
+def record_result(board, page, words, day, *, frame=None):
     """Bind a numbered receipt to the pre-race map, opponent and played prefix."""
     index = page.bo5_race_index
     if (page.screen.value == "bo5_race_result" and page.bo5_race_kind == "qualification"
             and type(index) is int and 1 <= index <= 5 and page.bo5_race_won is None):
-        receipt = qualification_receipt(words)
+        receipt = qualification_receipt(words, frame=frame)
         track, own = _track(receipt["city"], receipt["track"]), _ms(receipt["race_time"])
         if not track or not own:
             return None
@@ -87,7 +87,7 @@ def record_result(board, page, words, day):
     if (page.screen.value != "bo5_race_result" or page.bo5_race_kind != "attack"
             or type(index) is not int or not 1 <= index <= 5 or type(page.bo5_race_won) is not bool):
         return None
-    receipt = attack_receipt(words)
+    receipt = attack_receipt(words, frame=frame)
     track = _track(receipt["city"], receipt["track"])
     own, other = _ms(receipt["race_time"]), _ms(receipt["opponent_time"])
     if (not track or not own or not other or own == other or (own < other) != page.bo5_race_won):

@@ -25,7 +25,7 @@ from .duel_defense_setup import run_defense_setup
 from .duel_qualifier import ExpertDefense
 from .duel_attack_lineup import AttackSlotRunner, LineupBlocked
 from .duel_position import DuelPositionIndex, load_position_index
-from .duel_vehicle_runtime import CLASS_X, scan as scan_duel_vehicles
+from .duel_vehicle_runtime import scan as scan_duel_vehicles
 from .garage_profile import load_profile, owned_vehicle_ids
 from .gauntlet_daily_fsm import (
     GauntletScreenState,
@@ -35,6 +35,8 @@ from .gauntlet_daily_fsm import (
 )
 from .gauntlet_guard import FULL, DailyGuard, GuardedHook, Halt, reject_risk
 from .gauntlet_race_guard import RaceMonitor
+from .gauntlet_lineup_plan import planning_checkpoint, preview_attack_lineup
+from .gauntlet_lineup_viewport import LineupViewport
 from .mp_control import stopping
 from .viewport import full_frame_roi
 from .device_port import ReceiptOverlay, session_roots
@@ -124,6 +126,11 @@ class AttackLineupHookState:
     slot_reports: list[dict[str, Any]] = field(default_factory=list)
     guard: dict[str, Any] | None = None
 
+    def reset(self):
+        self.pending_models = self.used_auto_select_fallback = False
+        self.last_plan = self.guard = self.failed_reason = None
+        self.assigned_slots.clear()
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "targets": (self.last_plan or {}).get("plans", [{}])[0].get("slots", []) if (self.last_plan or {}).get("plans") else [],
@@ -135,76 +142,6 @@ class AttackLineupHookState:
             "failed_reason": self.failed_reason,
             "used_auto_select_fallback": self.used_auto_select_fallback,
         }
-
-
-def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlanner,
-                          vehicle_catalog: list[dict[str, Any]], owned_ids: Iterable[str],
-                          zone_default: str = "五区", td_live_scores=None, stars_map=None,
-                          star_hints=None,
-                          check_cancelled: Callable[[], None] | None = None) -> dict[str, Any]:
-    """Plan without a controller. Validate all pending targets before any slot is opened."""
-    snap = obs.attack_snapshot or {}
-    tracks = snap.get("tracks") or []
-    owned = set(owned_ids)
-    result = {"plan": None, "targets": [], "requires_live_verification": True}
-
-    def fail(reason):
-        return dict(result, failed_reason=reason)
-
-    if len(tracks) != 5:
-        return fail("missing_five_track_snapshot")
-    if not all(isinstance(t, (tuple, list)) and len(t) == 2 and all(t) for t in tracks):
-        return fail("unresolved_track")
-    outcomes = snap.get("slot_outcomes") or ["pending"] * 5
-    if len(outcomes) != 5 or any(o not in ("win", "loss", "pending") for o in outcomes):
-        return fail("invalid_slot_outcomes")
-    if "pending" not in outcomes or outcomes.count("win") >= 3:
-        return fail("no_pending_slots")
-    reserved = set(snap.get("round_used_cars") or ())
-    slot_used = snap.get("slot_used_cars") or [None] * 5
-    if len(slot_used) != 5:
-        return fail("invalid_used_slots")
-    reserved.update(car for car in slot_used if car)
-    if not owned:
-        return fail("no_owned_garage_profile")
-    plan = planner.plan_td_auto_first(
-        [tuple(t) for t in tracks], obs.selected_zone or zone_default, owned - reserved,
-        opponent_times=snap.get("opponent_times"), slot_outcomes=snap.get("slot_outcomes"),
-        round_used_cars=reserved, slot_used_cars=slot_used, check_cancelled=check_cancelled,
-        td_live_scores=td_live_scores, stars_map=stars_map, star_hints=star_hints, limit=3,
-    )
-    result["plan"] = plan
-    if not plan.get("plans"):
-        return fail("no_feasible_attack_plan")
-    slots = plan["plans"][0].get("slots") or []
-    if (any(type(s.get("slot")) is not int for s in slots)
-            or [s.get("slot") for s in slots] != [1, 2, 3, 4, 5]):
-        return fail("invalid_slot_order")
-    classes = {r["id"]: r.get("class") for r in vehicle_catalog if r.get("id")}
-    if len(classes) != len(vehicle_catalog):
-        return fail("ambiguous_catalog")
-    reserved.update(s["vehicle_id"] for s in slots
-                    if s.get("outcome") in ("win", "loss") and s.get("vehicle_id"))
-    targets, seen = [], set(reserved)
-    for entry, track, observed in zip(slots, tracks, outcomes):
-        n = entry["slot"]
-        if entry.get("track") != {"big": track[0], "small": track[1]}:
-            return fail(f"slot_{n}_track_mismatch")
-        outcome = entry.get("outcome", "pending")
-        if outcome != observed:
-            return fail(f"slot_{n}_outcome_mismatch")
-        if outcome in ("win", "loss"):
-            continue
-        vid = entry.get("vehicle_id")
-        if outcome != "pending" or not vid or vid not in owned or classes.get(vid) not in CLASS_X:
-            return fail(f"slot_{n}_unavailable_vehicle")
-        if vid in seen:
-            return fail(f"slot_{n}_duplicate_vehicle")
-        seen.add(vid)
-        targets.append(dict(entry, vehicle_class=classes[vid]))
-    if not targets:
-        return fail("no_pending_slots")
-    return dict(result, targets=targets, failed_reason=None)
 
 
 def _attack_words(context, image, roi, *, ocr, guard, stage):
@@ -233,6 +170,8 @@ def make_attack_lineup_hook(
     verify_slot_geometry: bool = True,
     evidence_dir: Path | None = None,
     position_index: DuelPositionIndex | None = None,
+    fallback_plan=None,
+    mobile_viewport=False,
     scan_fn: Callable[..., dict[str, Any]] = scan_duel_vehicles,
     capture_fn: Callable[[Any], Any] = frame_of,
     ocr_fn: Callable[[Any, Any, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
@@ -264,21 +203,18 @@ def make_attack_lineup_hook(
     @GuardedHook
     def _hook(context: Any, obs: GauntletObservation, decision: GauntletStepDecision, *, guard=None) -> bool:
         del decision
-        hook_state.pending_models = False
-        hook_state.assigned_slots.clear()
-        hook_state.failed_reason = None
-        hook_state.used_auto_select_fallback = False
-
-        hook_state.last_plan = None
-        hook_state.guard = None
+        hook_state.reset()
         failure = None
+        viewport = LineupViewport(context) if mobile_viewport else None
 
-        def capture(ctx):
-            if guard is None:
-                return capture_fn(ctx)
-            return guard.capture("attack_" + runner.stage, source=capture_fn)
+        def capture(_context):
+            image = capture_fn(context) if guard is None else guard.capture("attack_" + runner.stage, source=capture_fn)
+            return viewport.bind(image) if viewport is not None else image
 
-        def read(ctx, image, roi):
+        def recognize(image, roi):
+            return _attack_words(context, image, roi, ocr=ocr_fn, guard=guard, stage=runner.stage)
+
+        def read(_context, image, roi):
             nonlocal failure
             try:
                 # A digit reread covers its entire magnified patch, never a
@@ -286,15 +222,15 @@ def make_attack_lineup_hook(
                 if (runner.frame is not None and image is not runner.frame
                         and runner.full_rows and roi is not None
                         and tuple(roi) == full_frame_roi(image) and roi[2] < 1280 and roi[3] < 720):
-                    return ocr_fn(ctx, image, roi)
-                return _attack_words(ctx, image, roi, ocr=ocr_fn, guard=guard, stage=runner.stage)
+                    return ocr_fn(context, image, roi)
+                return viewport.read(image, roi, recognize) if viewport is not None else recognize(image, roi)
             except Halt as exc:
                 # Even a nested scanner that catches the exception must not retry.
                 failure = exc
                 runner.block(exc.reason)
 
         runner = AttackSlotRunner(
-            context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,
+            viewport if viewport is not None else context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,
             capture_fn=capture, ocr_fn=read, sleep=sleep, max_pages=max_pages,
             evidence_dir=evidence_dir if guard is None else None, position_index=position_index)
         hook_state.slot_reports = runner.trace
@@ -310,26 +246,19 @@ def make_attack_lineup_hook(
                                        and "mea_map_layout" in obs.evidence_sources)
             if obs.tickets_cur is not None and obs.tickets_cur <= 0 and not runner.active_challenge:
                 runner.block("no_tickets")
-            # The solver can visit thousands of branches. Poll the native
-            # tasker at most once per 40 ms while it is computing.
-            next_poll = 0.0
-            def check_planning():
-                nonlocal next_poll
-                now = time.monotonic()
-                if now >= next_poll:
-                    runner.check()
-                    next_poll = now + .04
-
             measured, hints = position_index.star_maps(live_stars) if position_index else ({}, {})
             preview = preview_attack_lineup(obs, planner=planner, vehicle_catalog=vehicle_catalog,
                                             owned_ids=owned_set, zone_default=zone_default,
-                                            td_live_scores=td_live_scores, check_cancelled=check_planning,
+                                            td_live_scores=td_live_scores, check_cancelled=planning_checkpoint(runner.check),
                                             stars_map=measured, star_hints=hints)
             hook_state.last_plan = preview["plan"]
             runner.check()
-            if preview["failed_reason"]:
+            targets = preview["targets"]
+            if preview["failed_reason"] == "no_feasible_attack_plan" and fallback_plan is not None:
+                targets = fallback_plan(obs, owned_set, position_index)
+            if not targets:
                 runner.block(preview["failed_reason"])
-            for target in preview["targets"]:
+            for target in targets:
                 runner.check()
                 vid = target["vehicle_id"]
                 if vid in measured:

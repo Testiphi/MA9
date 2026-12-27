@@ -492,6 +492,7 @@ class MobileRacingTests(IsolatedMPTest):
         from ma9_agent.gauntlet_daily_fsm import (
             GauntletDailyPolicy, GauntletObservation, GauntletScreenState, run_gauntlet_daily_loop)
         from ma9_agent.android_host import AndroidHostSession
+        from ma9_agent.duel_position import DuelPositionIndex
         base = self.outputs["stats_path"].parent
         ctx = _FakeContext(_FakeController())
         ctx.storage = StoragePaths.android(bundle_root=ROOT, data_root=base)
@@ -507,9 +508,13 @@ class MobileRacingTests(IsolatedMPTest):
                 self.assertFalse(summary.coin_refreshes_used)
                 self.assertEqual(ctx.tasker.controller.actions, [])
         host = AndroidHostSession(ROOT, base, supports_multitouch=True)
-        with patch("ma9_agent.navigation.recover_navigation") as nav:
+        with (patch("ma9_agent.navigation.recover_navigation") as nav,
+              patch("ma9_agent.android_gauntlet._position_index",
+                    return_value=(DuelPositionIndex({}), "visible"))):
             result = host._run_gauntlet({"mode":"race"}, time.monotonic())
-            self.assertEqual(result.status, "skipped")
+            self.assertEqual(result.status, "safety_stopped")
+            self.assertEqual(result.report["garage_source"], "visible")
+            self.assertEqual(result.report["ticket_debits"], [])
             for key in ("refill", "refresh", "allow_auto_select_fallback", "allow_submit_qualification"):
                 with self.assertRaises(ValueError):
                     host._run_gauntlet({key:True}, time.monotonic())

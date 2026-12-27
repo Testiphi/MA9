@@ -58,6 +58,7 @@ from .gauntlet_controls import (
 )
 from .gauntlet_progress import live_progress, completion, located
 from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk, require_clear
+from .gauntlet_mobile_ranked import _ranked_home_pair, enter_challenge, ranked_attack_boundary
 from .mp_control import stopping
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -273,6 +274,7 @@ class GauntletDailyPolicy:
     max_steps: int = 40
     confirmed_only: bool = False
     ranked_attack_only: bool = False
+    claim_daily_chests: bool = True
 
     def __post_init__(self):
         # A string mode must not silently bypass the identity-based dry-run gate.
@@ -284,8 +286,8 @@ class GauntletDailyPolicy:
                     or self.submit_improved_defense or self.defense_only or self.lineup_only
                     or self.control_score_after_3_wins or self.finish_at_three or self.pause_at_three
                     or type(self.allow_start_race) is not bool
-                    or self.one_race is not self.allow_start_race or self.inspect_only is not (not self.allow_start_race)):
-                raise ValueError("仅允许已进组预演或现有券进攻一场")
+                    or type(self.one_race) is not bool or self.inspect_only is not (not self.allow_start_race)):
+                raise ValueError("仅允许已进组预演或使用现有对决券进攻")
         if self.confirmed_only:
             # The ticket-saving schedule must not inherit spending choices
             # or bypass profile inspection through the revenge shortcut.
@@ -1528,11 +1530,10 @@ class GauntletDailyStateMachine:
         # 10. Ranked Lobby (check chests, gloves target, 0 tickets, revenge log, or open challenge)
         if obs.screen is GauntletScreenState.RANKED_LOBBY:
             claimable = compute_claimable_chest_tiers(obs.gloves_cur, self.memory.claimed_chest_tiers)
-            # The expanded CN lobby mirrors the auto-paid reward strip.
-            # Never tap its preview icons or mark them claimed from progress.
+            # Preview icons on the expanded CN lobby mirror automatic payouts.
             preview = (frame is not None and "重置还需" in "".join(obs.observed_text)
                        and not any(t in ("领取", "可领取", "CLAIM") for t in obs.observed_text))
-            if claimable and not preview:
+            if self.policy.claim_daily_chests and claimable and not preview:
                 tier = claimable[0]
                 tier_idx = GAUNTLET_CHEST_THRESHOLDS.index(tier)
                 return GauntletStepDecision(
@@ -1635,9 +1636,8 @@ class GauntletDailyStateMachine:
                 return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
                                             "opponent_inspection_not_opened", obs.screen, terminal=True)
             claimable = compute_claimable_chest_tiers(obs.gloves_cur, self.memory.claimed_chest_tiers)
-            # The CN three-ticket-button screen displays milestones paid
-            # automatically on the daily rewards screen. Icons are not buttons.
-            if claimable and sum(t.replace(" ", "") == "挑战1" for t in obs.observed_text) != 3:
+            # The three-ticket-button screen displays automatic milestones.
+            if self.policy.claim_daily_chests and claimable and sum(t.replace(" ", "") == "挑战1" for t in obs.observed_text) != 3:
                 tier = claimable[0]
                 tier_idx = GAUNTLET_CHEST_THRESHOLDS.index(tier)
                 return GauntletStepDecision(
@@ -2125,66 +2125,6 @@ def _ended_home_pair(io, sample, classify):
     raise Halt("未能连续确认右侧赛事已结束")
 
 
-def _ranked_home_pair(first, before, second, after):
-    """Accept a stable arena rank, or explicit non-participation, without entering a qualifier."""
-    from .duel_home_zone import duel_home_rank
-    from .vision import stable_control
-
-    target = before.home_duel_target
-    if (not target or before.popup or after.popup
-            or before.screen is not GauntletScreenState.HOME_DUEL_CARD or after.screen is not before.screen
-            or before.selected_zone not in ("五区", "四区") or before.selected_zone != after.selected_zone
-            or before.home_layout_mode not in ("2_card", "3_card", "4_card")
-            or before.home_layout_mode != after.home_layout_mode or target != after.home_duel_target
-            or None in (first.blue, first.coins) or (first.blue, first.coins) != (second.blue, second.coins)):
-        raise Halt("擂台入口、赛区或余额未连续确认")
-    rank = duel_home_rank(first.frame, first.words, target)
-    x, y = target
-    if (not rank or duel_home_rank(second.frame, second.words, target) != rank
-            or not stable_control((first.frame, second.frame), (y-16, x-30, 60, 32))
-            or not stable_control((first.frame, second.frame), (y-182, x-54, 108, 24))):
-        raise Halt("未连续确认擂台排名，未进入或提交资格赛")
-    return rank
-
-
-def ranked_attack_boundary(obs, decision, *, live, debit, owned_count):
-    """No qualification, refresh (including free), defense changes or second BO5 leg."""
-    kind, page = GauntletActionKind, GauntletScreenState
-    action = decision.action
-    if decision.terminal:
-        return
-    if action is kind.REREAD_BOUNDED:
-        return
-    if action is kind.ENTER_DUEL_FROM_HOME:
-        if obs.screen is not page.HOME_DUEL_CARD or not obs.home_duel_target or debit:
-            raise Halt("擂台入口未确认")
-        return
-    if action is kind.CLOSE_OPPONENT_INFO and obs.screen is page.OPPONENT_INFO_MODAL:
-        return
-    if action in (kind.OPEN_CHALLENGE_OPPONENTS, kind.INSPECT_OPPONENT_INFO, kind.CHALLENGE_OPPONENT):
-        expected = page.RANKED_LOBBY if action is kind.OPEN_CHALLENGE_OPPONENTS else page.CHALLENGE_OPPONENTS
-        if (obs.screen is not expected or type(obs.tickets_cur) is not int or not 1 <= obs.tickets_cur <= 5
-                or obs.tickets_max != 5 or debit):
-            raise Halt("未确认已进组和现有挑战券")
-        if action is not kind.CHALLENGE_OPPONENT:
-            return
-        if (not live or type(owned_count) is not int or owned_count < 5
-                or obs.gloves_max != 22 or type(obs.gloves_cur) is not int or not 0 <= obs.gloves_cur < 22
-                or decision.metadata.get("chosen_opponent", {}).get("confirmed_sandbagger") is not True):
-            raise Halt("未确认进攻条件，未扣券")
-        return
-    if (live and action in (kind.PLAN_AND_SELECT_ATTACK_LINEUP, kind.START_ATTACK_RACE)
-            and obs.screen is page.ATTACK_SQUAD and debit and len(debit) == 2
-            and type(obs.tickets_cur) is int and obs.tickets_max == 5
-            and debit[0] == obs.tickets_cur + 1 and debit[1] == obs.tickets_cur
-            and (action is kind.PLAN_AND_SELECT_ATTACK_LINEUP
-                 or (decision.metadata.get("series_kind") == "attack"
-                     and decision.metadata.get("race_slot") == 1
-                     and len(decision.metadata.get("strategies") or []) == 5))):
-        return
-    raise Halt("仅限已进组进攻，未授权此操作")
-
-
 def run_gauntlet_daily_loop(
     context: Any,
     policy: GauntletDailyPolicy | None = None,
@@ -2201,10 +2141,14 @@ def run_gauntlet_daily_loop(
     budget_root: Path | None = None,
     evidence_dir: Path | None = Path("debug/gauntlet-guards"),
     hold_window=None,
+    mobile_ranked=None,
 ) -> GauntletDailyRunSummary:
     """Bounded Gauntlet run. Each input and each receipt belongs to this session."""
     active_policy = policy or GauntletDailyPolicy()
     ranked_only = active_policy.ranked_attack_only
+    if ((mobile_ranked is not None and (not ranked_only or not active_policy.allow_start_race or active_policy.one_race))
+            or (ranked_only and active_policy.allow_start_race and not active_policy.one_race and mobile_ranked is None)):
+        raise ValueError("擂台连打需要已进组实战")
     if ranked_only and (budget_root is None or hold_window is not None or defense_setup_hook is not None
                         or (active_policy.allow_start_race and not (
                             callable(race_runner_hook) and callable(attack_lineup_hook)))):
@@ -2212,6 +2156,7 @@ def run_gauntlet_daily_loop(
     fsm = GauntletDailyStateMachine(active_policy, strategy_catalog=strategy_catalog)
     from .gauntlet_controls import recheck_profile_art
     io = DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
+    io.mobile_td = mobile_ranked is not None
     history: list[dict[str, Any]] = []
     last_screen = GauntletScreenState.UNKNOWN.value
     stop_status, stop_reason = "max_steps", "max_steps_reached"
@@ -2424,6 +2369,8 @@ def run_gauntlet_daily_loop(
                 assigned = io.invoke(hook, board)
             if assigned is not True:
                 raise Halt(name + "_hook_failed", "stop_hook_failed")
+            if mobile_ranked is not None:
+                mobile_ranked.lineup_verified = True
             io.wait(.8)
         elif action is GauntletActionKind.REFRESH_OPPONENTS:
             refresh_opponents(io, sample, obs, decision, active_policy, fsm.memory, classify)
@@ -2454,7 +2401,7 @@ def run_gauntlet_daily_loop(
                 io.squad_tickets = obs.tickets_cur
             elif action is GauntletActionKind.START_QUALIFICATION_RACES:
                 from .gauntlet_drive_resume import qualifier_board
-                active_board = qualifier_board(obs, sample.words)
+                active_board = qualifier_board(obs, sample.words, frame=sample.frame)
             if restored is not None:
                 from .gauntlet_drive_settings import complete_review
                 from .mp_runtime import _emit_mp_gui_log
@@ -2468,6 +2415,8 @@ def run_gauntlet_daily_loop(
                                         challenge_debit=getattr(io, "challenge_debit", None))
             if hold_window is not None and hold_window.remaining() <= 0:
                 raise Halt("hold_result_unverified")
+            if mobile_ranked is not None:
+                mobile_ranked.before_race(sample, obs, decision)
             io.tap(target, "race_click_failed:" + action.value)
             io.wait(1.0)
             io.stage = "race_runner"
@@ -2483,15 +2432,17 @@ def run_gauntlet_daily_loop(
                     verify_bo5_result(returned, decision)
                 else:
                     check_result(returned)
+                if mobile_ranked is not None:
+                    mobile_ranked.verify_race(io, current, returned, run_day, classify)
                 io.check()
                 io.race_evidence.update(tickets_after=returned.tickets_cur,
                                         result_text=list(returned.observed_text))
                 if returned.bo5_race_kind == "attack":
                     from .gauntlet_bo5 import attack_receipt
-                    io.race_evidence.update(attack_receipt(current.words), won=returned.bo5_race_won)
+                    io.race_evidence.update(attack_receipt(current.words, frame=current.frame), won=returned.bo5_race_won)
                 elif returned.bo5_race_kind == "qualification":
                     from .gauntlet_bo5 import qualification_receipt
-                    io.race_evidence.update(qualification_receipt(current.words))
+                    io.race_evidence.update(qualification_receipt(current.words, frame=current.frame))
                 receipt = current
                 receipt_page = returned
                 history[-1]["receipt"] = returned.screen.value
@@ -2509,7 +2460,7 @@ def run_gauntlet_daily_loop(
             proof = None
             if control_root is not None:
                 from .gauntlet_drive_resume import record_result
-                proof = record_result(active_board, receipt_page, receipt.words, run_day)
+                proof = record_result(active_board, receipt_page, receipt.words, run_day, frame=receipt.frame)
                 active_board = proof["board"] if proof else None
             if io.drive_blocked or io.nitro_unresponsive >= 2:
                 if control_root is not None:
@@ -2574,56 +2525,9 @@ def run_gauntlet_daily_loop(
                     raise Halt("unexpected_profile_prompt")
             raise Halt("opponent_inspection_not_opened")
         elif action is GauntletActionKind.CHALLENGE_OPPONENT and budget_root is not None:
-            from .gauntlet_controls import challenge_ticket_target
-            if (active_policy.confirmed_only and
-                    decision.metadata.get("chosen_opponent", {}).get("confirmed_sandbagger") is not True):
-                raise Halt("weak_defense_unverified")
-            if obs.gloves_cur is None or obs.gloves_cur >= min(22,active_policy.target_gloves):
-                raise Halt("challenge_progress_unverified")
-            point = challenge_ticket_target(sample, obs, decision.target)
-            for attempt in range(3):
-                io.wait(.25)
-                fresh = io.read("challenge_recheck")
-                page = classify(fresh)
-                reject_risk(fresh, popup=page.popup)
-                expected = (obs.tickets_cur, obs.tickets_max, obs.gloves_cur)
-                actual = (page.tickets_cur, page.tickets_max, page.gloves_cur)
-                if page.screen is not obs.screen or any(
-                        a is not None and a != e for a,e in zip(actual, expected)):
-                    raise Halt("challenge_page_changed")
-                if actual == expected:
-                    break
-            else:
-                raise Halt("challenge_page_changed")
-            challenge_ticket_target(fresh, page, point)
-            if completion(budget_root, run_day) is not None:
-                raise Halt("daily_already_complete")
-            if ranked_only:
-                if (io.decrease or None in (sample.blue, sample.coins)
-                        or (fresh.blue, fresh.coins) != (sample.blue, sample.coins)
-                        or getattr(context, "event_start_attempted", False)):
-                    raise Halt("擂台余额未确认或本轮已挑战")
-                # The orange challenge button spends the ticket before car selection.
-                context.event_start_attempted = True
-            io.tap(point, "challenge_entry_failed")
-            for attempt in range(10):
-                io.wait(.7)
-                current = io.read("challenge_receipt")
-                reject_risk(current)
-                receipt = classify(current)
-                if receipt.screen is GauntletScreenState.ATTACK_SQUAD:
-                    if (receipt.tickets_cur == obs.tickets_cur-1 and receipt.tickets_max == obs.tickets_max):
-                        if ranked_only and ((current.blue, current.coins) != (sample.blue, sample.coins) or io.decrease):
-                            raise Halt("扣券后双币余额未确认")
-                        io.challenge_debit = [obs.tickets_cur, receipt.tickets_cur]
-                        chosen = decision.metadata.get("chosen_opponent") or {}
-                        io.weak_opponent = chosen.get("confirmed_sandbagger") is True
-                        io.weak_losses = 0
-                        history[-1]["receipt"] = io.challenge_debit
-                        return current
-                elif receipt.popup:
-                    break
-            raise Halt("challenge_debit_unverified")
+            return enter_challenge(io, sample, obs, decision, classify, policy=active_policy,
+                                   budget_root=budget_root, run_day=run_day, ranked_only=ranked_only,
+                                   mobile_ranked=mobile_ranked, step=history[-1])
         elif action is GauntletActionKind.CONTINUE_ATTACK_SUMMARY:
             target = verified_race_target(io, sample, obs, classify, labels=("继续", "CONTINUE"))
             io.tap(target, "continue_summary_failed")
@@ -2696,10 +2600,10 @@ def run_gauntlet_daily_loop(
                     history.append(dict(step=step_idx, action="inspect_ended_card", reason=stop_reason,
                                         screen=last_screen, starts_race=False, cards=count, reads=reads))
                     break
-                if obs.popup or obs.screen not in (
+                if obs.popup or (obs.screen not in (
                         GauntletScreenState.HOME_DUEL_CARD, GauntletScreenState.RANKED_LOBBY,
                         GauntletScreenState.CHALLENGE_OPPONENTS, GauntletScreenState.OPPONENT_INFO_MODAL,
-                        GauntletScreenState.ATTACK_SQUAD):
+                        GauntletScreenState.ATTACK_SQUAD) and not (mobile_ranked and mobile_ranked.accepts_screen(obs))):
                     raise Halt("未确认已进组擂台，保留当前进度")
                 if obs.screen is GauntletScreenState.ATTACK_SQUAD and not getattr(io, "challenge_debit", None):
                     raise Halt("已有挑战进度，未接管或重开")
@@ -2970,6 +2874,8 @@ def run_gauntlet_daily_loop(
                 fsm.memory.reset_opponent_scan()
                 continue
             decision = fsm.decide(obs, frame=sample.frame, bgr=True)
+            if mobile_ranked is not None:
+                decision = mobile_ranked.decision(decision)
             io.check()
             needs_controls = (decision.action in (GauntletActionKind.START_ATTACK_RACE,
                                                GauntletActionKind.START_QUALIFICATION_RACES,
@@ -3012,7 +2918,7 @@ def run_gauntlet_daily_loop(
                 reject_risk(sample, popup=obs.popup)
             if ranked_only:
                 ranked_attack_boundary(obs, decision, live=active_policy.allow_start_race,
-                                       debit=getattr(io, "challenge_debit", None), owned_count=owned_count)
+                                       debit=getattr(io, "challenge_debit", None), owned_count=owned_count, mobile=mobile_ranked)
             if active_policy.inspect_only and not ranked_only and decision.action not in (
                     GauntletActionKind.OPEN_CHALLENGE_OPPONENTS, GauntletActionKind.INSPECT_OPPONENT_INFO,
                     GauntletActionKind.CLOSE_OPPONENT_INFO, GauntletActionKind.REREAD_BOUNDED) and not decision.terminal:
@@ -3070,6 +2976,12 @@ def run_gauntlet_daily_loop(
                 raise Halt("unexpected_confirmation")
             pending = execute(sample, obs, decision)
             io.check()
+            if (mobile_ranked is not None and decision.action in (GauntletActionKind.FINISH_ATTACK_EARLY,
+                    GauntletActionKind.CONTINUE_ATTACK_SUMMARY) and mobile_ranked.finish(io, pending, classify)):
+                if mobile_ranked.at_limit:
+                    stop_status, stop_reason = "stop_daily_done", "ranked_limit_reached"
+                    last_screen = classify(pending).screen.value
+                    break
             if active_policy.lineup_only and decision.action is GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP:
                 stop_status, stop_reason = "stop_dry_run_ready", "lineup_verified"
                 break
