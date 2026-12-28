@@ -226,6 +226,31 @@ class PickerTests(unittest.TestCase):
             self.assertEqual((result.summary.rewinds, result.summary.uncertain_count), (depth, 0))
             gw.look.assert_not_called()
 
+    def test_arrival_cannot_authorize_a_changed_card(self):
+        from ma9_agent.engine.car_picker.policy import DailyEventCarPolicy
+        seen = sight(_make_list_frame(League.BRONZE))
+        target = _cand("ds")
+        for policy in (LootCarPolicy(), DailyEventCarPolicy()):
+            for changed in (_cand("ktm"), replace(target, score=1200), replace(target, fuel=0)):
+                with self.subTest(policy=type(policy).__name__, changed=changed):
+                    gw, scroll, reader, tap = Mock(), Mock(), Mock(), Mock()
+                    gw.look.return_value = scroll.last_settled = seen
+                    scroll.garage_pages = {seen.page}
+                    reader.read_visible.return_value = (changed,)
+                    picker = CarPicker(gw, VirtualClock(), reader, scroll, policy, tap_fn=tap)
+                    self.assertFalse(picker._reconfirm_and_tap_card(seen, target, discovery=True))
+                    gw.look.assert_called_once()
+                    gw.observer.glance.assert_not_called()
+                    tap.assert_not_called()
+
+    def test_unknown_card_only_ignored_beyond_confirmed_trial_tier(self):
+        policy = TrialCarPolicy("未排名")
+        unknown = replace(_cand(None, playable=False, uncertain=True), reason="identity_unknown")
+        self.assertTrue(policy.scope_card(unknown).uncertain)
+        self.assertTrue(policy.scope_card(replace(unknown, tier="小白")).uncertain)
+        locked = policy.scope_card(replace(unknown, tier="菜鸟"))
+        self.assertEqual((locked.playable, locked.uncertain, locked.reason), (False, False, "higher_league"))
+
     def test_diagnostics(self):
         result = picker_diagnostics("garage_unexpected_page:menu")
         self.assertEqual((result["reason"], result["unexpected_page"]), ("garage_unexpected_page", "menu"))
@@ -338,6 +363,16 @@ class GalleryTests(unittest.TestCase):
                 _loot_offer(NS(memo=memo, race=True), now)
             self.assertEqual(reconcile_loot_coins(memo, None, None, 3847), expected)
 
+    def test_wallet_change_requires_a_rolling_counter_and_matching_payout(self):
+        memo = NS(result={}, passive_awards=(0, 0), awards_uncertain=False)
+        for shown, delta, expected in ((400, 401, 400), (4200, 8400, 4200), (4200, 9200, 4200),
+                                       (3840, 4200, 3840), (3847, 4201, 3847), (2099, 4200, 2099),
+                                       (2101, 4200, 4200), (3847, 4200, 4200), (19999, 20000, 20000),
+                                       (19999, 20100, 19999)):
+            with self.subTest(shown=shown, delta=delta):
+                actual = reconcile_loot_coins(memo, (5, 10000), (5, 10000 + delta), shown)
+                self.assertEqual(actual, expected)
+
     def test_truncated_credits(self):
         memo = NS(result={}, passive_awards=(0, 0), awards_uncertain=False)
         def settle(delta=4200):
@@ -384,6 +419,19 @@ class HostTests(unittest.TestCase):
         ctx.race_in_flight(False)
         ctx.race_in_flight(False)
         self.assertEqual(signals, [True, False])
+
+    def test_deferred_contact_released_once_when_stop_arrives_at_lift(self):
+        stop, releases, swipe = Event(), [], Mock()
+        port = CallableDevicePort(capture_fn=Mock(), ocr_fn=Mock(), stop_fn=stop.is_set,
+                                  supports_multitouch=False, swipe_fn=swipe,
+                                  touch_down_fn=lambda *_: False, touch_up_fn=releases.append)
+        self.assertTrue(port.touch_down(120, 140, contact=4))
+        self.assertTrue(port.touch_move(460, 140, contact=4))
+        stop.set()
+        self.assertFalse(port.touch_up(contact=4))
+        port.interrupt_contacts()
+        self.assertEqual(releases, [4])
+        swipe.assert_not_called()
 
     def test_down_interrupted_in_native_callback(self):
         stop, entered, resume = Event(), Event(), Event()

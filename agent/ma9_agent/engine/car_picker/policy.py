@@ -8,7 +8,7 @@ unit-testable without synthetic images.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Mapping, Protocol, Sequence
 import unicodedata
@@ -247,6 +247,13 @@ class TrialCarPolicy:
             return False
         return candidate.tier in TRIAL_TIER_ORDER and TRIAL_TIER_ORDER.index(candidate.tier) <= self.max_tier_idx
 
+    def scope_card(self, candidate: CarCandidate) -> CarCandidate:
+        """Only a positively identified higher league is outside this survey."""
+        if (candidate.uncertain and self.max_tier_idx >= 0 and candidate.tier in TRIAL_TIER_ORDER
+                and not self._within_league(candidate)):
+            return replace(candidate, playable=False, uncertain=False, reason="higher_league")
+        return candidate
+
     def _is_fuelled_valid(self, candidate: CarCandidate) -> bool:
         return (
             not candidate.uncertain
@@ -370,6 +377,13 @@ class DailyEventCarPolicy:
             targets = {canonical_car_key(k) for k in self.priority_cars if canonical_car_key(k)}
             return bool(candidate_keys(candidate) & targets)
         return True
+
+    def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
+        keys = candidate_keys(target)
+        return (self.is_eligible(target) and self.is_eligible(fresh)
+                and (not keys or bool(keys & candidate_keys(fresh)))
+                and fresh.score == target.score and fresh.capacity == target.capacity
+                and fresh.fuel >= target.fuel)
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
         if summary.swept_to_end and not summary.uncertain_count:

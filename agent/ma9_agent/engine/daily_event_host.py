@@ -14,7 +14,7 @@ from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
 from .canvas_gestures import swipe_canvas
-from .gallery_navigation import GallerySweep, gallery_blocked
+from .gallery_navigation import GallerySweep, gallery_blocked, gallery_failure
 from .gallery_preview import preview_from_trial
 from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
@@ -305,18 +305,18 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_full=True)
-        if (seen.page != "daily_gallery" or gallery_blocked(seen) or seen.facts.get("guide")
-                or not seen.complete or seen.obs.ocr_reused or not self._sweep.confirm_preview(seen)):
-            self.last_error_facts = dict(phase="gallery_risk")
+        if phase := gallery_failure(seen, self._sweep):
+            self.last_error_facts = dict(phase=phase)
             return False
         if self.condition_rotation:
             return self.condition_rotation.seek(self, seen)
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.host.gateway.purse.read(seen.facts)
         if ctrl := self._match_gallery_entry(seen.obs):
-            if not button_risk(seen.obs, ctrl.point, label=ctrl.label) and self._tap_confirmed_gallery_entry(ctrl):
+            risky = button_risk(seen.obs, ctrl.point, label=ctrl.label)
+            if not risky and self._tap_confirmed_gallery_entry(ctrl):
                 return True
-            self.last_error_facts = dict(phase="gallery_input_unconfirmed")
+            self.last_error_facts = dict(phase="gallery_risk" if risky else "gallery_input_unconfirmed")
             return False
         if self._preview_unvisited_tile(seen):
             return True
@@ -556,13 +556,13 @@ def run_android_daily_event_task(
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
-    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal", "tickets_empty"):
+    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
                    "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",
                    "hunt_stop_loss": "寻车已止损", "no_open_cups": "当前暂无开放的级别杯赛",
                    "all_open_cups_finished": "当前开放杯赛均已完成或可用车油尽"}.get(summary.facts.get("reason"))
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
-                  else "活动票不足" if term == "tickets_empty"
+                  else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
                   else "没有可用车辆或燃油"))
         reason = payload.get("hunt_advice") or reason
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)

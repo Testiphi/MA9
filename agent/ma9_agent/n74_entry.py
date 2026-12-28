@@ -106,6 +106,18 @@ def panel(rows, frame):
         return "N74章节入口", button[1]
 
 
+def _n74_selected(s, folder, layout, switches):
+    selected = season_tab_selected(s.frame, folder, layout, s.rows)
+    if (selected is None and not switches and layout.is_standard_16_9
+            and season_label(s.rows, frame=s.frame)):
+        # Legacy N74 may already be open with the top rail obscured. Never
+        # use a label crop to authorize actions after switching tabs.
+        roi = layout.bounds_ltrb_to_canvas((310, 637, 398, 709), "center", v_anchor="bottom")
+        if screen.match(s.frame, folder, "selected", roi, .93, fixed_centers=True):
+            return True
+    return selected
+
+
 def open_from_home(s):
     rows = getattr(s, "rows", [])
     layout = action_layout(getattr(s, "frame", None))
@@ -123,7 +135,7 @@ def open_from_home(s):
     clocks = []
     for attempt in range(16):
         if unconfirmed >= 8:
-            raise SeasonBoundary()
+            break
         if attempt:
             s.read(0.42)
         require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
@@ -133,7 +145,7 @@ def open_from_home(s):
             previous = None
             tick = None
             if (reason == "forbidden_purchase_no_safe_dismiss" and "N74赛事卡" not in sent
-                    and layout.is_standard_16_9 and season_tab_selected(s.frame, folder, layout, s.rows)):
+                    and layout.is_standard_16_9 and _n74_selected(s, folder, layout, switches)):
                 tick = _season_clock(s.frame, s.rows)
             balance = read_balances(s.frame, s.rows) if tick else None
             if not balance:
@@ -164,7 +176,7 @@ def open_from_home(s):
             require(wallet == balance, "赛季入口余额变化")
         wallet = balance
         action = None
-        selected = season_tab_selected(s.frame, folder, layout, s.rows)
+        selected = _n74_selected(s, folder, layout, switches)
         if selected is True:
             unconfirmed = 0
             action = panel(s.rows, s.frame)
@@ -189,6 +201,5 @@ def open_from_home(s):
                     return True
                 s.read(0.55)
             raise RuntimeError("未确认进入 N74 章节，已停止")
-    if unconfirmed:
-        raise SeasonBoundary()
-    raise RuntimeError("主页未连续确认 N VISION 74 称霸模式，请核对赛季赛事")
+    detail = "（season_tab_unconfirmed）" if unconfirmed else ""
+    raise RuntimeError("主页未连续确认 N VISION 74 称霸模式，请核对赛季赛事" + detail)

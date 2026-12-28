@@ -369,11 +369,11 @@ class DailyCupsChartAndTicketReconcileTests(unittest.TestCase):
         self.assertTrue(settled_events[0]["ticket_reconciled"])
         self.assertEqual((settled_events[0]["tickets_before"], settled_events[0]["tickets_after"]), (8, 7))
 
-        # 3) Zero tickets -> Finish('tickets_empty') immediately with 0 taps & 0 starts (NEVER refills!).
+        # 3) Zero tickets -> Finish('empty') immediately with 0 taps & 0 starts (NEVER refills!).
         state["tickets"] = 0
         taps_before = len(rig.taps)
         empty = CupsEventJob(rig.gateway, rig.clock, port, target_grade="D", preview=False).run()
-        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "tickets_empty", "insufficient_tickets"))
+        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "insufficient_tickets"))
         self.assertEqual(len(rig.taps), taps_before)
 
         # 4) Unexpected 2-ticket cost on cup hub -> Fail(Fault.SPENDING)!
@@ -543,6 +543,7 @@ class DailyEventHostAndBridgeIntegrationTests(unittest.TestCase):
             # Spend word on gallery -> seek_gallery refuses with 0 new taps!
             rows.append(_row("购买", 600, 360, 64, 28))
             self.assertFalse(dh.seek_gallery())
+            self.assertEqual(dh.last_error_facts["phase"], "gallery_risk")
             self.assertEqual(len(taps), 1)
 
             # on_settled tracks drained cars, skipped lost cup cars, and reconciliation records!

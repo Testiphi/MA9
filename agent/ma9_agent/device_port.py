@@ -395,7 +395,9 @@ class CallableDevicePort:
 
     def interrupt_contacts(self):
         with self._contact_lock:
-            self._interrupted.update(self._pending_down | self._active_contacts | self._acc_swipes.keys())
+            # Deferred accessibility swipes still own a native slot until cancelled.
+            self._active_contacts.update(self._acc_swipes)
+            self._interrupted.update(self._pending_down | self._active_contacts)
             self._acc_swipes.clear()
             # A late native move must never land after its compensating up.
             # Its owner drains the slot on return even if the stop flag clears.
@@ -447,7 +449,8 @@ class CallableDevicePort:
             return canvas
         finally:
             with self._contact_lock:
-                if self._capture_failed or self._acc_swipes or (previous and previous != self._last_layout):
+                if (self._capture_failed or self._acc_swipes or (self._pending_down and not self._supports_multitouch)
+                        or (previous and previous != self._last_layout)):
                     self.interrupt_contacts()
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
@@ -525,13 +528,12 @@ class CallableDevicePort:
             self._pending_down.discard(slot)
             if pressed:
                 self._active_contacts.add(slot)
+            elif not self._supports_multitouch:
+                self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
             if stopped or slot in self._interrupted:
                 self.interrupt_contacts()
                 return False
-            if not pressed and not self._supports_multitouch:
-                self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
-                return True
-            return bool(pressed)
+            return bool(pressed or slot in self._acc_swipes)
 
     def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         slot = int(contact)
@@ -567,8 +569,10 @@ class CallableDevicePort:
             if slot in self._interrupted:
                 return False
             if slot in self._acc_swipes:
+                if self.stopping():
+                    return False
                 x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
-                if self.stopping() or abs(x2 - x1) + abs(y2 - y1) < 16:
+                if abs(x2 - x1) + abs(y2 - y1) < 16:
                     return False
                 self.action_epoch += 1
                 ms = max(120, min(1600, int((time.monotonic() - t0) * 1000)))

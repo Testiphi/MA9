@@ -128,8 +128,10 @@ def _seek_gallery(run: Run) -> Any:
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     if not memo.port.seek_gallery():
         sweep = getattr(memo.port, "_sweep", None)
-        if (getattr(memo.port, "last_error_facts", None) or not getattr(sweep, "complete", False)
-                or sweep.unconfirmed or sweep.blocked):
+        error = getattr(memo.port, "last_error_facts", None) or {}
+        if error.get("phase") in ("gallery_risk", "gallery_input_unconfirmed"):
+            return Fail(Fault.HOST, error["phase"])
+        if error or not getattr(sweep, "complete", False) or sweep.unconfirmed or sweep.blocked:
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         memo.gallery_sweeps = 0
         if rotation or cups_rot:
@@ -161,9 +163,9 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if not rotation:
         memo.event_identity = facts.get("title")
     if cards and plan.all_done:
-        if plan.pending_locked:
+        if plan.pending_locked and all(c.locked for c in cards):
             return Finish("closed", dict(reason="conditions_locked", pending_locked=plan.pending_locked))
-        return Finish("goal", dict(title=facts.get("title")))
+        return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if not memo.event_identity or not cards:
         return Wait("condition_cards_unreadable")
@@ -171,7 +173,7 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if (ref is not None and ref.scope[3] == "free" and type(tickets) is int
             and (tickets == 0 or type(cost) is int and tickets < cost)):
         if not prepare_if_allowed(run, now, "condition", memo.event_identity):
-            return Finish("tickets_empty", dict(reason="refill_unavailable"))
+            return Finish("empty", dict(reason="insufficient_tickets"))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     if "选车" not in (now.read.controls if now.read else {}):
@@ -218,11 +220,11 @@ def at_cups_hub(run: Run, now: Any) -> Any:
     tickets = facts.get("tickets")
     goals = tuple(facts.get("goals") or ())
     pending = tuple(g.car for g in goals if g.pending and g.car not in memo.skipped_cars)
-    if len(goals) == 3 and not any(g.pending for g in goals):
+    if goals and not any(g.pending for g in goals):
         return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
     if type(tickets) is int and tickets < 1:
         if not pending or memo.target_grade != grade or not prepare_if_allowed(run, now, grade, grade):
-            return Finish("tickets_empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
+            return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     if not goals:
         return Wait("cups_goals_unreadable")
     if not pending:
@@ -286,7 +288,6 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
 
 
 def _at_ticketed_detail(run: Run, now: Any) -> Any:
-    """Verify the actual ticket price, TouchDrive, fuel and the selected car."""
     memo, facts = run.memo, now.facts
     if not memo.hub_seen or not memo.event_identity:
         return Fail(Fault.LOST, "event_identity_unconfirmed")
@@ -462,7 +463,7 @@ def _build_daily_event_chart(
             budget=Budget(150, inputs=20),
         ),
         State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),
-        State("tickets_empty", run=lambda run: Finish("tickets_empty", {"reason": "insufficient_tickets"})),
+        State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),

@@ -156,6 +156,8 @@ def reconcile_loot_coins(memo, before, after, coins):
     if (getattr(memo, "passive_awards", None) == (0, 0) and not getattr(memo, "awards_uncertain", True)
             and before and after and all(type(n) is int for n in (coins, before[1], after[1]))):
         delta = after[1] - before[1]
-        if 0 < coins < delta <= 20_000:
+        # A rolling counter ends in a partial digit. A neat result, small
+        # rounding difference or multi-race balance jump is not an animation.
+        if coins % 10 and delta % 100 == 0 and 0 < coins < delta <= min(2 * coins, 20_000):
             return delta
     return coins
