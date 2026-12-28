@@ -29,6 +29,8 @@ _SERVER_CONFIRM_BLOCK = re.compile(
     r"确认|取消|是否|价格|售价|兑换|支付|充值|购买|补油|补票|CONFIRM|CANCEL|PRICE|PAY"
 )
 _CONTINUE_PLAY = re.compile(r"是否继续|继续游玩")
+_EXIT_CONFIRM = re.compile(r"退出游戏|确定退出|是否退出|离开游戏")
+_NO_MORE_REWARDS = re.compile(r"(?:目前)?没有更多可获得(?:的)?奖励")
 _CONTINUE_FORBID = re.compile(
     r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
     r"广告|观看|花费|消耗|刷新|开包|抽奖|售价|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
@@ -340,19 +342,105 @@ def purchase(obs: Observation):
     return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
 
 
+def _notice_safe(obs: Observation) -> bool:
+    if _ELSEWHERE.search(obs.text) or league_change(obs):
+        return False
+    if obs.frame is not None and (is_race_hud_alive(obs.frame, bgr=True).alive or purchase_visual(obs.frame)):
+        return False
+    return not (
+        _CONTINUE_FORBID.search(obs.text.upper())
+        or SPEND.search(spend_text(obs.rows, frame=obs.frame))
+        or store_grid(obs.rows, frame=obs.frame)
+    )
+
+
 def _continue_play_notice(obs: Observation) -> PageRead | None:
-    """Safe idle check-in prompt ('是否继续游玩' / '是否继续') with zero spend words anywhere on screen."""
-    if not _CONTINUE_PLAY.search(obs.text) or _ELSEWHERE.search(obs.text) or league_change(obs):
-        return None
-    if (_CONTINUE_FORBID.search(obs.text.upper()) or SPEND.search(spend_text(obs.rows, frame=obs.frame))
-            or store_grid(obs.rows, frame=obs.frame)
-            or (obs.frame is not None and purchase_visual(obs.frame))):
+    """Safe idle check-in prompt ('是否继续游玩' / '是否继续') — only taps 继续游戏 or 继续游玩."""
+    if not _CONTINUE_PLAY.search(obs.text) or not _notice_safe(obs):
         return None
     btn = obs.button({"继续游戏", "继续游玩"}, (320, 420, 960, 620), anchor="center", v_anchor="center", threshold=0.80)
-    if btn is None:
+    if btn is None or (obs.frame is not None and not _safe_close_point(obs.frame, btn.point)):
         return None
     return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"),
                     {"关闭": Control(btn.label, btn.point, btn.size)})
+
+
+def _exit_confirm_notice(obs: Observation) -> PageRead | None:
+    """Exit confirmation dialog — strictly selects '再玩一会'/'再玩一会儿' to stay in game."""
+    if not _EXIT_CONFIRM.search(obs.text) or not _notice_safe(obs):
+        return None
+    btn = obs.button({"再玩一会", "再玩一会儿"}, (220, 380, 1060, 650), anchor="center", v_anchor="center", threshold=0.82)
+    if btn is None or (obs.frame is not None and not _safe_close_point(obs.frame, btn.point)):
+        return None
+    return PageRead(("exit_confirm_stay", btn.label), dict(kind="exit_confirm_stay"),
+                    {"关闭": Control(btn.label, btn.point, btn.size)})
+
+
+def _no_more_rewards_notice(obs: Observation) -> PageRead | None:
+    """'目前没有更多可获得奖励' prompt: expose 仍然挑战 and safe dismiss controls for task-goal routing."""
+    if not _NO_MORE_REWARDS.search(obs.text) or not _notice_safe(obs):
+        return None
+    controls: dict[str, Control] = {}
+    challenge = obs.button({"仍然挑战"}, (200, 380, 1080, 660), anchor="center", v_anchor="center", threshold=0.82)
+    if challenge is not None and (obs.frame is None or _safe_close_point(obs.frame, challenge.point)):
+        controls["仍然挑战"] = Control(challenge.label, challenge.point, challenge.size)
+    close_btn = obs.button({"取消", "返回", "关闭", "确定"}, (200, 380, 1080, 660),
+                           anchor="center", v_anchor="center", threshold=0.82)
+    if close_btn is not None and (obs.frame is None or _safe_close_point(obs.frame, close_btn.point)):
+        controls["关闭"] = Control(close_btn.label, close_btn.point, close_btn.size)
+    elif obs.frame is not None:
+        pt = find_modal_pink_close_x(obs.frame, bgr=True) or _modal_white_close_x(obs)
+        if pt is not None and _safe_close_point(obs.frame, pt):
+            controls["关闭"] = _icon("X", pt)
+    if not controls:
+        return None
+    return PageRead(("no_more_rewards", "仍然挑战" in controls, "关闭" in controls),
+                    dict(kind="no_more_rewards"), controls)
+
+
+def _task_has_remaining_goal(run) -> bool:
+    memo = getattr(run, "memo", None)
+    if memo is None:
+        return False
+    remaining = getattr(memo, "has_remaining_goal", None)
+    if callable(remaining):
+        return bool(remaining())
+    if isinstance(remaining, bool):
+        return remaining
+    goal = getattr(memo, "goal", None)
+    if goal is not None and hasattr(goal, "reached"):
+        has_target = any(getattr(goal, k, None) is not None for k in ("milestone", "rating", "rank")) or bool(
+            getattr(goal, "leagues", ())
+        )
+        return True if not has_target else (not goal.reached(getattr(memo, "lobby", None) or {}))
+    plan = getattr(memo, "plan", None)
+    if plan is not None:
+        if hasattr(plan, "all_done"):
+            return not bool(plan.all_done)
+        if hasattr(plan, "remaining"):
+            return bool(plan.remaining)
+        return True
+    return getattr(run, "job", "") == "daily.loot"
+
+
+def handle_notice(run, now):
+    """Unified notice interrupt handler including task-aware '目前没有更多可获得奖励' branching."""
+    from .chart_spec import Finish, Press, Wait
+    from .gateway import Effect
+
+    controls = now.read.controls if now.read is not None else {}
+    if now.facts.get("kind") == "no_more_rewards":
+        if _task_has_remaining_goal(run):
+            return Press("仍然挑战", Effect.DISMISS) if "仍然挑战" in controls else Wait("no_more_rewards_unreadable")
+        if getattr(run, "race", None) is None:
+            if "关闭" in controls:
+                def _finish_after_close(_facts, _sent):
+                    run._goal_reached = "no_more_rewards"
+
+                return Press("关闭", Effect.DISMISS, on_dispatch=_finish_after_close)
+            return Finish("goal", {"reason": "no_more_rewards"})
+        return Press("关闭", Effect.DISMISS) if "关闭" in controls else Wait("no_more_rewards_unreadable")
+    return Press("关闭", Effect.DISMISS)
 
 
 def notice(obs: Observation):
@@ -360,9 +448,10 @@ def notice(obs: Observation):
     if "补充票券" in obs.text:
         return None
     popup = obs.once(_popup)
-    if not (popup and popup.kind in _PURCHASE):
-        if cont := _continue_play_notice(obs):
-            return cont
+    if not (popup and popup.kind in _PURCHASE and popup.reason != "unresolved_spend_overlay"):
+        for reader in (_continue_play_notice, _exit_confirm_notice, _no_more_rewards_notice):
+            if hit := reader(obs):
+                return hit
     if not popup or popup.kind not in _NOTICES or league_change(obs) or _ELSEWHERE.search(obs.text):
         return None
     control = _icon("X", popup.target) if (popup.action == Action.CLICK_CLOSE_X and popup.target) else _labelled(

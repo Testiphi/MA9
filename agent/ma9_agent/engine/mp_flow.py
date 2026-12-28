@@ -29,6 +29,7 @@ from .gateway import Effect, Gateway, Stopped
 from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state
+from .overlay_pages import handle_notice
 from .recovery import DAY, Fault, FaultError, next_game_day
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
 
@@ -557,7 +558,7 @@ def dismiss_purchase(run, now):
 
 
 INTERRUPTS = dict(
-    notice=Interrupt(press("关闭", Effect.DISMISS), limit=6),
+    notice=Interrupt(handle_notice, limit=6),
     purchase=Interrupt(dismiss_purchase, limit=6),
     league_change=Interrupt(press("确定", Effect.DISMISS)),
     connection_error=Interrupt(press("重试", Effect.DISMISS), limit=6),

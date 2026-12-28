@@ -25,7 +25,7 @@ from .chart import Outcome
 from .gateway import Stopped
 from .ledger import CANCELLED, FINISHED, REJECTED, UNRESOLVED, StartLedger
 from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
-                       next_game_day, typed)
+                       midnight_wait_seconds, next_game_day, typed)
 
 
 class SystemClock:
@@ -158,7 +158,7 @@ class Campaign:
     def __init__(self, plans: Iterable[Plan], ledger: StartLedger, clock, store: Path, *,
                  restart: Callable[[], bool] | None, stopping: Callable[[], bool] = lambda: False, preview=False,
                  recovery: Recovery | None = None, ladders=None, journal=lambda event, **fields: None,
-                 retry_navigation: bool = True):
+                 retry_navigation: bool = True, midnight_silence: bool = False):
         self.plans = sorted(plans, key=lambda p: p.priority)
         names = [p.job.name for p in self.plans]
         if not names or len(set(names)) != len(names):
@@ -167,6 +167,7 @@ class Campaign:
         self.clock, self.store, self.preview = clock, Path(store), preview
         self.restart, self.stopping, self.journal = restart, stopping, journal
         self.retry_navigation = retry_navigation
+        self.midnight_silence = midnight_silence
         self.account = self.store.with_name("account.json")   # One for the installation, next to any board.
         self._recorded: dict | None = None
         saved = self._load()
@@ -261,6 +262,8 @@ class Campaign:
             # Nothing else may use the game before this start is accounted for.
             wait = min(self.board[owner].parked_until - now, HOUR)
             return (None, wait) if wait > 0 else (next(p for p in self.plans if p.job.name == owner), 0.0)
+        if self.midnight_silence and (mw := midnight_wait_seconds(now)) > 0:
+            return None, mw
         waits = []
         for plan in self.plans:
             slot = self.board[plan.job.name]

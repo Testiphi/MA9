@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping
 from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Handler, Interrupt, Outcome, Press, State, Wait
 from ..evidence import Sighting
 from ..gateway import Effect
+from ..overlay_pages import handle_notice
 from ..recovery import Fault
 from .graph import DEFAULT_NAV_GRAPH, NAV_SAFE_EFFECTS, NavGraph
 
@@ -69,7 +70,7 @@ def _decline_triple(run, now: Sighting) -> Decision:
 
 
 NAV_INTERRUPTS: Mapping[str, Interrupt] = dict(
-    notice=Interrupt(lambda r, n: Press("关闭", Effect.DISMISS), limit=6),
+    notice=Interrupt(handle_notice, limit=6),
     purchase=Interrupt(_dismiss_purchase, limit=6),
     league_change=Interrupt(lambda r, n: Press("确定", Effect.DISMISS)),
     connection_error=Interrupt(lambda r, n: Press("重试", Effect.DISMISS), limit=6),

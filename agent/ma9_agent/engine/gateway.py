@@ -49,7 +49,10 @@ _CLOSE = r"[X×✕+]|关闭|取消|稍后.*|暂不|下次再说|错失机会|不
 POLICIES: Mapping[Effect, Policy] = {
     Effect.OPEN: Policy(1, 0.0, Risk.GLYPH),
     Effect.BACK: Policy(1, 0.0, Risk.NOUN, re.compile(r"返回|主页|<")),
-    Effect.DISMISS: Policy(1, 0.0, Risk.NOUN, re.compile(rf"{_CLOSE}|放弃|确定|知道了|我知道了|继续游戏|继续游玩|OK")),
+    Effect.DISMISS: Policy(
+        1, 0.0, Risk.NOUN,
+        re.compile(rf"{_CLOSE}|放弃|确定|知道了|我知道了|继续游戏|继续游玩|再玩一会(?:儿)?|仍然挑战|OK"),
+    ),
     Effect.CONTINUE: Policy(1, 0.0, Risk.GLYPH,
                             re.compile(r"继续|确定|确认|选择|领取|自动领取|下一步|点击继续|点击任意位置(?:继续|跳过)|CONTINUE|NEXT|OK")),
     Effect.START_RACE: Policy(1, 0.0, Risk.CLEAR, re.compile(r"开始|开始比赛|PLAY|START")),

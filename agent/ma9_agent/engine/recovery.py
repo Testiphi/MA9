@@ -23,6 +23,19 @@ HOUR = 3600.0
 DAY = 24 * HOUR
 CHINA = timezone(timedelta(hours=8))
 REFRESH = 300.0   # The game itself refreshes its events a few minutes after midnight.
+MIDNIGHT_BEFORE = 120.0   # 23:58:00 UTC+8 silent menu refresh start.
+MIDNIGHT_AFTER = 120.0    # 00:02:00 UTC+8 silent menu refresh end.
+
+
+def midnight_wait_seconds(wall: float) -> float:
+    """Seconds remaining in the Beijing (UTC+8) 23:58..00:02 silent refresh window, else 0.0."""
+    dt = datetime.fromtimestamp(wall, CHINA)
+    sec = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1_000_000.0
+    if sec >= DAY - MIDNIGHT_BEFORE:
+        return (DAY - sec) + MIDNIGHT_AFTER
+    if sec < MIDNIGHT_AFTER:
+        return MIDNIGHT_AFTER - sec
+    return 0.0
 
 
 def game_day(wall: float) -> str:

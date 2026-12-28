@@ -27,7 +27,7 @@ from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
 from .purse import Purse, verified_cost
-from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
+from .recovery import SYMPTOMS, Fault, FaultError, game_day, midnight_wait_seconds, storage_failed
 from .solo_finish import SoloFinish
 
 
@@ -142,11 +142,12 @@ class Engine:
     GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.
 
     def __init__(self, chart: Chart, gateway: Gateway, clock, *, preview=False, intent: Any = None,
-                 journal=lambda event, **fields: None):
+                 midnight_silence: bool = False, journal=lambda event, **fields: None):
         self.chart = chart.checked(gateway.observer.catalog.pages)
         self.gateway, self.clock, self.preview, self.journal = gateway, clock, preview, journal
         self.ledger = StartLedger(None, clock.wall) if preview else gateway.ledger
         self.intent = intent
+        self.midnight_silence = midnight_silence
         self._name = chart.start
         self._run: Run | None = None
         self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
@@ -397,6 +398,8 @@ class Engine:
             run.input_unconfirmed = True
         if decision.on_dispatch is not None and result.checked_facts is not None:
             decision.on_dispatch(result.checked_facts, result.verdict is Verdict.SENT)
+        if getattr(run, "_goal_reached", None) and not self.ledger.in_flight:
+            return Finish("goal", {"reason": run._goal_reached}), inputs, held, dismissed_hazard
         if interrupt is not None:
             self._interrupted[now.page] = self._interrupted.get(now.page, 0) + 1
             if decision.effect is Effect.DISMISS and now.spec is not None and now.spec.hazard:
@@ -413,6 +416,30 @@ class Engine:
         self.clock.sleep(self.COOLDOWN)
         return None, inputs, held, dismissed_hazard
 
+    def _wait_midnight_refresh(self, run: Run, state: State) -> Decision | None:
+        """Silently wait in menus during Beijing 23:58..00:02; never interrupt an open/entered race."""
+        if not self.midnight_silence or self.ledger.in_flight or run.launched:
+            return None
+        wait = midnight_wait_seconds(self.clock.wall())
+        if wait <= 0.0:
+            return None
+        self.journal("midnight_wait", state=state.name, seconds=round(wait, 1))
+        began = self.clock.monotonic()
+        while (left := midnight_wait_seconds(self.clock.wall())) > 0.0:
+            self.gateway.observer.check()
+            self.clock.sleep(min(left, 1.0))
+        waited = max(0.0, self.clock.monotonic() - began)
+        self._deadline += waited
+        run.entered += waited
+        run.day = game_day(self.clock.wall())
+        self.gateway.foreign_input()
+        self.ledger.cancel_unarmed("midnight_refresh")
+        run.permit = run.car = None
+        if state.name != self.chart.start:
+            self._relocating = True
+            return Go(self.chart.start)
+        return Wait("midnight_resumed")
+
     def _stay(self, run: Run, state: State):
         """Remain in one state until something decides to leave it."""
         self._relocating = False
@@ -423,6 +450,12 @@ class Engine:
         owner, since, latest = None, 0.0, None
         unknown_frame = frozen_since = dismissed_hazard = None
         while True:
+            if (mid := self._wait_midnight_refresh(run, state)) is not None:
+                if isinstance(mid, Go):
+                    return mid
+                known = self.clock.monotonic()
+                unknown_frame = frozen_since = None
+                continue
             if self.clock.monotonic() >= self._deadline:
                 return Fail(Fault.STUCK, "run_deadline")  # An open start is reconciled by the next run.
             if polls >= state.budget.polls or run.elapsed >= state.budget.seconds:

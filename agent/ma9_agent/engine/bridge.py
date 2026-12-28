@@ -335,6 +335,8 @@ def _build_mode_job(
         raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
     else:
         raise ValueError(f"unsupported bridged mode: {mode_key}")
+    if hasattr(raw_job, "engine"):
+        raw_job.engine.midnight_silence = not preview
     return port, raw_job, loot_meta
 
 
@@ -389,10 +391,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     campaign = Campaign(
         [plan], host.ledger, host.clock, store,
         restart=None if local_android(context) or getattr(host, "local_android", False) else host.restart,
-        stopping=host.stopping, preview=preview,
+        stopping=host.stopping, preview=preview, midnight_silence=not preview,
         retry_navigation=(daily_options or {}).get("ticket_refiller") is None,
-        ladders=ladders(conflict=conflict, retry_refused=retry_refused),
-        journal=host.journal,
+        ladders=ladders(conflict=conflict, retry_refused=retry_refused), journal=host.journal,
     )
     mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")
     report = campaign.run(seconds=max(0.1, float(hours)) * HOUR)

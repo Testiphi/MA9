@@ -544,19 +544,19 @@ def build_campaign(host: Host, *, classic: Mapping[str, Any] | None = None, dail
                           priority=(sched.priority if sched else 50),
                           goal_is_daily=(sched.goal_is_daily if sched else False)))
     store = host.folder / ("preview.json" if preview else "board.json")
+    for p in plans:
+        if hasattr(p.job, "engine"): p.job.engine.midnight_silence = not preview
     return Campaign(plans, host.ledger, host.clock, store, restart=None if host.local_android else host.restart,
-                    stopping=host.stopping, preview=preview, ladders=ladders(**recovery), journal=host.journal)
+                    stopping=host.stopping, preview=preview, midnight_silence=not preview,
+                    ladders=ladders(**recovery), journal=host.journal)
 
 
-_OPTIONS = {"classic", "daily", "series", "hours", "preview", "conflict", "retry_refused", "protect_rating",
-            "resolve_start"}
+_OPTIONS = {"classic", "daily", "series", "hours", "preview", "conflict", "retry_refused", "protect_rating", "resolve_start"}
 
 
 def _selected_mode_keys(options: Mapping[str, Any], daily: tuple[str, ...], series: Mapping[str, Any]) -> tuple[str, ...]:
-    keys = [*(f"series.{name}" for name in series), *(f"daily.{event}" for event in daily)]
-    if options.get("classic") is not None:
-        keys.append("classic")
-    return tuple(keys)
+    return tuple([*(f"series.{n}" for n in series), *(f"daily.{e}" for e in daily),
+                  *(("classic",) if options.get("classic") is not None else ())])
 
 
 def run_campaign(context, root: Path, options: Mapping[str, Any], *, log=None, folder: Path | None = None):
