@@ -124,6 +124,133 @@ class CarSlotRangesTests(unittest.TestCase):
             self.assertIsInstance(strat["_car_slots"]["青铜"], car_slots.SlotOrder)
             self.assertTrue(strat["allow_lower_league_fallback"])
 
+    def test_20_9_widescreen_half_exposed_columns_never_drift_slots_9_10_11(self):
+        """1600x720 (20:9) multi-step swipes with clipped left/right edge columns keep exact 9/10/11 slots."""
+        def grid_cand(vid: str | None, x: int, row: int, *, w: int = 454, fuel: int = 3) -> CarCandidate:
+            y = 195 if row == 0 else 432
+            return CarCandidate(
+                vehicle_id=vid,
+                title=vid.upper() if vid else "",
+                score=2200,
+                max_score=2400,
+                fuel=fuel,
+                capacity=5,
+                stars=4,
+                max_stars=4,
+                point=(x + w // 2, y + 113),
+                box=(x, y, w, 227),
+                playable=(fuel > 0 and vid is not None),
+                uncertain=(vid is None),
+                reason="ready" if (fuel > 0 and vid is not None) else "edge_partial",
+            )
+
+        # Case 1: Viewport 0 (1600x720) has 3 complete columns (1..6) + half-exposed right col 3
+        # where ONLY bottom card (car8, row=1) was detected (top card car7 clipped/occluded).
+        # Old linear tracker mislabeled car8 as slot 7, causing car11 to become slot 10!
+        tracker = SlotIndexTracker()
+        vp0 = tracker.assign([
+            grid_cand("car1", 96, 0, fuel=0), grid_cand("car2", 96, 1, fuel=0),
+            grid_cand("car3", 572, 0, fuel=0), grid_cand("car4", 572, 1, fuel=0),
+            grid_cand("car5", 1048, 0, fuel=0), grid_cand("car6", 1048, 1, fuel=0),
+            grid_cand("car8", 1524, 1, w=340, fuel=0),  # half-exposed right edge, bottom row ONLY
+        ], at_left=True)
+        self.assertEqual([(c.vehicle_id, c.slot) for c in vp0], [
+            ("car1", 1), ("car2", 2), ("car3", 3), ("car4", 4),
+            ("car5", 5), ("car6", 6), ("car8", 8),
+        ])
+
+        # Viewport 1 after swipe: left edge half-exposed col 2 (car6 bottom only),
+        # full cols 3 (7,8) & 4 (9,10), plus half-exposed right col 5 (11,12).
+        vp1 = tracker.assign([
+            grid_cand("car6", 4, 1, w=330, fuel=0),
+            grid_cand("car7", 480, 0, fuel=0), grid_cand("car8", 480, 1, fuel=0),
+            grid_cand("car9", 956, 0, fuel=3), grid_cand("car10", 956, 1, fuel=3),
+            grid_cand("car11", 1432, 0, w=350, fuel=3), grid_cand("car12", 1432, 1, w=350, fuel=3),
+        ], at_left=False)
+        self.assertEqual([(c.vehicle_id, c.slot) for c in vp1], [
+            ("car6", 6), ("car7", 7), ("car8", 8),
+            ("car9", 9), ("car10", 10), ("car11", 11), ("car12", 12),
+        ])
+
+        # Policy configured with slot 10 MUST pick exact car10 (NEVER car11!)
+        pol10 = DailyEventCarPolicy(slot_order=parse_car_slot_spec("10"))
+        summary = ScanSummary(1, False, False, False, 0, candidates_seen=tuple(vp0) + tuple(vp1))
+        act, picked, reason = pol10.decide(vp1, summary)
+        self.assertEqual((act, picked.vehicle_id, reason), (PolicyAction.PICK, "car10", "slot_10_ready"))
+
+        # Case 2: Unidentifiable clipped edge card at right of vp0 + wide zero-overlap swipe
+        # MUST NOT corrupt parity of slots 7..12.
+        tracker2 = SlotIndexTracker()
+        tracker2.assign([
+            grid_cand("c1", 96, 0, fuel=0), grid_cand("c2", 96, 1, fuel=0),
+            grid_cand("c3", 572, 0, fuel=0), grid_cand("c4", 572, 1, fuel=0),
+            grid_cand("c5", 1048, 0, fuel=0), grid_cand("c6", 1048, 1, fuel=0),
+            grid_cand(None, 1524, 0, w=180, fuel=0),  # unidentifiable narrow clipped sliver
+        ], at_left=True)
+        vp_jump = tracker2.assign([
+            grid_cand("c7", 96, 0, fuel=0), grid_cand("c8", 96, 1, fuel=0),
+            grid_cand("c9", 572, 0, fuel=3), grid_cand("c10", 572, 1, fuel=3),
+            grid_cand("c11", 1048, 0, fuel=3), grid_cand("c12", 1048, 1, fuel=3),
+        ], at_left=False)
+        self.assertEqual([(c.vehicle_id, c.slot) for c in vp_jump], [
+            ("c7", 7), ("c8", 8), ("c9", 9), ("c10", 10), ("c11", 11), ("c12", 12),
+        ])
+
+        # Case 3: Missing middle column (col 3 unreadable/skipped) still aligns col 4 to 9/10 via pitch!
+        vp_gap = tracker2.assign([
+            grid_cand("c5", 96, 0, fuel=0), grid_cand("c6", 96, 1, fuel=0),
+            # col 3 at x=572 skipped entirely
+            grid_cand("c9", 1048, 0, fuel=3), grid_cand("c10", 1048, 1, fuel=3),
+        ], at_left=False)
+        self.assertEqual([(c.vehicle_id, c.slot) for c in vp_gap], [
+            ("c5", 5), ("c6", 6), ("c9", 9), ("c10", 10),
+        ])
+
+    def test_top_edge_touch_clearance_avoids_android_status_bar_across_all_aspects(self):
+        """Top-edge controls (close X, back, home) and swipe Y stay strictly >= 0.035 * H on 20:9/16:10/16:9."""
+        import numpy as np
+        from ma9_agent.popup_vision import modal_close_evidence
+        from ma9_agent.screen_evidence import TOP_EDGE_SAFE_RATIO, back_arrow_point, min_top_safe_y
+        from ma9_agent.viewport import layout_of_frame
+
+        self.assertAlmostEqual(TOP_EDGE_SAFE_RATIO, 0.035)
+        for h, w in ((720, 1280), (802, 1280), (720, 1600)):
+            min_y = min_top_safe_y(h)
+            self.assertGreaterEqual(min_y, h * 0.035)
+            frame = np.zeros((h, w, 3), dtype=np.uint8)
+            layout = layout_of_frame(frame)
+
+            # 1) Garage / gallery / trial / condition horizontal swipe Y coordinates
+            for ref_y, v_anc in ((345, "center"), (585, "bottom"), (374, "center")):
+                _, sy = layout.point_to_canvas((640, ref_y), "center", v_anchor=v_anc)
+                self.assertGreaterEqual(sy, min_y, (w, h, ref_y))
+
+            # 2) Modal close X search bounds (pink X & white X)
+            _, pink_y0 = 0, max(min_y, round(layout.y_to_canvas(73, "top")))
+            _, white_y0, _, _ = layout.bounds_ltrb_to_canvas((880, 70, 1230, 270), "center", v_anchor="center")
+            self.assertGreaterEqual(pink_y0, min_y, (w, h))
+            self.assertGreaterEqual(white_y0, min_y, (w, h))
+
+            # 3) Standard back & home anchor Y
+            _, back_y = layout.point_to_canvas((40, 30), "left", v_anchor="top")
+            _, home_y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
+            self.assertGreaterEqual(back_y, min_y, (w, h))
+            self.assertGreaterEqual(home_y, min_y, (w, h))
+
+            # 4) Paint narrow top-left back chevron and verify returned touch Y >= min_y
+            frame[:48, :58] = 255
+            for px, py in ((32, 28), (42, 16), (42, 40)):
+                frame[py:py + 4, px:px + 4] = 0
+            pt = back_arrow_point(frame)
+            self.assertIsNotNone(pt)
+            self.assertGreaterEqual(pt[1], min_y, (w, h, pt))
+
+            # 5) Even on a dimmed frame with pink pixels at very top edge (y=5..22), modal_close_evidence ignores them
+            dim = np.zeros((h, w, 3), dtype=np.uint8)
+            dim[4:22, w - 90:w - 40] = (90, 20, 235)  # BGR pink inside forbidden status bar strip
+            ev = modal_close_evidence(dim, bgr=True)
+            self.assertIsNone(ev.point, (w, h, ev))
+
 
 if __name__ == "__main__":
     unittest.main()

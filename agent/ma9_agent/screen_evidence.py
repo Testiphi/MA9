@@ -6,10 +6,18 @@ an input target. Regions here use half-open (left, top, right, bottom) bounds.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import ceil, isfinite
 from typing import Iterable, Mapping
 import re
 import unicodedata
+
+# Minimum top-edge touch clearance (3.5% of canvas height) to avoid Android status-bar pull-down gestures.
+TOP_EDGE_SAFE_RATIO = 0.035
+
+
+def min_top_safe_y(height: int) -> int:
+    """Return minimum canvas Y strictly below Android's top status-bar gesture zone (y >= 0.035 * H)."""
+    return max(1, int(ceil(max(1, int(height)) * TOP_EDGE_SAFE_RATIO)))
 
 
 Area = tuple[int, int, int, int]
@@ -70,7 +78,8 @@ def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
     has_lower = bool(dark[min(40, mid_y + 7):min(40, mid_y + 19), arm_x0:arm_x1].any())
     if not (has_tip and has_upper and has_lower):
         return None
-    return base_x + 21 + 65 + int(round(float(xs.mean()))), 14 + mid_y
+    safe_y = max(min_top_safe_y(canvas.shape[0]), 14 + mid_y)
+    return base_x + 21 + 65 + int(round(float(xs.mean()))), min(canvas.shape[0] - 1, safe_y)
 
 
 def back_arrow_point(frame, *, with_kind: bool = False):
@@ -193,7 +202,8 @@ def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, i
         return None
     if cv2.matchTemplate(gray, model, cv2.TM_CCOEFF_NORMED).item() < (.89 if discovery else .93):
         return None
-    return round(cx), round(cy)
+    safe_y = max(min_top_safe_y(canvas.shape[0]), round(cy))
+    return round(cx), min(canvas.shape[0] - 1, safe_y)
 
 
 def home_icon(frame, template, *, discovery: bool = False) -> bool:

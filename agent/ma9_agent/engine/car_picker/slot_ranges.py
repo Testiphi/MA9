@@ -173,11 +173,115 @@ def _slot_identity_keys(cand: CarCandidate) -> tuple[str, ...]:
 
 
 class SlotIndexTracker:
-    """Assigns global 1-based column-major slot indices across horizontal garage viewports."""
+    """Assigns global 1-based column-major slot indices across horizontal garage viewports.
+
+    When real 2-row garage bounding boxes are available, clusters cards by physical
+    vertical column and top/bottom row so half-exposed edge columns (missing top or
+    bottom card, or clipped unidentifiable edge cards on 20:9 widescreens) never shift
+    odd/even row parity or drift slots 9/10/11 across horizontal swipes.
+    """
 
     def __init__(self) -> None:
         self._by_key: dict[str, int] = {}
         self._last_max: int = 0
+        self._last_complete_col: int = -1
+        self._row_split_y: float | None = None
+        self._col_pitch: float | None = None
+
+    @staticmethod
+    def _has_grid_geometry(visible: Sequence[CarCandidate]) -> bool:
+        boxes = [c.box for c in visible]
+        if not boxes or any(not b or len(b) != 4 or b[2] < 60 or b[3] < 60 for b in boxes):
+            return False
+        distinct_x = len({int(b[0]) // 80 for b in boxes}) >= 2
+        ys = [int(b[1]) for b in boxes]
+        distinct_y = (max(ys) - min(ys)) >= 80
+        return distinct_x or distinct_y
+
+    def _row_of(self, box: tuple[int, int, int, int], visible: Sequence[CarCandidate]) -> int:
+        ys = [int(c.box[1]) for c in visible]
+        if max(ys) - min(ys) >= 80:
+            self._row_split_y = (min(ys) + max(ys)) / 2.0
+        split = self._row_split_y if self._row_split_y is not None else float(box[3]) * 1.45
+        return 0 if float(box[1]) < split else 1
+
+    def _cluster_columns(self, visible: Sequence[CarCandidate]) -> list[tuple[float, list[tuple[int, int, CarCandidate]]]]:
+        heights = sorted(int(c.box[3]) for c in visible)
+        card_h = heights[len(heights) // 2]
+        col_tol = max(90.0, card_h * 0.55)
+        items = [(i, self._row_of(c.box, visible), c) for i, c in enumerate(visible)]
+        items.sort(key=lambda t: (t[2].box[0], t[1]))
+        cols: list[tuple[float, list[tuple[int, int, CarCandidate]]]] = []
+        for item in items:
+            bx = float(item[2].box[0])
+            if cols and abs(bx - cols[-1][0]) <= col_tol and all(r != item[1] for _, r, _ in cols[-1][1]):
+                cols[-1][1].append(item)
+            else:
+                cols.append((bx, [item]))
+        return cols
+
+    def _relative_col_offsets(self, cols: list[tuple[float, list[tuple[int, int, CarCandidate]]]], card_h: int) -> list[int]:
+        dxs = [cols[i][0] - cols[i - 1][0] for i in range(1, len(cols))]
+        normal_dxs = [dx for dx in dxs if 1.60 * card_h <= dx <= 2.65 * card_h]
+        if normal_dxs:
+            normal_dxs.sort()
+            self._col_pitch = normal_dxs[len(normal_dxs) // 2]
+        pitch = self._col_pitch
+        offsets = [0]
+        for i in range(1, len(cols)):
+            dx = cols[i][0] - cols[i - 1][0]
+            if pitch and 0.65 * pitch <= dx <= 3.35 * pitch:
+                step = max(1, int(round(dx / pitch)))
+            else:
+                step = 1
+            offsets.append(offsets[-1] + step)
+        return offsets
+
+    def _assign_grid(self, visible: Sequence[CarCandidate], *, at_left: bool) -> list[CarCandidate]:
+        heights = sorted(int(c.box[3]) for c in visible)
+        card_h = heights[len(heights) // 2]
+        cols = self._cluster_columns(visible)
+        rel_cols = self._relative_col_offsets(cols, card_h)
+
+        if at_left:
+            col_base = 0
+        else:
+            votes: dict[int, int] = {}
+            for rel_c, (_, entries) in zip(rel_cols, cols):
+                for _, row, c in entries:
+                    for k in _slot_identity_keys(c):
+                        known = self._by_key.get(k)
+                        if known is not None and (known - 1) % 2 == row:
+                            cand_base = (known - 1) // 2 - rel_c
+                            if cand_base >= 0:
+                                votes[cand_base] = votes.get(cand_base, 0) + 1
+            if votes:
+                top_votes = max(votes.values())
+                winners = [b for b, cnt in votes.items() if cnt == top_votes]
+                col_base = winners[0] if len(winners) == 1 else max(0, self._last_complete_col + 1)
+            else:
+                col_base = max(0, self._last_complete_col + 1)
+
+        assigned: list[CarCandidate | None] = [None] * len(visible)
+        full_w_min = int(round(card_h * 1.70))
+        for rel_c, (_, entries) in zip(rel_cols, cols):
+            gcol = col_base + rel_c
+            col_has_id = False
+            col_is_full = len(entries) >= 2
+            for orig_idx, row, c in entries:
+                slot = 2 * gcol + row + 1
+                assigned[orig_idx] = replace(c, slot=slot)
+                keys = _slot_identity_keys(c)
+                if keys:
+                    col_has_id = True
+                    for k in keys:
+                        self._by_key[k] = slot
+                if int(c.box[2]) >= full_w_min:
+                    col_is_full = True
+            if col_is_full or col_has_id:
+                self._last_complete_col = max(self._last_complete_col, gcol)
+                self._last_max = max(self._last_max, 2 * gcol + 2)
+        return [c for c in assigned if c is not None]
 
     def assign(self, visible: Sequence[CarCandidate], *, at_left: bool) -> list[CarCandidate]:
         if not visible:
@@ -189,7 +293,11 @@ class SlotIndexTracker:
                 for k in _slot_identity_keys(c):
                     self._by_key[k] = int(c.slot)
                 self._last_max = max(self._last_max, int(c.slot))
+                self._last_complete_col = max(self._last_complete_col, (int(c.slot) - 1) // 2)
             return list(visible)
+
+        if self._has_grid_geometry(visible):
+            return self._assign_grid(visible, at_left=at_left)
 
         if at_left:
             base = 0
@@ -213,6 +321,7 @@ class SlotIndexTracker:
             for k in _slot_identity_keys(c):
                 self._by_key[k] = slot
         self._last_max = max(self._last_max, base + len(visible))
+        self._last_complete_col = max(self._last_complete_col, (self._last_max - 1) // 2)
         return out
 
 

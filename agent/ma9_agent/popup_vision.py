@@ -10,7 +10,7 @@ import numpy as np
 
 from .currency_guard import REFILL_MODAL_ROIS_720P, is_forbidden_purchase_visual
 from .track_recognizer import mp_navigation_blocked
-from .screen_evidence import center as _box_center
+from .screen_evidence import center as _box_center, min_top_safe_y
 from .viewport import (
     Anchor,
     VAnchor,
@@ -185,7 +185,7 @@ def modal_close_evidence(frame: np.ndarray, *, bgr: bool = True) -> CloseEvidenc
     rgb, layout = to_canvas_rgb(frame, bgr=bgr)
     x0 = max(0, round(layout.x_to_canvas(806, "center")))
     x1 = min(rgb.shape[1], round(layout.x_to_canvas(1260, "right")))
-    y0 = max(0, round(layout.y_to_canvas(73, "top")))
+    y0 = max(min_top_safe_y(rgb.shape[0]), round(layout.y_to_canvas(73, "top")))
     y1 = min(rgb.shape[0], round(layout.y_to_canvas(334, "center")))
     patch = rgb[y0:y1, x0:x1]
     if not patch.size:
