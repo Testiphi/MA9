@@ -152,6 +152,9 @@ def _validate_json_bytes(norm: str, data: bytes) -> None:
             raise ValueError("invalid multiplayer_tracks schema")
     elif name == "daily_loot_rules.json":
         _validate_loot_rules_schema(doc)
+    elif name == "live_events.json":
+        from .live_events import validate_live_events_schema
+        validate_live_events_schema(doc)
     elif name == "vehicle_catalog.json":
         if not isinstance(doc.get("vehicles"), list) or not doc["vehicles"]:
             raise ValueError("invalid vehicle_catalog schema")

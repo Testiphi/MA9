@@ -28,6 +28,7 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
+from .live_events import load_live_events
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
@@ -186,7 +187,8 @@ class DailyEventHost:
 
     def __post_init__(self) -> None:
         self.condition_rotation = (ConditionRotation(self.completed_condition_events, self.exhausted_condition_events,
-                                                     screen.compact(self.condition_keyword or "").upper())
+                                                     screen.compact(self.condition_keyword or "").upper(),
+                                                     rules=load_live_events(self.host.root, self.host.data_root))
                                    if self.mode_key == "daily.condition" else None)
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)

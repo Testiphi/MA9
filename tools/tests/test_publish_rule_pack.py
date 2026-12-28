@@ -171,6 +171,39 @@ class RulePublication(unittest.TestCase):
                     pub.main(args)
         self.runner.assert_not_called()
 
+    def test_live_events_rotation_pack_diffs_and_sandbox_verifies(self):
+        live_rel = "data/sources/live_events.json"
+        dest = self.root / live_rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / live_rel, dest)
+        base_out = self.root / "dist/live-baseline"
+        prior = pub.rules.build_rule_pack(
+            repo_root=self.root, pack_version="2026.12.28-r1", out_dir=base_out, include_images=True
+        )
+        doc = json.loads(dest.read_text(encoding="utf-8"))
+        doc["condition_events"].append({
+            "id": "winter_trial",
+            "identity": "WINTERCONCEPT:试驾赛事",
+            "prefix": "WINTERCONCEPT",
+            "require_token": "WINTERCONCEPT",
+            "suffix": "试驾赛事",
+            "pair_group": "winter_s1",
+            "direct_prescribed_car": "Winter Concept",
+            "enabled": True,
+        })
+        dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        report = pub.publish(
+            root=self.root, version="2026.12.28-r2", baseline=Path(prior["pack_path"]),
+            out_dir=self.root / "dist/live-out", deploy=False,
+        )
+        self.assertTrue(report["sandbox_verified"])
+        self.assertFalse(report["published"])
+        mod = {m["path"]: m for m in report["diff"]["modified"]}
+        self.assertEqual(mod[live_rel]["semantic"]["kind"], "live_events")
+        self.assertEqual(mod[live_rel]["semantic"]["added_events"], ["winter_trial"])
+        self.runner.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

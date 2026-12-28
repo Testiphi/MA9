@@ -61,6 +61,7 @@ _GRADLE_VER_RE = re.compile(r'versionName\s*=\s*"([0-9]+(?:\.[0-9]+)*)')
 # Curated pure-data rule files strictly within resource_pack.py whitelist.
 DEFAULT_RULE_FILES: tuple[str, ...] = (
     "data/sources/daily_loot_rules.json",
+    "data/sources/live_events.json",
     "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
     "data/sources/apk_legacy_track_aliases.json",
@@ -458,7 +459,22 @@ def verify_rule_pack(
                 elif st.get("file_count") != info["file_count"]:
                     errors.append("sandbox installed file_count mismatch")
                 else:
-                    info["sandbox_verified"] = True
+                    resolver = resource_pack.ResourceResolver(REPO_ROOT, tmp)
+                    overrides_dir = (Path(tmp) / "overrides").resolve()
+                    for norm in sorted(payloads):
+                        resolved = resolver.resolve_resource(norm).resolve()
+                        if not resolved.is_relative_to(overrides_dir):
+                            errors.append(f"sandbox override resolve fell back for {norm}")
+                            break
+                    else:
+                        if "data/sources/live_events.json" in payloads:
+                            from ma9_agent.engine.live_events import load_live_events
+                            loaded = load_live_events(REPO_ROOT, tmp)
+                            expected_doc = json.loads(payloads["data/sources/live_events.json"].decode("utf-8"))
+                            if len(loaded.events) != len(expected_doc.get("condition_events", ())):
+                                errors.append("sandbox live_events override did not take effect")
+                        if not errors:
+                            info["sandbox_verified"] = True
         except Exception as exc:
             errors.append(f"sandbox install failed: {exc}")
 
@@ -538,6 +554,17 @@ def _semantic_json_delta(rel: str, old_raw: bytes | None, new_raw: bytes | None)
             "added_routes": sorted(set(new_routes) - set(old_routes)),
             "removed_routes": sorted(set(old_routes) - set(new_routes)),
             "modified_routes": sorted(k for k in (set(old_routes) & set(new_routes)) if old_routes[k] != new_routes[k]),
+        }
+    if name == "live_events.json":
+        old_ev = {e["id"]: e for e in (old_doc.get("condition_events") or ()) if isinstance(e, dict) and "id" in e}
+        new_ev = {e["id"]: e for e in (new_doc.get("condition_events") or ()) if isinstance(e, dict) and "id" in e}
+        return {
+            "kind": "live_events",
+            "added_events": sorted(set(new_ev) - set(old_ev)),
+            "removed_events": sorted(set(old_ev) - set(new_ev)),
+            "modified_events": sorted(k for k in (set(old_ev) & set(new_ev)) if old_ev[k] != new_ev[k]),
+            "keywords_changed": old_doc.get("condition_keywords") != new_doc.get("condition_keywords"),
+            "excluded_changed": old_doc.get("excluded_title_tokens") != new_doc.get("excluded_title_tokens"),
         }
     return None
 

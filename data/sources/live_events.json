@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-28",
+  "condition_events": [
+    {
+      "id": "ps_trial",
+      "identity": "LEGOTECHNICBUGATTICHIRONPURSPORT:试驾赛事",
+      "prefix": "LEGOTECHNICBUGATTI",
+      "require_token": "CHIRONPURSPORT",
+      "suffix": "试驾赛事",
+      "pair_group": "lego_chiron_ps",
+      "direct_prescribed_car": "LEGO Technic Bugatti Chiron Pur Sport",
+      "enabled": true
+    },
+    {
+      "id": "ps_debut",
+      "identity": "LEGOTECHNICBUGATTICHIRONPURSPORT:惊艳亮相",
+      "prefix": "LEGOTECHNICBUGATTI",
+      "require_token": "CHIRONPURSPORT",
+      "suffix": "惊艳亮相",
+      "pair_group": "lego_chiron_ps",
+      "direct_prescribed_car": null,
+      "enabled": true
+    }
+  ],
+  "condition_keywords": [
+    "试驾赛事",
+    "惊艳亮相",
+    "条件赛",
+    "庆典",
+    "狂欢",
+    "派对"
+  ],
+  "excluded_title_tokens": [
+    "巅峰赛",
+    "寻车",
+    "暴动",
+    "排名赛",
+    "专属排名"
+  ]
+}

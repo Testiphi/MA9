@@ -17,6 +17,7 @@ from .daily_event_pages import match_gallery_daily_entry
 from .evidence import Car, Control
 from .gallery_semantics import safe_card_body
 from .gateway import Effect
+from .live_events import DEFAULT_LIVE_EVENTS, LiveEventsRules
 from .menu_evidence import button_risk, navigation_blocked
 from .classic_selection import switch_detail_touchdrive_on
 from .recovery import Fault
@@ -27,17 +28,12 @@ _PAIR = frozenset((TRIAL, DEBUT))
 _CAR = "LEGO Technic Bugatti Chiron Pur Sport"
 
 
-def event_title(text: str) -> str:
+def event_title(text: str, rules: LiveEventsRules = DEFAULT_LIVE_EVENTS) -> str:
     """Fold whitespace and punctuation without truncating distinct event suffixes."""
     title = condition_header(text).upper().replace("：", ":")
-    if is_excluded_condition_title(title) or re.search("巅峰赛|寻车|暴动|排名赛|专属排名", title):
+    if is_excluded_condition_title(title):
         return ""
-    if title.startswith("LEGOTECHNICBUGATTI"):
-        for suffix in ("试驾赛事", "惊艳亮相"):
-            if title.endswith(suffix) and "CHIRONPURSPORT" in title:
-                return _PS + suffix
-        return ""  # A common prefix is never a launch identity.
-    return title
+    return rules.resolve_title(title)
 
 
 def _gallery_title(obs):
@@ -57,6 +53,7 @@ class ConditionRotation:
     completed: set[str]
     exhausted: set[str]
     keyword: str = ""
+    rules: LiveEventsRules = DEFAULT_LIVE_EVENTS
     played: set[str] = field(default_factory=set)
     report: dict = field(default_factory=dict)
     checked_sibling: bool = False
@@ -74,7 +71,7 @@ class ConditionRotation:
     def visit(self, memo, now):
         if not now.facts.get("title"):
             return Wait("condition_title_unreadable")
-        identity = event_title(now.facts.get("title"))
+        identity = event_title(now.facts.get("title"), self.rules)
         if (not identity or not self.accepts(identity) or self.pending and self.pending != identity
                 or memo.surveyed and memo.event_identity != identity):
             self.pending = ""
@@ -94,10 +91,11 @@ class ConditionRotation:
         if not identity or outcome.kind != "finished":
             return False
         reason = outcome.facts.get("reason")
+        siblings = self.rules.pair_siblings(identity)
         if outcome.result == "round":
             self.played.add(identity)
-            if (not self.keyword and not self.checked_sibling and identity in _PAIR and not self.parked
-                    and _PAIR - (self.played | self.completed | self.exhausted)):
+            if (not self.keyword and not self.checked_sibling and siblings and not self.parked
+                    and siblings - (self.played | self.completed | self.exhausted)):
                 self.checked_sibling = True
                 self.parked = identity
                 self.prefer_neighbour = True
@@ -114,7 +112,7 @@ class ConditionRotation:
         (self.completed if outcome.result == "goal" else self.exhausted).add(identity)
         self.parked = ""
         self.prefer_neighbour = True
-        return not self.keyword and (identity in _PAIR or self.scanned)
+        return not self.keyword and (bool(siblings) or self.scanned)
 
     def available(self, identity, cards):
         skipped = self.depleted.get(identity, set())
@@ -133,18 +131,17 @@ class ConditionRotation:
             memo.port._sweep.edges = 0
         return more
 
-    @staticmethod
-    def tag(identity):
-        return {TRIAL: "ps_trial", DEBUT: "ps_debut"}.get(identity, "condition")
+    def tag(self, identity):
+        return self.rules.tag(identity)
 
     def _enter(self, obs):
         raw = _gallery_title(obs)
-        title = event_title(raw)
+        title = event_title(raw, self.rules)
         if title:
-            if (not self.accepts(title) or not self.keyword and title not in _PAIR
-                    and not re.search("试驾赛事|惊艳亮相|条件赛|庆典|狂欢|派对", title)):
+            if (not self.accepts(title) or not self.keyword and not self.rules.is_known_identity(title)
+                    and not self.rules.has_condition_keyword(title)):
                 return None
-        elif self.prefer_neighbour or not (raw.startswith("LEGOTECHNICBUGATTI") and "巅峰" not in obs.text
+        elif self.prefer_neighbour or not (self.rules.matches_gallery_prefix(raw) and "巅峰" not in obs.text
                   and "排名" not in obs.text and not is_excluded_condition_title(raw)):
             return None
         ctrl = match_gallery_daily_entry(obs)
@@ -243,9 +240,9 @@ def _board_strip(frame):
     return cv2.resize(frame[b:d, a:c], (192, 48), interpolation=cv2.INTER_AREA)
 
 
-def _board_view(seen, identity):
+def _board_view(seen, identity, rules: LiveEventsRules = DEFAULT_LIVE_EVENTS):
     """A sweep can read only the middle of the unchanged rewards panel."""
-    if (seen.page != "condition_event_hub" or event_title(seen.facts.get("title")) != identity
+    if (seen.page != "condition_event_hub" or event_title(seen.facts.get("title"), rules) != identity
             or not seen.complete or seen.obs.ocr_reused or navigation_blocked(seen)
             or seen.facts.get("pass_locked") or "选车" not in seen.read.controls):
         return None
@@ -263,12 +260,13 @@ def inspect_condition_board(run):
     """A completed viewport is not a completed event. Stop scanning on the first usable goal."""
     memo, cards = run.memo, {}
     port, identity = memo.port, memo.event_identity
+    rules = port.condition_rotation.rules
     host = port.host
     seen = host.gateway.look(force_full=True)
     for direction in (1, -1):
         stationary = 0
         for _ in range(18):
-            view = _board_view(seen, identity)
+            view = _board_view(seen, identity, rules)
             if view is None:
                 return Go("hub")  # Re-enter the regular modal and account handlers.
             for card in port.condition_rotation.available(identity, seen.facts.get("cards", ())):
@@ -287,7 +285,7 @@ def inspect_condition_board(run):
             if settled_frame(host.gateway.observer, host.clock, _board_strip) is None:
                 return Go("hub")
             seen = host.gateway.look(force_full=True)
-            after = _board_view(seen, identity)
+            after = _board_view(seen, identity, rules)
             if after is None:
                 return Go("hub")
             moved = cv2.absdiff(before, after[2]).mean() >= 3.
@@ -304,9 +302,12 @@ def inspect_condition_board(run):
 
 
 def direct_condition_car(run, now):
-    """The trial skips the garage. Only the prescribed Chiron may bypass the picker."""
+    """The trial skips the garage. Only a rule-declared prescribed car may bypass the picker."""
     memo = run.memo
-    if not memo.hub_seen or memo.event_identity != TRIAL:
+    rot = getattr(memo.port, "condition_rotation", None)
+    rules = rot.rules if rot is not None else DEFAULT_LIVE_EVENTS
+    prescribed_car = rules.direct_prescribed_car(memo.event_identity)
+    if not memo.hub_seen or not prescribed_car:
         return Press("返回", Effect.BACK, then="approach")
     if "规定车辆" not in now.obs.text or navigation_blocked(now):
         return Wait("condition_detail_obscured")
@@ -321,7 +322,7 @@ def direct_condition_car(run, now):
         return Wait("waiting_for_prescribed_car")
     if type(car.fuel) is not int or car.fuel <= 0:
         return Wait("condition_fuel_unreadable")
-    facts = {"vehicle_title": _CAR, "score": car.score, "fuel": car.fuel, "tank": car.tank}
+    facts = {"vehicle_title": prescribed_car, "score": car.score, "fuel": car.fuel, "tank": car.tank}
     memo.selection = PickerResult(PickerStatus.READY, "prescribed", car=car, facts=facts)
     memo.port._last_car_facts = facts
     run.log("choice", choice="ready", reason="prescribed", score=car.score, fuel=car.fuel)
