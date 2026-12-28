@@ -63,6 +63,10 @@ class OverlayConfigStore internal constructor(
         private const val KEY_LOOT_CAR_SLOTS = "car_slots_daily_loot"
         private const val KEY_DAILY_CAR_SLOTS = "car_slots_daily_events"
         private const val KEY_SEASON_CAR_SLOTS = "car_slots_season_events"
+        private const val KEY_TASK_ORDER = "overlay_task_order_v1"
+        private const val KEY_HIDDEN_TASKS = "overlay_hidden_tasks_v1"
+        private const val KEY_CUSTOM_TASK_TITLES = "overlay_custom_task_titles_v1"
+        const val MAX_CUSTOM_TITLE_LEN = 20
 
         private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
         val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
@@ -430,6 +434,129 @@ class OverlayConfigStore internal constructor(
             if (isTaskRetired(value)) "free_rewards" else value,
         ).apply()
 
+    // ---- UX-1 & F4: flat task ordering, on-demand hiding, and inline custom titles ----
+
+    fun defaultBusinessTaskOrder(): List<String> =
+        ALL_TASK_SLOTS.filter { it.unlocked && it.taskId in BUSINESS_TASK_IDS }.map { it.taskId }
+
+    fun orderedBusinessTaskIds(): List<String> {
+        val canonical = defaultBusinessTaskOrder()
+        val allowed = canonical.toSet()
+        val raw = prefs.getString(KEY_TASK_ORDER, null)
+        val out = LinkedHashSet<String>()
+        if (!raw.isNullOrBlank()) {
+            runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i, "").trim()
+                    if (id in allowed) out.add(id)
+                }
+            }
+        }
+        for (id in canonical) out.add(id)
+        return out.toList()
+    }
+
+    fun setBusinessTaskOrder(ids: List<String>) {
+        val allowed = defaultBusinessTaskOrder().toSet()
+        val normalized = LinkedHashSet<String>()
+        for (id in ids) {
+            if (id in allowed) normalized.add(id)
+        }
+        for (id in defaultBusinessTaskOrder()) normalized.add(id)
+        prefs.edit().putString(KEY_TASK_ORDER, JSONArray(normalized.toList()).toString()).apply()
+    }
+
+    fun resetBusinessTaskOrder() {
+        prefs.edit().remove(KEY_TASK_ORDER).apply()
+    }
+
+    fun hiddenTaskIds(): Set<String> {
+        val allowed = defaultBusinessTaskOrder().toSet()
+        val raw = prefs.getString(KEY_HIDDEN_TASKS, null) ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "").trim()
+                if (id in allowed) out.add(id)
+            }
+        }
+        return out
+    }
+
+    fun isTaskHidden(taskId: String): Boolean = taskId in hiddenTaskIds()
+
+    fun setTaskHidden(taskId: String, hidden: Boolean) {
+        val allowed = defaultBusinessTaskOrder().toSet()
+        if (taskId !in allowed) return
+        val next = hiddenTaskIds().toMutableSet()
+        if (hidden) {
+            next.add(taskId)
+            setTaskChecked(taskId, false)
+        } else {
+            next.remove(taskId)
+        }
+        if (next.isEmpty()) {
+            prefs.edit().remove(KEY_HIDDEN_TASKS).apply()
+        } else {
+            prefs.edit().putString(KEY_HIDDEN_TASKS, JSONArray(next.toList()).toString()).apply()
+        }
+    }
+
+    fun unhideAllTasks() {
+        prefs.edit().remove(KEY_HIDDEN_TASKS).apply()
+    }
+
+    fun visibleOrderedBusinessTaskIds(): List<String> {
+        val hidden = hiddenTaskIds()
+        return orderedBusinessTaskIds().filter { it !in hidden }
+    }
+
+    fun hiddenOrderedBusinessTaskIds(): List<String> {
+        val hidden = hiddenTaskIds()
+        return orderedBusinessTaskIds().filter { it in hidden }
+    }
+
+    fun customTitlesMap(): Map<String, String> {
+        val allowed = defaultBusinessTaskOrder().toSet()
+        val raw = prefs.getString(KEY_CUSTOM_TASK_TITLES, null) ?: return emptyMap()
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in allowed) continue
+            val v = obj.optString(k, "").trim().take(MAX_CUSTOM_TITLE_LEN)
+            if (v.isNotEmpty()) out[k] = v
+        }
+        return out
+    }
+
+    fun customTitleFor(taskId: String): String = customTitlesMap()[taskId].orEmpty()
+
+    fun defaultTitleFor(taskId: String): String =
+        ALL_TASK_SLOTS.firstOrNull { it.taskId == taskId }?.title ?: taskId
+
+    fun displayTitleFor(taskId: String): String =
+        customTitleFor(taskId).ifEmpty { defaultTitleFor(taskId) }
+
+    fun setCustomTitle(taskId: String, rawTitle: String) {
+        if (taskId !in defaultBusinessTaskOrder().toSet()) return
+        val clean = rawTitle.replace('\n', ' ').replace('\r', ' ').trim().take(MAX_CUSTOM_TITLE_LEN)
+        val map = customTitlesMap().toMutableMap()
+        if (clean.isEmpty() || clean == defaultTitleFor(taskId)) {
+            map.remove(taskId)
+        } else {
+            map[taskId] = clean
+        }
+        if (map.isEmpty()) {
+            prefs.edit().remove(KEY_CUSTOM_TASK_TITLES).apply()
+        } else {
+            val obj = JSONObject()
+            for ((k, v) in map) obj.put(k, v)
+            prefs.edit().putString(KEY_CUSTOM_TASK_TITLES, obj.toString()).apply()
+        }
+    }
+
     enum class RewardType(val key: String, val title: String) {
         BLUEPRINT("blueprint", "图纸"), DECAL("decal", "车贴")
     }
@@ -606,10 +733,13 @@ class OverlayConfigStore internal constructor(
 
     fun buildCheckedQueue(): List<QueuedTask> {
         val out = mutableListOf<QueuedTask>()
-        for (slot in ALL_TASK_SLOTS) {
-            if (!slot.unlocked) continue
-            if (isTaskChecked(slot.taskId)) {
-                if (slot.taskId == "multiplayer" && multiplayerAllSeries) {
+        val businessOrder = visibleOrderedBusinessTaskIds()
+        val extraUnlocked = ALL_TASK_SLOTS
+            .filter { it.unlocked && it.taskId !in BUSINESS_TASK_IDS }
+            .map { it.taskId }
+        for (taskId in businessOrder + extraUnlocked) {
+            if (isTaskChecked(taskId)) {
+                if (taskId == "multiplayer" && multiplayerAllSeries) {
                     for (event in RACE_OPTIONS.getValue("multiplayer").events.keys) {
                         val params = buildParamsFor("multiplayer").put("event", event)
                         if (event == "classic") {
@@ -621,7 +751,7 @@ class OverlayConfigStore internal constructor(
                         out.add(QueuedTask("multiplayer", params))
                     }
                 } else {
-                    out.add(QueuedTask(slot.taskId, buildParamsFor(slot.taskId)))
+                    out.add(QueuedTask(taskId, buildParamsFor(taskId)))
                 }
             }
         }

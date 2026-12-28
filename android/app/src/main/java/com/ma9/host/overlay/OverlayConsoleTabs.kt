@@ -82,6 +82,8 @@ internal class OverlayConsoleTabs(
 
     // Tab 1 refs
     private var taskListContainer: LinearLayout? = null
+    private var taskListScroll: ScrollView? = null
+    private var reorderableTaskList: ReorderableTaskList? = null
     private var taskDetailContainer: LinearLayout? = null
     private var selectedSummary: TextView? = null
 
@@ -188,7 +190,20 @@ internal class OverlayConsoleTabs(
         }
         listScroll.addView(listHost)
         leftCol.addView(listScroll)
+        taskListScroll = listScroll
         taskListContainer = listHost
+        reorderableTaskList = ReorderableTaskList(
+            context = context,
+            rawContext = rawContext,
+            config = config,
+            stats = stats,
+            actions = actions,
+            parentScroll = listScroll,
+            onSelectionOrListChanged = { refreshTasksUi() },
+            onSummaryViewBound = { taskId, view ->
+                if (taskId == config.selectedTaskId) selectedSummary = view
+            },
+        )
 
         // Right parameter drawer card
         val detailScroll = ScrollView(context).apply {
@@ -252,246 +267,17 @@ internal class OverlayConsoleTabs(
         }
 
     fun ensureValidSelectedTask() {
-        val validIds = OverlayConfigStore.ALL_TASK_SLOTS
-            .filter { it.taskId in QUEUE_TASK_IDS || !it.unlocked }
-            .map { it.taskId }
-        if (config.selectedTaskId !in validIds) {
-            config.selectedTaskId = "free_rewards"
+        val visibleIds = config.visibleOrderedBusinessTaskIds()
+        if (config.selectedTaskId !in visibleIds) {
+            config.selectedTaskId = visibleIds.firstOrNull() ?: "free_rewards"
         }
     }
 
     fun refreshTasksUi() {
         val listHost = taskListContainer ?: return
         ensureValidSelectedTask()
-        listHost.removeAllViews()
-
-        val activeSlots = OverlayConfigStore.ALL_TASK_SLOTS.filter { it.unlocked && it.taskId in QUEUE_TASK_IDS }
-        val lockedSlots = OverlayConfigStore.ALL_TASK_SLOTS.filter { !it.unlocked }
-        val selectedId = config.selectedTaskId
-
-        // Compute execution sequence indices (1, 2, 3) for checked tasks
-        var orderSeq = 0
-        val seqMap = mutableMapOf<String, Int>()
-        for (slot in activeSlots) {
-            if (config.isTaskChecked(slot.taskId)) {
-                seqMap[slot.taskId] = orderSeq + 1
-                orderSeq += if (slot.taskId == "multiplayer" && config.multiplayerAllSeries) 3 else 1
-            }
-        }
-
-        var section: String? = null
-        for (slot in activeSlots) {
-            if (section != slot.category) {
-                section = slot.category
-                listHost.addView(OverlayWidgets.makeFieldLabel(context, slot.category))
-            }
-            val isSelected = slot.taskId == selectedId
-            val checked = config.isTaskChecked(slot.taskId)
-            val badge = stats.taskBadgeFor(slot.taskId)
-            val seqNum = seqMap[slot.taskId]
-
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = OverlayTheme.dp(context, 48f)
-                background = if (isSelected) {
-                    OverlayTheme.roundedBg(
-                        context,
-                        OverlayTheme.BG_CARD_SELECTED,
-                        10f,
-                        OverlayTheme.BORDER_ACTIVE,
-                        1.2f,
-                    )
-                } else {
-                    OverlayTheme.pressableBg(
-                        context,
-                        OverlayTheme.BG_CARD,
-                        OverlayTheme.BG_CARD_ELEVATED,
-                        10f,
-                        OverlayTheme.BORDER_SUBTLE,
-                        1f,
-                    )
-                }
-                setPadding(
-                    OverlayTheme.dp(context, 8f),
-                    OverlayTheme.dp(context, 7f),
-                    OverlayTheme.dp(context, 8f),
-                    OverlayTheme.dp(context, 7f),
-                )
-                setOnClickListener {
-                    config.selectedTaskId = slot.taskId
-                    refreshTasksUi()
-                }
-            }
-
-            // Generous checkbox touch wrapper
-            val checkWrap = LinearLayout(context).apply {
-                gravity = Gravity.CENTER
-                val w = OverlayTheme.dp(context, 30f)
-                val h = OverlayTheme.dp(context, 34f)
-                layoutParams = LinearLayout.LayoutParams(w, h)
-                setOnClickListener {
-                    config.setTaskChecked(slot.taskId, !checked)
-                    refreshTasksUi()
-                    actions.onConfigMutated()
-                }
-            }
-            checkWrap.addView(OverlayWidgets.makeCheckBoxBadge(context, checked = checked, enabled = true))
-            row.addView(checkWrap)
-
-            val col = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = OverlayTheme.dp(context, 4f)
-                    marginEnd = OverlayTheme.dp(context, 6f)
-                }
-            }
-
-            val topLine = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            if (seqNum != null) {
-                topLine.addView(
-                    TextView(context).apply {
-                        text = seqNum.toString()
-                        textSize = 9.5f
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(OverlayTheme.color("#FFFFFFFF"))
-                        gravity = Gravity.CENTER
-                        val sz = OverlayTheme.dp(context, 15f)
-                        layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                            marginEnd = OverlayTheme.dp(context, 5f)
-                        }
-                        background = OverlayTheme.circleBg(context, OverlayTheme.ACCENT_PRIMARY)
-                    },
-                )
-            }
-            topLine.addView(
-                TextView(context).apply {
-                    text = slot.title
-                    textSize = 12.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                },
-            )
-            col.addView(topLine)
-
-            col.addView(
-                TextView(context).apply {
-                    if (slot.taskId == selectedId) selectedSummary = this
-                    text = config.badgeSummaryFor(slot.taskId)
-                    textSize = 10.5f
-                    setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, OverlayTheme.dp(context, 2f), 0, 0)
-                },
-            )
-            row.addView(col)
-
-            // Live MFA-style per-task status pill
-            val (tagBg, tagFg) = when (badge.kind) {
-                OverlayStatsTracker.TaskStatusKind.RUNNING -> OverlayTheme.STATE_RUNNING_SOFT to OverlayTheme.STATE_RUNNING_TEXT
-                OverlayStatsTracker.TaskStatusKind.DONE -> OverlayTheme.ACCENT_SKY_SOFT to OverlayTheme.ACCENT_SKY
-                OverlayStatsTracker.TaskStatusKind.ALERT -> OverlayTheme.STATE_STOPPED_SOFT to OverlayTheme.STATE_STOPPED_TEXT
-                OverlayStatsTracker.TaskStatusKind.IDLE -> OverlayTheme.BG_WELL to OverlayTheme.TEXT_DIM
-            }
-            row.addView(OverlayWidgets.makePillTag(context, badge.label, tagBg, tagFg))
-
-            listHost.addView(row, OverlayWidgets.vMargin(context, bottomDp = 6f))
-        }
-
-        // Collapsible Phase-2 roadmap accordion (declutters daily task queue!)
-        if (lockedSlots.isNotEmpty()) {
-            val expanded = prefs.showLockedRoadmap
-            val accordionHeader = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = OverlayTheme.dp(context, 34f)
-                background = OverlayTheme.pressableBg(
-                    context,
-                    OverlayTheme.BG_WELL,
-                    OverlayTheme.BG_CARD,
-                    8f,
-                    OverlayTheme.BORDER_SUBTLE,
-                    1f,
-                )
-                setPadding(
-                    OverlayTheme.dp(context, 8f),
-                    OverlayTheme.dp(context, 5f),
-                    OverlayTheme.dp(context, 8f),
-                    OverlayTheme.dp(context, 5f),
-                )
-                setOnClickListener {
-                    prefs.showLockedRoadmap = !expanded
-                    refreshTasksUi()
-                }
-            }
-            accordionHeader.addView(
-                OverlayWidgets.makeIconView(
-                    context,
-                    if (expanded) OverlayIcon.CHEVRON_DOWN else OverlayIcon.CHEVRON_RIGHT,
-                    OverlayTheme.TEXT_DIM,
-                    sizeDp = 13f,
-                ),
-            )
-            accordionHeader.addView(
-                TextView(context).apply {
-                    text = "二期竞速路线图（${lockedSlots.size} 项预留）"
-                    textSize = 10.5f
-                    setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = OverlayTheme.dp(context, 5f)
-                    }
-                },
-            )
-            listHost.addView(accordionHeader, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 5f))
-
-            if (expanded) {
-                for (slot in lockedSlots) {
-                    val isSelected = slot.taskId == selectedId
-                    val row = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = OverlayTheme.dp(context, 38f)
-                        background = OverlayTheme.roundedBg(
-                            context,
-                            if (isSelected) OverlayTheme.BG_CARD_SELECTED else "#FF0D131E",
-                            8f,
-                            if (isSelected) OverlayTheme.BORDER_ACTIVE else "#FF182233",
-                            1f,
-                        )
-                        setPadding(
-                            OverlayTheme.dp(context, 8f),
-                            OverlayTheme.dp(context, 6f),
-                            OverlayTheme.dp(context, 8f),
-                            OverlayTheme.dp(context, 6f),
-                        )
-                        setOnClickListener {
-                            config.selectedTaskId = slot.taskId
-                            refreshTasksUi()
-                        }
-                    }
-                    row.addView(OverlayWidgets.makeCheckBoxBadge(context, checked = false, enabled = false))
-                    row.addView(
-                        TextView(context).apply {
-                            text = slot.title
-                            textSize = 11.5f
-                            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                                marginStart = OverlayTheme.dp(context, 8f)
-                            }
-                        },
-                    )
-                    row.addView(OverlayWidgets.makePillTag(context, "二期锁", "#FF141B29", OverlayTheme.TEXT_DIM))
-                    listHost.addView(row, OverlayWidgets.vMargin(context, bottomDp = 4f))
-                }
-            }
-        }
-
+        selectedSummary = null
+        reorderableTaskList?.render(listHost)
         renderSelectedTaskDetail()
     }
 
@@ -515,7 +301,7 @@ internal class OverlayConsoleTabs(
         val rewardPanel = if (slot.unlocked && slot.taskId == "multiplayer"
             && config.raceEvent(slot.taskId) in setOf("classic", "trial")
         ) rewardSelector.create() else null
-        val header = OverlayWidgets.makeSectionHeader(context, slot.title, subtitle)
+        val header = OverlayWidgets.makeSectionHeader(context, config.displayTitleFor(slot.taskId), subtitle)
         if (rewardPanel == null) {
             host.addView(header)
         } else {

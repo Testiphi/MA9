@@ -497,6 +497,15 @@ internal object OverlayConfigCodec {
             root.put(id, race)
         }
         root.put("queue", queue)
+        root.put("task_order", org.json.JSONArray(config.orderedBusinessTaskIds()))
+        val hidden = config.hiddenOrderedBusinessTaskIds()
+        if (hidden.isNotEmpty()) root.put("hidden_tasks", org.json.JSONArray(hidden))
+        val customTitles = config.customTitlesMap()
+        if (customTitles.isNotEmpty()) {
+            val titlesObj = JSONObject()
+            for ((k, v) in customTitles) titlesObj.put(k, v)
+            root.put("custom_titles", titlesObj)
+        }
 
         val free = JSONObject()
         free.put("mode", config.freeRewardsMode)
@@ -551,6 +560,36 @@ internal object OverlayConfigCodec {
             applyBool(diffs, "队列·车辆战利品", config.isTaskChecked("daily_loot"), q, "daily_loot") {
                 config.setTaskChecked("daily_loot", it)
             }
+        }
+        obj.optJSONArray("task_order")?.let { arr ->
+            val incoming = List(arr.length()) { arr.optString(it, "").trim() }.filter { it.isNotEmpty() }
+            if (incoming.isNotEmpty()) {
+                val before = config.orderedBusinessTaskIds()
+                config.setBusinessTaskOrder(incoming)
+                if (config.orderedBusinessTaskIds() != before) diffs.add("任务顺序已更新")
+            }
+        }
+        if (obj.has("hidden_tasks")) {
+            val arr = obj.optJSONArray("hidden_tasks")
+            val incomingHidden = if (arr == null) emptySet() else (0 until arr.length()).map { arr.optString(it, "").trim() }.toSet()
+            val beforeHidden = config.hiddenTaskIds()
+            for (id in config.defaultBusinessTaskOrder()) {
+                config.setTaskHidden(id, id in incomingHidden)
+            }
+            if (config.hiddenTaskIds() != beforeHidden) diffs.add("任务隐藏状态已更新")
+        }
+        obj.optJSONObject("custom_titles")?.let { titlesObj ->
+            val keys = titlesObj.keys()
+            var renamed = false
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val nextTitle = titlesObj.optString(k, "").trim()
+                if (nextTitle != config.customTitleFor(k)) {
+                    config.setCustomTitle(k, nextTitle)
+                    renamed = true
+                }
+            }
+            if (renamed) diffs.add("自定义任务名已更新")
         }
 
         for (slot in OverlayConfigStore.ALL_TASK_SLOTS.filter {
