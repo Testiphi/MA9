@@ -91,8 +91,10 @@ def back_arrow_point(frame, *, with_kind: bool = False):
     if canvas is not None:
         x0 = max(0, min(canvas.shape[1] - 58, round(layout.x_to_canvas(0, "left"))))
         corner_xs = [x0]
-        if layout.is_ultrawide and layout.active_left != x0:
-            corner_xs.append(max(0, min(canvas.shape[1] - 58, layout.active_left)))
+        if layout.is_ultrawide:
+            corner_xs = dict.fromkeys(max(0, min(canvas.shape[1] - 58, base + dx))
+                                      for base in (x0, layout.active_left)
+                                      for dx in (0, -4, 4, -8, 8, -12, 12, -16, 16))
         for cx0 in corner_xs:
             corner = canvas[:48, cx0:cx0 + 58]
             if corner.shape[0] < 48 or corner.shape[1] < 58:
@@ -103,7 +105,7 @@ def back_arrow_point(frame, *, with_kind: bool = False):
                 return ("narrow", pt) if with_kind else pt
         if layout.is_ultrawide and canvas.shape[0] >= 60:
             al = max(0, layout.active_left)
-            bases = [al] if al == x0 else [al, x0, *range(al + 8, x0, 8)]
+            bases = dict.fromkeys((al, x0, *range(al + 8, x0, 8), *range(x0 + 8, x0 + 25, 8)))
             for bx in bases:
                 pt = _ultrawide_back_centroid(canvas, bx)
                 if pt is not None:
@@ -162,14 +164,14 @@ def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, i
         return None
     x, y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
     samples = {1.0: template}
-    extra_scales = (1.25,) if layout.is_ultrawide else ()
+    extra_scales = (1.12, 1.18, 1.25) if layout.is_ultrawide else ()
     for scale in (*template_scales(canvas.shape[0], rounded=True)[1:], *extra_scales):
         if scale not in samples:
             samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
                                         interpolation=cv2.INTER_LINEAR)
     if layout.is_ultrawide:
-        left = max(0, x - 120)
-        right = min(canvas.shape[1], x + 30)
+        left = max(0, x - 145)
+        right = min(canvas.shape[1], x + 36)
         bottom = min(canvas.shape[0], 76)
     else:
         left = x - (42 if discovery else 36)
@@ -180,7 +182,7 @@ def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, i
         return None
     cx, cy = peak.center
     if layout.is_ultrawide:
-        if peak.score < (.90 if discovery else .94) or not x - 95 <= cx <= x + 6 or abs(cy - y) > 12:
+        if peak.score < (.90 if discovery else .94) or not x - 125 <= cx <= x + 16 or abs(cy - y) > 12:
             return None
     elif discovery:
         if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
@@ -219,7 +221,7 @@ def merged(rows):
     return "".join(compact(r.get("text")) for r in rows if isinstance(r, Mapping)).upper()
 
 
-def center(box, *, max_width: int = 1280, max_height: int = 720):
+def center(box, *, max_width: int = 2400, max_height: int = 1440):
     if not isinstance(box, (tuple, list)) or len(box) != 4:
         return None
     limit = max(max_width, max_height)
@@ -268,7 +270,7 @@ class Evidence:
     all_text: str
 
     @classmethod
-    def read(cls, rows: Iterable[Mapping] | Evidence, *, max_width: int = 1280, max_height: int = 720):
+    def read(cls, rows: Iterable[Mapping] | Evidence, *, max_width: int = 2400, max_height: int = 1440):
         if isinstance(rows, cls):
             return rows
         tokens = []

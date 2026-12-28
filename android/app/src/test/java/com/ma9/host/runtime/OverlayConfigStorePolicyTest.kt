@@ -78,6 +78,16 @@ class OverlayConfigStorePolicyTest {
     }
 
     @Test
+    fun eachMultiplayerSeriesSurvivesBusinessQueueFiltering() {
+        for (series in listOf("mp_classic", "mp_trial", "mp_weekend")) {
+            val store = OverlayConfigStore(InMemorySharedPreferences())
+            OverlayConfigStore.ALL_TASK_SLOTS.forEach { store.setTaskChecked(it.taskId, it.taskId == series) }
+            val queue = store.buildBusinessQueue()
+            assertEquals(series, listOf("multiplayer"), queue.map { it.taskId })
+        }
+    }
+
+    @Test
     fun treasureHuntIsCompletelyRemovedFromSlotsBusinessQueueAndPresets() {
         val slotIds = OverlayConfigStore.ALL_TASK_SLOTS.map { it.taskId }
         assertFalse("treasure_hunt must not appear in ALL_TASK_SLOTS", "treasure_hunt" in slotIds)

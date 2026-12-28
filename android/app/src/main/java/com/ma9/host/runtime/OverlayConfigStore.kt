@@ -1108,6 +1108,10 @@ class OverlayConfigStore internal constructor(
             }
     }
 
+    // The three series slots share a runtime task id after queue conversion.
+    fun buildBusinessQueue(): List<QueuedTask> =
+        buildCheckedQueue().filter { it.taskId in BUSINESS_TASK_IDS || it.taskId == "multiplayer" }
+
     fun buildCheckedQueue(): List<QueuedTask> {
         val out = mutableListOf<QueuedTask>()
         val businessOrder = visibleOrderedBusinessTaskIds()

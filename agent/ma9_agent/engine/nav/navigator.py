@@ -128,6 +128,9 @@ def make_navigate_state(
         if not route:
             return Wait("nav_control_unavailable")
         first = route[0]
+        # A sparse transition from the multiplayer hub can briefly show only Back.
+        if node_id == "menu.subpage" and first.effect is Effect.BACK and run.streak < 2:
+            return Wait("confirm_generic_menu")
         if breaker := tracker.check_next(node_id, first.control, max_stalls=max_same_hop_stalls):
             return Fail(Fault.STUCK, breaker)
         tracker.pending = (node_id, first.control, cur_inputs)

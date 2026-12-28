@@ -209,7 +209,7 @@ def _separate_shop_price(frame, row, point):
     return cv2.countNonZero(lime) >= .80 * lime.size
 
 
-def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False):
+def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False, close_modal: bool = False):
     """Inspect the whole frame for warnings and all rows touching a live target for costs."""
     layout = action_layout(frame)
     if layout is None or not point:
@@ -223,7 +223,11 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
         return False
     raw = spend_text(rows, frame=frame)
     text = merged(rows)
-    if CRITICAL.search(raw) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame):
+    if CRITICAL.search(raw) or CRITICAL.search(text):
+        return False
+    if close_modal:  # Only the matched pink cross, never a pack button.
+        return True
+    if is_forbidden_purchase_visual(frame):
         return False
     if shop_grid or shop_exit:
         from .engine.evidence import Observation
@@ -241,7 +245,9 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
             return False
         if (shop_exit and y <= 58
                 and (x <= layout.x_to_canvas(160, "left") or x >= layout.x_to_canvas(1120, "right"))):
-            upper = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or pt[1] - y < 180]
+            upper = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or pt[1] <= 64
+                     or (abs(pt[0]-x) <= 160 and abs(pt[1]-y) <= 50)
+                     or (pt[1] < y+180 and re.search(money, compact(r.get("text"))))]
             if re.search(money, merged(upper)) or re.search(money, spend_text(upper, frame=frame)) or SPEND.search(spend_text(upper, frame=frame)):
                 return False
         elif not shop_grid:
@@ -823,7 +829,8 @@ def identify_screen(
 
     canvas, layout = to_height_720p(frame)
     left = round(layout.x_to_canvas(0, "left"))
-    right = round(layout.x_to_canvas(0, "right"))
+    right = round(layout.x_to_canvas(1280, "right"))
+    right_dx = right - 1280
     dx = round(layout.x_to_canvas(0, "center"))
 
     def bounds(rect, anchor="left"):
@@ -840,7 +847,7 @@ def identify_screen(
 
     raw_cross = find_modal_pink_close_x(canvas)
     # On Home tabs there is no back arrow at x=38 or Home icon at x=1249, so check actual top-bar highlight brightness
-    top_bar_truly_dimmed = float(np.percentile(canvas[8:48, left+50:right+1200], 99)) < 160.0
+    top_bar_truly_dimmed = float(np.percentile(canvas[8:48, left + 50:right_dx + 1200], 99)) < 160.0
     modal_cross = (
         raw_cross
         if (raw_cross is not None and top_bar_truly_dimmed and not season_hero_art(canvas, rows, raw_cross))
@@ -907,8 +914,7 @@ def identify_screen(
 
     # 1. Pack / reward reveal screen (including Trade Coins red-coin conversion reveal across split OCR lines)
     if (
-        "你获得了这些奖励" in text
-        or "点击任意位置跳过" in text
+        any(s in text for s in ("获得了这些奖励", "点击任意位置跳过", "点击任意位置继续", "点按任意位置继续"))
         or (
             not has_top_bar
             and (
@@ -981,7 +987,7 @@ def identify_screen(
         )
 
     # 3. Other dimmed promo / info modal with verified pink X
-    if modal_cross is not None and dx+980 <= modal_cross[0] <= right+1245 and 60 <= modal_cross[1] <= 265 + dy_cur:
+    if modal_cross is not None and dx+980 <= modal_cross[0] <= right_dx + 1245 and 60 <= modal_cross[1] <= 265 + dy_cur:
         return ScreenObservation(
             "modal.promo",
             confidence=0.90,
@@ -1030,8 +1036,8 @@ def identify_screen(
         for r in rows:
             if confidence(r) >= 0.85 and compact(r.get("text", "")) == "全部领取":
                 pt = _box_center(r.get("box"), canvas)
-                if pt and right+975 <= pt[0] < right+1280 and pt[1] >= 625 + eh_cur:
-                    btn_box = (pt[0] - 80, pt[1] - 22, min(right + 1268, pt[0] + 80), min(ch_cur - 8, pt[1] + 22))
+                if pt and right_dx + 975 <= pt[0] < right_dx + 1280 and pt[1] >= 625 + eh_cur:
+                    btn_box = (pt[0] - 80, pt[1] - 22, min(right_dx + 1268, pt[0] + 80), min(ch_cur - 8, pt[1] + 22))
                     if is_gold_yellow_button(canvas, btn_box):
                         claim_all_pt = (int(round(pt[0])), int(round(pt[1])))
                         break
@@ -1319,14 +1325,14 @@ def identify_screen(
             for r in rows:
                 if confidence(r) >= 0.80 and "探索赛事" in compact(r.get("text", "")):
                     pt = _box_center(r.get("box"), canvas)
-                    if pt and right+800 <= pt[0] < right+1280 and pt[1] >= 420:
+                    if pt and right_dx + 800 <= pt[0] < right_dx + 1280 and pt[1] >= 420:
                         home_anchors["enter:daily.gallery"] = [int(round(pt[0])), int(round(pt[1]))]
                         break
         elif active == "home.pass":
             for r in rows:
                 if confidence(r) >= 0.80 and compact(r.get("text", "")) == "查看":
                     pt = _box_center(r.get("box"), canvas)
-                    if pt and right+880 <= pt[0] < right+1280 and pt[1] >= 420:
+                    if pt and right_dx + 880 <= pt[0] < right_dx + 1280 and pt[1] >= 420:
                         home_anchors["enter:pass.rewards"] = [int(round(pt[0])), int(round(pt[1]))]
                         break
         elif active == "home.season":
@@ -1342,7 +1348,7 @@ def identify_screen(
                 for r in rows:
                     if confidence(r) >= 0.85 and compact(r.get("text", "")) == "领取":
                         pt = _box_center(r.get("box"), canvas)
-                        if pt and right+955 <= pt[0] <= right+1185 and 490 <= pt[1] <= 585 + eh:
+                        if pt and right_dx + 955 <= pt[0] <= right_dx + 1185 and 490 <= pt[1] <= 585 + eh:
                             if is_gold_yellow_button(canvas, (pt[0] - 80, pt[1] - 24, pt[0] + 80, pt[1] + 24)):
                                 claim_pt = (int(round(pt[0])), int(round(pt[1])))
                                 break
@@ -1795,7 +1801,11 @@ class NavExplorer:
 
         # Preserve both sides of Expand frames. Pixels, OCR and detected centres
         # share this canvas through to the device adapter's single inverse resize.
-        frame, _ = to_height_720p(self.port.capture())
+        try:
+            frame, _ = to_height_720p(self.port.capture())
+        except ValueError:
+            self._last_obs_cache = None
+            return np.zeros((720, 1280, 3), dtype=np.uint8), [], ScreenObservation("unknown")
         rows = self.ocr_fn(frame)
         obs = identify_screen(frame, rows, root=self.bundle_root, vehicles=self.vehicles,
                               read_line=lambda roi: self.port.ocr(frame, roi, only_rec=True))
@@ -1873,7 +1883,8 @@ class NavExplorer:
             x, y, anchor, v_anchor = target
             pt = (x, y) if anchor is None else obs.layout.point_to_canvas((x, y), anchor, v_anchor=v_anchor)
             shop_exit = obs.node_id == "shop.packs" and live_edge.kind in ("home_icon", "back_arrow")
-            return target if control_allowed(frame, rows, pt, shop_exit=shop_exit) else None
+            close = live_edge.kind == "close_modal" and obs.node_id in ("shop.pack_detail", "modal.promo")
+            return target if control_allowed(frame, rows, pt, shop_exit=shop_exit, close_modal=close) else None
 
         frame1, rows1, obs1 = self.observe(reuse_if_unchanged=True)
         first = candidate(frame1, rows1, obs1)

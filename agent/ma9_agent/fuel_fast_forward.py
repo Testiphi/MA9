@@ -89,8 +89,9 @@ def _header(frame, evidence, images):
     if (abs(sx-sy) > .065 or abs(s-apparent) > .035 or not .85 <= s <= 1.38
             or not 23*s <= min(w, height) <= max(w, height) <= 32*s):
         return None
+    scales = (s*.74, s*.76, s*.78, s*.80, s*.72) if layout.is_ultrawide else (s*.76, s*.78, s*.74)
     icon = _mark(frame, images, "refill_close", (x-50, y-50, x+50, y+50),
-                 (s*.76, s*.78, s*.74), .98)
+                 scales, .95 if layout.is_ultrawide else .98)
     if not icon or max(abs(icon.center[0]-x), abs(icon.center[1]-y)) > 4*s:
         return None
     p = _Panel(round(mid), h//2, s, icon.center)

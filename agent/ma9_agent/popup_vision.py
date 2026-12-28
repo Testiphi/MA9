@@ -14,6 +14,7 @@ from .screen_evidence import center as _box_center, min_top_safe_y
 from .viewport import (
     Anchor,
     VAnchor,
+    capture_overlay,
     infer_row_bounds,
     layout_of_frame,
     to_canvas_rgb,
@@ -77,25 +78,22 @@ def _find_word_center(
     return None
 
 
-# ---------------------------------------------------------------------------
-# Pure-NumPy visual detectors on Unity Expand canvases (16:9 / 16:10 / 3:2 / 20:9)
-# ---------------------------------------------------------------------------
-
 def is_modal_top_bar_dimmed(frame: np.ndarray, *, bgr: bool = True) -> bool:
     """Return True when the top navigation bar is dimmed by a foreground modal overlay."""
     rgb, layout = to_canvas_rgb(frame, bgr=bgr)
-    top_pts: tuple[tuple[int, int, Anchor], ...] = (
-        (38, 29, "left"),
-        (144, 29, "left"),
-        (624, 29, "center"),
-        (1249, 29, "right"),
-    )
-    dim_cnt = 0
-    for x, y, anc in top_pts:
-        cx, cy = layout.point_to_canvas((x, y), anc, v_anchor="top")
-        if int(rgb[cy, cx].max()) <= 105:
-            dim_cnt += 1
-    return dim_cnt >= 3
+    points = ((38, "left"), (144, "left"), (624, "center"), (1249, "right"))
+    samples = (layout.point_to_canvas((x, 29), anchor, v_anchor="top") for x, anchor in points)
+    dim_cnt = sum(int(rgb[y, x].max()) <= 105 for x, y in samples)
+    if dim_cnt < 3 or not layout.is_ultrawide:
+        return dim_cnt >= 3
+    bright = rgb[10:49].max(axis=2) >= 175
+    if cover := capture_overlay(frame):
+        l, t, r, b = cover
+        bright[max(0, t-10):max(0, b-10), max(0, l):r] = False
+    left = max(layout.active_left, layout.safe_inset_left) + 140
+    right = round(layout.x_to_canvas(680, "right"))
+    return not (np.count_nonzero(bright[:, layout.active_left:left]) >= 40
+                and np.count_nonzero(bright[:, right:layout.active_right]) >= 40)
 
 
 class CloseEvidence(NamedTuple):

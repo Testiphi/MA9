@@ -1,16 +1,6 @@
-"""Pure state-machine chart (`LOOT_CHART`) for zero-ticket Daily Car Loot (`daily.loot`).
+"""Zero-ticket daily.loot: approach the event, choose a car, launch, drive and settle.
 
-    approach (<-> gallery_seek) -> hub -> choose -> launch -> drive -> settle
-                                                      |        |        |
-                                                      +--------+--------+-> reconcile
-
-100% independent of ``daily_loot.Loot``:
-- ``approach`` routes via ``engine/nav/`` to ``daily.loot_hub`` (selecting or sweeping
-  for the 0-ticket card in ``daily_gallery``);
-- ``choose`` runs ``CarPicker`` (zero ``Effect.START_RACE`` authority);
-- ``launch`` monitors ``Purse`` and checks ``Car`` and ``ActionIntent("race_start")``
-  before dispatching ``发车`` through ``Engine._start`` + ``Gateway``;
-- ``settle`` reconciles solo results and records any visible wallet counters on return.
+Only launch may start a race. Uncertain starts go through reconciliation.
 """
 from __future__ import annotations
 
@@ -19,7 +9,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
-from .evidence import Car, Sighting
+from .evidence import Car, Control, Risk, Sighting
 from .gallery_semantics import next_preview
 from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
@@ -72,11 +62,16 @@ class LootRound:
     auto_claim_at: float = float("-inf")
     auto_claim_reward_seen: bool = False
     auto_claim_done: bool = False
+    reveal_sample: tuple[int, Control] | None = None
+    reveal_attempts: int = 0
+    reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
     gallery_since: float | None = None
     preview_requested: bool = False
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
+    preview_retries: int = 0
+    preview_uncertain_at: float | None = None
     figure_review: int = 0
     optional_reads: int = 0
     selection: PickerResult | None = None
@@ -115,13 +110,24 @@ def at_daily_gallery(run: Run, now) -> Any:
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
-    if getattr(getattr(run, "memo", None), "preview_uncertain", False):
-        return Fail(Fault.HOST, "loot_selection_unconfirmed")
     if "战利品入口" in controls:
+        run.memo.preview_uncertain = False
+        run.memo.preview_uncertain_at = None
         # An acknowledged entry can arrive at the end of a slow gallery scan.
         # Start a fresh hub observation budget only for the actual Enter action.
         destination = "entry_wait" if controls["战利品入口"].label == "进入" else None
         return Press("战利品入口", Effect.OPEN, then=destination)
+    if getattr(run.memo, "preview_uncertain", False):
+        at = run.clock.monotonic()
+        if getattr(run.memo, "preview_uncertain_at", None) is None:
+            run.memo.preview_uncertain_at = at
+        if run.streak < 3 and at - run.memo.preview_uncertain_at < 3.0:
+            return Wait("waiting_for_loot_title")
+        if run.memo.preview_retries >= 2:
+            return Fail(Fault.HOST, "loot_selection_unconfirmed")
+        run.memo.preview_retries += 1
+        run.memo.preview_uncertain = run.memo.preview_requested = False
+        run.memo.preview_uncertain_at = None
     if getattr(run.memo, "preview_requested", False) or now.facts.get("loot_selected"):
         if run.watched >= 9 and run.streak >= 3:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
@@ -130,6 +136,7 @@ def at_daily_gallery(run: Run, now) -> Any:
         def selected(_facts, sent):
             run.memo.preview_requested = True
             run.memo.preview_uncertain = not sent
+            run.memo.preview_uncertain_at = None if sent else run.clock.monotonic()
         return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")
@@ -147,9 +154,13 @@ def at_daily_gallery(run: Run, now) -> Any:
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     memo.gallery_sweeps += 1
-    if memo.gallery_sweeps > 10 or not memo.port.seek_gallery():
+    if memo.gallery_sweeps > 10:
+        return Finish("missing", dict(reason="daily_loot_unavailable"))
+    if not memo.port.seek_gallery():
         blocked = (getattr(memo.port, "last_error_facts", None) or {}).get("phase")
-        if blocked in ("gallery_risk", "gallery_uncertain", "gallery_input_unconfirmed"):
+        if blocked in ("gallery_left", "gallery_uncertain"):
+            return Go("approach")
+        if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, blocked)
         return Finish("missing", dict(reason="daily_loot_unavailable"))
     return Go("approach")
@@ -166,6 +177,8 @@ def at_loot_approach_menu(base_handler):
     def handle(run: Run, now):
         if run.memo.garage_request_input is not None:
             return Wait("entering_loot_garage")
+        if (run.memo.gallery_since is not None or now.facts.get("subpage") == "daily.gallery") and run.streak < 3:
+            return Wait("confirm_left_gallery")
         return base_handler(run, now)
 
     return handle
@@ -214,17 +227,30 @@ def at_loot_hub(run: Run, now) -> Any:
     return Wait("loot_hub_button_unready")
 
 
-def at_hub_reveal(run: Run, now) -> Any:
-    """Advance reward card-flip animation after yellow ``自动领取`` without blind taps."""
+def at_loot_reveal(run: Run, now: Sighting) -> Any:
+    """Wait for a stationary footer. Never infer a tap from the page name or the artwork."""
     memo = run.memo
-    if not memo.auto_claim_dispatched:
+    if memo.auto_claim_dispatched and not memo.auto_claim_done:
+        memo.auto_claim_reward_seen = True
+    previous, memo.reveal_sample = memo.reveal_sample, None
+    button = now.read.controls.get("跳过")
+    if (not button or not now.complete or now.read.provisional or now.obs.ocr_reused
+            or now.obs.reused_from is not None or now.raw.level != Risk.CLEAR
+            or button.label not in ("点击任意位置跳过", "点击任意位置继续", "点按任意位置继续")):
         return Wait("reveal")
-    memo.auto_claim_reward_seen = True
-    captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
-    controls = now.read.controls if now.read else {}
-    if "跳过" in controls and run.watched >= 2.5 and run.streak >= 2 and (captured_at - run.last_input_at) >= 1.8:
-        return Press("跳过", Effect.CONTINUE)
-    return Wait("loot_auto_claim_reveal")
+    memo.reveal_sample = (now.obs.seq, button)
+    if (not previous or previous[0] + 1 != now.obs.seq or not button.same(previous[1])
+            or run.watched < 2.5 or now.obs.at - run.last_input_at < 1.8 or now.obs.at - memo.reveal_at < 4.0):
+        return Wait("loot_reveal_settling")
+    if memo.reveal_attempts >= 2:
+        return Fail(Fault.TRANSIENT, "loot_reveal_no_progress")
+
+    def dispatched(_facts, _sent):
+        memo.reveal_sample = None
+        memo.reveal_attempts += 1
+        memo.reveal_at = run.clock.monotonic()
+
+    return Press("跳过", Effect.CONTINUE, on_dispatch=dispatched)
 
 
 def at_hub_receipt(run: Run, now) -> Any:
@@ -379,6 +405,8 @@ def _possible_decimal_misread(car, chosen):
 
 def drive_loot(run: Run) -> Any:
     joining = run.permit is None or run.memo.driven
+    if not run.memo.driven:
+        run.memo.reveal_attempts = 0
     run.memo.driven = True
     outcome = run.memo.port.drive(lambda: entered(run), joining=joining)
     run.log("drive", outcome=outcome.value, joining=joining)
@@ -403,12 +431,13 @@ def _loot_approach() -> State:
         on_target=go("hub"),
         extra_on=dict(
             _LOOT_RESULTS,
+            reveal=at_loot_reveal,
             daily_gallery=at_daily_gallery,
             loot_hub=at_loot_approach_hub,
             loot_garage=arrived_at_garage,
         ),
         pages=_LOOT_ALL_MENUS,
-        waits=F({"reveal", "matching", "loading", "race"}),
+        waits=F({"matching", "loading", "race"}),
         exits=F({"hub", "gallery_seek", "choose", "entry_wait"}),
         extra_effects=SETTLE_EFFECTS,
         budget=Budget(150, inputs=20),
@@ -423,8 +452,8 @@ LOOT_STATES = {
         _loot_approach(),
         State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
         State(
-            "entry_wait", on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub),
-            waits=F({"menu", "reveal"}), exits=F({"hub", "approach"}),
+            "entry_wait", on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal),
+            waits=F({"menu"}), exits=F({"hub", "approach"}), effects=F({Effect.CONTINUE}),
             budget=Budget(45), exhausted=Fail(Fault.HOST, "loot_entry_unconfirmed"),
         ),
         State(
@@ -432,7 +461,7 @@ LOOT_STATES = {
             on=dict(
                 loot_hub=at_loot_hub,
                 loot_garage=arrived_at_garage,
-                reveal=at_hub_reveal,
+                reveal=at_loot_reveal,
                 receipt=at_hub_receipt,
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,
@@ -456,8 +485,7 @@ LOOT_STATES = {
         State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
         State(
             "settle",
-            on=dict(_LOOT_RESULTS, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
-            waits=F({"reveal"}),
+            on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
             exits=F({"reconcile"}),
             effects=SETTLE_EFFECTS,
             budget=Budget(240, inputs=16),
@@ -491,15 +519,8 @@ LOOT_STATES = {
 
 LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3))
 
-LOOT_CHART = Chart(
-    "daily_loot",
-    "approach",
-    LOOT_STATES,
-    LOOT_INTERRUPTS,
-    reconcile="reconcile",
-    taken="conflict",
-    visits=16,
-)
+LOOT_CHART = Chart("daily_loot", "approach", LOOT_STATES, LOOT_INTERRUPTS,
+                   reconcile="reconcile", taken="conflict", visits=16)
 
 
 class LootJob:

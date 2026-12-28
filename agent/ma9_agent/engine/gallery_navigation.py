@@ -94,6 +94,21 @@ class GallerySweep:
 
     def scroll(self, host, seen, duration_ms: int) -> bool:
         self.blocked = ""
+        for attempt in range(3):
+            spec = getattr(seen, "spec", None)
+            if (seen.risk.level >= Risk.DIALOG or (spec and (spec.hazard or spec.modal))
+                    or (seen.obs.frame is not None and CRITICAL.search(seen.obs.text))):
+                self.blocked = "gallery_risk"
+                return False
+            if seen.page == "daily_gallery":
+                break
+            if attempt == 2 or seen.page not in (None, "menu"):
+                self.blocked = "gallery_left"
+                return False
+            host.clock.sleep(.35)
+            seen = host.gateway.look(force_full=True)
+            if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
+                host.gateway.purse.read(seen.facts)
         clear = can_scroll_gallery(seen, getattr(host, "read_line", None))
         reviewed = None if clear else reviewed_scroll(host, seen)
         if not clear and reviewed is None:

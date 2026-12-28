@@ -88,7 +88,8 @@ def _rotating_card(obs: Observation, event: Event):
 
 def hub(obs: Observation):
     """Multiplayer hub showing Classic World Series and weekly rotating cards."""
-    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    layout = layout_of_frame(obs.frame)
+    area = layout.bounds_ltrb_to_canvas
     if obs.once(_tabs) < 3:
         return None
     words = obs.evidence
@@ -117,7 +118,10 @@ def hub(obs: Observation):
     if claim_info is not None:
         facts["weekend_claim_ready"] = True
         facts["weekend_claim_point"] = claim_info["point"]
-    return PageRead((title.text, title.point[0] // 12, closed), facts, controls)
+    # A phone crop can still identify the hub while clipping the tab or a card clock.
+    incomplete = layout.is_ultrawide and (cards[CLASSIC] is None or any(
+        cards[event.value] is None and SERIES[event] in obs.text for event in Event))
+    return PageRead((title.text, title.point[0] // 12, closed), facts, controls, prefer_full_ocr=incomplete)
 
 
 def lobby(obs: Observation, root: Path | None = None):

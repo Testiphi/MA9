@@ -18,7 +18,7 @@ from .mp_event_pool import Event, canonical_goal
 from .mp_hub import home_neighbor_count, read_hub, upper_entry
 from .mp_event_rewards import settlement_button, rating_offer, reward_badge_wait
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, hub_price_recheck, reminder_conflict, review_delay, risk_words
-from .screen_evidence import Evidence, merged, only
+from .screen_evidence import Evidence, back_arrow_point, home_icon, home_icon_point, merged, only
 from .mp_event_runtime import verify_anchors
 from .mp_event_screen import _back_arrow, locate_entry, read_event_lobby, words_in
 from .mp_result_screen import ResultObservation, weak_rating_price
@@ -27,46 +27,20 @@ from .mp_control import stopping
 from .selection_runtime import frame_of, ocr_roi
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
-from .viewport import action_layout, full_frame_roi, layout_of_frame, snapshot_canvas, template_scales, try_to_height_720p
-from .vision import best_template_peak, changed_fraction, control_pixels, stable_control as _stable_control
+from .viewport import action_layout, full_frame_roi, layout_of_frame, snapshot_canvas, try_to_height_720p
+from .vision import changed_fraction, stable_control as _stable_control
 
 
-def _home_point(frame) -> tuple[int, int]:
-    return layout_of_frame(frame).point_to_canvas((1250, 30), "right", v_anchor="top")
+def _home_point(frame, home=None) -> tuple[int, int]:
+    return home_icon_point(frame, home) or layout_of_frame(frame).point_to_canvas((1250, 30), "right", v_anchor="top")
 
 
 def _back_point(frame, ref=(40, 30)) -> tuple[int, int]:
-    return layout_of_frame(frame).point_to_canvas(ref, "left", v_anchor="top")
+    return back_arrow_point(frame) or layout_of_frame(frame).point_to_canvas(ref, "left", v_anchor="top")
 
 
 def _home_icon(frame, template, *, discovery=False):
-    """Verify the house at its top-right anchor. The looser index is read-only."""
-    canvas, layout = try_to_height_720p(frame)
-    if (canvas is None or getattr(template, "shape", ()) != (46, 47, 3)
-            or not cv2.meanStdDev(template)[1].any()):
-        return False
-    x, y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
-    left = x - (42 if discovery else 30)
-    samples = {1.0: template}
-    for scale in template_scales(canvas.shape[0], rounded=True)[1:]:
-        samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
-                                    interpolation=cv2.INTER_LINEAR)
-    bounds = (left, 0, x + 30, 60)
-    peak = best_template_peak(canvas, bounds, template, samples.items(), fixed_centers=True)
-    if peak is None:
-        return False
-    cx, cy = peak.center
-    if discovery:
-        if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
-            return False
-    elif peak.score < .94 or abs(cx - x) > 2 or abs(cy - y) > 2:
-        return False
-    l, t, w, h = peak.box
-    # Keep the raw spatial match. Only the final colour comparison needs
-    # the same measured white as the back arrow and the other tab controls.
-    patch = control_pixels(canvas, canvas[t:t+h, l:l+w])
-    diff = cv2.absdiff(patch, samples[peak.scale]).mean()
-    return bool(diff < (20 if discovery else 14))
+    return home_icon(frame, template, discovery=discovery)
 
 
 def navigation_template(root):
@@ -235,7 +209,7 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     goal = canonical_goal(goal)
     layout = layout_of_frame(frame)
     ev = Evidence.for_frame(words, frame)
-    home_pt = _home_point(frame)
+    home_pt = _home_point(frame, home)
     back_pt = _back_point(frame, (40, 30))
     back_duel_pt = _back_point(frame, (38, 30))
     tab_pad = 45 if layout.is_ultrawide else 0
@@ -420,7 +394,7 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
             return "back_lobby", back_pt
         if re.search("车辆详情|TOUCHDRIVE", merged(words)):
             return "back_detail", back_pt
-        if re.search("车库|只看我的车|仅拥有", merged(words)):
+        if re.search("车库|仓库|性能分|最大速度|只看我的车|仅拥有", merged(words)):
             return "back_list", back_pt
         if "每日车辆战利品" in merged(words) and "俱乐部奖励" in merged(words):
             return "back_loot", back_pt
@@ -604,7 +578,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 if risk_words(words):
                     return "recheck_token", None
                 result = route(frame, words, goal, home, waking=bool(join))
-                if result != ("home", _home_point(frame)):
+                if result != ("home", _home_point(frame, home)):
                     raise Halt("未连续确认赛季条件页的主页图标")
         if gallery_reference or (menu_only and not result and join and not join.pending
                 and (goal == "classic" or isinstance(goal, Event)) and "精选奖励" in merged(words)
@@ -625,10 +599,10 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 # A gallery's 领取 can resemble a settlement control. Neither
                 # page may send that input here. All route vetoes still apply.
                 checked = route(frame, clean, goal, home, waking=True, skip_unlisted=True)
-                if checked not in (None, ("home", _home_point(frame))):
+                if checked not in (None, ("home", _home_point(frame, home))):
                     raise Halt("杯赛返回入口未确认，未操作")
                 step["screen"] = "每日赛事 · 已核实杯赛列表"
-                return "cup_home", _home_point(frame)
+                return "cup_home", _home_point(frame, home)
         # A completed cup can precede another task in either queue. Never
         # strip reward captions in generic navigation or for any other tap.
         if (not result and (not join or not join.pending)
@@ -640,7 +614,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 hub, checked = proof
                 if cup_home and cup_home != hub:
                     raise Halt("杯赛返回前胜场、票数或余额发生变化")
-                home_pt = _home_point(frame)
+                home_pt = _home_point(frame, home)
                 if route(frame, checked, goal, home, waking=bool(join)) == ("home", home_pt):
                     cup_home = hub
                     step["screen"] = f"{hub.title} 级杯 · 已核实三栏单人奖励"
@@ -648,7 +622,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
         cup_home = None
         result = result or route(frame, words, goal, home, waking=bool(join and not join.pending),
                                  skip_unlisted=menu_only) or ("unknown", None)
-        if grid_review and result != ("home", _home_point(frame)):
+        if grid_review and result != ("home", _home_point(frame, home)):
             raise Halt("popup:unverified_spend")
         if menu_only and result[0] in ("standings", "rewards", "skip_ad", "showcase"):
             raise Halt("daily_recovery_unverified")

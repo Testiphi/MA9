@@ -166,7 +166,7 @@ def empty_queue_notice(frame, words, *, settled=False):
     explanation = None
     close_seen = False
     for word in words:
-        pt = center(word.get("box"), max_height=layout.canvas_height)
+        pt = center(word.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if not pt:
             return False
         x, y = pt[0], pt[1] - dy

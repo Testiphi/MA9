@@ -1,10 +1,4 @@
-"""Declarative ``PagePack("daily_loot")`` for Daily Events gallery, Loot hub, and Loot garage.
-
-Integrates existing pixel/text risk proofs (`daily_loot_bg_risk_rows`,
-`gallery_reward_caption`, `auto_claim_footnote_rows`, `garage_logo_rows`, and
-zero-ticket badge templates) into ``PageRead.explained`` so all transitions
-execute natively through ``Gateway`` without importing ``daily_loot.py``.
-"""
+"""Daily Events gallery, Loot hub and Loot garage controls with page-local risk proofs."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -33,8 +27,10 @@ from ..daily_event_screen import (
 )
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
-from ..screen_evidence import compact
+from ..popup_vision import is_modal_top_bar_dimmed
+from ..screen_evidence import center, compact, confidence
 from ..screen_risk import (
+    CRITICAL,
     PRICE_OR_CONFIRMATION,
     SPEND,
     auto_claim_footnote_rows,
@@ -42,6 +38,7 @@ from ..screen_risk import (
     dialog_conflict,
     event_menu_warning,
     garage_logo_rows,
+    price_near,
     risk_words,
     spend_text,
     store_grid,
@@ -286,6 +283,19 @@ def _art_preview(obs, images):
     return (cx, cy) if safe_card_body(obs, (cx, cy)) else None
 
 
+def _preview_descriptions(obs, layout):
+    """Only the separate artwork preview may ignore unpriced copy above the carousel."""
+    if (is_modal_top_bar_dimmed(obs.frame) or CRITICAL.search(obs.text)
+            or re.search(r"[¥￥$€£元円]|充值|支付|立即购买|购买商品包|蓝币不足|\d蓝币|蓝币[:：]?\d", obs.text)):
+        return ()
+    return tuple(row for row in obs.rows
+                 if (pt := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
+                 and pt[1] < layout.y_to_canvas(455, "bottom")
+                 and confidence(row) >= .85
+                 and compact(row.get("text")) in ("奖励蓝币", "购买通行证")
+                 and not price_near(obs.rows, row, frame=obs.frame))
+
+
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
                   read_line=None) -> PageRead | None:
     """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
@@ -300,6 +310,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     title = loot_heading(obs)
     slots = carousel_slots(obs)
     semantic = gallery_context(obs, title, slots)
+    if not semantic and controls and len(slots) >= 2:
+        semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
     background = (caption,) if caption else ()
     # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
@@ -331,12 +343,14 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
 
     if not title:
         explained.extend(_promo_banner_explained(obs, images))
-    tile_pt = _art_preview(obs, images) if images and not title and "每日车辆战利品" not in obs.text else None
-    if tile_pt and "$0" in obs.text:
-        if pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt):
-            explained.append(pictogram)
-    safe = (not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame)
-            and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH)
+    tile_pt = _art_preview(obs, images) if images and not title else None
+    pictogram = ticket_pictogram(obs, images / "daily_events", tile_pt) if tile_pt and "$0" in obs.text else None
+    if pictogram:
+        explained.append(pictogram)
+    clear = not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame)
+    if clear and tile_pt is not None:
+        explained.extend(_preview_descriptions(obs, layout))
+    safe = clear and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH
     tile_diag: dict = {}
     if title:
         if (enter_btn := enter_control(obs, read_line)) and not button_risk(obs, enter_btn.point, size=enter_btn.size):
@@ -347,7 +361,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             if claim_btn and badge and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
                                                           claim_btn.point, badge):
                 controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
-    elif safe and not title and images is not None and "每日车辆战利品" not in obs.text:
+    elif (safe and images is not None and not CRITICAL.search(obs.text)
+          and not any(re.search(r"[¥￥$€元円]", compact(row.get("text"))) for row in obs.rows if row is not pictogram)):
         if tile_pt is not None:
             tile_diag["card_hit"] = 1
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))

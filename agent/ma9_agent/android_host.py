@@ -1505,7 +1505,10 @@ def run_chaquopy_task(
         if len(meta) >= 5:
             session.port.update_safe_insets(inset_l, inset_r)
         frame = rgba_bytes_to_bgr(bytes(bridge_obj.takeLastRgbaBytes()), int(meta[0]), int(meta[1]), int(meta[2]), decoder=frame_decoder)
-        layout = ViewportLayout.from_frame(frame, safe_inset_left=inset_l, safe_inset_right=inset_r) if (inset_l or inset_r) else None
+        try:
+            layout = ViewportLayout.from_frame(frame, safe_inset_left=inset_l, safe_inset_right=inset_r) if (inset_l or inset_r) else None
+        except ValueError:
+            layout = None
         return bind_capture(frame, layout=layout, overlay=exclusion)
 
     def _read_ocr(image, roi, **options):

@@ -92,7 +92,7 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
             if CRITICAL.search(text) or CRITICAL.search(spend_text(rows, frame=frame)):
                 raise RuntimeError("critical_popup_during_reward_settle")
             if (re.search(r"确认消费|是否购买|点券不足|蓝币不足", text)
-                    or ((treasure or obs.node_id != "shop.packs") and "购买商品包" in text)):
+                    or ((treasure or obs.node_id not in ("shop.packs", "shop.pack_detail")) and "购买商品包" in text)):
                 raise RuntimeError("unexpected_purchase_prompt_during_reward_settle")
 
             on_target = obs.node_id == expected if treasure else obs.node_id.startswith(expected)

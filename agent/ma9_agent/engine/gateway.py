@@ -54,7 +54,7 @@ POLICIES: Mapping[Effect, Policy] = {
         re.compile(rf"{_CLOSE}|放弃|确定|知道了|我知道了|继续游戏|继续游玩|再玩一会(?:儿)?|仍然挑战|OK"),
     ),
     Effect.CONTINUE: Policy(1, 0.0, Risk.GLYPH,
-                            re.compile(r"继续|确定|确认|选择|领取|自动领取|下一步|点击继续|点击任意位置(?:继续|跳过)|CONTINUE|NEXT|OK")),
+                            re.compile(r"继续|确定|确认|选择|领取|自动领取|下一步|点击继续|点击任意位置(?:继续|跳过)|点按任意位置继续|CONTINUE|NEXT|OK")),
     Effect.START_RACE: Policy(1, 0.0, Risk.CLEAR, re.compile(r"开始|开始比赛|PLAY|START")),
 }
 _HAZARD_LABEL = re.compile(_CLOSE)

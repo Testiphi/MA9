@@ -63,7 +63,8 @@ _PROMPT = re.compile(
     r"观看广告|看广告|广告|兑换|售价|订阅|付费|授权|验证码|重试|登录|"
     r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
 )
-_BARE_ACTION = re.compile(r"购买|充值|价格[:]?|开通|补充|解锁|升星|刷新")
+_BARE_ACTION = re.compile(r"购买|充值|价格[:]?|开通|补充|刷新")
+_CARD_BADGE_ACTION = re.compile(r"解锁|升星")
 _TICKET_TIMER = re.compile(r"\d{1,2}\s*[分秒]|\d{1,2}:\d{2}")
 _TICKET_RATIO = re.compile(r"\d{1,2}\s*/\s*\d+\+?")
 _TEXT_NAV = frozenset({"进入", "比赛", "继续", "下一步", "选择", "CONTINUE", "NEXT", "ENTER"})
@@ -152,7 +153,7 @@ def navigation_modal(obs):
             text == "补充" and _is_ticket_regen_hud(row, obs.rows, layout, dim)
         )
         if text == "购买商品包" or (not grid and (
-                bare_action or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text))):
+                bare_action or (dim and _CARD_BADGE_ACTION.fullmatch(text)) or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text))):
             return True
         if len(row.get("box") or ()) != 4 and (SPEND.search(text) or "价格" in text):
             return True

@@ -14,6 +14,14 @@ MAX_PROBE_PIXEL_RATIO = 0.48
 _DIMMED_PROBE_PAGES = frozenset({"triple_offer", "offer"})
 
 
+def retry_full_on_miss(page: str, frame: Any) -> bool:
+    """A missed phone card or series caption must not break consecutive page proofs."""
+    if page not in ("hub", "series"):
+        return False
+    layout = action_layout(frame)
+    return bool(layout and layout.is_ultrawide)
+
+
 def probe_has_prompt(seen: Sighting) -> bool:
     """A confirmation or token amount can grade below OFFER even on a paid dialog."""
     if seen.raw.level < Risk.ASK:

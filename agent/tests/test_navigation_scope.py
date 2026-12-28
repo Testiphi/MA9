@@ -292,17 +292,24 @@ class NavigationScopeTests(TestCase):
         frame[92:145, 1024:1090] = (9, 225, 255)
         self.assertIsNone(_offer_cross(obs, mark))
 
-    def test_partial_wallet_gets_exactly_one_full_read_of_the_same_capture(self):
+    def test_missing_balance_alone_does_not_rescan_but_unknown_cost_does(self):
         def page(obs):
-            return PageRead((), {"ready": True, "coins": 1200, "blue_tokens": 5 if obs.rows else None},
+            return PageRead((), {"ready": True, "coins": 1200, "blue_tokens": 5 if obs.rows else None,
+                                 "cost_unconfirmed": disputed and not obs.rows},
                             {"选车": Control("比赛", (1060, 665))})
         clock = VirtualClock()
         observer = Observer(lambda: self.frame, lambda _: [word("比赛", 1020, 650)],
                             PageCatalog((PageSpec("loot_hub", page),)), clock, lambda: False,
                             batch_roi=lambda f, rects: [], roi_provider=DEFAULT_ROI_PROVIDER)
+        disputed = False
         observer.hint_page("loot_hub")
         seen = observer.look()
-        self.assertEqual((observer.seq, observer.roi_ocr_calls, observer.full_ocr_calls), (1, 1, 1))
+        self.assertEqual((observer.seq, observer.roi_ocr_calls, observer.full_ocr_calls), (1, 1, 0))
+        self.assertIsNone(seen.facts["blue_tokens"])
+        disputed = True
+        observer.hint_page("loot_hub")
+        seen = observer.look()
+        self.assertEqual((observer.seq, observer.roi_ocr_calls, observer.full_ocr_calls), (2, 2, 1))
         self.assertEqual(seen.facts["blue_tokens"], 5)
 
 

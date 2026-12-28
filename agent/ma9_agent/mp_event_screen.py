@@ -183,6 +183,29 @@ class EventLobby:
         return "未排名" if self.unranked else self.league or self.event.value
 
 
+def _lobby_tabs(rows, layout, is_wide, dx, dy):
+    start_l, start_r = (1010, 1220)
+    if is_wide:
+        right_edge = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+        start_l, start_r = right_edge - 340, right_edge - 20
+    tab_specs = (
+        (("排行榜", 45 + dx, 335 + dx), ("里程碑", 280 + dx, 585 + dx),
+         ("奖励", 518 + dx, 860 + dx), ("开始", start_l, start_r))
+        if is_wide else
+        (("排行榜", 80 + dx, 275 + dx), ("里程碑", 315 + dx, 500 + dx),
+         ("奖励", 553 + dx, 742 + dx), ("开始", start_l, start_r))
+    )
+    tab_top, tab_bottom = (615, 695) if is_wide else (625, 684)
+    for text, left, right in tab_specs:
+        labels = [t for t, _, _ in words_in(rows, (left, tab_top + dy, right, tab_bottom + dy))]
+        if is_wide:
+            # The padded horizontal bands overlap at their edges and can include the score caption.
+            labels = [s for s in labels if s not in {"排行榜", "里程碑", "奖励", "系列赛分数"} or s == text]
+        if labels != [text]:
+            return False
+    return True
+
+
 def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     """A missing rating is allowed on the first race. Missing series score is never zero."""
     from .mp_classic_screen import _scale_ocr_rows_to_canvas
@@ -199,15 +222,15 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     is_wide = bool((layout and layout.is_ultrawide) or canvas_w > 1280)
     dx = 0
     if is_wide:
-        score_lbls = [w.x for w in rows.words if w.text == "系列赛分数" and 570 + dy <= w.y <= 628 + dy]
+        score_lbls = [w.x for w in rows.words if w.text == "系列赛分数" and 565 + dy <= w.y <= 638 + dy]
         if score_lbls:
             dx = max(0, min(260, int(round(score_lbls[0] - 408))))
-        elif layout is not None:
-            dx = max(0, layout.active_left)
+        else:
+            dx = max(0, layout.active_left, layout.safe_inset_left)
 
-    series_y = (169, 255) if is_wide else (169, 211)
-    title_y = (116, 205) if is_wide else (116, 169)
-    header_y = (78, 145) if is_wide else (78, 119)
+    series_y = (165, 265) if is_wide else (169, 211)
+    title_y = (112, 212) if is_wide else (116, 169)
+    header_y = (72, 152) if is_wide else (78, 119)
     series_labels = frozenset({"世界系列赛", *SERIES.values()})
     series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if t in series_labels)
     def _clean_title(raw_t: str) -> str:
@@ -216,6 +239,7 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
         _clean_title(t) for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
         if re.fullmatch(r"[一-鿿]{2,12}[!！]?", t)
         and (not t.endswith(("!", "！")) or re.fullmatch(r"试驾挑战[!！]?", t))
+        and t != "结束倒计时"  # A split countdown caption may share the wide title band.
         and (t not in series_labels if event is Event.WEEKEND else "系列赛" not in t)
     )
     if (series != SERIES[event] or not title
@@ -225,27 +249,18 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     remaining = _countdown([(re.sub(r"^结束倒计时[:：]?", "", t), x, y) for t, x, y in header])
     if not remaining or not any("结束倒计时" in t for t, _, _ in header):
         return None
-    start_l, start_r = (1010, 1220)
-    if is_wide:
-        right_edge = layout.active_right if layout is not None else canvas_w
-        start_l = right_edge - (1280 - 1010) - 48
-        start_r = right_edge - (1280 - 1220) + 24
-    tab_specs = (
-        (("排行榜", 80 + dx, 300 + dx), ("里程碑", 315 + dx, 550 + dx),
-         ("奖励", 553 + dx, 825 + dx), ("开始", start_l, start_r))
-        if is_wide else
-        (("排行榜", 80 + dx, 275 + dx), ("里程碑", 315 + dx, 500 + dx),
-         ("奖励", 553 + dx, 742 + dx), ("开始", start_l, start_r))
-    )
-    for text, left, right in tab_specs:
-        if [t for t, _, _ in words_in(rows, (left, 625 + dy, right, 684 + dy))] != [text]:
-            return None
-    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, (298 + dx, (575 if is_wide else 591) + dy, 535 + dx, 621 + dy))):
+    if not _lobby_tabs(rows, layout, is_wide, dx, dy):
+        return None
+    score_top, score_bottom = (565, 638) if is_wide else (591, 621)
+    score_area = (298 + dx, score_top + dy, 535 + dx, score_bottom + dy)
+    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, score_area)):
         return None
     score = _number(rows, (300 + dx, (525 if is_wide else 543) + dy, 525 + dx, 590 + dy))
     rank = _number(rows, (70 + dx, (525 if is_wide else 543) + dy, 287 + dx, 590 + dy), low=1, high=5000000)
-    rating = _number(rows, (115 + dx, 278, 355 + dx, 415 if is_wide else 330), low=100, high=9999)
-    first = bool(rank_dashes(frame, offset_x=dx))
+    rating = _number(rows, (115 + dx, 270 if is_wide else 278, 355 + dx, 415 if is_wide else 330), low=100, high=9999)
+    intro = (110 + dx, 270 if is_wide else 275, 360 + dx, 415 if is_wide else 332)
+    initial = event is Event.TRIAL and any(t == "从这个联赛" for t, _, _ in words_in(rows, intro))
+    first = bool(rank_dashes(frame, offset_x=dx) or (is_wide and initial))
     if first and (rank is not None or rating is not None or score not in (None, 0)):
         return None
     if (first and score is None and _single_zero(frame, offset_x=dx)
@@ -254,10 +269,10 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
         score = 0
     league = None
     if event is Event.TRIAL:
-        initial = any(t == "从这个联赛" for t, _, _ in words_in(rows, (110 + dx, 275, 360 + dx, 332)))
         if first != initial:
             return None
-        badges = [w for w in rows.region((60 + dx, 274, 315 + dx, 355), 0) if w.text in TRIAL_TIERS]
+        area = (60 + dx, 270 if is_wide else 274, 315 + dx, 415 if is_wide else 355)
+        badges = [w for w in rows.region(area, 0) if w.text in TRIAL_TIERS]
         if len({w.text for w in badges}) > 1:
             return None
         badge = only({w.text for w in badges if w.score >= .7})

@@ -12,7 +12,7 @@ from .currency_guard import has_blue_token_pixels, is_safe_settlement_button, is
 from .nav_index import control_allowed, is_gold_yellow_button
 from .popup_vision import star_notice_later
 from .screen_evidence import Evidence, compact, only
-from .screen_risk import SPEND, spend_text, store_grid
+from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
 from .viewport import ViewportLayout, action_layout
 
 
@@ -91,10 +91,10 @@ class EarnedReveal:
         return control.point
 
 
-def checked(frame, rows, obs, kind, point, identity=None, *, radius=(70, 26)):
+def checked(frame, rows, obs, kind, point, identity=None, *, radius=(70, 26), close_modal=False):
     shop_grid = obs.node_id == "shop.packs" and kind in ("tab", "free")
     if not point or not control_allowed(frame, rows, point, pad_x=radius[0], pad_y=radius[1],
-                                        shop_grid=shop_grid):
+                                        shop_grid=shop_grid, close_modal=close_modal):
         return None
     return Control(obs.node_id, kind, tuple(map(round, point)), obs.layout or action_layout(frame), identity)
 
@@ -125,17 +125,18 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
                 and not any("购买商品包" in compact(r.get("text")) for r in rows)):
             return checked(frame, rows, obs, "pack", point, title, radius=(160, 50))
         # No guessed X. A cooldown or priced preview may only be dismissed at a visible X.
-        return checked(frame, rows, obs, "close", obs.modal_close_x, title)
+        return checked(frame, rows, obs, "close", obs.modal_close_x, title, close_modal=True)
     star = star_notice_later(frame, rows)
     if star is not None and star[0] is not None:
         return checked(frame, rows, obs, "later", star[0], star[1])
     if obs.node_id != "reward.reveal" or store_grid(rows, frame=frame):
         return None
     words = Evidence.for_frame(rows, frame)
-    if "点击任意位置跳过" in words.all_text:
+    prompts = ("点击任意位置跳过", "点击任意位置继续", "点按任意位置继续")
+    if any(prompt in words.all_text for prompt in prompts):
         if SPEND.search(spend_text(rows, frame=frame)):
             return None
-        prompt = only(w for w in words.words if w.score >= .84 and w.text == "点击任意位置跳过")
+        prompt = only(w for w in words.words if w.score >= .84 and w.text in prompts)
         if prompt is None:
             return None
         point = layout.point_to_canvas((640, 664), "center", v_anchor="bottom")
@@ -146,19 +147,22 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
             or word.y < layout.y_to_canvas(560, "center")):
         return None
     check_rows = rows
-    if SPEND.search(spend_text(rows, frame=frame)):
+    if SPEND.search(spend_text(rows, frame=frame)) or "交易价格" in words.all_text:
+        from .engine.common_pages import _token_titles
         from .engine.evidence import Control as EngControl, Observation
-        from .engine.receipt_trade import passive_trade_pairs
+        from .engine.receipt_trade import _is_white_continue_button, passive_trade_pairs
 
-        passive_obs = Observation(seq=0, at=0.0, frame=frame, rows=tuple(rows))
-        trade_rows = passive_trade_pairs(
-            passive_obs, is_passive=True, button=EngControl("继续", word.point, (140, 50))
-        )
-        if not trade_rows:
+        button = EngControl("继续", word.point, (140, 50))
+        passive_obs = Observation(0, 0., frame, tuple(rows))
+        if re.search(r"[¥￥$€元円]|充值|支付", passive_obs.text) or not _is_white_continue_button(frame, button):
             return None
-        skip_ids = {id(r) for r in trade_rows}
-        check_rows = [r for r in rows if id(r) not in skip_ids]
-        if SPEND.search(spend_text(check_rows, frame=frame)):
+        # Verify trade captions and amounts separately from isolated token award titles.
+        titles = _token_titles(passive_obs)
+        check_rows = [r for r in rows if not any(r is t for t in titles)]
+        trades = passive_trade_pairs(Observation(0, 0., frame, tuple(check_rows)), is_passive=True, button=button)
+        check_rows = [r for r in check_rows if not any(r is t for t in trades)]
+        remaining = spend_text(check_rows, frame=frame)
+        if SPEND.search(remaining) or PRICE_OR_CONFIRMATION.search(remaining):
             return None
     x, y = word.point
     label = _label(frame, check_rows, (x-70, y-25, x+70, y+25))

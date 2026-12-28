@@ -19,7 +19,7 @@ from ..mp_detail_match import Nameplate
 from ..viewport import action_layout, capture_overlay
 from .car_picker import CarCandidate
 from .evidence import Car, Risk, Sighting
-from .gateway import Stopped, Verdict
+from .gateway import Effect, Stopped, Verdict
 from .recovery import Fault, FaultError, game_day
 
 MAX_FREE_FUEL_PER_CAR = 12
@@ -364,6 +364,12 @@ def handle_fuel_fast_forward(
     try:
         panel = _panel(host, seen)
         if panel is None:
+            text = seen.obs.text
+            if (allow_free_refill is False and seen.page == "purchase" and "X" in seen.read.controls
+                    and "快进" in text and "燃油" in text
+                    and not re.search(r"票券|补票|活动票|通行证|其他设备|异地登录|确认购买|充值|支付|付款|[¥￥$€£元円]", text)):
+                host.gateway.press("X", Effect.DISMISS)
+                return "skip"
             return None
         visit = _Visit(host, run, candidate, run.purse.session,
                        action_layout(seen.obs.frame), run.clock.monotonic(), panel,

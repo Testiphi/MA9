@@ -102,7 +102,7 @@ MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
     AnchorRoi("modal_cta", (370, 518, 990, 580), "center", "center"),
 )
 
-_TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 28, 0, -16))
+_TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 28, 0, 0))
 _CONTINUE_ROI = AnchorRoi("continue_btn", (952, 614, 1238, 690), "right", "bottom")
 _START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
 _RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top", ultrawide_stretch=True, ultrawide_pad=(-12, 0, 10, 28))
@@ -114,15 +114,17 @@ _OFFER_AD_ROI = AnchorRoi("offer_ad_btn", (1026, 498, 1156, 548), "right", "bott
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "home": PageRoiSet("home", (
         WALLET_ROI,
-        _TABS_ROI,
+        replace(_TABS_ROI, ultrawide_pad=(0, 28, 0, -4)),
         AnchorRoi("daily_cta", (950, 480, 1245, 585), "right", "bottom"),
     )),
     "hub": PageRoiSet("hub", (
         WALLET_ROI,
         _TABS_ROI,
-        AnchorRoi("hub_clocks", (140, 62, 920, 128), "center", "center", ultrawide_stretch=True),
+        AnchorRoi("hub_clocks", (140, 62, 920, 128), "center", "center",
+                  ultrawide_stretch=True, ultrawide_pad=(30, 8, 50, 12)),
         AnchorRoi("hub_weekend_badge", (710, 175, 860, 275), "center", "center", ultrawide_stretch=True),
-        AnchorRoi("hub_cards", (140, 392, 1135, 502), "center", "center", ultrawide_stretch=True),
+        AnchorRoi("hub_cards", (140, 392, 1135, 502), "center", "center",
+                  ultrawide_stretch=True, ultrawide_pad=(40, 32, 60, 18)),
     )),
     "lobby": PageRoiSet("lobby", (
         WALLET_ROI,
@@ -134,11 +136,11 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "series": PageRoiSet("series", (
         WALLET_ROI,
-        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 32, 38)),
+        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 12, 32, 60)),
         AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 42, 70)),
-        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 40, 0)),
-        AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 2, 0, 0)),
-        _START_ROI,
+        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 40, 28)),
+        AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(32, 24, 48, 24)),
+        replace(_START_ROI, ultrawide_pad=(88, 8, 48, 20)),
     )),
     # Garage car-selection carousels: cover the 2-row car-card text bands (including
     # orange 规定车辆 headers, bottom-row fuel pills, and left/right tier shields)
@@ -268,6 +270,54 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("ev_garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
 }
+
+
+# Four-card phone layout. Crop text columns inside the expanded search bands,
+# leaving out artwork and the gaps between tabs, never the shared modal guard.
+# Each slot is (centre x, width, top, bottom) on a 1600-wide safe span.
+_HUB_SLOTS = {
+    "bottom_tabs": ((238, 128, 628, 700), (500, 80, 606, 708), (742, 80, 606, 708),
+                    (982, 88, 606, 708), (1202, 128, 628, 700)),
+    "hub_cards": ((280, 220, 360, 520), (626, 184, 360, 520),
+                  (974, 220, 360, 520), (1320, 112, 360, 470)),
+    "hub_clocks": ((280, 162, 80, 130), (626, 162, 80, 130), (974, 162, 80, 130)),
+    "hub_weekend_badge": ((976, 188, 184, 248),),
+}
+
+
+def _centered_hub(frame, layout):
+    """A three-card rotation has a clock centred 285px left of centre, between the four-card clocks."""
+    if frame.ndim != 3 or frame.shape[2] < 2:
+        return False
+    def edges(x):
+        band = frame[68:120, x-68:x+68, 1].astype(np.int16)
+        return np.count_nonzero(np.abs(np.diff(band, axis=1)) > 60)
+    center = round(layout.x_to_canvas(640, "center"))
+    left = max(layout.active_left, layout.safe_inset_left)
+    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    first = round(left + (right-left)*280/1600)
+    return edges(center-285) > max(100, 2*edges(first)) and edges(center) > 100
+
+
+def _hub_slots(frame, layout, name, bounds):
+    left = max(layout.active_left, layout.safe_inset_left)
+    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    scale = (right - left) / 1600
+    l, t, r, b = bounds
+    for cx, width, top, bottom in _HUB_SLOTS[name]:
+        x0 = max(l, round(left + (cx - width/2)*scale))
+        x1 = min(r, round(left + (cx + width/2)*scale))
+        if x1 <= x0:
+            continue
+        if name == "hub_clocks" and frame.ndim == 3 and frame.shape[2] >= 2:
+            # Locate the high-contrast digit row throughout the padded clock band.
+            band = frame[t:b, x0:x1, 1].astype(np.int16)
+            ink = (np.abs(np.diff(band, axis=1)) > 60).sum(axis=1)
+            if ink.sum():
+                mid = round(np.average(np.arange(t, b), weights=ink))
+                top = max(t, min(b-50, mid-25))
+                bottom = top+50
+        yield x0, max(t, top), x1, min(b, bottom)
 
 
 def roi_union_pixels(rects: Sequence[Rect], shape: tuple[int, ...]) -> int:
@@ -467,6 +517,7 @@ class DefaultRoiProvider:
             return ()
         layout = layout_of_frame(frame)
         items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
+        centered = page == "hub" and layout.is_ultrawide and _centered_hub(frame, layout)
         projected: list[Rect] = []
         for item in items:
             if item is WALLET_ROI and layout.is_ultrawide:
@@ -475,7 +526,11 @@ class DefaultRoiProvider:
                         projected.append(slot)
                 continue
             rect = item.project(layout, frame.shape)
-            if rect is not None and rect not in projected:
+            if centered and item.name in _HUB_SLOTS:
+                projected.append(layout.bounds_ltrb_to_canvas(item.bounds, item.anchor, v_anchor=item.v_anchor))
+            elif rect and page == "hub" and layout.is_ultrawide and item.name in _HUB_SLOTS:
+                projected.extend(_hub_slots(frame, layout, item.name, rect))
+            elif rect is not None and rect not in projected:
                 projected.append(rect)
         return tuple(
             rect for i, rect in enumerate(projected)

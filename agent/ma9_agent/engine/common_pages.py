@@ -26,6 +26,7 @@ from .evidence import Control, Observation, PageRead, PageSpec
 from .loot_wallet import page_wallet
 from .overlay_pages import (
     OVERLAY_PAGES,
+    REVEAL_PROMPTS,
     _icon,
     _labelled,
     _pass_unlock_identity,
@@ -555,10 +556,10 @@ def dynamic_reward(obs: Observation, root: Path | None = None):
 
 
 def reveal(obs: Observation):
-    if not ("点击任意位置跳过" in obs.text or "点击任意位置继续" in obs.text):
+    if not any(prompt in obs.text for prompt in REVEAL_PROMPTS):
         return None
     btn = _reveal_skip(obs)
-    return PageRead((bool(btn),), {}, {"跳过": btn} if btn else {})
+    return PageRead((btn.label if btn else "",), {}, {"跳过": btn} if btn else {}, prefer_full_ocr=True)
 
 
 COMMON_BASE_PAGES: tuple[PageSpec, ...] = (

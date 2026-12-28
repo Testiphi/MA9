@@ -73,7 +73,6 @@ class FloatingOverlayController(
     private enum class OverlayMode { BALL, PILL, EXPANDED }
 
     companion object {
-        private val BUSINESS_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
 
         @Volatile
         private var activeInstance: FloatingOverlayController? = null
@@ -1544,7 +1543,7 @@ class FloatingOverlayController(
     // Task Launch, Stop & Shizuku Auth Helpers
     // -------------------------------------------------------------------------
     private fun buildBusinessQueue(): List<OverlayConfigStore.QueuedTask> =
-        config.buildCheckedQueue().filter { it.taskId in BUSINESS_TASK_IDS }
+        config.buildBusinessQueue()
 
     private fun launchRestartGuarded() {
         if (!startGuard.allowLaunch()) {

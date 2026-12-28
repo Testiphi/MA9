@@ -14,7 +14,7 @@ import math
 from typing import Any, Callable, Sequence
 
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
-from .fast_roi_probe import probe_has_prompt, probe_plan_for, visible_probe_pages
+from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
 from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
 from .result_candidates import read_only_result, result_regions
 
@@ -97,11 +97,17 @@ class Observer:
     def glance(self) -> Observation:
         self.check()
         began = self.clock.monotonic()
-        frame = self._capture()
+        try:
+            frame = self._capture()
+        except ValueError:  # Rotation may briefly expose a non-landscape capture.
+            frame = None
         self.check()
         self.seq += 1
         at = self.clock.monotonic()
         self.capture_ms = max(0, round(1000*(at-began)))
+        if frame is None:
+            self.invalidate_cache()
+            return Observation(self.seq, began, None, (), done=at, complete=False)
         return Observation(self.seq, began if at - began > self.SLOW else at, frame, done=at)
 
     def _run_roi_ocr(self, frame: Any, rects: Sequence[Rect]) -> tuple[dict, ...]:
@@ -140,7 +146,13 @@ class Observer:
         elif prov.needs_full_scan(shot.frame):
             return None
         rects = prov.rois_for(hint, shot.frame)
-        if not rects or (seen := self._read_regions(shot, rects)) is None:
+        seen = self._read_regions(shot, rects) if rects else None
+        if ((seen is None or seen.page is None or seen.read.prefer_full_ocr or self._is_covered(seen.page))
+                and retry_full_on_miss(hint, shot.frame)):
+            # Recheck this capture. hint_page clears the latch if full OCR finds a different page.
+            self._full_only = hint
+            return None
+        if seen is None:
             return None
         if seen.page is not None:
             # Keep this reading intact (including all vetoes). Subsequent independent
@@ -183,6 +195,8 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+        if shot.frame is None:
+            return Sighting(shot, note="unknown")
         if not force_full:
             if (roi_seen := self._try_roi_read(shot)) is not None:
                 return roi_seen

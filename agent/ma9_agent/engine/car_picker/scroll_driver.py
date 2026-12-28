@@ -9,16 +9,20 @@ Responsibilities:
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Sequence
 
 import cv2
 import numpy as np
 
-from ...viewport import layout_of_frame, template_scales, try_to_height_720p
+from ...popup_vision import is_modal_top_bar_dimmed
+from ...screen_evidence import compact
+from ...screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, spend_text
+from ...viewport import action_layout, layout_of_frame, template_scales, try_to_height_720p
 from ..canvas_gestures import correction, horizontal_shift, settled_frame
-from ..evidence import Sighting
-from ..menu_evidence import navigation_blocked
+from ..evidence import Observation, Risk, Sighting, purchase_visual
+from ..menu_evidence import _two_buttons, navigation_blocked, navigation_modal
 from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
@@ -87,6 +91,8 @@ def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
 
 
 def carousel_distance(a: np.ndarray, b: np.ndarray) -> float:
+    if a is None or b is None or a.shape != b.shape or layout_of_frame(a) != layout_of_frame(b):
+        return 999.0
     ta, tb = _carousel_thumbnail(a), _carousel_thumbnail(b)
     if ta is None or tb is None:
         return 999.0
@@ -142,6 +148,22 @@ class ViewportMemory:
         return len(self.unresolved_slots)
 
 
+def _only_car_badges(seen: Sighting) -> bool:
+    """A bright card badge can permit scrolling only. Recheck all other modal cues."""
+    obs = seen.obs
+    layout = action_layout(obs.frame)
+    if (seen.page not in ("loot_garage", "garage") or seen.risk.level > Risk.OFFER or not layout
+            or purchase_visual(obs.frame) or _two_buttons(obs.frame, layout) or is_modal_top_bar_dimmed(obs.frame)):
+        return False
+    text = obs.text.upper() + "|" + spend_text(obs.rows, frame=obs.frame)
+    if (CRITICAL.search(text) or PRICE_OR_CONFIRMATION.search(text)
+            or re.search(r"[¥￥$€£]|\d[元円]|购买商品包|充值|支付", text)):
+        return False
+    rest = tuple(row for row in obs.rows if compact(row.get("text")) not in ("购买", "解锁", "升星"))
+    return len(rest) < len(obs.rows) and not navigation_modal(Observation(obs.seq, obs.at, obs.frame, rest))
+
+
+
 class GarageScrollDriver:
     """Safe horizontal scroll driver over ``Gateway`` with 2-frame stationary checks."""
 
@@ -173,7 +195,7 @@ class GarageScrollDriver:
             raise FaultError(fault, f"garage_overlay:{seen.page}")
         if seen.page not in self.garage_pages:
             raise FaultError(Fault.TRANSIENT, f"garage_unexpected_page:{seen.page}")
-        if navigation_blocked(seen):
+        if navigation_blocked(seen) and not _only_car_badges(seen):
             raise FaultError(Fault.SPENDING, f"garage_spend_risk:{','.join(seen.risk.words)}")
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
@@ -255,8 +277,11 @@ class GarageScrollDriver:
         if (trim and before.page == after.page and after.complete and not after.obs.ocr_reused
                 and not after.read.provisional and not (direction == "prev" and self.at_origin(after))):
             fresh = self.gateway.observer.glance().frame
-            if (fresh.shape == after.obs.frame.shape and carousel_distance(after.obs.frame, fresh) < 2.8
-                    and correction(fresh, start, end, actual)):
+            if carousel_distance(after.obs.frame, fresh) >= 2.8:
+                # Rotation or late motion invalidates both the correction and the cached selection.
+                self.last_settled = None
+                after = self.wait_settled_garage()
+            elif correction(fresh, start, end, actual):
                 after = self._drag(*trim)
         moved = carousel_distance(before_frame, after.obs.frame) >= 3.0
         at_left = self.at_origin(after) or (direction == "prev" and not moved)

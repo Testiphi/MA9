@@ -16,7 +16,7 @@ from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, is_modal_top_bar_dimmed, white_crosses
 from ..screen_evidence import compact, merged, only
-from ..screen_risk import SPEND, spend_text, store_grid
+from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
@@ -35,6 +35,7 @@ _CONTINUE_FORBID = re.compile(
     r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
     r"广告|观看|花费|消耗|刷新|开包|抽奖|售价|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
 )
+REVEAL_PROMPTS = frozenset({"点击任意位置跳过", "点击任意位置继续", "点按任意位置继续"})
 _REVEAL_FORBID = re.compile(
     r"选择|挑选|任选|开包|解锁|消耗|付费|升级|升星|限时|前往|购买|充值|支付|蓝币|点券|门票|补油|补票|广告|观看|"
     r"确认|确定|取消|是否|[¥￥$€£]|BUY|PURCHASE|PAY|CONFIRM|CANCEL|WATCHAD"
@@ -163,12 +164,14 @@ def _reveal_skip(obs: Observation) -> Control | None:
     """Verified safe skip/continue prompt on a reward card-flip reveal screen."""
     if (obs.frame is None or purchase_visual(obs.frame) or store_grid(obs.rows, frame=obs.frame)
             or _ELSEWHERE.search(obs.text) or _REVEAL_FORBID.search(obs.text.upper())
+            or CRITICAL.search(obs.text.upper()) or PRICE_OR_CONFIRMATION.search(obs.text.upper())
+            or sum(obs.text.count(prompt) for prompt in REVEAL_PROMPTS) != 1
             or SPEND.search(spend_text(obs.rows, frame=obs.frame))):
         return None
     popup = obs.once(_popup)
     if popup is not None and popup.kind != Kind.SETTLEMENT_CONTINUE:
         return None
-    btn = obs.button({"点击任意位置跳过", "点击任意位置继续"}, (420, 600, 860, 712),
+    btn = obs.button(REVEAL_PROMPTS, (420, 600, 860, 712),
                      anchor="center", v_anchor="bottom", threshold=0.84)
     if btn is None or not _safe_close_point(obs.frame, btn.point, radius=40):
         return None
