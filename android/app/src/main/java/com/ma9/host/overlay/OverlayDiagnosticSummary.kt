@@ -42,6 +42,7 @@ internal object OverlayDiagnosticSummary {
         val topBar: FrameRegionStats,
         val center: FrameRegionStats,
         val bottomRight: FrameRegionStats,
+        val channelNote: String = "",
     )
 
     data class DiagnosticInput(
@@ -150,6 +151,7 @@ internal object OverlayDiagnosticSummary {
         width: Int,
         height: Int,
         rowStride: Int = width * 4,
+        channelNote: String = "",
     ): FrameSampleSummary? {
         if (width <= 0 || height <= 0 || rowStride < width * 4) return null
         val required = rowStride.toLong() * (height - 1).toLong() + width.toLong() * 4L
@@ -157,7 +159,7 @@ internal object OverlayDiagnosticSummary {
         val topBar = sampleRegion(rgbaBytes, width, height, rowStride, 0.15, 0.00, 0.85, 0.08)
         val center = sampleRegion(rgbaBytes, width, height, rowStride, 0.30, 0.30, 0.70, 0.70)
         val bottomRight = sampleRegion(rgbaBytes, width, height, rowStride, 0.75, 0.78, 0.98, 0.96)
-        return FrameSampleSummary(width, height, topBar, center, bottomRight)
+        return FrameSampleSummary(width, height, topBar, center, bottomRight, channelNote)
     }
 
     private fun sampleRegion(
@@ -333,8 +335,9 @@ internal object OverlayDiagnosticSummary {
             else -> "未指定（自动识别）"
         }
         val sampleLine = input.frameSample?.let { s ->
+            val note = if (s.channelNote.isNotBlank()) " · 通道 ${s.channelNote}" else ""
             "画面采样（${s.width}×${s.height}）：顶栏 ${s.topBar.formatCompact()} · " +
-                "中区 ${s.center.formatCompact()} · 右下 ${s.bottomRight.formatCompact()}"
+                "中区 ${s.center.formatCompact()} · 右下 ${s.bottomRight.formatCompact()}$note"
         } ?: "画面采样：暂无最新截屏帧"
 
         val stopClean = sanitizeDiagnosticText(input.lastStopReason.trim())

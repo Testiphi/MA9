@@ -1,0 +1,62 @@
+package com.ma9.host.overlay
+
+import android.view.WindowManager
+import com.ma9.host.runtime.HostRunState
+import kotlin.math.max
+
+/**
+ * Pure window-flag policy guaranteeing transparent regions outside the floating window
+ * (and stealth-invisible collapsed windows) never intercept game touches.
+ */
+internal object OverlayWindowTouchPolicy {
+    fun windowFlags(focusableForIme: Boolean, captureStealthCollapsed: Boolean): Int {
+        val base = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        if (captureStealthCollapsed) {
+            return base or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return if (focusableForIme) {
+            base
+        } else {
+            base or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+    }
+}
+
+/**
+ * Prevents accidental restarts when a manual tap aimed at the Stop button arrives right
+ * as a task transitions from active/stopping to IDLE/STOPPED and the Stop slot morphs to Start.
+ */
+internal class OverlayStartGuard(
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val cooldownMs: Long = 1_500L,
+) {
+    private var lastState: HostRunState = HostRunState.IDLE
+    private var blockedUntilMs: Long = Long.MIN_VALUE
+
+    private fun isActiveOrStopping(state: HostRunState): Boolean =
+        state == HostRunState.RUNNING ||
+            state == HostRunState.PAUSED ||
+            state == HostRunState.WAITING_INPUT ||
+            state == HostRunState.STOPPING
+
+    private fun isLaunchable(state: HostRunState): Boolean =
+        state == HostRunState.IDLE || state == HostRunState.STOPPED
+
+    fun onStateChanged(nextState: HostRunState) {
+        if (isActiveOrStopping(lastState) && isLaunchable(nextState)) {
+            blockedUntilMs = max(blockedUntilMs, nowMs() + cooldownMs)
+        }
+        lastState = nextState
+    }
+
+    fun onStopRequested() {
+        blockedUntilMs = max(blockedUntilMs, nowMs() + cooldownMs)
+    }
+
+    fun allowLaunch(): Boolean = nowMs() >= blockedUntilMs
+
+    fun remainingCooldownMs(): Long = (blockedUntilMs - nowMs()).coerceAtLeast(0L)
+}

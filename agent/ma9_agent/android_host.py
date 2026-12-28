@@ -91,26 +91,7 @@ ENGINE_BYPASS_TASK_IDS: tuple[str, ...] = (
 LATENCY_CALIBRATION_REL = "config/android_latency.json"
 
 
-def rgba_bytes_to_bgr(
-    raw_bytes: bytes | bytearray | memoryview,
-    width: int,
-    height: int,
-    row_stride: int | None = None,
-) -> np.ndarray:
-    """Convert an Android ``ImageReader`` ``RGBA_8888`` buffer (with optional rowStride padding) to BGR."""
-    w, h = int(width), int(height)
-    if w <= 0 or h <= 0:
-        raise ValueError(f"invalid RGBA dimensions: {w}x{h}")
-    stride = w * 4 if row_stride is None else int(row_stride)
-    if stride < w * 4:
-        raise ValueError(f"row_stride ({stride}) smaller than width*4 ({w * 4})")
-    # Android may end the byte buffer at the final pixel, omitting the final row padding.
-    expected = stride * (h - 1) + w * 4
-    buf = memoryview(raw_bytes)
-    if len(buf) < expected:
-        raise ValueError(f"RGBA buffer too short: got {len(buf)} bytes, need >= {expected}")
-    rgba = np.ndarray((h, w, 4), dtype=np.uint8, buffer=buf, strides=(stride, 4, 1))
-    return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+from .frame_decode import RgbaFrameDecoder, rgba_bytes_to_bgr
 
 
 def bgr_to_jpeg_bytes(image: np.ndarray, *, quality: int = 85) -> bytes:
@@ -1507,6 +1488,7 @@ def run_chaquopy_task(
     from .ocr_pipeline import BridgeOcr
     from .viewport import ViewportLayout, bind_capture, capture_overlay
     engine = BridgeOcr(bridge_obj, Path(bundle_root) / "ocr") if hasattr(bridge_obj, "ocrDetectBgr") else None
+    frame_decoder = RgbaFrameDecoder()
 
     def _capture() -> np.ndarray:
         get_meta = getattr(bridge_obj, "capturePageFrameMeta", bridge_obj.captureFrameMeta) if page_observation.get() else bridge_obj.captureFrameMeta
@@ -1518,7 +1500,7 @@ def run_chaquopy_task(
         inset_l, inset_r = (int(meta[3]), int(meta[4])) if len(meta) >= 5 else (0, 0)
         if len(meta) >= 5:
             session.port.update_safe_insets(inset_l, inset_r)
-        frame = rgba_bytes_to_bgr(bytes(bridge_obj.takeLastRgbaBytes()), int(meta[0]), int(meta[1]), int(meta[2]))
+        frame = rgba_bytes_to_bgr(bytes(bridge_obj.takeLastRgbaBytes()), int(meta[0]), int(meta[1]), int(meta[2]), decoder=frame_decoder)
         layout = ViewportLayout.from_frame(frame, safe_inset_left=inset_l, safe_inset_right=inset_r) if (inset_l or inset_r) else None
         return bind_capture(frame, layout=layout, overlay=exclusion)
 

@@ -170,6 +170,7 @@ class FloatingOverlayController(
     private var canRestart: Boolean = false
     private var queueIndex: Int = 0
     private var queueTotal: Int = 0
+    private val startGuard = OverlayStartGuard()
 
     private var pillX: Int = 0
     private var pillY: Int = 0
@@ -217,6 +218,7 @@ class FloatingOverlayController(
             if (captureStealth == stealth) return@post
             captureStealth = stealth
             applyCollapsedAlpha()
+            syncWindowTouchFlags()
         }
     }
 
@@ -309,8 +311,10 @@ class FloatingOverlayController(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                OverlayWindowTouchPolicy.windowFlags(
+                    focusableForIme = false,
+                    captureStealthCollapsed = captureStealth && startMode != OverlayMode.EXPANDED,
+                ),
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -373,6 +377,7 @@ class FloatingOverlayController(
     ) {
         mainHandler.post {
             val prevState = currentState
+            startGuard.onStateChanged(state)
             currentState = state
             if (detail != null) currentDetail = detail
             this.canRestart = canRestart
@@ -732,6 +737,10 @@ class FloatingOverlayController(
             }
         }
 
+        lp.flags = OverlayWindowTouchPolicy.windowFlags(
+            focusableForIme = isFocusableForIme,
+            captureStealthCollapsed = captureStealth && !isExpanded,
+        )
         lp.screenBrightness = hangupGuard.desiredWindowBrightness(currentState, isExpanded)
         runCatching { windowManager.updateViewLayout(root, lp) }
         renderAllStates()
@@ -1351,7 +1360,7 @@ class FloatingOverlayController(
                             hPadDp = 10f,
                             strokeHex = OverlayTheme.BORDER_SUBTLE,
                             strokeDp = 1f,
-                            onClick = { callbacks.onRestartLast() },
+                            onClick = { launchRestartGuarded() },
                         ),
                     )
                 }
@@ -1533,7 +1542,19 @@ class FloatingOverlayController(
     private fun buildBusinessQueue(): List<OverlayConfigStore.QueuedTask> =
         config.buildCheckedQueue().filter { it.taskId in BUSINESS_TASK_IDS }
 
+    private fun launchRestartGuarded() {
+        if (!startGuard.allowLaunch()) {
+            Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
+            return
+        }
+        callbacks.onRestartLast()
+    }
+
     private fun launchCheckedQueue() {
+        if (!startGuard.allowLaunch()) {
+            Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
+            return
+        }
         val queue = buildBusinessQueue()
         if (queue.isEmpty()) {
             selectTab(OverlayConsoleTabs.ConsoleTab.TASKS)
@@ -1558,6 +1579,10 @@ class FloatingOverlayController(
             HostRunState.RUNNING, HostRunState.PAUSED -> callbacks.onPauseOrResume()
             HostRunState.WAITING_INPUT -> handleSuspendedInputClick()
             HostRunState.IDLE, HostRunState.STOPPED -> {
+                if (!startGuard.allowLaunch()) {
+                    Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
+                    return
+                }
                 if (currentState == HostRunState.STOPPED && canRestart) {
                     callbacks.onRestartLast()
                     return
@@ -1578,6 +1603,7 @@ class FloatingOverlayController(
     }
 
     private fun triggerStopFromOverlay() {
+        startGuard.onStopRequested()
         if (currentState == HostRunState.RUNNING ||
             currentState == HostRunState.PAUSED ||
             currentState == HostRunState.WAITING_INPUT
@@ -1615,6 +1641,19 @@ class FloatingOverlayController(
     // -------------------------------------------------------------------------
     // Window / IME Focus & Clamped Magnetic Dragging
     // -------------------------------------------------------------------------
+    private fun syncWindowTouchFlags() {
+        val root = rootFrame ?: return
+        val lp = layoutParams ?: return
+        val desired = OverlayWindowTouchPolicy.windowFlags(
+            focusableForIme = isFocusableForIme,
+            captureStealthCollapsed = captureStealth && !isExpanded,
+        )
+        if (lp.flags != desired) {
+            lp.flags = desired
+            runCatching { windowManager.updateViewLayout(root, lp) }
+        }
+    }
+
     private fun setImeFocusable(focusable: Boolean, targetInput: View? = null) {
         val root = rootFrame ?: return
         val lp = layoutParams ?: return
@@ -1627,13 +1666,10 @@ class FloatingOverlayController(
             return
         }
         isFocusableForIme = focusable
-        lp.flags = if (focusable) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
+        lp.flags = OverlayWindowTouchPolicy.windowFlags(
+            focusableForIme = focusable,
+            captureStealthCollapsed = captureStealth && !isExpanded,
+        )
         runCatching { windowManager.updateViewLayout(root, lp) }
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (focusable && targetInput != null) {

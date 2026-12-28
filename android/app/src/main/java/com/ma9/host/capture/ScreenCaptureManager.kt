@@ -55,6 +55,7 @@ class ScreenCaptureManager(
         private set
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
     @Volatile private var lastUpdateMs = 0L
+    private val channelTracker = CaptureGeometry.ChannelEvidenceTracker()
 
     fun isCaptureCurrent(): Boolean {
         if (!isActive()) return false
@@ -234,17 +235,23 @@ class ScreenCaptureManager(
             "录屏尺寸已变化，请重新确认画面"
         }
         lastCapturedFrame = frame
+        channelTracker.observe(frame.rgbaBytes, frame.width, frame.height, frame.rowStride)
         return frame
     }
 
     /** Read-only 3-region RGB/luminance summary of the latest captured frame (never used for OCR/input). */
     internal fun sampleLatestFrameDiagnostics(): OverlayDiagnosticSummary.FrameSampleSummary? {
         val snap = lastCapturedFrame ?: return null
+        val note = when {
+            channelTracker.alphaFirstConfirmed -> "alpha_first_confirmed"
+            else -> channelTracker.lastInspection?.note.orEmpty()
+        }
         return OverlayDiagnosticSummary.sampleRgbaFrame(
             rgbaBytes = snap.rgbaBytes,
             width = snap.width,
             height = snap.height,
             rowStride = snap.rowStride,
+            channelNote = note,
         )
     }
 
@@ -299,6 +306,7 @@ class ScreenCaptureManager(
     ) {
         lastCapturedFrame = null
         lastUpdateMs = 0L
+        channelTracker.reset()
         displayWidth = geometry.displayWidth
         displayHeight = geometry.displayHeight
         displayDpi = geometry.displayDpi
