@@ -367,10 +367,13 @@ def run_android_loot_task(
     hours = 2.0 if max_rounds is None else max(0.5, max_rounds * 0.25)
     if cycle is not None and live and getattr(cycle, "duration", 0):
         hours = min(hours, max(0.05, float(cycle.remaining()) / 3600.0))
+    loot_opts: dict[str, Any] = {"track": str(opts.get("track", "自动识别") or "自动识别")}
+    if live and opts.get("allow_free_fuel_fast_forward") is True:
+        loot_opts["allow_free_fuel_fast_forward"] = True
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key="daily.loot", module_label=label,
         preview=not live, max_rounds=max_rounds, wait_when_parked=False, hours=hours, strict_rounds=live,
-        conflict=conflict, daily_options={"track": str(opts.get("track", "自动识别") or "自动识别")},
+        conflict=conflict, daily_options=loot_opts,
         daily_event_arg="loot", cycle=cycle,
         on_loot_progress=getattr(session, "_loot_progress_fn", None),
         emit_log=session._emit_log,

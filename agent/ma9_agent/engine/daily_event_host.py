@@ -179,6 +179,8 @@ class DailyEventHost:
     reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
+    _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
+    _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
     _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
@@ -353,7 +355,12 @@ class DailyEventHost:
         )
         picker = CarPicker(
             self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
-            fuel_popup=lambda car, seen: handle_fuel_fast_forward(self.host, run, car, seen),
+            fuel_popup=lambda car, seen: handle_fuel_fast_forward(
+                self.host, run, car, seen,
+                allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,
+                refill_counts=self._free_fuel_counts,
+                exhausted_cars=self._free_fuel_exhausted,
+            ),
             fuel_skipped=self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
@@ -483,6 +490,8 @@ def run_android_daily_event_task(
     if ev_arg == "hunt_rank" and limit != 1:
         raise ValueError("寻车排名仅允许一局")
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
+    if live and opts.get("allow_free_fuel_fast_forward") is True:
+        d_opts["allow_free_fuel_fast_forward"] = True
     refiller = None
     if live and "ticket_refill" in opts:
         from ..event_refill import ticket_refill_for

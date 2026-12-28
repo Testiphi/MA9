@@ -58,6 +58,7 @@ class OverlayConfigStore internal constructor(
         private const val KEY_SELECTED_TASK = "overlay_selected_task"
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
         const val DEFAULT_CONFLICT_POLICY = "30m"
+        private const val KEY_ALLOW_FREE_FUEL = "allow_free_fuel_fast_forward"
 
         private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
         val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
@@ -205,6 +206,11 @@ class OverlayConfigStore internal constructor(
     var freeIncludePass: Boolean
         get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_PASS, false)
         set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, value).apply()
+
+    /** Opt-in free 1-barrel fuel fast-forward (default OFF). */
+    var allowFreeFuelFastForward: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_FREE_FUEL, false)
+        set(value) = prefs.edit().putBoolean(KEY_ALLOW_FREE_FUEL, value).apply()
 
     var treasureHuntMode: String
         get() = prefs.getString(KEY_HUNT_MODE, "run") ?: "run"
@@ -518,6 +524,9 @@ class OverlayConfigStore internal constructor(
                     put("stage", specialStage)
                 }
                 if (opt("mode") == "race") {
+                    if (taskId == "daily_events" && allowFreeFuelFastForward) {
+                        put("allow_free_fuel_fast_forward", true)
+                    }
                     val event = getString("event")
                     ticketRefillLimit(taskId, event)?.let { limit ->
                         put("ticket_refill", JSONObject().put("event", event)
@@ -532,6 +541,11 @@ class OverlayConfigStore internal constructor(
             .put("skip_cooldown", skipLootCooldown)
             .put("auto_navigate", dailyLootAutoNavigate)
             .put("account_conflict_policy", accountConflictPolicy)
+            .apply {
+                if (dailyLootMode == "race" && allowFreeFuelFastForward) {
+                    put("allow_free_fuel_fast_forward", true)
+                }
+            }
         "latency_probe" -> JSONObject().put("samples", latencySamples)
         "screen_probe" -> JSONObject()
         else -> JSONObject()

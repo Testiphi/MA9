@@ -114,16 +114,21 @@ class _Fixture:
             return self.after_look(self.seq, sight)
         return sight
 
-    def handle(self):
+    def handle(self, *, allow_free_refill=False, refill_counts=None, exhausted_cars=None):
         def read(frame, rows, read_line, *, images):
             assert images == ROOT / "assets/resource/image"
             assert callable(read_line)
-            return self.offers[self.seq-1]
+            return self.offers[min(self.seq-1, len(self.offers)-1)]
 
         module = NS(FuelFastForward=_Offer, read_fuel_fast_forward=read)
         with patch.dict(sys.modules, {"ma9_agent.fuel_fast_forward": module}):
             seen = self.gateway.look(force_ocr=True, force_full=True)
-            return handle_fuel_fast_forward(self.host, self.run, self.candidate, seen)
+            return handle_fuel_fast_forward(
+                self.host, self.run, self.candidate, seen,
+                allow_free_refill=allow_free_refill,
+                refill_counts=refill_counts,
+                exhausted_cars=exhausted_cars,
+            )
 
 
 class FuelFastForwardFlowTests(TestCase):
@@ -360,3 +365,77 @@ class FuelFastForwardFlowTests(TestCase):
                         with self.assertRaises(FaultError):
                             f.handle()
                         self.assertEqual(f.touches, [])
+
+    def test_authorized_pure_free_refill_adds_one_barrel_and_enforces_12_per_car_cap(self):
+        counts = {TITLE: 11}
+        exhausted = set()
+        f = self.fixture()
+        f.modal()
+        f.modal()
+        f.detail(2, n=3)
+        self.assertEqual(f.handle(allow_free_refill=True, refill_counts=counts, exhausted_cars=exhausted), "refueled")
+        self.assertEqual(f.touches, [f.right])
+        self.assertEqual(counts[TITLE], 12)
+        self.assertEqual(exhausted, set())
+
+        # At 12 refills for this car, even an authorized pure-free offer closes and skips to switch car.
+        f2 = self.fixture()
+        f2.modal()
+        f2.modal()
+        f2.detail(1, n=3)
+        self.assertEqual(f2.handle(allow_free_refill=True, refill_counts=counts, exhausted_cars=exhausted), "skip")
+        self.assertEqual(f2.touches, [f2.close])
+        self.assertEqual(counts[TITLE], 12)
+
+    def test_authorized_free_refill_no_change_closes_and_skips_car(self):
+        # Case A: dialog dismissed back to detail, but fuel stayed unchanged (1 -> 1).
+        counts, exhausted = {}, set()
+        f = self.fixture()
+        f.modal()
+        f.modal()
+        f.detail(1, n=3)
+        self.assertEqual(f.handle(allow_free_refill=True, refill_counts=counts, exhausted_cars=exhausted), "skip")
+        self.assertEqual(f.touches, [f.right])
+        self.assertIn(TITLE, exhausted)
+
+        # Case B: dialog stays open after tapping free -> closes dialog once and skips car.
+        counts2, exhausted2 = {}, set()
+        f2 = self.fixture()
+        f2.modal()
+        f2.modal()
+        f2.modal()
+        f2.modal()
+        f2.detail(1, n=3)
+        self.assertEqual(f2.handle(allow_free_refill=True, refill_counts=counts2, exhausted_cars=exhausted2), "skip")
+        self.assertEqual(f2.touches, [f2.right, f2.close])
+        self.assertIn(TITLE, exhausted2)
+
+    def test_authorized_free_refill_rejects_video_digits_blue_tokens_and_ads(self):
+        # Blue token pixels painted on the right button block free refill with zero touches.
+        f_blue = self.fixture()
+        bad_frame = f_blue.frame.copy()
+        rx, ry = f_blue.right
+        bad_frame[ry-15:ry+15, rx-40:rx+40] = (230, 150, 10)  # Saturated cyan-blue token BGR
+        f_blue.modal(frame=bad_frame)
+        f_blue.modal(frame=bad_frame)
+        with self.assertRaises(FaultError):
+            f_blue.handle(allow_free_refill=True)
+        self.assertEqual(f_blue.touches, [])
+
+        # Video or digit hints on the right slot block with zero touches.
+        for extra in ("视频", "50"):
+            with self.subTest(extra=extra):
+                f = self.fixture()
+                f.modal(more=[_word(extra, f.right[0] + 35, f.right[1])])
+                f.modal(more=[_word(extra, f.right[0] + 35, f.right[1])])
+                with self.assertRaises(FaultError):
+                    f.handle(allow_free_refill=True)
+                self.assertEqual(f.touches, [])
+
+        # Ad offer even with allow_free_refill=True only closes and skips.
+        f_ad = self.fixture()
+        f_ad.modal(f_ad.ad)
+        f_ad.modal(f_ad.ad)
+        f_ad.detail(1, n=3)
+        self.assertEqual(f_ad.handle(allow_free_refill=True), "skip")
+        self.assertEqual(f_ad.touches, [f_ad.close])

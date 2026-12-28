@@ -1456,7 +1456,18 @@ internal class OverlayConsoleTabs(
         val confHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         conflictSegmentHolder = confHolder
         rebuildConflictSegment()
-        guardCard.addView(confHolder)
+        guardCard.addView(confHolder, OverlayWidgets.vMargin(context, bottomDp = 10f))
+        guardCard.addView(
+            OverlayWidgets.makeSwitchRow(
+                context,
+                title = "允许免费补 1 格燃油",
+                subtitle = "默认关闭。仅右格纯「免费」、无广告和蓝币时补 1 格，每车最多 12 次，无变化自动换车",
+                checked = config.allowFreeFuelFastForward,
+            ) {
+                config.allowFreeFuelFastForward = it
+                actions.onConfigMutated()
+            },
+        )
         inner.addView(guardCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
         // Card 3: Floating Window Ergonomics & Appearance

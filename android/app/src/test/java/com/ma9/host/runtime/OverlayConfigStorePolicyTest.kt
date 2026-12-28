@@ -398,4 +398,26 @@ class OverlayConfigStorePolicyTest {
         restored.pickLive("season_events", "rampage")
         assertEquals(null, restored.ticketRefillLimit("season_events", "rampage"))
     }
+
+    @Test
+    fun freeFuelFastForwardDefaultsOffAndRequiresExplicitOptInOnlyForLiveDailyRuns() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        assertFalse(store.allowFreeFuelFastForward)
+        store.dailyLootMode = "race"
+        store.pickLive("daily_events", "hunt")
+        assertFalse(store.buildParamsFor("daily_loot").has("allow_free_fuel_fast_forward"))
+        assertFalse(store.buildParamsFor("daily_events").has("allow_free_fuel_fast_forward"))
+
+        store.allowFreeFuelFastForward = true
+        assertTrue(store.buildParamsFor("daily_loot").optBoolean("allow_free_fuel_fast_forward", false))
+        assertTrue(store.buildParamsFor("daily_events").optBoolean("allow_free_fuel_fast_forward", false))
+        assertFalse(store.buildParamsFor("free_rewards").has("allow_free_fuel_fast_forward"))
+
+        // Preview/select modes never enable free fuel fast-forward.
+        store.dailyLootMode = "select"
+        store.selectRaceMode("daily_events", "preview", fromTaskPicker = true)
+        assertFalse(store.buildParamsFor("daily_loot").has("allow_free_fuel_fast_forward"))
+        assertFalse(store.buildParamsFor("daily_events").has("allow_free_fuel_fast_forward"))
+    }
 }
