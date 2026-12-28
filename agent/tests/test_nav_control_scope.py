@@ -49,7 +49,7 @@ class LocalNavigationTests(TestCase):
                     self.assertFalse(control_allowed(frame, banner+[nearby], point, shop_exit=True))
                 for prompt in ("确认购买", "收银台", "支付密码", "异地登录", "网络异常"):
                     self.assertFalse(control_allowed(frame, rows+[word(prompt, 800, 360)], point, shop_exit=True))
-                self.assertFalse(control_allowed(image(), banner, point, shop_exit=True))
+                self.assertTrue(control_allowed(image(), banner, point, shop_exit=True))
                 self.assertFalse(control_allowed(frame, rows+[dict(text="蓝币")], point, shop_exit=True))
 
     def test_only_a_live_home_tab_can_use_the_bottom_navigation_rule(self):

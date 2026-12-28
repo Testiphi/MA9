@@ -54,8 +54,11 @@ class ScopeTests(TestCase):
         dim = self.frame.copy()
         dim[:60] = 32
         no_text = replace(self.obs, frame=dim)
-        self.assertTrue(navigation_modal(no_text))
-        self.assertIsNot(self.verdict(no_text), Verdict.SENT)
+        self.assertFalse(navigation_modal(no_text))
+        self.assertEqual(self.verdict(no_text), Verdict.SENT)
+        confirm = replace(no_text, rows=(*no_text.rows, word("是否消耗蓝币", 640, 280)))
+        self.assertTrue(navigation_modal(confirm))
+        self.assertIsNot(self.verdict(confirm), Verdict.SENT)
         for prompt in ("支付方式", "确认付款", "收银台", "购买商品包", "掉落几率", "此包内可能包含的物品"):
             obs = replace(self.obs, rows=(*self.obs.rows, word(prompt, 640, 242)))
             self.assertIsNot(self.verdict(obs), Verdict.SENT, prompt)

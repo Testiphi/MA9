@@ -5,6 +5,7 @@ mode-specific lobbies and car lists live in ``mp_pages.py`` or future mode page 
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ from typing import Iterable
 
 from ..device_port import StoragePaths
 from ..gauntlet_guard import Sample
-from ..mp_event_rewards import _receipt_marks, _trade_strip, promotion_card, trade_with_currencies
+from ..mp_event_rewards import promotion_card
 from ..mp_hub import home_neighbor_count
 from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
@@ -42,8 +43,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_mixed import amounts_clear, blueprint_row, needs_bundle, receipt_action_conflict, single_continue, wide_trade_bundle
-from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
+from .receipt_trade import _is_white_continue_button, receipt_stats
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -63,7 +63,21 @@ def _hud(obs: Observation) -> bool:
 
 
 def _result(obs: Observation) -> ResultObservation:
-    return ResultObservation.read(obs.rows, frame=obs.frame)
+    result = ResultObservation.read(obs.rows, frame=obs.frame)
+    if obs.frame is None or not _OFFER_FADE.search(obs.text):
+        return result
+    # Read only the left-hand total or an explicit 1x caption, never the promoted amount.
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((0, 450, 330, 625), "left", v_anchor="bottom")
+    coins = set()
+    for word in obs.evidence.words:
+        if word.score < .85:
+            continue
+        match = re.fullmatch(r"(1[X×]|[X×]1|基础金币|原额)?[:：]?\+?(\d{1,3}(?:,\d{3})+|\d{3,6})", word.text.upper())
+        if match and (match[1] or ("总金币" in obs.text and word.inside(area))):
+            coins.add(int(match[2].replace(",", "")))
+    if len(coins) != 1 or not (base := coins.pop()):
+        return result
+    return replace(result, values=dict(result.values, base_coins=base))
 
 
 def _tabs(obs: Observation) -> int:
@@ -194,6 +208,20 @@ def menu(obs: Observation, root: Path | None = None, *, read_line=None):
     from .nav.pages import classify_menu_subpage
 
     controls = {**_back(obs), **_home(obs, root)}
+    if obs.word("辅助车任务", (40, 68, 560, 216), anchor="stretch"):
+        from .menu_evidence import button_risk, positive_spend_modal
+
+        if obs.once(positive_spend_modal):
+            return None
+        close = obs.button({"X", "×", "✕"}, (1050, 60, 1275, 208), anchor="right", threshold=.40)
+        if close and not button_risk(obs, close.point, label="X"):
+            x, y = close.point
+            b, g, r = obs.frame[y-24:y+24, x-24:x+24].transpose(2, 0, 1)
+            if ((r > 165) & (g < 120) & (b < 175)).mean() > .06:
+                controls["关闭"] = _icon("X", close.point)
+        controls.pop("主页", None)
+        if controls:
+            return PageRead(("辅助车任务",), dict(subpage="辅助车任务", nav_node="menu.subpage"), controls)
     if not controls:
         return None
     sub = classify_menu_subpage(obs)
@@ -265,7 +293,15 @@ def solo_result(obs: Observation):
     if not has_hdr or "用时" not in obs.text or obs.once(_result).standings or obs.once(_hud):
         return None
     button = _continue(obs)
-    return PageRead((), obs.once(_result).values, {"继续": button} if button else {})
+    values = dict(obs.once(_result).values)
+    if "race_time" not in values and "获胜者" not in obs.text:
+        from .solo_finish import clock_mark
+
+        times = {w.text.removeprefix("你的用时").lstrip(":") for w in obs.evidence.words
+                 if w.score >= .85 and w.y < 200 and w.x < obs.frame.shape[1]/2}
+        if timer := only(t for t in times if clock_mark(t)):
+            values["race_time"] = timer
+    return PageRead((), values, {"继续": button} if button else {})
 
 
 def _rows_of(obs: Observation, words) -> tuple:
@@ -344,20 +380,6 @@ def offer(obs: Observation, *, read_line=None):
 
 
 _RECEIPT = re.compile("获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
-_NOT_PASSIVE = re.compile("确认|确定|是否|取消|重试|领取|账号|解锁|再抽|兑换|售价|放弃|CONFIRM|CANCEL|PRICE")
-
-
-def _coloured_button(frame) -> bool:
-    import cv2
-    import numpy as np
-
-    _, top = layout_of_frame(frame).point_to_canvas((640, 395), "center", v_anchor="center")
-    mask = cv2.inRange(frame[round(top):], (0, 190, 135), (110, 255, 255))
-    return bool(cv2.erode(mask, np.ones((17, 58), np.uint8)).any())
-
-
-def _passive(obs: Observation) -> bool:
-    return obs.frame is not None and not _NOT_PASSIVE.search(obs.text.upper()) and not _coloured_button(obs.frame)
 
 
 def _token_titles(obs: Observation) -> tuple:
@@ -374,84 +396,21 @@ def _token_titles(obs: Observation) -> tuple:
     return _rows_of(obs, proven)
 
 
-def _trade_captions(obs: Observation, button: Control | None = None) -> tuple:
-    if obs.frame is None:
-        return ()
-    passive = _passive(obs)
-    legacy = _rows_of(obs, [
-        w for w in obs.evidence.words
-        if re.fullmatch(r"交易价格[:：]?", w.text)
-        and (_trade_strip(obs.frame, obs.evidence, w, min_x=48)
-             or (passive and "表情符号" in obs.text
-                 and _trade_strip(obs.frame, obs.evidence, w, min_x=48, kind="表情符号"))
-             or (passive and _style_part_trade_strip(obs.frame, obs.evidence, w)))
-    ])
-    paired = passive_trade_pairs(obs, is_passive=passive, button=button)
-    if not paired:
-        return legacy
-    seen_ids = {id(r) for r in legacy}
-    return (*legacy, *(r for r in paired if id(r) not in seen_ids))
-
-
-def _mixed_cards(obs: Observation, root: Path | None, read_line, button):
-    if root is None or not amounts_clear(obs):
-        return None
-    layout = layout_of_frame(obs.frame)
-    area = layout.bounds_ltrb_to_canvas
-    heading = obs.evidence.unique(area((620, 82, 660, 102), "center", v_anchor="top"), {"你获得了这些奖励"}, .90)
-    greeting = obs.evidence.unique(area((598, 36, 662, 60), "center", v_anchor="top"), {"恭喜", "恭喜!"}, .80)
-    storage = _storage(root)
-    if layout.is_ultrawide:
-        seen = wide_trade_bundle(obs, storage.image_root, button, read_line)
-    elif heading and greeting and _receipt_marks(obs.frame, storage):
-        seen = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
-                                     read_line=read_line and partial(read_line, obs.frame))
-    else:
-        return None
-    trade = seen and (seen.trade or seen.reference)
-    if not trade:
-        return None
-    words = obs.evidence.words
-    caption = only(w for w in words if w.text == "交易价格:")
-    if not caption:
-        return None
-    value = only(w for w in words if re.fullmatch(rf"[T£]?{re.escape(trade[2])}", w.text)
-                 and abs(w.x - caption.x) <= 20 and 10 <= w.y - caption.y <= 40)
-    if not value:
-        return None
-    rows = _rows_of(obs, [caption, value, *(w for w in words if w.text == "蓝币")])
-    return (trade[2], seen.currencies.coins, seen.currencies.tokens), rows, seen.trade is None
-
-
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    if obs.once(receipt_action_conflict):
+    if button.label == "继续" and not _is_white_continue_button(obs.frame, button):
         return PageRead((button.label,))
-    paired = obs.has("交易价格", "蓝币") and not obs.once(blueprint_row)
-    full = needs_bundle(obs)
-    if paired or full:
-        passive = _passive(obs)
-        if not passive or not single_continue(obs, button):
-            safe = passive and single_continue(obs, button, navigation_only=True)
-            return PageRead((button.label,), controls={"继续": button} if safe else {})
-        if full:
-            mixed = _mixed_cards(obs, root, read_line, button)
-            if not mixed or mixed[2]:
-                return PageRead((button.label,), controls={"继续": button})
-            amounts, rows, _ = mixed
-            facts = dict(passive_coins=amounts[1], passive_blue=sum(amounts[2]))
-            return PageRead((button.label, *amounts), facts, {"继续": button}, rows)
-    each = *_token_titles(obs), *_trade_captions(obs, button=button)
-    if paired:
-        words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]
-        explained_ids = {id(r) for r in each}
-        if not all(id(w) in explained_ids for w in words):
-            each = ()
-    return PageRead((button.label,), {}, {"继续": button}, each)
+    identity, facts, pairs = (), {}, ()
+    if button.label == "继续":
+        try:
+            identity, facts, pairs = receipt_stats(obs, _storage(root) if root else None, read_line, button)
+        except (OSError, ValueError, RuntimeError):
+            pass  # A missing optional asset cannot invalidate the observed receipt.
+    return PageRead((button.label, *identity), facts, {"继续": button}, (*_token_titles(obs), *pairs))
 
 
 def promotion(obs: Observation, root: Path | None = None):

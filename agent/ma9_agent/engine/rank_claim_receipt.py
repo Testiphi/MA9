@@ -1,7 +1,6 @@
 """Verify the prize display for one previously witnessed daily ranking."""
 from __future__ import annotations
 
-from dataclasses import replace
 import re
 
 from .. import daily_event_screen as screen
@@ -11,7 +10,8 @@ from ..viewport import action_layout
 from ..vision import AmbiguousTemplate, match_template
 from .evidence import Control, PageRead
 from .rank_claim_hub import _clear
-from .receipt_mixed import single_continue
+from .menu_evidence import button_risk, positive_spend_modal
+from .receipt_trade import _is_white_continue_button
 
 
 def _art(frame, directory, name, bounds, minimum, *, vertical="center"):
@@ -87,14 +87,10 @@ def rank_claim_receipt(obs, *, images, prize):
         return None
     if not marks or not cards:
         return None
-    labels, button = marks
-    if any(w not in (*labels, *cards) and w.text != "M9" for w in obs.evidence.words):
-        return None
+    _, button = marks
     explained = tuple(r for r, w in zip(obs.rows, obs.evidence.words) if w is cards[0])
-    # A trailing + belongs to the verified hunt-pack name, not a second action.
-    action_obs = obs
-    if prize.pack and prize.pack.endswith("+"):
-        action_obs = replace(obs, rows=tuple(r for r, w in zip(obs.rows, obs.evidence.words) if w is not cards[2]))
-    if len(explained) != 1 or not _clear(obs, explained) or not single_continue(action_obs, button):
+    if (len(explained) != 1 or not _clear(obs, explained) or obs.once(positive_spend_modal)
+            or not _is_white_continue_button(obs.frame, button)
+            or button_risk(obs, button.point, size=button.size)):
         return None
     return PageRead((prize, button.point), controls={"rank_continue": button}, explained=explained)

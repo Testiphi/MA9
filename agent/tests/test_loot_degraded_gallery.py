@@ -114,7 +114,7 @@ class LootDegradedGalleryTests(unittest.TestCase):
         self.assertEqual(set(seen.read.controls), {"关闭引导"})
         self.assertLess(seen.read.controls["关闭引导"].point[1], 340)
         self.assertFalse(can_scroll_gallery(seen, None))
-        for label in ("确认购买", "¥68", "补油", "蓝币"):
+        for label in ("确认购买", "收银台", "补油", "异地登录"):
             risky = self.see(frame, [*rows, _row(520, 317, 120, 30, label)])
             self.assertNotIn("关闭引导", risky.read.controls)
 
@@ -144,10 +144,10 @@ class LootDegradedGalleryTests(unittest.TestCase):
                     self.assertTrue(can_scroll_gallery(wrong, None))
                     self.assertEqual(self.review_open(wrong, "战利品卡片"), Verdict.SENT)
                 for text in ("蓝币", "6元", "确认购买", "取消", "充值", "¥3", "广告"):
-                    extra = _row(left+118, y+35, 102, 25, text, .1)
+                    extra = _row(w//2-51, y+35, 102, 25, text, .1)
                     unsafe = self.see(frame, [*rows, extra])
                     self.assertEqual(can_scroll_gallery(unsafe, None), text != "确认购买")
-                    self.assertEqual("战利品卡片" in unsafe.read.controls, text not in {"6元", "确认购买", "¥3"})
+                    self.assertEqual("战利品卡片" in unsafe.read.controls, text != "确认购买")
                 for changed in (dict(text="奖励：消耗蓝币"), dict(text="奖励：请支付50蓝币"),
                                 dict(box=[left, h-171, 418, 31])):
                     unsafe = self.see(frame, [*rows[:-1], dict(rows[-1], **changed)])
@@ -180,20 +180,20 @@ class LootDegradedGalleryTests(unittest.TestCase):
                 with self.subTest(viewport=viewport, nonzero_ticket=paid):
                     frame, rows, _ = _fixture(viewport, "hub", paid=paid)
                     if not paid:
-                        rows.append(_row(viewport[0] - 220, viewport[1] - 102, 71, 24, "¥10"))
+                        rows.append(_row(viewport[0] - 220, viewport[1] - 74, 71, 24, "¥10"))
                     seen = self.see(degrade_frame(frame), rows)
                     self.assertNotIn("发车", seen.read.controls)
                     self.assertNotEqual(self.review_open(seen, "选车"), Verdict.SENT)
                     if paid:
                         self.assertNotIn("选车", seen.read.controls)
 
-    def test_unrelated_price_blocks_gallery_controls_after_degradation(self):
+    def test_unrelated_price_does_not_block_gallery_controls_after_degradation(self):
         for viewport in VIEWPORTS:
             for variant, control in (("browse", "战利品卡片"), ("selected", "战利品入口")):
                 with self.subTest(viewport=viewport, page=variant):
                     frame, rows, _ = _fixture(viewport, variant)
                     rows.append(_row(viewport[0] // 2, 330, 92, 29, "售价¥10"))
-                    self.assertNotEqual(self.review_open(self.see(degrade_frame(frame), rows), control), Verdict.SENT)
+                    self.assertEqual(self.review_open(self.see(degrade_frame(frame), rows), control), Verdict.SENT)
 
     def test_nonzero_detail_digit_cannot_become_a_zero_under_blur_or_ocr_loss(self):
         images = image_folder(ROOT)

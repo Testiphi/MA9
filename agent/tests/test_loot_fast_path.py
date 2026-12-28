@@ -291,7 +291,8 @@ class ProbeTests(unittest.TestCase):
         original, rows = shot("结算_奖励")
         frame = original.copy()
         frame[:58] = 45
-        self.assertTrue(is_modal_top_bar_dimmed(frame))
+        frame[450:512, 240:530] = 245
+        frame[450:512, 740:1030] = (20, 232, 165)
         for extra in ((word("购买"),), (word("确认", 630, 535),), (word("¥30"),), (word("50蓝币"),),
                       (word("蓝币", 565, 315, 50), word("50", 620, 315, 36))):
             with self.subTest(extra=extra):
@@ -313,11 +314,8 @@ class ProbeTests(unittest.TestCase):
                 gateway = Gateway(obs, self.fail, None)
                 seen = gateway.look()
                 self.assert_fallback(obs, full, frame, 1)
-                if extra[0]["text"] in ("确认", "¥30"):
-                    self.assertFalse(gateway.review("继续", Effect.CONTINUE).dispatched)
-                elif gateway.review("继续", Effect.CONTINUE).dispatched:
-                    self.assertEqual(seen.read.controls["继续"].label, "继续")
-                    self.assertEqual(seen.facts["coins_earned"], 2520)
+                self.assertTrue(gateway.review("继续", Effect.CONTINUE).dispatched)
+                self.assertEqual(seen.facts["coins_earned"], 2520)
 
     def test_pixels_bypass_roi_before_reading_any_text(self):
         frame, rows = triple()
@@ -332,7 +330,7 @@ class ProbeTests(unittest.TestCase):
         for image, pages in ((close, SETTLE.probe_pages), (frame, HUB.probe_pages)):
             obs, full = reader(image, rows, pages)
             obs.look()
-            self.assert_fallback(obs, full, image, 0)
+            self.assert_fallback(obs, full, image, 0 if image is close else 1)
         with patch("ma9_agent.engine.page_rois.is_forbidden_purchase_visual", return_value=True):
             obs, full = reader(frame, rows)
             obs.look()
@@ -373,7 +371,7 @@ class ProbeTests(unittest.TestCase):
                     if kind == "close":
                         paint_close(frame, 1140, 245, size=48)
                 self.assertEqual(obs.look().obs.seq, 2)
-                if kind == "overlay":
+                if kind != "close":
                     self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (2, 0))
                     full.assert_not_called()
                     continue

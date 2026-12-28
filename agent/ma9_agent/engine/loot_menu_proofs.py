@@ -5,7 +5,7 @@ import re
 
 from .. import daily_event_screen as screen
 from ..ocr_regions import verified_lines
-from ..popup_vision import is_modal_top_bar_dimmed
+from .menu_evidence import positive_spend_modal
 from ..screen_evidence import compact, confidence, only
 from ..screen_risk import dialog_conflict, event_menu_warning, price_near
 from ..viewport import action_layout, capture_overlay
@@ -71,7 +71,7 @@ def passive_pass_note(obs, wallet, read_line):
     frame, rows = obs.frame, obs.rows
     layout = action_layout(frame)
     if (not layout or not balance_of(wallet) or not callable(read_line) or not obs.complete
-            or obs.ocr_reused or obs.reused_from is not None or is_modal_top_bar_dimmed(frame, bgr=True)
+            or obs.ocr_reused or obs.reused_from is not None or obs.once(positive_spend_modal)
             or event_menu_warning(frame, rows) or dialog_conflict(rows, frame)
             or not obs.word("每日车辆战利品", (20, 60, 680, 215), anchor="stretch")
             or not obs.word("单人奖励", (570, 140, 1250, 265), anchor="right")

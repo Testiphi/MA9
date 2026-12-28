@@ -15,7 +15,7 @@ SPEND = re.compile(
     r"REFILL|WATCHAD|TICKETS?|\d(?:元|円)"
 )
 CRITICAL = re.compile(
-    r"异地登录|其他设备|另一台设备|重新登录|网络异常|网络中断|连接中断|断开连接|"
+    r"异地登录|其他设备|另一台设备|重新登录|断网|网络异常|网络中断|连接中断|断开连接|"
     r"连接超时|连接失败|连接错误|连线(?:失败|中断|错误|超时)|重新连接|网络错误|服务器错误|断线|掉线|重连|"
     r"DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST|CONNECTIONERROR|RECONNECT"
 )
@@ -479,9 +479,8 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
         return rows
 
     import cv2
-    from .popup_vision import is_modal_top_bar_dimmed
     from .currency_guard import is_forbidden_purchase_visual
-    if is_modal_top_bar_dimmed(canvas, bgr=bgr) or is_forbidden_purchase_visual(canvas, bgr=bgr):
+    if is_forbidden_purchase_visual(canvas, bgr=bgr):
         return rows
     strip = cv2.cvtColor(canvas[168:199], cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
     if x - 19 < 0 or x + 20 > mw:
@@ -809,10 +808,8 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_screen import _back_arrow
     from .mp_stats import parse_top_bar_currencies
-    from .popup_vision import is_modal_top_bar_dimmed
     from .screen_evidence import Evidence
-    if (is_modal_top_bar_dimmed(bgr_canvas, bgr=True)
-            or is_forbidden_purchase_visual(bgr_canvas, bgr=True)
+    if (is_forbidden_purchase_visual(bgr_canvas, bgr=True)
             or not _back_arrow(bgr_canvas)):
         return rows
     ev = Evidence.for_frame(rest, bgr_canvas)
@@ -841,28 +838,18 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
 
 
 def auto_claim_footnote_rows(rows, frame, *, bgr=True):
-    """Exclude only the static non-pass auto-claim footnote on verified daily event hubs.
-
-    Accounts without Supreme Pass display a non-interactive bottom caption
-    ("在活动期间购买至尊通行证，即可自动领取" / "与你车辆匹配的所有条件。") beside
-    "最佳用时纪录" and the green "比赛" button. Any modal dimming, price,
-    confirmation word, or missing structural anchor retains the full veto.
-    """
+    """Exclude only the static non-pass auto-claim footnote on verified daily event hubs."""
     if frame is None or not any("在活动期间购买至尊通行证" in compact(w.get("text")) for w in rows):
         return rows
     canvas, layout = try_to_height_720p(frame)
     if canvas is None or canvas.shape[:2] != frame.shape[:2]:
         return rows
     bgr_canvas = canvas if bgr else canvas[:, :, ::-1]
-    from .currency_guard import is_forbidden_purchase_visual
-    from .mp_event_screen import _back_arrow
-    from .mp_stats import parse_top_bar_currencies
-    from .popup_vision import is_modal_top_bar_dimmed
+    from .engine.menu_evidence import positive_spend_modal
+    from .engine.evidence import Observation
     from .screen_evidence import Evidence
 
-    if (is_modal_top_bar_dimmed(bgr_canvas, bgr=True)
-            or is_forbidden_purchase_visual(bgr_canvas, bgr=True)
-            or not _back_arrow(bgr_canvas)):
+    if positive_spend_modal(Observation(0, 0., bgr_canvas, tuple(rows))):
         return rows
     note_rect = layout.bounds_ltrb_to_canvas((180, 635, 640, 682), "left", v_anchor="bottom")
     sub_rect = layout.bounds_ltrb_to_canvas((180, 650, 640, 702), "left", v_anchor="bottom")
@@ -888,12 +875,9 @@ def auto_claim_footnote_rows(rows, frame, *, bgr=True):
         return rows
     ev = Evidence.for_frame(rest, bgr_canvas)
     if (not any("最佳用时" in w.text for w in ev.region(best_rect, .85))
-            or not any("与你车辆匹配的所有条件" in w.text for w in ev.region(sub_rect, .85))
+            or not any("车辆匹配" in w.text or "所有条件" in w.text for w in ev.region(sub_rect, .85))
             or not ev.unique(play_rect, {"比赛"}, .85)
             or not any(w.text in {"单人奖励", "俱乐部奖励", "排名奖励"} for w in ev.region(tab_rect, .80))):
-        return rows
-    balances = parse_top_bar_currencies(rest, frame=bgr_canvas)
-    if any(balances.get(key) is None for key in ("blue_tokens", "coins")):
         return rows
     rest_spend = spend_text(rest, frame=bgr_canvas)
     if (CRITICAL.search(rest_spend) or PRICE_OR_CONFIRMATION.search(rest_spend)

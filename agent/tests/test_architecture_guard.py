@@ -25,7 +25,7 @@ from unittest import mock
 import numpy as np
 
 from ma9_agent.engine.chart import Budget, Chart, Effect, Finish, Go, Press, State
-from ma9_agent.engine.common_pages import _style_part_trade_strip, build_common_page_pack
+from ma9_agent.engine.common_pages import build_common_page_pack
 from ma9_agent.engine.evidence import (
     Control,
     Observation,
@@ -976,8 +976,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         seen_echo = echo_cat.read(Observation(1, 0.0, frame, raw_rows))
         self.assertEqual(seen_echo.facts["n"], 5)
 
-        # Risk-graded Effect.BACK: decorative shimmer inside lively area passes lightweight single-scale reread,
-        # while a newly appearing spend word ('购买') inside lively area or center popup strokes STILL blocks!
+        # A purchase on the back control or in a centered dialog blocks the tap.
         back_spec = PageSpec(
             "demo_back",
             lambda o: PageRead(("k",), {}, {"返回": Control("返回", (40, 30), (50, 40))}),
@@ -989,6 +988,9 @@ class ArchitectureGuardTests(unittest.TestCase):
         cv2.line(f_sheen, (235, 10), (300, 45), (250, 250, 250), 3)
         f_center_popup = f0.copy()
         cv2.rectangle(f_center_popup, (440, 260), (840, 460), (240, 240, 240), 2)
+
+        f_center_popup[470:540, 280:550] = 240
+        f_center_popup[470:540, 720:990] = (18, 240, 185)
 
         def run_back(last_frame, extra_rows=()):
             with tempfile.TemporaryDirectory() as td:
@@ -1013,7 +1015,8 @@ class ArchitectureGuardTests(unittest.TestCase):
                 return res.dispatched, len(taps)
 
         self.assertEqual(run_back(f_sheen), (True, 1))
-        self.assertEqual(run_back(f_sheen, ({"text": "购买", "confidence": 0.95, "box": [240, 15, 45, 24]},)), (False, 0))
+        self.assertEqual(run_back(f_sheen, ({"text": "购买", "confidence": 0.95, "box": [240, 15, 45, 24]},)), (True, 1))
+        self.assertEqual(run_back(f_sheen, ({"text": "购买", "confidence": .95, "box": [16, 15, 45, 24]},)), (False, 0))
         self.assertEqual(
             run_back(
                 f_center_popup,

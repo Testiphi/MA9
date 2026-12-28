@@ -58,11 +58,47 @@ def clock_mark(raw: Any) -> str | None:
     return None
 
 
+class CheckedResult(dict):
+    """Connect two delivered settlement actions for the same open start, without changing ledger state."""
+
+    result: dict | None = None
+
+    def __init__(self, facts, entry):
+        super().__init__(facts)
+        self.entry = entry
+
+    @staticmethod
+    def delivered(previous, entry, seen, target):
+        if entry is None or entry.job not in _HUBS:
+            return None, seen.facts
+        if seen.page in _RESULTS:
+            checked = CheckedResult(seen.facts, entry)
+            return checked, checked
+        if (previous is not None and previous.entry is entry and previous.result is not None
+                and seen.page in ("offer", "triple_offer") and target.label == "错失机会"
+                and target == seen.read.controls.get("错失机会")):
+            record_result(previous.result, seen.page)(seen.facts, True)
+        return previous if previous is not None and previous.entry is entry else None, seen.facts
+
+
 def record_result(result: dict, page: str):
     """Only the frame rechecked at a delivered result action contributes a time or race amount."""
     def record(facts: Mapping[str, Any], sent: bool) -> None:
-        if not sent or page not in _RESULTS:
+        if not sent:
             return
+        if page in ("offer", "triple_offer") and not facts.get("fading"):
+            base = facts.get("base_coins")
+            if base is None and facts.get("triple_coins"):
+                base = facts.get("coins_earned")
+            if (type(base) is int and base > 0 and facts.get("triple_coins") in (None, 3*base)
+                    and facts.get("coins_earned") in (None, base)
+                    and base >= (result.get("coins_earned") or 0)):
+                result.update(coins_earned=base, base_coins=base)
+            return
+        if page not in _RESULTS:
+            return
+        if isinstance(facts, CheckedResult):
+            facts.result = result
         result["finish_page"] = page
         timer = facts.get("race_time")
         if mark := clock_mark(timer):
@@ -73,7 +109,6 @@ def record_result(result: dict, page: str):
                 result.update(race_time=timer, finish_page=page)
         if type(facts.get("finish_rank")) is int:
             result["finish_rank"] = facts["finish_rank"]
-        # Triple offers and passive cards do not prove the base race amount.
         if page == "rewards" and (amount := facts.get("coins_earned")) is not None:
             if "coins_earned" in result and result["coins_earned"] != amount:
                 result["coins_earned"] = None

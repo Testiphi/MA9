@@ -472,56 +472,44 @@ def selected_zero_gallery(frame, words, images):
     return None
 
 
-def selected_claim_tile(frame, words, directory, point, badge):
-    """The selected outer tile can say 领取 when a club prize is available.
-
-    Anchor the enlarged card, button and selection bar to each other, not to
-    a slot number. Neither the adjacent tiles nor the inner reward are targets.
-    """
+def selected_claim_tile(frame, words, directory, point, badge, *, button_rect=None):
+    """Bind a yellow claim to the selected underline and loot art in the same column."""
     from .screen_evidence import Evidence, only
-    from .screen_risk import daily_loot_bg_risk_rows, price_near, risk_words
-    from .vision import control_pixels
+
     rows = Evidence.for_frame(words, frame)
-    label = only(w for w in words if compact(w.get("text", "")) == "领取")
-    if (not label or rows.all_text.count("领取") != 1 or risk_words(daily_loot_bg_risk_rows(words, frame))
-            or price_near(words, label, frame=frame) or "每日车辆战利品活动规则" not in rows.all_text
-            or re.search("进入|俱乐部奖励|单人奖励|精选奖励|过期|已结束|已截止|已关闭", rows.all_text)
-            or not _live_loot_clock(rows, badge)):
-        return None
     x, y = point
     h, w = frame.shape[:2]
-    scale = h / 720
-    def rect(dx, top, bottom):
-        half = round(dx*scale)
-        return x-half, y+round(top*scale), x+half, y+round(bottom*scale)
-
-    bounds = rect(103, -54, 44)
-    other = only(rows.region(bounds, 0))
-    if (bounds[0] < 0 or bounds[2] > w or bounds[3] > h or not other
-            or other.text != "领取" or other.score < .97 or other.point != point):
+    if (not badge or "活动规则" not in rows.all_text or "每日车辆战利品" not in rows.all_text
+            or re.search("俱乐部奖励|单人奖励|过期|已结束|已截止|已关闭", rows.all_text)
+            or not _live_loot_clock(rows, badge) or not 90 <= x <= w-90):
         return None
-    # Enlarged art and its cyan glow must belong to this specific button.
-    factor = round(scale * 1.125, 3)
-    art = _scaled_template(directory, "promo_loot_card", factor)
-    hit = best_template_peak(frame, rect(92, -210, -42), _template(directory, "promo_loot_card"),
-                             [(factor, art)], unique_above=.97)
-    if (not hit or hit.score < .97 or abs(hit.center[0]-x) > 6
-            or abs(hit.center[1]-y+122*scale) > 5):
+    if button_rect is not None:
+        left, top, width, height = button_rect
+        if not (left <= x < left+width and top <= y < top+height):
+            return None
+    else:
+        # The legacy stability sampler also needs a sound button sample.
+        label = only(rows.region((x-95, y-54, x+95, y+40), 0))
+        patch = frame[y-13:y+13, x-85:x+85]
+        if (not label or label.text != "领取" or label.score < .85 or label.point != point
+                or (cv2.inRange(patch, (0, 180, 225), (140, 255, 255)) > 0).mean() < .75):
+            return None
+    bar = cv2.inRange(frame[y+18:], (0, 180, 120), (105, 255, 235))
+    lines = cv2.connectedComponentsWithStats(bar)[2][1:].tolist()
+    line = only((a, b+y+18, width, height) for a, b, width, height, n in lines
+                if 110 <= width <= 330 and 3 <= height <= 16 and n > .65*width*height
+                and abs(a+width/2-x) < width*.2)
+    if not line:
         return None
-    def coverage(box, mask):
-        l,t,r,b = box
-        pixels = control_pixels(frame, frame[t:b,l:r])
-        return mask(*cv2.split(pixels)).mean()
-
-    button = rect(85, -13, 13)
-    underline = rect(90, 30, 34)
-    if (coverage(button, lambda b,g,r: (r>225)&(g>180)&(b<136)) < .82
-            or coverage(underline, lambda b,g,r: (r>145)&(g>200)&(b<91)) < .97):
+    scale = max(h/720, layout_of_frame(frame).active_width/1280)
+    scales = tuple(dict.fromkeys(round(s*k, 3) for s in (1., scale**.5, scale) for k in (1., 1.125)))
+    bounds = (max(0, x-125), max(0, y-round(225*scale)), min(w, x+125), y-35)
+    hit = template_peak(frame, directory, "promo_loot_card", bounds, scales=scales)
+    if not hit or hit.score < .88 or abs(hit.center[0]-x) > 28:
         return None
-    bx, by = badge
     cx, cy = hit.center
-    return ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (underline[1],x-70,140,4),
-            (by-18,bx-30,60,36))
+    bx, by = badge
+    return ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (line[1],x-70,140,4), (by-18,bx-30,60,36))
 
 
 def gallery_ticket(frame, directory):

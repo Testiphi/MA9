@@ -71,7 +71,6 @@ class ResultCandidateObserverTest(unittest.TestCase):
 
     def test_modal_occlusion_and_live_hud_skip_candidate_ocr_entirely(self):
         for guard, outcome in (
-            ("is_modal_top_bar_dimmed", True),
             ("modal_close_evidence", SimpleNamespace(candidate=True)),
             ("is_race_hud_alive", SimpleNamespace(alive=True)),
         ):

@@ -110,7 +110,7 @@ def carousel_slots(obs):
 
 def gallery_context(obs, title, slots):
     if title:
-        return bool("活动规则" in obs.text or enter_control(obs))
+        return True
     if not slots:
         return False
     return bool(obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center", threshold=.8)
@@ -156,46 +156,38 @@ def passive_reward_row(obs, slots, read_line=None):
     return only(r for r in parts if "蓝币" in compact(r["text"]))
 
 
-def _read_entry_face(obs, band, read_line):
-    """A missing or clipped OCR box can be recovered from one complete highlighted footer."""
-    if not read_line or not obs.complete or obs.ocr_reused:
-        return None
-    left, top, right, bottom = band
-    face = cv2.inRange(obs.frame[top:bottom, left:right], (0, 122, 92), (92, 255, 245))
-    boxes = cv2.connectedComponentsWithStats(face)[2][1:].tolist()
-    box = only((x+left, y+top, w, h) for x, y, w, h, area in boxes
-               if 100 <= w <= 320 and 25 <= h <= 83 and 2.6 <= w/h <= 6 and area > .71*w*h
-               and x and y and x+w < right-left and y+h < bottom-top)
-    if not box:
-        return None
-    x, y, w, h = box
-    pt = (x+w//2, y+h//2)
-    # Re-read the complete face, including any price. Never recover a purchase from its centre text.
-    if _covered(obs.frame, *pt, w//2, h//2):
-        return None
-    line = only(read_line(obs.frame, box) or ())
-    if line and compact(line.get("text")) == "进入" and confidence(line) >= .90:
-        return Control("进入", pt, (w, h), navigates=True)
-    return None
+def footer_faces(frame, *, gold=False):
+    """Return complete, solid CTA faces as XYWH, without a neighbouring card margin."""
+    h = frame.shape[0]
+    top = h - 115
+    low, high = ((0, 172, 222), (145, 255, 255)) if gold else ((0, 135, 92), (100, 255, 245))
+    strip = frame[top:]
+    mask = cv2.inRange(strip, low, high)
+    mask[strip[:, :, 2] <= strip[:, :, 1] if gold else strip[:, :, 2] >= strip[:, :, 1]] = 0
+    boxes = cv2.connectedComponentsWithStats(mask)[2][1:].tolist()
+    return [(x, y+top, w, height) for x, y, w, height, area in boxes
+            if 95 <= w <= 325 and 22 <= height <= 82 and 2.4 <= w/height <= 8
+            and area > .62*w*height and x and y and x+w < mask.shape[1] and y+height < mask.shape[0]]
 
 
-def enter_control(obs, read_line=None):
-    layout = action_layout(obs.frame)
-    if not layout:
-        return None
-    band = layout.bounds_ltrb_to_canvas((0, 618, 1280, 706), "stretch", v_anchor="bottom")
-    hits = [w for w in obs.evidence.region(band, .80) if w.text == "进入"]
-    if len(hits) > 1:
-        return None
-    hit = only(hits)
-    if not hit or hit.score < .85 or not 24 <= hit.width <= 135 or not 14 <= hit.height <= 65:
-        return _read_entry_face(obs, band, read_line)
-    x, y = hit.point
-    if (not layout.active_left+45 <= x <= layout.active_right-45 or _covered(obs.frame, x, y, 60, 25)
-            or any(w is not hit and abs(w.x-x) < 80 and abs(w.y-y) < 28
-                   and re.search(r"\d|购买|确认|领取|支付|[¥￥$€£]", w.text) for w in obs.evidence.words)):
-        return None
-    return Control("进入", hit.point, (round(hit.width)+24, round(hit.height)+16), navigates=True)
+def entry_control(obs, face, label, read_line=None):
+    l, t, w, h = face
+    hit = obs.evidence.unique((l, t, l+w, t+h), {label}, .85)
+    if hit:
+        if not (14 <= hit.height <= 65 and 20 <= hit.width <= w):
+            return None, "title_without_action"
+    elif read_line and obs.complete and not obs.ocr_reused:
+        lines = read_line(obs.frame, face) or ()
+        if any(SPEND.search(text) or _CTA.search(text) or re.search(r"\d|元|円", text)
+               for row in lines if (text := compact(row.get("text"))) != label):
+            return None, "button_risk_vetoed"
+        line = only(lines)
+        if not line or compact(line.get("text")) != label or confidence(line) < .90:
+            return None, "title_without_action"
+    else:
+        return None, "title_without_action"
+    control = Control(label, (l+w//2, t+h//2), (w, h), navigates=True)
+    return control, "enter_ready" if label == "进入" else "claim_ready"
 
 
 def retry_unchanged_preview(run, seen, target):

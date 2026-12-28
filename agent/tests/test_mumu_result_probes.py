@@ -40,7 +40,7 @@ class MuMuResultProbeTests(TestCase):
                 seen = gate.look()
                 self.assertEqual((seen.page, obs.roi_ocr_calls, obs.full_ocr_calls), ("solo_result", 1, 0))
                 self.assertTrue(gate.review("继续", Effect.CONTINUE).dispatched)
-                self.assertNotIn("race_time", seen.facts)
+                self.assertEqual(seen.facts.get("race_time"), "00:23:886")
                 full.assert_not_called()
 
     def test_untrusted_personal_time_unlit_exit_and_modal_recheck_full_frame(self):
@@ -55,11 +55,16 @@ class MuMuResultProbeTests(TestCase):
                 if mode == "purchase":
                     rows += (word("确认购买¥30", 685, 323),)
                 if mode == "two-buttons":
+                    rows += (word("是否花费", 688, 322),)
                     image[440:512, 400:665] = 255
                     image[440:512, 900:1200] = (5, 224, 153)
                 obs, full = reader(image, rows)
                 gate = Gateway(obs, self.fail, None)
-                gate.look()
+                seen = gate.look()
+                if mode in ("no-time", "zero-time", "other-player"):
+                    self.assertEqual(seen.page, "solo_result")
+                    full.assert_not_called()
+                    continue
                 full.assert_called_once_with(image)
                 if mode in ("purchase", "two-buttons"):
                     self.assertFalse(gate.review("继续", Effect.CONTINUE).dispatched)

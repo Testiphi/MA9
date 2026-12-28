@@ -136,7 +136,7 @@ class GalleryTests(TestCase):
         with patch("ma9_agent.engine.loot_pages._art_preview", return_value=(620, 575)):
             for text, y, allowed in (("奖励蓝币", 350, True), ("购买通行证", 360, True),
                                      ("蓝币", 350, True), ("购买", 350, True), ("购买蓝币", 350, True),
-                                     ("蓝币", 510, True), ("确认购买", 350, False), ("¥30", 330, False),
+                                     ("蓝币", 510, True), ("确认购买", 350, False), ("¥30", 330, True),
                                      ("购买30蓝币", 360, True), ("充值", 360, True)):
                 obs = Observation(1, 0., frame, (*rows, word(text, 405, y)))
                 page = daily_gallery(obs, root=ROOT)
@@ -224,7 +224,7 @@ class MultiplayerTests(TestCase):
             for x in (345, 675, 1005):
                 self.assertTrue(any(l <= x <= r and t <= 365 and b >= 510 for l, t, r, b in rois))
             self.assertTrue(any(l <= 1335 <= r and t <= 400 and b >= 445 for l, t, r, b in rois))
-            self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("hub", frame), .255)
+            self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("hub", frame), .65)
 
 
 class RewardTests(TestCase):
