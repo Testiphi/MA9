@@ -149,16 +149,9 @@ class Round:
 
 # ---- Handlers. -------------------------------------------------------------------------------
 
-def press(control: str, effect: Effect):
-    return lambda run, now: Press(control, effect)
-
-
-def go(state: str):
-    return lambda run, now: Go(state)
-
-
-def wait(run, now):
-    return Wait()
+def press(control: str, effect: Effect): return lambda run, now: Press(control, effect)
+def go(state: str): return lambda run, now: Go(state)
+def wait(run, now): return Wait()
 
 
 def at_hub(run, now):
@@ -197,12 +190,10 @@ def at_lobby(run, now):
 
 
 def at_lobby_menu(run, now):
-    """During slide-in from lobby -> garage, top-left Back appears before league shields settle."""
     return Wait("entering_garage") if run.memo.lobby else Press("返回", Effect.BACK)
 
 
 def at_lobby_detail(run, now):
-    """If pressing Start on lobby landed straight on car detail, step back once into garage -> choose."""
     return Press("返回", Effect.BACK)
 
 
@@ -318,18 +309,30 @@ def loaded(then: str | None = None):
     return handle
 
 
-def refused(run, now):
-    """The server said there is no match. This is the only way a start is not counted.
+def _own_pending_start(run, now) -> bool:
+    entry = run.race
+    return bool(entry is not None and entry.phase in (L.ARMED, L.PRESSED, L.ACCEPTED)
+                and run.permit is not None and run.permit.used and run.permit.entry is entry
+                and entry.id == run.start and not getattr(run.memo, "driven", False)
+                and run.arrived - run.idle_until <= QUICK)
 
-    It also allows the next start at once, so it takes the longest look of all. The dialog waits for its close mark.
-    Once the race was loaded the same dialog only means that its result is lost. The same holds when this run did
-    not see the search, or its own tap, just before it. Then a whole race may lie in between, so the dialog is only
-    closed and the start stays open.
-    """
-    if not now.facts["code"] or run.streak < REFUSAL:
+
+def dismiss_server_error(run, now):
+    """Safely close a verified server-error modal without re-authorizing a launch."""
+    ok = now.facts.get("dismissible", bool(now.facts.get("code") and "X" in now.read.controls))
+    if not ok or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None:
         return Wait("unreadable_refusal")
-    if (run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED)
-            and run.arrived - run.idle_until <= QUICK):
+    return Press("X", Effect.DISMISS)
+
+
+def refused(run, now):
+    """Separate safe dismissal from authorizing retry of this run's own pending start."""
+    ok = now.facts.get("dismissible", bool(now.facts.get("code") and "X" in now.read.controls))
+    if not ok or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None:
+        return Wait("unreadable_refusal")
+    if _own_pending_start(run, now):
+        if not now.facts.get("code") or run.streak < REFUSAL:
+            return Wait("confirming_refusal")
         run.saw(L.REJECTED, code=now.facts["code"])
         return Go("refused")
     return Press("X", Effect.DISMISS)
@@ -533,7 +536,7 @@ STATES = {s.name: s for s in (
                               server_error=refused),
           waits=F({"menu", *MENUS}), exits=F({"drive", "refused", "reconcile"}), effects=F({Effect.DISMISS}),
           budget=Budget(150), exhausted=Go("reconcile"), poll=.25),
-    State("refused", on=dict(server_error=press("X", Effect.DISMISS),
+    State("refused", on=dict(server_error=dismiss_server_error,
                              **{p: lambda run, now: Fail(Fault.REFUSED, "match_refused") for p in (*MENUS, "menu")}),
           effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.REFUSED, "match_refused")),
     State("drive", run=drive, exits=F({"settle", "reconcile"})),

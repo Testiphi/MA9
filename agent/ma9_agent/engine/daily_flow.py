@@ -17,8 +17,8 @@ from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, State, Wait
 from .gateway import Effect, Gateway
 from .ledger import Balance
-from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, accepted, busy, go, loaded, press, returned,
-                      settled)
+from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, accepted, busy, dismiss_server_error, go,
+                      loaded, press, returned, settled)
 from .recovery import HARD, Fault
 
 F = frozenset
@@ -116,7 +116,7 @@ DAILY = Chart("daily", "ready", {s.name: s for s in (
           poll=1.0, frames=4),
     State("collect", on=dict(_RESULTS, **BUSY, **_BACK), waits=F({"reveal"}),
           exits=F({"reconcile"}), effects=SETTLE_EFFECTS, budget=Budget(180, inputs=14), exhausted=Go("reconcile")),
-)}, dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS))), reconcile="reconcile", taken="conflict")
+)}, dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3)), reconcile="reconcile", taken="conflict")
 
 
 class DailyJob:

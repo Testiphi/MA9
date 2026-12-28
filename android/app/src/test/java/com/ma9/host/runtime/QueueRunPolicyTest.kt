@@ -47,4 +47,16 @@ class QueueRunPolicyTest {
         assertEquals("30m", effective(QueueRunPolicy(window), "30m"))
         assertEquals("stop", effective(QueueRunPolicy(window), "stop"))
     }
+
+    @Test fun serverErrorRetryLeavesConflictWindowIntactUntilTrueConflict() {
+        val queue = QueueRunPolicy(window)
+        assertEquals("immediate", effective(queue))
+        assertTrue(queue.accept("multiplayer", "multiplayer", true, "skipped", 0, false, 0))
+        assertFalse(queue.reconnectUsed)
+        assertEquals("immediate", effective(QueueRunPolicy(window)))
+        // Real conflict then blocks queue re-entry within 10 minutes
+        assertTrue(queue.accept("multiplayer", "multiplayer", true, "completed", 1, false, 1))
+        assertTrue(queue.reconnectUsed)
+        assertEquals("stop", effective(QueueRunPolicy(window)))
+    }
 }

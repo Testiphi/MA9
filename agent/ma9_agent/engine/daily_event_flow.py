@@ -28,7 +28,7 @@ from .hunt_rank_detail import HuntRankDetail
 from .hunt_session import hunt_hub as at_hunt_hub, scan_hunt
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS,
-    Drive, accepted, dismiss_purchase, entered, go, loaded, press, reselect, result, returned,
+    Drive, accepted, dismiss_purchase, dismiss_server_error, entered, go, loaded, press, reselect, result, returned,
 )
 from .nav import make_navigate_state
 from .recovery import Fault
@@ -439,7 +439,7 @@ def _event_purchase(run, now):
     return Press("X", Effect.DISMISS, then="tickets_empty")
 
 
-_EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS)),
+_EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3),
                          purchase=Interrupt(_event_purchase, exits=F({"tickets_empty"}), limit=6))
 
 

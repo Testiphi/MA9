@@ -425,11 +425,10 @@ class PopupObservation:
 
     def server(self):
         if (
-            ("SERVER" in self.text and ("ERROR" in self.text or "EXECUTE" in self.text))
-            or "服务器错误" in self.text
+            ("SERVER" in self.text and ("ERROR" in self.text or "EXECUTE" in self.text or "BUSY" in self.text))
+            or "服务器错误" in self.text or "服务器繁忙" in self.text
             or "无法在服务器上执行" in self.text
-            or "未能找到对手" in self.text
-            or "NO OPPONENTS WERE FOUND" in self.text
+            or "未能找到对手" in self.text or "NO OPPONENTS WERE FOUND" in self.text
         ):
             return PopupDetection(
                 kind=CommonPopupKind.SERVER_ERROR,

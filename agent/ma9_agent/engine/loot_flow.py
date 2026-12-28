@@ -28,8 +28,9 @@ from .mp_flow import (
     MENUS,
     RESULTS,
     SETTLE_EFFECTS,
-     Drive,
+    Drive,
     accepted,
+    dismiss_server_error,
     entered,
     go,
     loaded,
@@ -396,7 +397,7 @@ LOOT_STATES = {
     )
 }
 
-LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS)))
+LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3))
 
 LOOT_CHART = Chart(
     "daily_loot",

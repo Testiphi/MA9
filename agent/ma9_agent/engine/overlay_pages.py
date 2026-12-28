@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import re
 
-from ..mp_interruptions import QUEUE_EMPTY, _explicit_control, _match_error_x, _rejection_code, empty_queue_notice
+from ..account_conflict import account_conflict_from_ocr
+from ..mp_interruptions import (
+    QUEUE_EMPTY, _blocked_control, _explicit_control, _match_error_x, empty_queue_notice, server_error_code,
+)
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, is_modal_top_bar_dimmed, white_crosses
-from ..screen_evidence import compact, only
+from ..screen_evidence import compact, merged, only
 from ..screen_risk import SPEND, spend_text, store_grid
+from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
@@ -21,6 +25,9 @@ from .page_pack import PagePack
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
 _NO_OPPONENTS = re.compile(r"未(?:能)?找到对手|NOOPPONENTS(?:WERE)?FOUND")
+_SERVER_CONFIRM_BLOCK = re.compile(
+    r"确认|取消|是否|价格|售价|兑换|支付|充值|购买|补油|补票|CONFIRM|CANCEL|PRICE|PAY"
+)
 _CONTINUE_PLAY = re.compile(r"是否继续|继续游玩")
 _CONTINUE_FORBID = re.compile(
     r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
@@ -74,48 +81,76 @@ def connection_error(obs: Observation):
     return PageRead((), {}, {"重试": _icon("重试", point, (140, 50))} if point else {})
 
 
-def _refusal(obs: Observation):
-    if obs.frame is None or not _match_error_x(obs.frame):
-        return None
-    popup = obs.once(_popup)
-    if popup and popup.kind == Kind.SERVER_ERROR:
-        return _rejection_code(popup)
-    return QUEUE_EMPTY if empty_queue_notice(obs.frame, obs.rows, settled=True) else None
+def _safe_close_point(frame, point, *, radius=34) -> bool:
+    if point is None or frame is None:
+        return False
+    from ..currency_guard import has_blue_token_pixels
+
+    x, y = round(point[0]), round(point[1])
+    box = capture_overlay(frame)
+    if box and box[0] < x + radius and box[2] > x - radius and box[1] < y + radius and box[3] > y - radius:
+        return False
+    return not has_blue_token_pixels(frame, (x - 25, y - 25, 50, 50))[0]
 
 
-def _no_opponents_error(obs: Observation) -> PageRead | None:
-    """Safe zero-spend recognition for CN matchmaking '未找到对手' popups across all resolutions."""
-    if _ELSEWHERE.search(obs.text) or not _NO_OPPONENTS.search(obs.text.upper()):
-        return None
-    wait_rows = tuple(
+def _wait_disclaimer_rows(obs: Observation) -> tuple:
+    return tuple(
         r for r in obs.rows
         if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text"))
         and not re.search(r"[\d¥￥$€£]|购买|充值|蓝币|金币|代币|票|油", compact(r.get("text")))
     )
-    rest_rows = [r for r in obs.rows if not any(r is w for w in wait_rows)]
-    if (SPEND.search(spend_text(rest_rows, frame=obs.frame)) or store_grid(rest_rows, frame=obs.frame)
-            or (obs.frame is not None and purchase_visual(obs.frame))):
+
+
+def _server_close_control(obs: Observation, *, allow_no_opponents_button: bool) -> Control | None:
+    """Verify a real pixel close-X (or single CN confirm button on no-opponents) on a dimmed single-action modal."""
+    from .menu_evidence import _two_buttons
+
+    if obs.frame is None:
         return None
-    close_pt = (
-        (_match_error_x(obs.frame) or find_modal_pink_close_x(obs.frame) or _modal_white_close_x(obs))
-        if obs.frame is not None else None
-    )
-    ctrl = _icon("X", close_pt) if close_pt is not None else None
-    if ctrl is None:
+    layout = action_layout(obs.frame)
+    if not layout or not is_modal_top_bar_dimmed(obs.frame, bgr=True) or _two_buttons(obs.frame, layout):
+        return None
+    pt = _match_error_x(obs.frame)
+    if pt is None and allow_no_opponents_button:
+        cand = find_modal_pink_close_x(obs.frame, bgr=True) or _modal_white_close_x(obs)
+        l, t, r, b = layout.bounds_ltrb_to_canvas((950, 148, 1205, 318), "center", v_anchor="center")
+        if cand is not None and l <= cand[0] <= r and t <= cand[1] <= b:
+            pt = cand
+    if pt is not None and _safe_close_point(obs.frame, pt):
+        return _icon("X", pt)
+    if allow_no_opponents_button:
         btn = obs.button({"确定", "知道了", "OK"}, (360, 440, 920, 600), anchor="center", v_anchor="center")
-        if btn is not None:
-            ctrl = Control(btn.label, btn.point, btn.size)
-    return PageRead(("no_opponents",), dict(code="no_opponents"), {"X": ctrl} if ctrl else {}, wait_rows)
+        if btn is not None and _safe_close_point(obs.frame, btn.point):
+            return Control(btn.label, btn.point, btn.size)
+    return None
 
 
 def server_error(obs: Observation):
-    popup, code = obs.once(_popup), obs.once(_refusal)
-    if not code and not (popup and popup.kind == Kind.SERVER_ERROR):
-        return _no_opponents_error(obs)
-    point = _match_error_x(obs.frame) if obs.frame is not None else None
-    wait = tuple(r for r in obs.rows if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text")))
-    return PageRead((code,), dict(code=code), {"X": _icon("X", point)} if point else {},
-                    wait if code == QUEUE_EMPTY else ())
+    """Recognize server/match errors with explicit body text and a verified safe close control."""
+    if _ELSEWHERE.search(obs.text) or account_conflict_from_ocr(obs.rows)["detected"]:
+        return None
+    if obs.frame is not None and (is_race_hud_alive(obs.frame, bgr=True).alive or purchase_visual(obs.frame)):
+        return None
+    popup = obs.once(_popup)
+    if popup and popup.kind in (_PURCHASE | {Kind.CONCURRENT_LOGIN, Kind.CONNECTION_ERROR}):
+        return None
+    queue_empty = bool(obs.frame is not None and _match_error_x(obs.frame)
+                       and empty_queue_notice(obs.frame, obs.rows, settled=True))
+    code = (QUEUE_EMPTY if queue_empty else
+            server_error_code(popup.observed_text if popup and popup.kind == Kind.SERVER_ERROR else obs.rows))
+    if not code and not (popup and popup.kind == Kind.SERVER_ERROR) and not _NO_OPPONENTS.search(obs.text.upper()):
+        return None
+    wait_rows = _wait_disclaimer_rows(obs) if code in (QUEUE_EMPTY, "no_opponents") else ()
+    rest_rows = [r for r in obs.rows if not any(r is w for w in wait_rows)]
+    if (SPEND.search(spend_text(rest_rows, frame=obs.frame)) or store_grid(rest_rows, frame=obs.frame)
+            or _SERVER_CONFIRM_BLOCK.search(merged(rest_rows).upper())):
+        return None
+    ctrl = _server_close_control(obs, allow_no_opponents_button=code == "no_opponents") if code else None
+    if ctrl is not None and ctrl.label == "X" and obs.frame is not None and _blocked_control(obs.frame, rest_rows):
+        ctrl = None
+    dismissible = bool(code and ctrl is not None)
+    return PageRead((code,), dict(code=code, dismissible=dismissible),
+                    {"X": ctrl} if dismissible else {}, wait_rows)
 
 
 def pause(obs: Observation):

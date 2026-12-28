@@ -44,7 +44,9 @@ def _explicit_control(frame, words, kind):
         return None
     text = merged(words)
     if kind == CommonPopupKind.SERVER_ERROR:
-        if not any(name in text for name in ("服务器错误", "未能找到对手", "SERVERERROR", "NOOPPONENTSWEREFOUND")):
+        if not any(name in text for name in (
+                "服务器错误", "服务器繁忙", "无法在服务器上执行操作", "未能找到对手", "未找到对手",
+                "SERVERERROR", "SERVERBUSY", "NOOPPONENTSWEREFOUND", "NOOPPONENTSFOUND")):
             return None
         return _match_error_x(frame)
     if kind == CommonPopupKind.CONNECTION_ERROR:
@@ -88,14 +90,47 @@ def _match_error_x(frame):
     return None
 
 
-def _rejection_code(det):
-    lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")).upper()
-             for line in det.observed_text]
-    if "服务器错误" in lines and "无法在服务器上执行操作(3)" in lines:
-        return "server_3"
-    if "未能找到对手" in lines or "NOOPPONENTSWEREFOUND" in lines:
-        return "no_opponents"
+_BRACKET_TRANS = str.maketrans("（[【{）]】}", "(((())))")
+_SERVER_OP_CODE = re.compile(
+    r"(?:无法在服务器上执行操作|(?:UNABLE|COULDNOT|CANNOT|FAILED)TOEXECUTEOPERATIONONSERVER)\((\d{1,5})\)[。.]?"
+)
+_SERVER_OP_GENERIC = re.compile(
+    r"无法在服务器上执行操作[。.]?|"
+    r"(?:UNABLE|COULDNOT|CANNOT|FAILED)TOEXECUTEOPERATIONONSERVER\.?"
+)
+_SERVER_BUSY = re.compile(r"服务器繁忙(?:[，,。.]?请稍后(?:再|重)试[。.]?)?|SERVER(?:IS)?BUSY\.?")
+_NO_OPPONENTS_LINE = re.compile(
+    r"未(?:能)?找到对手(?:[，,。.]?请稍后(?:再|重)试[。.]?)?|NOOPPONENTS(?:WERE)?FOUND\.?"
+)
+
+
+def server_error_code(items) -> str | None:
+    """Extract an explicit server-error / refusal code from OCR lines or rows.
+
+    Bare titles such as ``服务器错误`` without an explicit body line return ``None``.
+    """
+    raw_lines = [
+        item.get("text", "") if isinstance(item, dict) else str(item)
+        for item in items
+        if (item.get("confidence", 1.0) if isinstance(item, dict) else 1.0) >= 0.55
+    ]
+    lines = [re.sub(r"\s+", "", line).translate(_BRACKET_TRANS).upper() for line in raw_lines if str(line).strip()]
+    candidates = [*lines, *(a + b for a, b in zip(lines, lines[1:]))]
+    for line in candidates:
+        if m := _SERVER_OP_CODE.fullmatch(line):
+            return f"server_{m.group(1)}"
+    for line in lines:
+        if _SERVER_OP_GENERIC.fullmatch(line):
+            return "server_operation_failed"
+        if _SERVER_BUSY.fullmatch(line):
+            return "server_busy"
+        if _NO_OPPONENTS_LINE.fullmatch(line):
+            return "no_opponents"
     return None
+
+
+def _rejection_code(det):
+    return server_error_code(det.observed_text)
 
 
 QUEUE_EMPTY = "no_opponents_low_population"
