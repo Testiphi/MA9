@@ -322,7 +322,13 @@ class CarPicker:
         if remembered := self._try_column_memory(run, arrival):
             return remembered
         if early := self._visible_priority(run, arrival):
-            if early.status is PickerStatus.READY and early.candidate and self.column_memory and self.event_key:
+            if (
+                isinstance(early, PickerResult)
+                and early.status is PickerStatus.READY
+                and early.candidate
+                and self.column_memory
+                and self.event_key
+            ):
                 self.column_memory.remember(self.event_key, early.candidate, 0)
             return early
         return None
