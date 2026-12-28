@@ -576,19 +576,18 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
         cycle, pilot = getattr(session.context, "basic_cycle", None), getattr(session.context, "mp_single_trial", None)
         over_cap = opts.get("continue_after_milestone") is True or opts.get("stop_rule") == "none"
-        goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap)
+        goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap,
+            stop_rule=opts.get("stop_rule"), stop_target_league=opts.get("stop_target_league"))
         sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
                     "allow_rank_fallback": False, "auto_enable_td": live,
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders") if opts.get(k)}}
         max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
-            session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
-            preview=not live, max_rounds=max_rounds, wait_when_parked=False,
-            hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35), goal=goal,
-            strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
-            use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=False,
-            selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log,
-        )
+            session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
+            max_rounds=max_rounds, wait_when_parked=False, hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35),
+            goal=goal, strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
+            use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=(ev == "trial" and opts.get("allow_weak_fallback") is True),
+            selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log)
         return format_android_mp_result(
             session, ev, label, live=live, started=started, summary=summary, max_rounds=max_rounds,
             port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,

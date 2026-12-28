@@ -84,8 +84,8 @@ internal class ReorderableTaskList(
         val seqMap = mutableMapOf<String, Int>()
         for (taskId in visibleIds) {
             if (config.isTaskChecked(taskId)) {
-                seqMap[taskId] = orderSeq + 1
-                orderSeq += if (taskId == "multiplayer" && config.multiplayerAllSeries) 3 else 1
+                orderSeq += 1
+                seqMap[taskId] = orderSeq
             }
         }
 

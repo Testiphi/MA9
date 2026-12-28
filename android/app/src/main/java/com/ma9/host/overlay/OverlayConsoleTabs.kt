@@ -298,9 +298,7 @@ internal class OverlayConsoleTabs(
             }
             else -> null
         }
-        val rewardPanel = if (slot.unlocked && slot.taskId == "multiplayer"
-            && config.raceEvent(slot.taskId) in setOf("classic", "trial")
-        ) rewardSelector.create() else null
+        val rewardPanel = if (slot.unlocked && slot.taskId == "mp_classic") rewardSelector.create() else null
         val header = OverlayWidgets.makeSectionHeader(context, config.displayTitleFor(slot.taskId), subtitle)
         if (rewardPanel == null) {
             host.addView(header)
@@ -420,6 +418,25 @@ internal class OverlayConsoleTabs(
                 host.addView(makeSecondarySingleRunRow("仅跑「免费福利」", "free_rewards"))
             }
 
+            in OverlayConfigStore.MP_TASK_TO_EVENT -> {
+                MpSeriesDetailControls.append(
+                    context = context,
+                    rawContext = rawContext,
+                    host = host,
+                    config = config,
+                    taskId = slot.taskId,
+                    actions = actions,
+                    rewardPanel = rewardPanel,
+                    cycleScope = cycleScope,
+                    onCycleScopeChange = { key ->
+                        cycleScope = key
+                        refreshTasksUi()
+                    },
+                    onRefresh = { refreshTasksUi() },
+                    onSummaryRefresh = { selectedSummary?.text = config.badgeSummaryFor(slot.taskId) },
+                )
+            }
+
             in OverlayConfigStore.RACE_OPTIONS -> {
                 val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
                 val selected = config.raceEvent(slot.taskId)
@@ -428,7 +445,6 @@ internal class OverlayConsoleTabs(
                 host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
-                        "multiplayer" -> if (config.multiplayerAllSeries) "队列依次执行上、中、右" else "选择多人模式"
                         else -> "选择赛事 · 切换后先预演"
                     }))
                 for (row in events.toList().chunked(5).filter { events.size > 1 }) {
@@ -475,67 +491,11 @@ internal class OverlayConsoleTabs(
                         if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
                     }
                 }
-                if (slot.taskId == "multiplayer" && (selected == "classic" || config.multiplayerAllSeries)) {
-                    host.addView(
-                        OverlayWidgets.makeSwitchRow(
-                            context,
-                            title = "本段位无可用车时允许降段选车",
-                            subtitle = "当前段位无车或油尽时，自动依次切向下一级可用段位",
-                            checked = config.mpAllowLowerLeagueFallback,
-                        ) {
-                            config.mpAllowLowerLeagueFallback = it
-                            refreshTasksUi()
-                            actions.onConfigMutated()
-                        },
-                        OverlayWidgets.vMargin(context, topDp = 8f),
-                    )
-                }
-                if (slot.taskId == "multiplayer" && mode == "race") {
-                    host.addView(
-                        OverlayWidgets.makeSwitchRow(
-                            context,
-                            title = "满里程碑后继续刷分",
-                            subtitle = null,
-                            checked = config.mpContinueAfterMilestone,
-                        ) {
-                            config.mpContinueAfterMilestone = it
-                            refreshTasksUi()
-                            actions.onConfigMutated()
-                        },
-                        OverlayWidgets.vMargin(context, topDp = 8f),
-                    )
-                }
                 val singleRunLabel = when {
-                    slot.taskId == "multiplayer" -> if (mode == "race") "仅运行当前系列" else "选车预演"
                     selected in setOf("hunt", "hunt_rank") -> (if (mode == "race") "仅跑" else "预演") + events.getValue(selected)
-                    else -> "仅跑「${slot.title}」"
+                    else -> "仅跑「${config.displayTitleFor(slot.taskId)}」"
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
-                if (slot.taskId == "multiplayer" && mode == "preview" && selected in setOf("classic", "trial") &&
-                    BuildConfig.DEBUG) {
-                    lane.addView(OverlayWidgets.makeButton(
-                        context = context, label = "满分预演（不发车）",
-                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
-                        onClick = {
-                            val p = config.buildParamsFor("multiplayer")
-                            if (p.optString("mode") == mode && p.optString("event") == selected) {
-                                actions.onRunSingleTask("multiplayer", p.put("full_milestone_trial", true))
-                            }
-                        },
-                    ), 0)
-                }
-                if (slot.taskId == "multiplayer" && selected == "classic" && mode == "preview") {
-                    lane.addView(OverlayWidgets.makeButton(
-                        context = context, label = "仅续原局卡包（不发车）",
-                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
-                        onClick = {
-                            actions.onRunSingleTask("multiplayer", JSONObject()
-                                .put("event", "classic").put("mode", "settle").put("rounds", 0))
-                        },
-                    ), 0)
-                }
                 if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
@@ -554,23 +514,6 @@ internal class OverlayConsoleTabs(
                     ).apply { filterTouchesWhenObscured = true }, OverlayWidgets.vMargin(context, topDp = 4f))
                 }
                 if (slot.taskId == "gauntlet") addGauntletDefenseControls(host, actions)
-                if (rewardPanel != null) {
-                    OverlayCycleHelper.appendMultiplayerCycleSection(
-                        context = context,
-                        host = host,
-                        config = config,
-                        mode = mode,
-                        currentScope = cycleScope,
-                        onScopeChange = { key ->
-                            cycleScope = key
-                            refreshTasksUi()
-                        },
-                        onLaunchBasicCycle = { payload ->
-                            actions.onRunSingleTask("basic_cycle", payload)
-                        },
-                    )
-                    host.addView(rewardPanel, OverlayWidgets.vMargin(context, topDp = 8f))
-                }
             }
             "daily_loot" -> {
                 host.addView(OverlayWidgets.makeFieldLabel(context, "优先满星且性能分超过上限 90% 的车，按 KTM → LEAF RC → DS → ZL1 选车。没有时，可用其他有油车辆。"))

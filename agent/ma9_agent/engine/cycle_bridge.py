@@ -238,12 +238,21 @@ def make_cycle_hooks(cycle: Any, host: Any, event: str) -> tuple[Callable[..., s
 
 
 def mp_goal_for_android(event: str, *, live: bool, cycle: Any, pilot: Any,
-                        continue_after_milestone: bool = False) -> tuple[Goal, bool]:
+                        continue_after_milestone: bool = False,
+                        stop_rule: str | None = None,
+                        stop_target_league: str | None = None) -> tuple[Goal, bool]:
     """Resolve ``(goal, use_default_series_goal)`` for Android & ``BasicCycle`` single-round runs."""
     if pilot is not None or (cycle is not None and getattr(cycle, "protected", False)):
         return Goal(), False
     over_cap = bool(continue_after_milestone) and cycle is None
     if event == "classic":
+        if live and cycle is None and stop_rule == "target_league" and stop_target_league:
+            g = classic_goal_from_params({
+                "allow_start_race": True,
+                "stop_rule": "target_league",
+                "stop_target_league": stop_target_league,
+            })
+            return Goal(leagues=g.leagues, optional_milestone=True), False
         has_cap = (live and not over_cap) or (cycle is not None and getattr(cycle, "preview", False))
         return (Goal(milestone=CLASSIC_LIMIT, optional_milestone=True) if has_cap else Goal()), False
     ev = Event.TRIAL if event == "trial" else Event.WEEKEND

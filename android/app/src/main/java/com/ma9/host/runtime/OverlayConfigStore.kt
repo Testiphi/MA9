@@ -69,6 +69,31 @@ class OverlayConfigStore internal constructor(
         const val MAX_CUSTOM_TITLE_LEN = 20
 
         private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
+        private const val KEY_MP_CLASSIC_STOP_RULE = "mp_classic_stop_rule"
+        private const val KEY_MP_CLASSIC_TARGET_LEAGUE = "mp_classic_target_league"
+        private const val KEY_MP_TRIAL_STOP_MILESTONE = "mp_trial_stop_at_milestone"
+        private const val KEY_MP_TRIAL_ALLOW_WEAK = "mp_trial_allow_weak_fallback"
+        private const val KEY_MP_WEEKEND_STOP_MILESTONE = "mp_weekend_stop_at_milestone"
+        private const val KEY_MP_WEEKEND_CAR_SLOTS = "car_slots_mp_weekend"
+
+        val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
+        val MP_TASK_TO_EVENT = linkedMapOf(
+            "mp_classic" to "classic",
+            "mp_trial" to "trial",
+            "mp_weekend" to "weekend",
+        )
+        val MP_EVENT_TO_TASK = mapOf(
+            "classic" to "mp_classic",
+            "trial" to "mp_trial",
+            "weekend" to "mp_weekend",
+        )
+        val MP_LEAGUES = listOf("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇")
+        val MP_CLASSIC_STOP_RULES = linkedMapOf(
+            "series_full" to "刷满里程碑即停",
+            "none" to "不设分数上限持续刷",
+            "target_league" to "达到目标段位即停",
+        )
+        val MP_ROUND_MODES = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完票油", "custom" to "自定义")
         val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
         val GAUNTLET_OPTIONS = (1..5).associate { it.toString() to "${it} 券" }
 
@@ -125,21 +150,29 @@ class OverlayConfigStore internal constructor(
             "harvest" -> setOf("free_rewards")
             "all_unlocked" -> setOf("free_rewards", "daily_loot")
             "daily" -> setOf("free_rewards", "daily_loot", "daily_events")
-            "daily_multiplayer" -> setOf("free_rewards", "daily_loot", "daily_events", "multiplayer")
+            "daily_multiplayer" -> setOf(
+                "free_rewards", "daily_loot", "daily_events",
+                "mp_classic", "mp_trial", "mp_weekend",
+            )
             else -> emptySet()
         }
 
-        val BUSINESS_TASK_IDS = setOf("free_rewards", "daily_loot") + RACE_OPTIONS.keys
+        val BUSINESS_TASK_IDS = setOf(
+            "free_rewards", "daily_loot", "daily_events", "season_events",
+            "mp_classic", "mp_trial", "mp_weekend", "gauntlet",
+        )
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
             TaskSlot("free_rewards", "免费领取", "福利", unlocked = true),
             TaskSlot("daily_loot", "车辆战利品", "战利品", unlocked = true),
-            TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
-            TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
             TaskSlot("daily_events", "寻车、杯赛、条件赛", "每日", unlocked = true),
             TaskSlot("season_events", "赛季特赛", "每日", unlocked = true),
-            TaskSlot("multiplayer", "多人上、中、右", "多人", unlocked = true),
+            TaskSlot("mp_classic", "多人上", "多人", unlocked = true),
+            TaskSlot("mp_trial", "多人中", "多人", unlocked = true),
+            TaskSlot("mp_weekend", "多人下·周末", "多人", unlocked = true),
             TaskSlot("gauntlet", "擂台", "多人", unlocked = true),
+            TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
+            TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
         )
 
         fun serializeQueue(items: List<QueuedTask>): String {
@@ -172,6 +205,17 @@ class OverlayConfigStore internal constructor(
     fun isTaskChecked(taskId: String): Boolean = when (taskId) {
         "free_rewards" -> prefs.getBoolean(KEY_FREE_ENABLED, true)
         "treasure_hunt" -> false
+        in MP_TASK_TO_EVENT -> {
+            val key = "queue_$taskId"
+            if (prefs.contains(key)) {
+                prefs.getBoolean(key, false)
+            } else if (prefs.getBoolean("queue_multiplayer", false)) {
+                multiplayerAllSeries || MP_TASK_TO_EVENT[taskId] == raceEvent("multiplayer")
+            } else {
+                false
+            }
+        }
+        "multiplayer" -> MP_SERIES_TASK_IDS.any { isTaskChecked(it) }
         in RACE_OPTIONS -> prefs.getBoolean("queue_$taskId", false)
         "daily_loot" -> prefs.getBoolean(KEY_LOOT_ENABLED, false)
         "latency_probe" -> prefs.getBoolean(KEY_LATENCY_ENABLED, false)
@@ -184,8 +228,21 @@ class OverlayConfigStore internal constructor(
             prefs.edit().putBoolean(KEY_HUNT_ENABLED, false).apply()
             return
         }
+        if (taskId == "multiplayer") {
+            val edit = prefs.edit().putBoolean("queue_multiplayer", checked)
+            if (checked) {
+                val targetTask = MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic"
+                edit.putBoolean("queue_$targetTask", true)
+            } else {
+                for (id in MP_SERIES_TASK_IDS) edit.putBoolean("queue_$id", false)
+                edit.putBoolean(KEY_MP_ALL_SERIES, false)
+            }
+            edit.apply()
+            return
+        }
         val key = when (taskId) {
             "free_rewards" -> KEY_FREE_ENABLED
+            in MP_TASK_TO_EVENT -> "queue_$taskId"
             in RACE_OPTIONS -> "queue_$taskId"
             "daily_loot" -> KEY_LOOT_ENABLED
             "latency_probe" -> KEY_LATENCY_ENABLED
@@ -237,6 +294,7 @@ class OverlayConfigStore internal constructor(
         "daily_loot" -> lootCarSlotSpec
         "daily_events" -> dailyEventCarSlotSpec
         "season_events" -> seasonEventCarSlotSpec
+        "mp_weekend" -> mpWeekendCarSlotSpec
         else -> ""
     }
 
@@ -245,8 +303,88 @@ class OverlayConfigStore internal constructor(
             "daily_loot" -> lootCarSlotSpec = spec
             "daily_events" -> dailyEventCarSlotSpec = spec
             "season_events" -> seasonEventCarSlotSpec = spec
+            "mp_weekend" -> mpWeekendCarSlotSpec = spec
         }
     }
+
+    // ---- UX-2: independent per-series multiplayer state (classic / trial / weekend) ----
+
+    fun mpMode(taskId: String): String {
+        require(taskId in MP_TASK_TO_EVENT)
+        val key = "${taskId}_mode"
+        val raw = if (prefs.contains(key)) prefs.getString(key, "preview") else prefs.getString("mp_event_mode", "preview")
+        return if (raw == "race") "race" else "preview"
+    }
+
+    fun setMpMode(taskId: String, mode: String) {
+        require(taskId in MP_TASK_TO_EVENT)
+        prefs.edit().putString("${taskId}_mode", if (mode == "race") "race" else "preview").apply()
+    }
+
+    /** Rounds selection for an MP series: "1", "5", "-1" (use available), or "custom". */
+    fun mpRoundsMode(taskId: String): String {
+        require(taskId in MP_TASK_TO_EVENT)
+        val key = "${taskId}_rounds_mode"
+        if (prefs.contains(key)) {
+            val saved = prefs.getString(key, "1")
+            if (saved in MP_ROUND_MODES) return saved!!
+        }
+        val legacy = prefs.all["mp_event_rounds"] as? Int
+        return if (legacy != null && legacy.toString() in ROUND_OPTIONS) legacy.toString() else "1"
+    }
+
+    fun setMpRoundsMode(taskId: String, mode: String) {
+        require(taskId in MP_TASK_TO_EVENT)
+        val clean = if (mode in MP_ROUND_MODES) mode else "1"
+        prefs.edit().putString("${taskId}_rounds_mode", clean).apply()
+    }
+
+    fun mpCustomRounds(taskId: String): Int {
+        require(taskId in MP_TASK_TO_EVENT)
+        return prefs.getInt("${taskId}_custom_rounds", 15).coerceIn(1, 999)
+    }
+
+    fun setMpCustomRounds(taskId: String, rounds: Int) {
+        require(taskId in MP_TASK_TO_EVENT)
+        prefs.edit().putInt("${taskId}_custom_rounds", rounds.coerceIn(1, 999)).apply()
+    }
+
+    var mpClassicStopRule: String
+        get() {
+            val saved = prefs.getString(KEY_MP_CLASSIC_STOP_RULE, null)
+            if (saved in MP_CLASSIC_STOP_RULES) return saved!!
+            return if (prefs.getBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, false)) "none" else "series_full"
+        }
+        set(value) {
+            val clean = if (value in MP_CLASSIC_STOP_RULES) value else "series_full"
+            prefs.edit()
+                .putString(KEY_MP_CLASSIC_STOP_RULE, clean)
+                .putBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, clean == "none")
+                .apply()
+        }
+
+    var mpClassicTargetLeague: String
+        get() = prefs.getString(KEY_MP_CLASSIC_TARGET_LEAGUE, "传奇")?.takeIf { it in MP_LEAGUES } ?: "传奇"
+        set(value) {
+            val clean = if (value in MP_LEAGUES) value else "传奇"
+            prefs.edit().putString(KEY_MP_CLASSIC_TARGET_LEAGUE, clean).apply()
+        }
+
+    var mpTrialStopAtMilestone: Boolean
+        get() = prefs.getBoolean(KEY_MP_TRIAL_STOP_MILESTONE, true)
+        set(value) = prefs.edit().putBoolean(KEY_MP_TRIAL_STOP_MILESTONE, value).apply()
+
+    var mpTrialAllowWeakFallback: Boolean
+        get() = prefs.getBoolean(KEY_MP_TRIAL_ALLOW_WEAK, false)
+        set(value) = prefs.edit().putBoolean(KEY_MP_TRIAL_ALLOW_WEAK, value).apply()
+
+    var mpWeekendStopAtMilestone: Boolean
+        get() = prefs.getBoolean(KEY_MP_WEEKEND_STOP_MILESTONE, true)
+        set(value) = prefs.edit().putBoolean(KEY_MP_WEEKEND_STOP_MILESTONE, value).apply()
+
+    var mpWeekendCarSlotSpec: String
+        get() = prefs.getString(KEY_MP_WEEKEND_CAR_SLOTS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_MP_WEEKEND_CAR_SLOTS, value.trim().take(160)).apply()
 
     var treasureHuntMode: String
         get() = prefs.getString(KEY_HUNT_MODE, "run") ?: "run"
@@ -279,7 +417,17 @@ class OverlayConfigStore internal constructor(
                 update.putInt(choice.key + "_rounds", if (taskId == "daily_events" && value == "condition") -1 else 1)
             }
         }
-        if (taskId == "multiplayer") update.putBoolean(KEY_MP_ALL_SERIES, false)
+        if (taskId == "multiplayer") {
+            update.putBoolean(KEY_MP_ALL_SERIES, false)
+            val targetTask = MP_EVENT_TO_TASK[value] ?: "mp_classic"
+            for (id in MP_SERIES_TASK_IDS) {
+                update.putBoolean("queue_$id", id == targetTask && isTaskChecked("multiplayer"))
+            }
+            if (previous != value || multiplayerAllSeries) {
+                update.putString("${targetTask}_mode", "preview")
+                update.putString("${targetTask}_rounds_mode", "1")
+            }
+        }
         update.apply()
     }
 
@@ -309,7 +457,12 @@ class OverlayConfigStore internal constructor(
         val options = roundOptions(taskId)
         require(rounds.toString() in options)
         if (taskId == "daily_events" && raceEvent(taskId) == "hunt_rank") return
-        prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds).apply()
+        val edit = prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds)
+        if (taskId == "multiplayer") {
+            val targetTask = MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic"
+            edit.putString("${targetTask}_rounds_mode", rounds.toString())
+        }
+        edit.apply()
     }
 
     fun selectRaceMode(taskId: String, mode: String, fromTaskPicker: Boolean = false) {
@@ -317,6 +470,10 @@ class OverlayConfigStore internal constructor(
         val event = raceEvent(taskId)
         val update = prefs.edit().putString(key, event)
             .putString(key + "_mode", if (mode == "race") "race" else "preview")
+        if (taskId == "multiplayer") {
+            val targetTask = MP_EVENT_TO_TASK[event] ?: "mp_classic"
+            update.putString("${targetTask}_mode", if (mode == "race") "race" else "preview")
+        }
         if (supportsTicketRefill(taskId, event)) {
             // Presets and clipboard imports select race mode too. They must not activate a saved preference.
             if (fromTaskPicker && mode == "race") update.putString(refillSelectionKey(taskId), event)
@@ -406,8 +563,10 @@ class OverlayConfigStore internal constructor(
         set(value) = prefs.edit().putBoolean(KEY_LOOT_AUTONAV, value).apply()
 
     var mpContinueAfterMilestone: Boolean
-        get() = prefs.getBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, false)
-        set(value) = prefs.edit().putBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, value).apply()
+        get() = mpClassicStopRule == "none"
+        set(value) {
+            mpClassicStopRule = if (value) "none" else "series_full"
+        }
 
     /** Allow Classic MP to step down to lower leagues when current tier has no fuelled car (default ON). */
     var mpAllowLowerLeagueFallback: Boolean
@@ -427,12 +586,18 @@ class OverlayConfigStore internal constructor(
         set(value) = prefs.edit().putFloat(KEY_PANEL_ALPHA, value.coerceIn(0.70f, 1.0f)).apply()
 
     var selectedTaskId: String
-        get() = (prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards")
-            .takeIf { !isTaskRetired(it) } ?: "free_rewards"
-        set(value) = prefs.edit().putString(
-            KEY_SELECTED_TASK,
-            if (isTaskRetired(value)) "free_rewards" else value,
-        ).apply()
+        get() {
+            val raw = prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards"
+            val mapped = if (raw == "multiplayer") (MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic") else raw
+            return mapped.takeIf { !isTaskRetired(it) } ?: "free_rewards"
+        }
+        set(value) {
+            val mapped = if (value == "multiplayer") (MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic") else value
+            prefs.edit().putString(
+                KEY_SELECTED_TASK,
+                if (isTaskRetired(mapped)) "free_rewards" else mapped,
+            ).apply()
+        }
 
     // ---- UX-1 & F4: flat task ordering, on-demand hiding, and inline custom titles ----
 
@@ -601,7 +766,11 @@ class OverlayConfigStore internal constructor(
         }
         if (preset in setOf("daily", "daily_multiplayer")) {
             val enabled = presetCheckedTaskIds(preset)
-            for (slot in ALL_TASK_SLOTS) setTaskChecked(slot.taskId, slot.taskId in enabled)
+            for (slot in ALL_TASK_SLOTS) {
+                val on = slot.taskId in enabled
+                if (on) setTaskHidden(slot.taskId, false)
+                setTaskChecked(slot.taskId, on)
+            }
             freeRewardsMode = "claim"
             dailyLootMode = "race"
             dailyLootRounds = -1
@@ -610,15 +779,26 @@ class OverlayConfigStore internal constructor(
             selectRaceEvent("daily_events", "hunt")
             selectRaceMode("daily_events", "race")
             selectRaceRounds("daily_events", -1)
-            selectRaceEvent("multiplayer", "classic")
-            selectRaceMode("multiplayer", if ("multiplayer" in enabled) "race" else "preview")
-            selectRaceRounds("multiplayer", -1)
-            mpContinueAfterMilestone = false
-            prefs.edit().putBoolean(KEY_MP_ALL_SERIES, "multiplayer" in enabled).apply()
+            val mpOn = "mp_classic" in enabled
+            for (mpId in MP_SERIES_TASK_IDS) {
+                setMpMode(mpId, if (mpOn) "race" else "preview")
+                setMpRoundsMode(mpId, "-1")
+            }
+            mpClassicStopRule = "series_full"
+            mpTrialStopAtMilestone = true
+            mpWeekendStopAtMilestone = true
+            prefs.edit()
+                .putString("mp_event", "classic")
+                .putString("mp_event_mode", if (mpOn) "race" else "preview")
+                .putInt("mp_event_rounds", -1)
+                .putBoolean("queue_multiplayer", mpOn)
+                .putBoolean(KEY_MP_ALL_SERIES, mpOn)
+                .apply()
             return
         }
         if (preset in setOf("harvest", "all_unlocked")) {
             for (id in RACE_OPTIONS.keys) setTaskChecked(id, false)
+            for (id in MP_SERIES_TASK_IDS) setTaskChecked(id, false)
         }
         when (preset) {
             "harvest" -> {
@@ -665,6 +845,8 @@ class OverlayConfigStore internal constructor(
         "treasure_hunt" -> JSONObject()
             .put("mode", treasureHuntMode)
             .put("account_conflict_policy", accountConflictPolicy)
+        in MP_TASK_TO_EVENT -> buildMpSeriesParams(taskId)
+        "multiplayer" -> buildMpSeriesParams(MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic")
         in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
             .put("rounds", if (raceMode(taskId) == "race") raceRounds(taskId) else 1)
             .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
@@ -731,6 +913,65 @@ class OverlayConfigStore internal constructor(
         else -> JSONObject()
     }
 
+    private fun buildMpSeriesParams(taskId: String): JSONObject {
+        val event = MP_TASK_TO_EVENT.getValue(taskId)
+        val mode = mpMode(taskId)
+        val roundsMode = mpRoundsMode(taskId)
+        val rounds = if (mode != "race") 1 else when (roundsMode) {
+            "1", "5", "-1" -> roundsMode.toInt()
+            else -> -1
+        }
+        return JSONObject()
+            .put("mode", mode)
+            .put("event", event)
+            .put("rounds", rounds)
+            .put("account_conflict_policy", accountConflictPolicy)
+            .put("max_conflict_reconnects", 1)
+            .apply {
+                if (mode == "race" && roundsMode == "custom") {
+                    put("custom_rounds", mpCustomRounds(taskId))
+                }
+                when (taskId) {
+                    "mp_classic" -> {
+                        put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
+                        if (mode == "race") {
+                            when (mpClassicStopRule) {
+                                "none" -> {
+                                    put("continue_after_milestone", true)
+                                    put("stop_rule", "none")
+                                }
+                                "target_league" -> {
+                                    put("stop_rule", "target_league")
+                                    put("stop_target_league", mpClassicTargetLeague)
+                                }
+                                else -> put("stop_rule", "series_full")
+                            }
+                            val choices = rewardChoices()
+                            if (choices.length() > 0) put("reward_choices", choices)
+                        }
+                    }
+                    "mp_trial" -> {
+                        if (mode == "race" && !mpTrialStopAtMilestone) {
+                            put("continue_after_milestone", true)
+                        }
+                        if (mpTrialAllowWeakFallback) {
+                            put("allow_weak_fallback", true)
+                        }
+                    }
+                    "mp_weekend" -> {
+                        if (mode == "race" && !mpWeekendStopAtMilestone) {
+                            put("continue_after_milestone", true)
+                        }
+                        val parsed = CarSlotRangeParser.parse(mpWeekendCarSlotSpec)
+                        if (parsed.slots.isNotEmpty()) {
+                            put("car_slot_spec", CarSlotRangeParser.formatCompactSpec(parsed.slots))
+                            put("car_order", JSONArray(parsed.slots))
+                        }
+                    }
+                }
+            }
+    }
+
     fun buildCheckedQueue(): List<QueuedTask> {
         val out = mutableListOf<QueuedTask>()
         val businessOrder = visibleOrderedBusinessTaskIds()
@@ -738,21 +979,11 @@ class OverlayConfigStore internal constructor(
             .filter { it.unlocked && it.taskId !in BUSINESS_TASK_IDS }
             .map { it.taskId }
         for (taskId in businessOrder + extraUnlocked) {
-            if (isTaskChecked(taskId)) {
-                if (taskId == "multiplayer" && multiplayerAllSeries) {
-                    for (event in RACE_OPTIONS.getValue("multiplayer").events.keys) {
-                        val params = buildParamsFor("multiplayer").put("event", event)
-                        if (event == "classic") {
-                            params.put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
-                        } else {
-                            params.remove("reward_choices")
-                            params.remove("allow_lower_league_fallback")
-                        }
-                        out.add(QueuedTask("multiplayer", params))
-                    }
-                } else {
-                    out.add(QueuedTask(taskId, buildParamsFor(taskId)))
-                }
+            if (!isTaskChecked(taskId)) continue
+            if (taskId in MP_TASK_TO_EVENT) {
+                out.add(QueuedTask("multiplayer", buildMpSeriesParams(taskId)))
+            } else {
+                out.add(QueuedTask(taskId, buildParamsFor(taskId)))
             }
         }
         return out
@@ -770,6 +1001,32 @@ class OverlayConfigStore internal constructor(
             "$modeText · $scope"
         }
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
+        in MP_TASK_TO_EVENT -> {
+            val mode = mpMode(taskId)
+            if (mode != "race") {
+                "选车预演"
+            } else {
+                val rMode = mpRoundsMode(taskId)
+                val rLabel = when (rMode) {
+                    "custom" -> "${mpCustomRounds(taskId)} 局"
+                    else -> MP_ROUND_MODES[rMode] ?: "1 局"
+                }
+                val extra = when (taskId) {
+                    "mp_classic" -> when (mpClassicStopRule) {
+                        "none" -> " · 满额续刷"
+                        "target_league" -> " · 到${mpClassicTargetLeague}停"
+                        else -> " · 刷满即停"
+                    }
+                    "mp_trial" -> buildString {
+                        if (!mpTrialStopAtMilestone) append(" · 续刷")
+                        if (mpTrialAllowWeakFallback) append(" · 弱车兜底")
+                    }
+                    "mp_weekend" -> if (!mpWeekendStopAtMilestone) " · 续刷" else " · 刷满即停"
+                    else -> ""
+                }
+                "实车 · $rLabel$extra"
+            }
+        }
         in RACE_OPTIONS -> (if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
             else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
             ticketBadge(taskId) +

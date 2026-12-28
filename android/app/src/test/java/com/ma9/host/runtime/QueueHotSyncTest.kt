@@ -94,4 +94,31 @@ class QueueHotSyncTest {
         assertFalse(res.stopCurrent)
         assertFalse(res.changed)
     }
+
+    @Test
+    fun splitMultiplayerSeriesHaveIsolatedKeysSoCheckingTrialNeverStopsRunningClassic() {
+        val classic = task("multiplayer", "event" to "classic", "mode" to "race", "rounds" to 5)
+        val trial = task("multiplayer", "event" to "trial", "mode" to "race", "rounds" to 5)
+        val weekend = task("multiplayer", "event" to "weekend", "mode" to "race", "rounds" to 1)
+        assertEquals("multiplayer:classic", QueueHotSync.taskKey(classic))
+        assertEquals("multiplayer:trial", QueueHotSync.taskKey(trial))
+        assertEquals("multiplayer:weekend", QueueHotSync.taskKey(weekend))
+
+        val hot = QueueHotSync(listOf(classic), hotSyncEnabled = true)
+        assertEquals("classic", hot.takeNext()!!.second.params.getString("event"))
+
+        // While classic is running, user enables trial & weekend -> classic keeps running, trial & weekend queued!
+        val res1 = hot.syncFromCheckedQueue(listOf(classic, trial, weekend))
+        assertFalse(res1.stopCurrent)
+        assertTrue(res1.changed)
+        assertEquals(2, res1.remainingCount)
+
+        // User reorders weekend before trial while classic is still running -> updated in pending only!
+        val res2 = hot.syncFromCheckedQueue(listOf(classic, weekend, trial))
+        assertFalse(res2.stopCurrent)
+        assertTrue(res2.changed)
+        assertEquals("weekend", hot.takeNext()!!.second.params.getString("event"))
+        assertEquals("trial", hot.takeNext()!!.second.params.getString("event"))
+        assertNull(hot.takeNext())
+    }
 }

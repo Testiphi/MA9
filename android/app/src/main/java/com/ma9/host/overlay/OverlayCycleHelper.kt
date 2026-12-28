@@ -146,7 +146,7 @@ internal object OverlayCycleHelper {
                     hPadDp = 12f,
                     textSizeSp = 12f,
                     onClick = {
-                        if (config.buildParamsFor("multiplayer").optString("mode") == mode) {
+                        if (config.mpMode("mp_trial") == mode) {
                             onLaunchBasicCycle(buildTrialContinuousPayload(config))
                         }
                     },
@@ -195,7 +195,7 @@ internal object OverlayCycleHelper {
                     hPadDp = 10f,
                     textSizeSp = 11.5f,
                     onClick = {
-                        if (config.buildParamsFor("multiplayer").optString("mode") == mode) {
+                        if (config.mpMode("mp_trial") == mode) {
                             val spec = BasicCycleSpec(
                                 mode = mode,
                                 kind = kind,

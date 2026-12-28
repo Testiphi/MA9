@@ -414,7 +414,10 @@ internal class OverlayStatsTracker(
             s.contains("免费福利") -> "free_rewards"
             s.contains("狂飙寻宝") -> "treasure_hunt"
             s.contains("擂台日常") -> "gauntlet"
-            s.contains("多人游戏") -> "multiplayer"
+            s.contains("多人上") -> "mp_classic"
+            s.contains("多人中") -> "mp_trial"
+            s.contains("多人下") || s.contains("多人右") -> "mp_weekend"
+            s.contains("多人游戏") -> "mp_classic"
             s.contains("赛季特赛") -> "season_events"
             s.contains("每日赛事") -> "daily_events"
             s.contains("战利品") -> "daily_loot"
@@ -428,7 +431,10 @@ internal class OverlayStatsTracker(
         line.contains("[免费福利]") -> "free_rewards"
         line.contains("[狂飙寻宝]") -> "treasure_hunt"
         line.contains("[擂台日常]") -> "gauntlet"
-        line.contains("[多人游戏]") -> "multiplayer"
+        line.contains("[多人上]") -> "mp_classic"
+        line.contains("[多人中]") -> "mp_trial"
+        line.contains("[多人下]") || line.contains("[多人右]") -> "mp_weekend"
+        line.contains("[多人游戏]") -> "mp_classic"
         line.contains("[赛季特赛]") -> "season_events"
         line.contains("[每日赛事]") -> "daily_events"
         line.contains("[车辆战利品]") -> "daily_loot"
@@ -485,11 +491,35 @@ internal object OverlayConfigCodec {
         queue.put("daily_loot", config.isTaskChecked("daily_loot"))
         for (slot in OverlayConfigStore.ALL_TASK_SLOTS) {
             val id = slot.taskId
-            if (!slot.unlocked || id !in OverlayConfigStore.RACE_OPTIONS) continue
+            if (!slot.unlocked) continue
+            if (id in OverlayConfigStore.MP_TASK_TO_EVENT) {
+                queue.put(id, config.isTaskChecked(id))
+                val mp = JSONObject()
+                    .put("mode", config.mpMode(id))
+                    .put("rounds_mode", config.mpRoundsMode(id))
+                    .put("custom_rounds", config.mpCustomRounds(id))
+                when (id) {
+                    "mp_classic" -> {
+                        mp.put("stop_rule", config.mpClassicStopRule)
+                        mp.put("target_league", config.mpClassicTargetLeague)
+                        mp.put("allow_lower_league_fallback", config.mpAllowLowerLeagueFallback)
+                    }
+                    "mp_trial" -> {
+                        mp.put("stop_at_milestone", config.mpTrialStopAtMilestone)
+                        mp.put("allow_weak_fallback", config.mpTrialAllowWeakFallback)
+                    }
+                    "mp_weekend" -> {
+                        mp.put("stop_at_milestone", config.mpWeekendStopAtMilestone)
+                        if (config.mpWeekendCarSlotSpec.isNotEmpty()) mp.put("car_slot_spec", config.mpWeekendCarSlotSpec)
+                    }
+                }
+                root.put(id, mp)
+                continue
+            }
+            if (id !in OverlayConfigStore.RACE_OPTIONS) continue
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
-            if (id == "multiplayer") race.put("allow_lower_league_fallback", config.mpAllowLowerLeagueFallback)
             if (id in setOf("daily_events", "season_events")) {
                 val spec = config.carSlotSpecFor(id)
                 if (spec.isNotEmpty()) race.put("car_slot_spec", spec)
@@ -590,6 +620,101 @@ internal object OverlayConfigCodec {
                 }
             }
             if (renamed) diffs.add("自定义任务名已更新")
+        }
+
+        // UX-2: import independent mp_classic / mp_trial / mp_weekend (or migrate legacy "multiplayer")
+        val hasSplitMp = OverlayConfigStore.MP_SERIES_TASK_IDS.any {
+            obj.has(it) || obj.optJSONObject("queue")?.has(it) == true
+        }
+        if (hasSplitMp) {
+            for (mpId in OverlayConfigStore.MP_SERIES_TASK_IDS) {
+                val label = config.defaultTitleFor(mpId)
+                obj.optJSONObject("queue")?.let { q ->
+                    applyBool(diffs, "队列·$label", config.isTaskChecked(mpId), q, mpId) {
+                        config.setTaskChecked(mpId, it)
+                    }
+                }
+                obj.optJSONObject(mpId)?.let { mp ->
+                    if (mp.has("mode")) {
+                        val nextMode = if (mp.optString("mode") == "race") "race" else "preview"
+                        if (nextMode != config.mpMode(mpId)) {
+                            config.setMpMode(mpId, nextMode)
+                            diffs.add("$label：${if (nextMode == "race") "实车开赛" else "仅选车预演"}")
+                        }
+                    }
+                    if (mp.has("rounds_mode")) {
+                        val rm = mp.optString("rounds_mode", "1")
+                        if (rm in OverlayConfigStore.MP_ROUND_MODES && rm != config.mpRoundsMode(mpId)) {
+                            config.setMpRoundsMode(mpId, rm)
+                            diffs.add("${label}局数档位已更新")
+                        }
+                    }
+                    if (mp.has("custom_rounds")) {
+                        val cr = mp.optInt("custom_rounds", config.mpCustomRounds(mpId)).coerceIn(1, 999)
+                        if (cr != config.mpCustomRounds(mpId)) {
+                            config.setMpCustomRounds(mpId, cr)
+                            diffs.add("${label}自定义局数改为 $cr")
+                        }
+                    }
+                    when (mpId) {
+                        "mp_classic" -> {
+                            if (mp.has("stop_rule")) {
+                                val sr = mp.optString("stop_rule", "series_full")
+                                if (sr in OverlayConfigStore.MP_CLASSIC_STOP_RULES && sr != config.mpClassicStopRule) {
+                                    config.mpClassicStopRule = sr
+                                    diffs.add("多人上达标停止已更新")
+                                }
+                            }
+                            if (mp.has("target_league")) {
+                                val lg = mp.optString("target_league", "传奇")
+                                if (lg in OverlayConfigStore.MP_LEAGUES && lg != config.mpClassicTargetLeague) {
+                                    config.mpClassicTargetLeague = lg
+                                    diffs.add("多人上目标段位改为 $lg")
+                                }
+                            }
+                            applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, mp, "allow_lower_league_fallback") {
+                                config.mpAllowLowerLeagueFallback = it
+                            }
+                        }
+                        "mp_trial" -> {
+                            applyBool(diffs, "多人中·刷满即停", config.mpTrialStopAtMilestone, mp, "stop_at_milestone") {
+                                config.mpTrialStopAtMilestone = it
+                            }
+                            applyBool(diffs, "多人中·允许弱车兜底", config.mpTrialAllowWeakFallback, mp, "allow_weak_fallback") {
+                                config.mpTrialAllowWeakFallback = it
+                            }
+                        }
+                        "mp_weekend" -> {
+                            applyBool(diffs, "多人下·刷满即停", config.mpWeekendStopAtMilestone, mp, "stop_at_milestone") {
+                                config.mpWeekendStopAtMilestone = it
+                            }
+                            if (mp.has("car_slot_spec")) {
+                                val spec = mp.optString("car_slot_spec", "").trim().take(160)
+                                if (spec != config.mpWeekendCarSlotSpec) {
+                                    config.mpWeekendCarSlotSpec = spec
+                                    diffs.add("多人下顺位：${spec.ifEmpty { "自动" }}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (obj.has("multiplayer")) {
+            val mp = obj.optJSONObject("multiplayer")
+            val ev = mp?.optString("event").orEmpty()
+            val mapped = OverlayConfigStore.MP_EVENT_TO_TASK[ev]
+            if (mapped != null) {
+                val checked = obj.optJSONObject("queue")?.optBoolean("multiplayer", false) == true
+                for (id in OverlayConfigStore.MP_SERIES_TASK_IDS) config.setTaskChecked(id, id == mapped && checked)
+                val mode = if (mp?.optString("mode") == "race") "race" else "preview"
+                config.setMpMode(mapped, mode)
+                if (mp?.has("allow_lower_league_fallback") == true) {
+                    applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, mp, "allow_lower_league_fallback") {
+                        config.mpAllowLowerLeagueFallback = it
+                    }
+                }
+                diffs.add("已迁移旧版多人配置至 ${config.defaultTitleFor(mapped)}")
+            }
         }
 
         for (slot in OverlayConfigStore.ALL_TASK_SLOTS.filter {

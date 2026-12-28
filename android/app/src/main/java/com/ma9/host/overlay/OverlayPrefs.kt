@@ -9,7 +9,12 @@ import com.ma9.host.runtime.OverlayConfigStore
  * Overlay-exclusive persisted UI & mobile hangup protection preferences.
  * The task builder owns the shared account policy and its first-run default.
  */
-internal class OverlayPrefs(context: Context) {
+internal class OverlayPrefs internal constructor(
+    private val prefs: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE),
+    )
 
     companion object {
         const val DOCK_PILL = "pill"
@@ -50,9 +55,7 @@ internal class OverlayPrefs(context: Context) {
         private const val KEY_CUSTOM_BALL_Y_RATIO = "overlay_ui_custom_ball_y_ratio"
     }
 
-    private val taskConfig = OverlayConfigStore(context)
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE)
+    private val taskConfig = OverlayConfigStore(prefs)
 
     var dockMode: String
         get() = prefs.getString(KEY_DOCK_MODE, DOCK_PILL) ?: DOCK_PILL
