@@ -313,7 +313,6 @@ def loaded(then: str | None = None):
 def _own_pending_start(run, now) -> bool:
     entry = run.race
     return bool(entry is not None and entry.phase in (L.ARMED, L.PRESSED, L.ACCEPTED)
-                and run.permit is not None and run.permit.used and run.permit.entry is entry
                 and entry.id == run.start and not getattr(run.memo, "driven", False)
                 and run.arrived - run.idle_until <= QUICK)
 
@@ -327,13 +326,15 @@ def dismiss_server_error(run, now):
 
 
 def refused(run, now):
-    """Separate safe dismissal from authorizing retry of this run's own pending start."""
+    """Separate safe dismissal from authorizing retry of a freshly awaited pending start."""
     ok = now.facts.get("dismissible", bool(now.facts.get("code") and "X" in now.read.controls))
     if not ok or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None:
         return Wait("unreadable_refusal")
+    if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED) and run.streak < REFUSAL:
+        return Wait("confirming_refusal")
     if _own_pending_start(run, now):
-        if not now.facts.get("code") or run.streak < REFUSAL:
-            return Wait("confirming_refusal")
+        if not now.facts.get("code"):
+            return Wait("unreadable_refusal")
         run.saw(L.REJECTED, code=now.facts["code"])
         return Go("refused")
     return Press("X", Effect.DISMISS)

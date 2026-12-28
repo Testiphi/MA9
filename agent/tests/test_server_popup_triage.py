@@ -207,17 +207,12 @@ class ServerPopupTriageTests(unittest.TestCase):
         self.assertNotEqual(entry.phase, L.REJECTED)
         self.assertEqual(entry.phase, L.UNCREDITED)
 
-        # 2) Inherited L.ACCEPTED start (run.permit is None) with matching seen during reconcile -> never REJECTED!
-        stage = {"n": 0, "closed": False}
-        def inherited_screen():
-            if stage["closed"]:
-                return Screen("home", dict(blue_tokens=100, coins=5000))
-            stage["n"] += 1
-            if stage["n"] <= 4:
-                return Screen("matching", dict(matchmaking=True))
-            return Screen("server_error", dict(code="server_busy", dismissible=True), buttons=("X",))
-
-        rig2 = self._make_rig(inherited_screen)
+        # 2) Inherited L.ACCEPTED start WITHOUT recent matching -> dismisses X safely, never REJECTED!
+        stage = {"closed": False}
+        rig2 = self._make_rig(lambda: (
+            Screen("home", dict(blue_tokens=100, coins=5000)) if stage["closed"]
+            else Screen("server_error", dict(code="server_busy", dismissible=True), buttons=("X",))
+        ))
         p2 = rig2.ledger.reserve("classic", session=rig2.gateway.purse.session, before=(100, 5000))
         rig2.ledger.arm(p2)
         rig2.ledger.advance(L.PRESSED)
@@ -236,6 +231,29 @@ class ServerPopupTriageTests(unittest.TestCase):
         self.assertIn("X", rig2.taps)
         self.assertNotEqual(outcome2.fault, Fault.REFUSED)
         self.assertNotEqual(next(iter(rig2.ledger.entries.values())).phase, L.REJECTED)
+
+        # 3) Inherited L.ACCEPTED start WITH matching still cannot auto-retry on Android (retry_safe=False)!
+        stage3 = {"n": 0, "closed": False}
+        def inherited_matching():
+            if stage3["closed"]:
+                return Screen("home", dict(blue_tokens=100, coins=5000))
+            stage3["n"] += 1
+            if stage3["n"] <= 4:
+                return Screen("matching", dict(matchmaking=True))
+            return Screen("server_error", dict(code="server_busy", dismissible=True), buttons=("X",))
+
+        rig3 = self._make_rig(inherited_matching)
+        p3 = rig3.ledger.reserve("classic", session=rig3.gateway.purse.session, before=(100, 5000))
+        rig3.ledger.arm(p3)
+        rig3.ledger.advance(L.PRESSED)
+        rig3.ledger.advance(L.ACCEPTED)
+        orig3 = rig3.tap
+        rig3.tap = lambda x, y: (orig3(x, y), stage3.__setitem__("closed", stage3["closed"] or rig3.taps[-1] == "X"))[0]
+        job3 = MultiplayerJob(rig3.gateway, rig3.clock, NS(), Goal(milestone=100), journal=rig3.journal)
+        camp3 = Campaign([Plan(job3)], rig3.ledger, rig3.clock, rig3.folder / "board.json",
+                         restart=None, recovery=Recovery(ladders(retry_refused=True)), retry_navigation=True)
+        halt3 = camp3._once(camp3.plans[0], {job3.name: 0})
+        self.assertIsNotNone(halt3)  # Inherited start never auto-retries on navigation-only Android host!
 
     def test_stale_or_reused_ocr_frame_never_dismisses_or_marks_rejected(self):
         from ma9_agent.engine.evidence import Sighting, PageRead, Control
