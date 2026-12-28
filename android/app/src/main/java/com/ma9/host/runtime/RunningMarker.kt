@@ -1,0 +1,76 @@
+package com.ma9.host.runtime
+
+import com.ma9.host.BuildConfig
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Tracks active automation runs via `<dataRoot>/debug/running.marker` to detect
+ * unclean process termination (Android LMK / battery optimizer background kill).
+ *
+ * Strictly privacy-safe: stores only non-PII task metadata and process PID.
+ */
+internal object RunningMarker {
+    private const val REL_PATH = "debug/running.marker"
+
+    data class UncleanExitNotice(
+        val taskId: String,
+        val taskLabel: String,
+        val previousPid: Int,
+        val startedEpochMs: Long,
+        val messageZh: String,
+    )
+
+    fun markerFile(dataRoot: File): File = File(dataRoot, REL_PATH)
+
+    fun markRunning(
+        dataRoot: File,
+        taskId: String,
+        taskLabel: String,
+        pid: Int,
+        nowMs: Long = System.currentTimeMillis(),
+        appVersion: String = BuildConfig.VERSION_NAME,
+        revision: String = BuildConfig.SOURCE_REVISION,
+    ): Boolean = runCatching {
+        val target = markerFile(dataRoot)
+        target.parentFile?.mkdirs()
+        val payload = JSONObject()
+            .put("schema_version", 1)
+            .put("pid", pid)
+            .put("task_id", taskId.take(48))
+            .put("task_label", taskLabel.take(64))
+            .put("started_epoch_ms", nowMs)
+            .put("app_version", appVersion.take(32))
+            .put("revision", revision.take(16))
+        val tmp = File(target.parentFile, ".running.marker.$pid.tmp")
+        tmp.writeText(payload.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(payload.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+        true
+    }.getOrDefault(false)
+
+    fun clear(dataRoot: File): Boolean = runCatching {
+        val f = markerFile(dataRoot)
+        !f.exists() || f.delete()
+    }.getOrDefault(false)
+
+    /**
+     * Detect and consume a stale `running.marker` left behind by a killed previous process.
+     * Returns `null` if no marker exists or if it belongs to the current live PID.
+     */
+    fun consumeUncleanExit(dataRoot: File, currentPid: Int): UncleanExitNotice? {
+        val file = markerFile(dataRoot)
+        if (!file.isFile) return null
+        val parsed = runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
+        val prevPid = parsed?.optInt("pid", -1) ?: -1
+        if (prevPid == currentPid && currentPid > 0) return null
+        runCatching { file.delete() }
+        val taskId = parsed?.optString("task_id", "").orEmpty().ifBlank { "unknown" }
+        val rawLabel = parsed?.optString("task_label", "").orEmpty().ifBlank { "自动任务" }
+        val started = parsed?.optLong("started_epoch_ms", 0L) ?: 0L
+        val msg = "检测到上次运行「$rawLabel」期间应用被系统后台回收，已自动停止，请先核对游戏画面与余油后再继续"
+        return UncleanExitNotice(taskId, rawLabel, prevPid, started, msg)
+    }
+}

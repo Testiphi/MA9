@@ -281,6 +281,21 @@ class PythonBridge(
         fun resetRouteShare(dataRootPath: String): JSONObject =
             JSONObject(extModule().callAttr("reset_route_share_json", dataRootPath).toString())
 
+        fun encodeRecordedRouteShare(
+            city: String,
+            track: String,
+            eventsJson: String,
+            kind: String = "strategy_v2",
+            eventId: Int = 0,
+            title: String = "",
+            notes: String = "",
+        ): JSONObject = JSONObject(
+            extModule().callAttr(
+                "encode_recorded_route_share_json",
+                city, track, eventsJson, kind, eventId, title, notes,
+            ).toString(),
+        )
+
         fun getWebhookConfig(dataRootPath: String): JSONObject {
             val py = Python.getInstance()
             val mod = py.getModule("ma9_agent.android_host")

@@ -25,6 +25,7 @@ import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.FirstAnomalyFreezer
 import com.ma9.host.runtime.GauntletDefensePolicy
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
@@ -34,6 +35,7 @@ import com.ma9.host.runtime.LootRunLedger
 import com.ma9.host.runtime.QueueHotSync
 import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
+import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.runtime.TicketRefillPolicy
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
@@ -295,6 +297,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     @Volatile
     private var activeHotQueue: QueueHotSync? = null
+
+    private val firstAnomalyFreezer = FirstAnomalyFreezer()
 
     @Volatile
     private var lastQueue: List<OverlayConfigStore.QueuedTask> = emptyList()
@@ -591,6 +595,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
         Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
+        RunningMarker.consumeUncleanExit(File(dataRootPath()), android.os.Process.myPid())?.let { notice ->
+            lastStopReason = notice.messageZh
+            broadcastLog("[系统回收] ${notice.messageZh}")
+            broadcastSnapshot(currentSnapshot.copy(detail = notice.messageZh))
+        }
     }
 
     override fun exportMaskedDiagnostic(done: (String) -> Unit) =
@@ -898,6 +907,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             !qualifier && !rankClaim && !recoverInterrupted && grants.isEmpty()
         val hotQueue = if (cycleRequest == null) QueueHotSync(queueCopy, hotSyncEligible) else null
         activeHotQueue = hotQueue
+        firstAnomalyFreezer.beginRun()
         isTaskRunning = true
         lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim &&
             !recoverInterrupted && grants.isEmpty()) queueCopy else emptyList()
@@ -999,6 +1009,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     activeTaskId = item.taskId
                     activeParams = item.params
                     val stepLabel = currentActiveLabel()
+                    RunningMarker.markRunning(
+                        File(dataRootPath()),
+                        item.taskId,
+                        taskLabelOf(item.taskId, item.params),
+                        android.os.Process.myPid(),
+                    )
                     if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
                         publishState(HostRunState.RUNNING, "运行中：$stepLabel")
                     }
@@ -1111,6 +1127,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         rotationEmergency = true
                         rotationStopReason = result.optString("stop_reason").ifBlank { status }
                         runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
+                        freezeFirstAnomalySnapshot(item.taskId, status, rotationStopReason ?: status, summary)
                         finalDetail = summary
                         broadcastLog("[安全停机] $stepLabel · $summary")
                         if (item.taskId != "webhook_test") runCatching {
@@ -1174,10 +1191,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     "已停止（$reasonZh）· 点↻可重开"
                 } else {
                     lastStopReason = "运行异常：$msg"
+                    freezeFirstAnomalySnapshot(activeTaskId ?: "unknown", "exception", exc.javaClass.simpleName, "运行异常：$msg")
                     "运行异常：$msg"
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
+                RunningMarker.clear(File(dataRootPath()))
                 inputSuspendController.endRun()
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
@@ -1205,6 +1224,41 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
             }
+        }
+    }
+
+    private fun freezeFirstAnomalySnapshot(
+        taskId: String,
+        status: String,
+        reasonCode: String,
+        summary: String,
+    ) {
+        val data = File(dataRootPath())
+        val (cw, ch) = OverlayDiagnosticSummary.normalizedCanvasSize(
+            captureManager.captureWidth,
+            captureManager.captureHeight,
+        )
+        val matching = captureManager.isCaptureCurrent()
+        val canvas = com.ma9.host.overlay.DiagnosticEngineJournal.Canvas(
+            width = cw,
+            height = ch,
+            safeLeft = if (matching) captureManager.safeInsetLeft720p else -1,
+            safeRight = if (matching) captureManager.safeInsetRight720p else -1,
+            versionName = com.ma9.host.BuildConfig.VERSION_NAME,
+            versionCode = com.ma9.host.BuildConfig.VERSION_CODE,
+            revision = com.ma9.host.BuildConfig.SOURCE_REVISION,
+        )
+        val frozen = firstAnomalyFreezer.freezeOnce(
+            dataRoot = data,
+            taskId = taskId,
+            status = status,
+            reasonCode = reasonCode,
+            summaryText = summary,
+            canvas = canvas,
+            rgbaFrame = captureManager.latestCapturedFrameSnapshot(),
+        )
+        if (frozen) {
+            broadcastLog("[诊断] 已冻结首次异常脱敏证据（导出带图诊断包时将一并附带）")
         }
     }
 
@@ -1372,6 +1426,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9AccessibilityService.removeConnectionListener(a11yConnectionListener)
         removeLogListener(overlayLogListener)
         EmergencyStopBus.triggerStop("service_destroyed")
+        RunningMarker.clear(File(dataRootPath()))
         isProjectionReady = false
         isTaskRunning = false
         overlayController.dismiss()

@@ -337,6 +337,35 @@ def export_current_route_share_json(bundle_root: str | Path, data_root: str | Pa
         return json.dumps(dict(ok=False, message_zh="暂无可复制的路线，请先导入有效路线码"), ensure_ascii=False)
 
 
+def encode_recorded_route_share_json(
+    city: str,
+    track: str,
+    events_json: str,
+    kind: str = "strategy_v2",
+    event_id: int = 0,
+    title: str = "",
+    notes: str = "",
+) -> str:
+    """Convert lightweight in-app recorded action events JSON into a verified ``MA9R1:`` share code."""
+    from .engine.route_recorder import record_to_daily_loot_share, record_to_strategy_v2_share
+
+    try:
+        events = json.loads(str(events_json or "[]"))
+        if not isinstance(events, list):
+            raise ValueError("events_json must be a JSON array")
+        if kind == KIND_DAILY_LOOT:
+            res = record_to_daily_loot_share(city, track, int(event_id), events, title=title)
+        else:
+            res = record_to_strategy_v2_share(city, track, events, title=title, notes=notes)
+        res["message_zh"] = f"已生成路线码（{res['action_count']} 步），可复制或导入使用"
+        return json.dumps(res, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps(
+            {"ok": False, "message_zh": f"路线录制转换失败：{type(exc).__name__}"},
+            ensure_ascii=False,
+        )
+
+
 def reset_route_share_json(data_root: str | Path) -> str:
     d_root = Path(data_root).resolve()
     reset_route_overrides(d_root)

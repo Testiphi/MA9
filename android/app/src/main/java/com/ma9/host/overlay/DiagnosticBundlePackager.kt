@@ -102,6 +102,8 @@ internal object DiagnosticBundlePackager {
     }
 
     /** Plain RGBA PNG with no EXIF, text chunks, row padding or Android bitmap dependency. */
+    internal fun encodeMaskedPng(frame: ScreenCaptureManager.RgbaFrame): ByteArray = maskedPng(frame)
+
     private fun maskedPng(frame: ScreenCaptureManager.RgbaFrame): ByteArray {
         val (width, height, stride, rgba) = frame
         require(width > height) { "请先在游戏横屏时运行页面自检" }
@@ -178,6 +180,7 @@ internal object DiagnosticBundlePackager {
         frameHeight = frame.height,
         engineDataRoot = dataRoot,
         engineCanvas = canvas,
+        includeFirstAnomaly = true,
     ).copy(topBarMasked = true)
 
     fun writeDiagnosticZip(
@@ -190,6 +193,7 @@ internal object DiagnosticBundlePackager {
         maxRetained: Int = MAX_RETAINED_BUNDLES,
         engineDataRoot: File? = null,
         engineCanvas: DiagnosticEngineJournal.Canvas? = null,
+        includeFirstAnomaly: Boolean = false,
     ): BundleResult {
         outputFile.parentFile?.mkdirs()
         val sanitizedSummary = OverlayDiagnosticSummary.sanitizeDiagnosticText(summaryText)
@@ -198,6 +202,11 @@ internal object DiagnosticBundlePackager {
         val hasPng = pngBytes != null && pngBytes.isNotEmpty()
         val engineBody = if (engineDataRoot != null && engineCanvas != null) {
             runCatching { DiagnosticEngineJournal.collect(engineDataRoot, engineCanvas) }.getOrNull()
+        } else {
+            null
+        }
+        val firstAnomaly = if (includeFirstAnomaly && engineDataRoot != null) {
+            com.ma9.host.runtime.FirstAnomalyFreezer.readFrozen(engineDataRoot)
         } else {
             null
         }
@@ -214,6 +223,17 @@ internal object DiagnosticBundlePackager {
                     ENTRY_FRAME_NOTE,
                     "为保护隐私，诊断包不包含截图。".toByteArray(Charsets.UTF_8),
                 )
+            }
+            if (firstAnomaly != null) {
+                writeEntry(zos, com.ma9.host.runtime.FirstAnomalyFreezer.FILE_META,
+                    firstAnomaly.metaJson.toByteArray(Charsets.UTF_8))
+                if (firstAnomaly.journalText.isNotBlank()) {
+                    writeEntry(zos, com.ma9.host.runtime.FirstAnomalyFreezer.FILE_JOURNAL,
+                        firstAnomaly.journalText.toByteArray(Charsets.UTF_8))
+                }
+                firstAnomaly.maskedPngBytes?.let { bytes ->
+                    writeEntry(zos, com.ma9.host.runtime.FirstAnomalyFreezer.FILE_FRAME, bytes)
+                }
             }
         }
 
