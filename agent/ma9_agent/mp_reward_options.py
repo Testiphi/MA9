@@ -1,6 +1,7 @@
 """Two optional catalogue choices shared by single multiplayer and rotation."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -55,6 +56,32 @@ def checked_choices(values):
     return chosen
 
 
+def sanitize_reward_choices(values, valid_ids=None) -> dict[str, str | list[str]]:
+    """Ignore stale selections when reading saved options at runtime."""
+    if not isinstance(values, Mapping):
+        return {}
+
+    def valid(item):
+        if not isinstance(item, str) or not re.fullmatch("car_[0-9a-f]{16}", item):
+            return False
+        try:
+            return valid_ids is None or item in valid_ids
+        except (TypeError, ValueError):
+            return False
+
+    chosen = {}
+    for kind, value in values.items():
+        if kind not in KINDS:
+            continue
+        if isinstance(value, str) and valid(value):
+            chosen[kind] = value
+        elif isinstance(value, (list, tuple)):
+            ordered = dict.fromkeys(item for item in value if valid(item))
+            if ordered:
+                chosen[kind] = list(ordered)[:MAX_REWARD_CHOICES]
+    return chosen
+
+
 def interface_choices(context):
     return checked_choices({
         kind:attachment(context,"多人_配置_优先"+label,keys=("car",),
@@ -92,9 +119,9 @@ def verified_model(maker, model, storage):
 
 class CatalogPicker:
     """Resolve nicknames to catalogue IDs in the UI. Compare real labels at runtime."""
-    def __init__(self, root, choices):
+    def __init__(self, root, choices, *, strict: bool = True):
         self.titles = _titles(Path(root))
-        self.choices = checked_choices(choices)
+        self.choices = checked_choices(choices) if strict else sanitize_reward_choices(choices, self.titles)
         self._ordered = {
             kind: ((val,) if isinstance(val, str) else tuple(val))
             for kind, val in self.choices.items()

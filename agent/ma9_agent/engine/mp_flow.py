@@ -482,7 +482,8 @@ def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result",
 
 def claim_dynamic_reward(run, now):
     """Pick a verified free dynamic-reward card first, then confirm only once the green tick & button light up."""
-    return Press("确认" if now.facts.get("selected") is not None else "选择", Effect.CONTINUE)
+    from .dynamic_reward_picker import claim_dynamic_reward as _claim
+    return _claim(run, now)
 
 
 def decline_triple_offer(run, now):

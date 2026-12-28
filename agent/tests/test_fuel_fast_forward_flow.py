@@ -69,13 +69,16 @@ class _Fixture:
         self.offers = []
         self.observations = []
         self.delivery = True
+        self.attempts = []
         self.after_look = None
 
     def sleep(self, seconds):
         self.now += seconds
 
     def tap(self, x, y):
-        self.touches.append((x, y))
+        self.attempts.append((x, y))
+        if self.delivery:
+            self.touches.append((x, y))
         return self.delivery
 
     def plate(self, fuel=1, *, make="LEGO TECHNIC", model="ugatti Chiron Pur S", score=4595):
@@ -221,9 +224,9 @@ class FuelFastForwardFlowTests(TestCase):
                 self.assertIsNone(f.handle())
                 self.assertEqual(f.touches, [])
 
-    def test_conflicting_offer_or_buttons_never_have_a_click_target(self):
+    def test_unsafe_close_rejected_and_invalid_refill_only_closes(self):
         for case in ("changed", "left", "below_panel", "cross", "shift", "ad_as_free", "ad_point", "exhausted",
-                     "quota", "unknown", "occluded", "stale", "reused", "partial", "scale"):
+                     "quota", "unknown", "occluded", "right_covered", "ad_flip", "stale", "reused", "partial", "scale"):
             with self.subTest(case=case):
                 f = self.fixture()
                 panel = {
@@ -234,32 +237,43 @@ class FuelFastForwardFlowTests(TestCase):
                     "exhausted": replace(f.free, remaining=0),
                     "unknown": replace(f.ad, right="unknown"),
                 }.get(case, f.free)
-                second = {"changed": f.ad, "shift": replace(f.free, right_point=(842, 540)),
+                second = {"ad_flip": f.ad, "shift": replace(f.free, right_point=(842, 540)),
                           "quota": replace(f.free, remaining=40)}.get(case, panel)
                 f.modal(panel)
                 frame = None
                 if case == "occluded":
+                    frame = bind_capture(f.frame.copy(), layout=f.layout, overlay=(1020, 205, 1060, 245))
+                if case == "right_covered":
                     frame = bind_capture(f.frame.copy(), layout=f.layout, overlay=(815, 525, 850, 555))
                 if case == "scale":
                     frame = np.zeros((720, 1600, 3), np.uint8)
                 f.modal(second, more=[_word("观看广告", *f.right)] if case == "ad_as_free" else [], frame=frame)
+                if case == "changed":
+                    f.offers[-1] = None
                 if case in ("stale", "reused", "partial"):
                     changes = {"stale": dict(seq=1), "reused": dict(ocr_reused=True), "partial": dict(complete=False)}
                     f.after_look = lambda n, s: replace(s, obs=replace(s.obs, **changes[case])) if n == 2 else s
-                with self.assertRaises(FaultError):
-                    f.handle()
-                self.assertEqual(f.touches, [])
+                f.detail()
+                if case in ("changed", "cross", "occluded", "stale", "reused", "partial", "scale"):
+                    with self.assertRaises(FaultError):
+                        f.handle(allow_free_refill=True)
+                    self.assertEqual(f.touches, [])
+                else:
+                    self.assertEqual(f.handle(allow_free_refill=True), "skip")
+                    self.assertEqual(f.touches, [f.close])
 
-    def test_selected_vehicle_and_the_visible_meter_must_match_twice(self):
+    def test_dimmed_or_mismatched_vehicle_can_only_close(self):
         for override in (dict(make="Bugatti"), dict(model="Chiron Super Sport"), dict(score=4594),
-                         dict(fuel=0), dict(fuel=4), dict(more=[_word("3/4", 610, 752)])):
-            with self.subTest(override=override):
-                f = self.fixture()
-                f.modal()
-                f.modal(**override)
-                with self.assertRaises(FaultError):
-                    f.handle()
-                self.assertEqual(f.touches, [])
+                         dict(fuel=0), dict(fuel=4), dict(fuel=None), dict(more=[_word("3/4", 610, 752)])):
+            for first in (False, True):
+                with self.subTest(override=override, first=first):
+                    f = self.fixture()
+                    f.read_part.return_value = []
+                    f.modal(**(override if first else {}))
+                    f.modal(**({} if first else override))
+                    f.detail()
+                    self.assertEqual(f.handle(allow_free_refill=True), "skip")
+                    self.assertEqual(f.touches, [f.close])
 
     def test_a_late_start_stop_channel_or_session_change_cancels_even_the_close(self):
         for case in ("start", "veto", "session", "stop", "preview", "channel", "timeout"):
@@ -292,7 +306,8 @@ class FuelFastForwardFlowTests(TestCase):
                 self.assertEqual(f.touches, [])
 
     def test_unreadable_counters_and_figures_do_not_block_a_safe_close(self):
-        for override in (dict(blue_tokens=15467), dict(coins=None), dict(figures=None), dict(fuel=1)):
+        for override in (dict(blue_tokens=15467), dict(coins=None), dict(figures=None), dict(fuel=1),
+                         dict(score=4596), dict(tank=6), dict(fuel=3), dict(make="Bugatti"), dict(touchdrive=None)):
             with self.subTest(override=override):
                 f = self.fixture()
                 f.modal()
@@ -302,9 +317,8 @@ class FuelFastForwardFlowTests(TestCase):
                 self.assertEqual(f.touches, [f.close])
                 self.assertEqual(f.ledger.used(), 0)
 
-    def test_changed_vehicle_or_blocked_detail_never_authorizes_a_start(self):
-        for override in (dict(score=4596), dict(tank=6), dict(fuel=3), dict(make="Bugatti"),
-                         dict(blocked="spend_prompt"), dict(risk=Risk.OFFER), dict(touchdrive=None)):
+    def test_blocked_detail_never_authorizes_a_start(self):
+        for override in (dict(blocked="spend_prompt"), dict(risk=Risk.OFFER)):
             with self.subTest(override=override):
                 f = self.fixture()
                 f.modal()
@@ -324,7 +338,8 @@ class FuelFastForwardFlowTests(TestCase):
             with self.assertRaises(FaultError) as caught:
                 f.handle()
             self.assertEqual(caught.exception.fault, Fault.HOST)
-        self.assertEqual(f.touches, [f.close])
+        self.assertEqual(f.attempts, [f.close])
+        self.assertEqual(f.touches, [])
         self.assertEqual(f.ledger.used(), 0)
 
     def test_delivery_after_pause_must_still_match_the_original_proof(self):
@@ -410,27 +425,54 @@ class FuelFastForwardFlowTests(TestCase):
         self.assertEqual(f2.touches, [f2.right, f2.close])
         self.assertIn(TITLE, exhausted2)
 
+    def test_real_money_or_shifted_close_never_authorizes_input(self):
+        for text in ("¥", "￥", "$", "€", "6元", "充值", "支付", ""):
+            with self.subTest(text=text):
+                f = self.fixture()
+                f.modal()
+                if text:
+                    f.modal(more=[_word(text, *f.right)])
+                else:
+                    f.modal(replace(f.free, close_point=(f.close[0] - 30, f.close[1])))
+                with self.assertRaises(FaultError):
+                    f.handle(allow_free_refill=True)
+                self.assertEqual(f.attempts, [])
+
+    def test_timeout_exhausts_car_and_only_closes_a_remaining_panel(self):
+        for open_at_end in (False, True):
+            f = self.fixture()
+            exhausted = set()
+            f.modal()
+            f.modal()
+            f.detail(2, n=9 if open_at_end else 10, score=None)
+            if open_at_end:
+                f.modal()
+                f.detail(1)
+            self.assertEqual(f.handle(allow_free_refill=True, exhausted_cars=exhausted), "skip")
+            self.assertEqual(f.touches, [f.right, f.close] if open_at_end else [f.right])
+            self.assertIn(TITLE, exhausted)
+            f.run.log.assert_called_with("fuel_fast_forward", result="unverified_skip", car_count=1)
+
     def test_authorized_free_refill_rejects_video_digits_blue_tokens_and_ads(self):
-        # Blue token pixels painted on the right button block free refill with zero touches.
+        # Blue token pixels disqualify the right slot.
         f_blue = self.fixture()
         bad_frame = f_blue.frame.copy()
         rx, ry = f_blue.right
         bad_frame[ry-15:ry+15, rx-40:rx+40] = (230, 150, 10)  # Saturated cyan-blue token BGR
         f_blue.modal(frame=bad_frame)
         f_blue.modal(frame=bad_frame)
-        with self.assertRaises(FaultError):
-            f_blue.handle(allow_free_refill=True)
-        self.assertEqual(f_blue.touches, [])
+        f_blue.detail()
+        self.assertEqual(f_blue.handle(allow_free_refill=True), "skip")
+        self.assertEqual(f_blue.touches, [f_blue.close])
 
-        # Video or digit hints on the right slot block with zero touches.
-        for extra in ("视频", "50"):
+        for extra in ("视频", "50", "观看广告"):
             with self.subTest(extra=extra):
                 f = self.fixture()
                 f.modal(more=[_word(extra, f.right[0] + 35, f.right[1])])
                 f.modal(more=[_word(extra, f.right[0] + 35, f.right[1])])
-                with self.assertRaises(FaultError):
-                    f.handle(allow_free_refill=True)
-                self.assertEqual(f.touches, [])
+                f.detail()
+                self.assertEqual(f.handle(allow_free_refill=True), "skip")
+                self.assertEqual(f.touches, [f.close])
 
         # Ad offer even with allow_free_refill=True only closes and skips.
         f_ad = self.fixture()

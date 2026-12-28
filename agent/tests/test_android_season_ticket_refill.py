@@ -140,6 +140,51 @@ class SeasonTicketRefillTests(TestCase):
                 self.assertEqual(result.report["starts_sent"], 1)
                 self.assertEqual(result.report["ticket_refill"], {"pending": False})
 
+    def test_missing_receipt_still_closes_start_with_unknown_coins(self):
+        s = self.session(count=2)
+        s.verify_receipt = Mock(return_value=None)
+        self.assertTrue(s.play_one())
+        self.assertFalse(s.ledger.in_flight)
+        self.assertEqual(len(s.rounds), 1)
+        settlement = s.rounds[0]["settlement"]
+        self.assertIsNone(settlement["coins"])
+        self.assertIs(settlement["coins_known"], False)
+        self.assertEqual(settlement["time"], s.race_time)
+        result = _format_season(s, "special", "season", True, time.monotonic(), AndroidTaskResult)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.report["unknown_coin_rounds"], 1)
+        self.assertFalse(result.report["coins_known"])
+
+    def test_missing_receipt_row_keeps_the_authorized_round(self):
+        s = self.session(count=2)
+        record = s.record
+        s.record = lambda event, **info: record(event, **info) if event != "receipt" else None
+        self.assertTrue(s.play_one())
+        self.assertFalse(s.ledger.in_flight)
+        self.assertEqual(s.ledger.used(), 1)
+        self.assertEqual(s.rounds[0]["receipt"], {})
+        self.assertEqual(s.rounds[0]["blue_after"], s.after.balance[0])
+        self.assertIsNone(s.rounds[0]["settlement"]["coins"])
+        self.assertFalse(s.rounds[0]["settlement"]["coins_known"])
+
+    def test_format_uses_settled_rounds_and_skips_empty_stage(self):
+        s = self.session(count=2, rounds=5)
+        result = _format_season(s, "special", "season", True, time.monotonic(), AndroidTaskResult)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "skipped")
+        self.assertIn("当前阶段暂无可跑条件或票油不足，跳过", result.summary)
+        self.assertTrue(s.play_one())
+        s.remaining = 1
+        result = _format_season(s, "special", "season", True, time.monotonic(), AndroidTaskResult)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.report["rounds_settled"], 1)
+        self.assertTrue(result.report["coins_known"])
+        s.ledger.arm(s.ledger.reserve("season.special"))
+        with self.assertRaises(RuntimeError):
+            _format_season(s, "special", "season", True, time.monotonic(), AndroidTaskResult)
+
     def test_existing_and_zero_cost_stages_never_open_a_ticket_panel(self):
         for kind, price, count in (("special", 0, 0), ("rampage", 2, 2)):
             s = self.session(kind, count=count, price=price)

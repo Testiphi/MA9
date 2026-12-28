@@ -1,11 +1,11 @@
-"""Dismiss a verified fuel dialog without selecting any refill or advertising option.
+"""Close a verified fuel dialog or use a separately authorized, pure-free refill.
 
 The caller still owns selection, any return to the garage and all launch checks.
 This adapter never opens a dialog or returns permission to start a race.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import time
 from typing import TYPE_CHECKING, Literal
@@ -94,12 +94,26 @@ def _vehicle(host: Host, candidate: CarCandidate, seen: Sighting, layout) -> _Ve
     return _Vehicle(candidate.title, plate.rating, *pair)
 
 
+def _vehicle_or_none(host: Host, candidate: CarCandidate, seen: Sighting, layout) -> _Vehicle | None:
+    """Dimmed vehicle evidence can only disqualify the refill, never the close."""
+    try:
+        return _vehicle(host, candidate, seen, layout)
+    except Stopped:
+        raise
+    except FaultError as exc:
+        if exc.fault is not Fault.HOST:
+            raise
+    except (ValueError, TypeError, IndexError, RuntimeError, cv2.error):
+        pass
+    return None
+
+
 def _panel(host: Host, seen: Sighting):
     from ..fuel_fast_forward import FuelFastForward, read_fuel_fast_forward
 
     if (seen.page not in (None, "purchase", "detail") or seen.note.startswith(("conflict:", "reader_error:"))
             or seen.facts.get("reason") in ("huawei_sdk_ad", "season_pass_unlock_needs_verification")
-            or re.search(r"票券|活动票|补票|通行证|异地登录|其他设备|充值|支付|确认购买|¥|￥", seen.obs.text)):
+            or re.search(r"票券|活动票|补票|通行证|异地登录|其他设备|充值|支付|确认购买|[¥￥$€元]", seen.obs.text)):
         return None
     frame = seen.obs.frame
     panel = read_fuel_fast_forward(frame, seen.obs.rows, lambda roi: host.read_line(frame, roi),
@@ -107,7 +121,7 @@ def _panel(host: Host, seen: Sighting):
     if panel is None or not isinstance(panel, FuelFastForward):
         return None
     if panel.right == "free" and re.search(r"广告|视频|观看|WATCHAD", seen.obs.text):
-        raise FaultError(Fault.HOST, "免费补油与广告提示冲突，未操作")
+        return replace(panel, right="unknown", right_point=None)
     return panel
 
 
@@ -138,31 +152,32 @@ def _target(first, second, layout, frame, *, allow_free_refill: bool = False,
     left = max(layout.active_left, layout.safe_inset_left)
     right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
     mid, height = (left+right)/2, layout.canvas_height
-    if (second is None or first.right != second.right or not _same(first.close_point, second.close_point)
+    if (second is None or not _same(first.close_point, second.close_point)
             or not mid < second.close_point[0] < right or not 0 < second.close_point[1] < height/2):
         raise FaultError(Fault.HOST, "燃油快进弹窗或关闭按钮已变化")
-    if second.right == "free":
-        point = second.right_point
-        if (first.remaining != second.remaining or first.remaining is not None and (
-                type(first.remaining) is not int or type(second.remaining) is not int or second.remaining <= 0)
-                or not _same(first.right_point, point) or not mid < point[0] < second.close_point[0]
-                or not height/2 < point[1] < height-second.close_point[1]):
-            raise FaultError(Fault.HOST, "未确认右侧免费补充一格燃油")
-    elif second.right in ("ad", "ad_disabled", "exhausted") and first.right_point is second.right_point is None:
-        point = second.close_point
-    else:
-        raise FaultError(Fault.HOST, "燃油快进选项不明，未操作")
     overlay = capture_overlay(frame)
-    if (overlay and overlay[0]-12 <= point[0] <= overlay[2]+12 and overlay[1]-12 <= point[1] <= overlay[3]+12):
-        raise FaultError(Fault.HOST, "燃油快进按钮被遮挡，未操作")
-    x, y = second.close_point
-    if overlay and overlay[0]-12 <= x <= overlay[2]+12 and overlay[1]-12 <= y <= overlay[3]+12:
+
+    def covered(x, y):
+        return overlay and overlay[0]-12 <= x <= overlay[2]+12 and overlay[1]-12 <= y <= overlay[3]+12
+
+    if covered(*second.close_point):
         raise FaultError(Fault.HOST, "关闭按钮被遮挡，未操作")
-    if allow_free_refill is True and can_refill_car and second.right == "free":
-        if obs is None or not _right_button_clean(frame, obs, second.right_point):
-            raise FaultError(Fault.HOST, "免费补油按钮含异常文本或蓝币元素，未操作")
-        return second.right_point, True
+    point = second.right_point
+    if (allow_free_refill is True and can_refill_car is True and first.right == second.right == "free"
+            and first.remaining == second.remaining
+            and (second.remaining is None or type(first.remaining) is type(second.remaining) is int
+                 and second.remaining > 0)
+            and _same(first.right_point, point) and mid < point[0] < second.close_point[0]
+            and height/2 < point[1] < height-second.close_point[1] and not covered(*point)
+            and obs is not None and not re.search(r"广告|视频|观看|WATCHAD", obs.text)
+            and _right_button_clean(frame, obs, point)):
+        return point, True
     return second.close_point, False
+
+
+def _clean_detail(seen):
+    return (seen is not None and seen.page == "detail" and seen.raw.level is Risk.CLEAR and not seen.facts.get("blocked")
+            and not (seen.spec is not None and (seen.spec.modal or seen.spec.hazard)))
 
 
 @dataclass(frozen=True)
@@ -173,6 +188,7 @@ class _Visit:
     session: str
     layout: object
     began: float
+    initial_panel: object
     allow_free_refill: bool = False
     refill_counts: dict[str, int] | None = None
     exhausted_cars: set[str] | None = None
@@ -208,28 +224,19 @@ class _Visit:
         self.fresh(seen, previous)
         return seen
 
-    def confirm(self, previous, before: _Vehicle):
-        """Confirm that the dialog is gone. Only a subsequent selection may launch."""
-        last = None
+    def confirm(self, previous, before: _Vehicle | None):
+        """Closing authorizes no launch. Only verify two clean returns to detail."""
+        clean = False
         for step in range(10):
             seen = self.next(previous, .60 if not step else .30)
             previous = seen.obs
-            if (seen.page != "detail" or seen.raw.level is not Risk.CLEAR or seen.facts.get("blocked")
-                    or type(seen.facts.get("touchdrive")) is not bool
-                    or seen.spec is not None and (seen.spec.modal or seen.spec.hazard)):
-                last = None
-                continue
-            car = Car.of(seen.facts)
-            if (car.tank not in (None, before.tank) or car.score not in (None, before.score)
-                    or car.fuel is not None and not before.fuel <= car.fuel <= before.fuel+1):
-                raise FaultError(Fault.HOST, "燃油快进返回后车辆或油量不符，已停止")
-            if not _matches_title(seen.obs.rows, self.layout, before.title, screen.catalog(self.host.root)):
-                last = None
-                continue
-            if last == car:
-                return
-            last = car
-        raise FaultError(Fault.HOST, "燃油快进后未能核实原车详情和余油，不重复操作")
+            if _clean_detail(seen):
+                if clean:
+                    return
+                clean = True
+            else:
+                clean = False
+        raise FaultError(Fault.HOST, "燃油快进关闭后未能确认已返回车辆详情")
 
     def _close_after_no_change(self, previous, panel_now, before: _Vehicle) -> None:
         """Close a still-open fuel dialog once after a free tap yielded no fuel change."""
@@ -247,61 +254,71 @@ class _Visit:
         self.confirm(previous, before)
 
     def _confirm_refill(self, previous, before: _Vehicle, count: int) -> Literal["refueled", "skip"]:
-        """Require fuel+1 for 'refueled'; if unchanged, close dialog if open and skip to switch car."""
-        last_car = None
+        """Only two matching fuel +1 readings prove success. Never retry an ambiguous fill."""
+        last_fuel = None
         still_open = 0
+        result = "unverified_skip"
         for step in range(10):
             seen = self.next(previous, .60 if not step else .30)
             previous = seen.obs
-            if (seen.page == "detail" and seen.raw.level is Risk.CLEAR and not seen.facts.get("blocked")
-                    and type(seen.facts.get("touchdrive")) is bool
-                    and not (seen.spec is not None and (seen.spec.modal or seen.spec.hazard))):
+            if _clean_detail(seen):
                 still_open = 0
                 car = Car.of(seen.facts)
-                if (car.tank not in (None, before.tank) or car.score not in (None, before.score)
-                        or car.fuel is not None and not before.fuel <= car.fuel <= before.fuel + 1):
-                    raise FaultError(Fault.HOST, "免费补油返回后车辆或油量不符，已停止")
-                if not _matches_title(seen.obs.rows, self.layout, before.title, screen.catalog(self.host.root)):
-                    last_car = None
+                if (car.tank != before.tank or car.score != before.score or type(car.fuel) is not int
+                        or car.fuel not in (before.fuel, before.fuel + 1)
+                        or not _matches_title(seen.obs.rows, self.layout, before.title, screen.catalog(self.host.root))):
+                    last_fuel = None
                     continue
-                if last_car == car and type(car.fuel) is int:
+                if last_fuel == car.fuel:
                     if car.fuel == before.fuel + 1:
                         self.run.log("fuel_fast_forward", result="refueled", car_count=count)
                         return "refueled"
-                    if self.exhausted_cars is not None:
-                        self.exhausted_cars.add(before.title)
-                    self.run.log("fuel_fast_forward", result="no_change_skip", car_count=count)
-                    return "skip"
-                last_car = car
+                    result = "no_change_skip"
+                    break
+                last_fuel = car.fuel
                 continue
-            last_car = None
+            last_fuel = None
             panel_now = _panel(self.host, seen)
-            if panel_now is not None:
-                still_open += 1
-                if still_open >= 2:
+            still_open = still_open + 1 if panel_now is not None else 0
+            if panel_now is not None and (still_open >= 2 or step == 9):
+                # The X must still match the dialog seen before the free tap.
+                _target(self.initial_panel, panel_now, self.layout, seen.obs.frame)
+                try:
                     self._close_after_no_change(seen.obs, panel_now, before)
-                    if self.exhausted_cars is not None:
-                        self.exhausted_cars.add(before.title)
-                    self.run.log("fuel_fast_forward", result="no_change_closed_skip", car_count=count)
-                    return "skip"
-        raise FaultError(Fault.HOST, "免费补油后未能核实油量变化，不重复操作")
+                except FaultError as exc:
+                    if step != 9 or exc.fault is not Fault.HOST:
+                        raise
+                    self.check()
+                    if not _clean_detail(self.host.gateway.tracker.last):
+                        raise
+                if still_open >= 2:
+                    result = "no_change_closed_skip"
+                break
+        if self.exhausted_cars is not None:
+            self.exhausted_cars.add(before.title)
+        self.run.log("fuel_fast_forward", result=result, car_count=count)
+        return "skip"
 
     def handle(self, seen, panel):
         self.fresh(seen)
-        before = _vehicle(self.host, self.candidate, seen, self.layout)
+        before = _vehicle_or_none(self.host, self.candidate, seen, self.layout)
         live_start, wall_start = self.run.clock.monotonic(), time.monotonic()
         current = self.next(seen.obs, .28)
         observed = time.monotonic()
         second = _panel(self.host, current)
-        used = 0 if self.refill_counts is None else self.refill_counts.get(before.title, 0)
-        exhausted = self.exhausted_cars is not None and before.title in self.exhausted_cars
-        can_refill = self.allow_free_refill is True and not exhausted and used < MAX_FREE_FUEL_PER_CAR
+        after_vehicle = (_vehicle_or_none(self.host, self.candidate, current, self.layout)
+                         if before is not None else None)
+        vehicle_confirmed = before is not None and after_vehicle == before
+        used = 0 if self.refill_counts is None else self.refill_counts.get(self.candidate.title, 0)
+        exhausted = self.exhausted_cars is not None and self.candidate.title in self.exhausted_cars
+        can_refill = (self.allow_free_refill is True and vehicle_confirmed and not exhausted
+                      and used < MAX_FREE_FUEL_PER_CAR and panel.right == "free"
+                      and second is not None and _same(panel.right_point, second.right_point)
+                      and _right_button_clean(seen.obs.frame, seen.obs, panel.right_point))
         point, is_refill = _target(
             panel, second, self.layout, current.obs.frame,
             allow_free_refill=self.allow_free_refill, can_refill_car=can_refill, obs=current.obs,
         )
-        if _vehicle(self.host, self.candidate, current, self.layout) != before:
-            raise FaultError(Fault.HOST, "燃油快进复核时车辆或油量变化")
         if getattr(self.run, "_fuel_close_uncertain", False):
             raise FaultError(Fault.HOST, "上次关闭未确认，不重复操作")
 
@@ -349,7 +366,7 @@ def handle_fuel_fast_forward(
         if panel is None:
             return None
         visit = _Visit(host, run, candidate, run.purse.session,
-                       action_layout(seen.obs.frame), run.clock.monotonic(),
+                       action_layout(seen.obs.frame), run.clock.monotonic(), panel,
                        allow_free_refill=allow_free_refill is True,
                        refill_counts=refill_counts, exhausted_cars=exhausted_cars)
         return visit.handle(seen, panel)

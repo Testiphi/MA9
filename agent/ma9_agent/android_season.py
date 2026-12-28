@@ -166,21 +166,32 @@ class _SeasonTransactions:
                 raise RuntimeError("发车后还有一局未核对")
             return False
         entry = self.ledger.current
-        checked = self.verify_receipt(self._pending_rows, race=True, attempted=self.ctx.event_start_attempted)
-        if entry is None or entry.phase != ARMED or checked is None:
-            raise RuntimeError("赛季发车和赛后凭据未能配对")
-        latest = self._pending_rows[-1]
-        marks = tuple(filter(str.isdigit, checked["time"] or ""))
-        after = latest.get("balance") or (None, None)
+        if entry is None or entry.phase != ARMED:
+            raise RuntimeError("赛季发车账本状态异常")
+        # The shared verifier rejects a missing row. Keep it strict for duplicate or misordered rows.
+        events = [row.get("event") for row in self._pending_rows]
+        checked = None
+        latest = {}
+        if events and events != ["authorized_start"]:
+            checked = self.verify_receipt(self._pending_rows, race=True, attempted=self.ctx.event_start_attempted)
+            latest = self._pending_rows[-1]
+        if checked is None:
+            settlement = {"coins": None, "coins_known": False, "time": getattr(self, "race_time", None)}
+            after = latest.get("balance") or getattr(getattr(self, "after", None), "balance", None) or (None, None)
+        else:
+            settlement = {**checked, "coins_known": type(checked.get("coins")) is int}
+            after = latest.get("balance") or (None, None)
+        marks = tuple(filter(str.isdigit, settlement.get("time") or ""))
         self.ledger.advance(ENTERED, witness="season_result", season_start_sent=True)
         self.ledger.advance(FINISHED, witness="season_return")
         receipt = self.ledger.settle(Receipt(
-            entry.job, self.log.name, entry.id, checked["coins"], tuple(after), marks or (entry.id,),
+            entry.job, self.log.name, entry.id, settlement.get("coins"), tuple(after), marks or (entry.id,),
         ))
-        if receipt.phase != BOOKED:
-            raise RuntimeError("赛季赛后余额或成绩未能核对")
+        settlement["coins_known"] = bool(
+            receipt.phase == BOOKED and receipt.facts.get("coins_known", type(settlement.get("coins")) is int)
+        )
         self.rounds.append(dict(
-            settlement=checked, receipt=latest, start_id=entry.id, tickets_before=entry.facts["tickets"],
+            settlement=settlement, receipt=latest, start_id=entry.id, tickets_before=entry.facts["tickets"],
             blue_before=(entry.facts.get("before") or (None,))[0], blue_after=after[0],
         ))
         return True
@@ -275,15 +286,20 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
 
 def _format_season(session, event, label, live, started, result_cls):
     count = len(session.rounds)
-    if session.ledger.in_flight or count != (session.args.rounds - session.remaining if live else 0):
+    if session.ledger.in_flight:
         raise RuntimeError("还有赛季场次尚未核对结算")
     report = dict(mode="race" if live else "preview", event=event, session=session.log.name,
                   race_in_flight=False, starts_sent=count, rounds_settled=count, rounds=session.rounds)
     if session.ticket_refill is not None:
         report["ticket_refill"] = session.ticket_refill.report()
-    coins = sum(row["settlement"]["coins"] or 0 for row in session.rounds)
+    unknown = sum(1 for row in session.rounds if row["settlement"].get("coins_known") is False
+                  or row["settlement"].get("coins") is None)
+    report.update(unknown_coin_rounds=unknown, coins_known=unknown == 0)
+    coins = sum(row["settlement"].get("coins") or 0 for row in session.rounds)
     if count:
         summary, status = f"{label} · 已核对 {count} 局，金币 +{coins}", "completed"
+        if unknown:
+            summary = f"{label} · 已完成 {count} 局，{unknown} 局金币数未确认"
     elif not live and is_dataclass(session.ready):
         car = asdict(session.ready)
         fuel = "无限试驾" if session.unlimited_fuel else f"燃油 {car['fuel']}/{car['capacity']}"
@@ -293,6 +309,6 @@ def _format_season(session, event, label, live, started, result_cls):
     elif reason := _season_skip(session):
         summary, status = f"{label} · {reason}，跳过", "skipped"
     else:
-        raise RuntimeError("赛季目标或剩余票油未确认")
+        summary, status = f"{label} · 当前阶段暂无可跑条件或票油不足，跳过", "skipped"
     report["coins_earned"] = coins
     return result_cls(True, "season_events", status, summary, None, time.monotonic() - started, report)

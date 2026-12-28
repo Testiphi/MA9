@@ -17,6 +17,7 @@ from ma9_agent.engine.evidence import Observation
 from ma9_agent.engine.loot_flow import LootJob
 from ma9_agent.engine.loot_pages import loot_hub
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+from ma9_agent.engine.recovery import Fault
 from ma9_agent.viewport import bind_capture, layout_of_frame, try_to_height_720p
 
 
@@ -110,14 +111,42 @@ class LootAutoClaimChainTests(unittest.TestCase):
         self.assertEqual((out_a.kind, out_a.result), ("failed", "loot_auto_claim_not_cleared"))
         self.assertEqual(taps_a, ["自动领取", "继续"])
 
-        # Case B: Yellow 自动领取 tapped, hub never transitions -> 1 tap only, fail safely
+        # Case B: Yellow 自动领取 tapped, hub never transitions -> one retry, then transient failure
         taps_b = []
         rig_b = Rig(self._loot_specs(), lambda: screens_a[0])
         self.addCleanup(rig_b.close)
         rig_b.tap = lambda _x, _y: (taps_b.append(rig_b.taps[-1]), True)[1]
         out_b = LootJob(rig_b.gateway, rig_b.clock, _Port(), preview=True, journal=rig_b.journal).run()
         self.assertEqual((out_b.kind, out_b.result), ("failed", "loot_auto_claim_no_progress"))
-        self.assertEqual(taps_b, ["自动领取"])
+        self.assertEqual(out_b.fault, Fault.TRANSIENT)
+        self.assertEqual(taps_b, ["自动领取", "自动领取"])
+
+    def test_swallowed_claim_retries_once_and_reaches_garage(self):
+        wallet = dict(blue_tokens=100, coins=5000)
+        stages = [
+            Screen("loot_hub", dict(wallet, auto_claim=True, ready=False), buttons=("自动领取",)),
+            Screen("reveal", {}, buttons=("点击任意位置跳过#跳过",)),
+            Screen("receipt", {}, buttons=("继续",)),
+            Screen("loot_hub", dict(wallet, auto_claim=False, ready=True), buttons=("比赛#选车",)),
+            Screen("loot_garage", wallet, buttons=("返回",)),
+        ]
+        times = []
+        rig = Rig(self._loot_specs(), lambda: stages[max(0, len(times)-1)])
+        self.addCleanup(rig.close)
+
+        def tap(_x, _y):
+            times.append(rig.clock.monotonic())
+            return True
+
+        rig.tap = tap
+        port = mock.Mock()
+        port.choose.return_value = PickerResult(PickerStatus.EMPTY, reason="entered_same_event_garage")
+        outcome = LootJob(rig.gateway, rig.clock, port, preview=True, journal=rig.journal).run()
+        self.assertEqual((outcome.kind, outcome.result), ("finished", "empty"))
+        self.assertEqual(outcome.facts["reason"], "entered_same_event_garage")
+        self.assertEqual(rig.taps, ["自动领取", "自动领取", "点击任意位置跳过#跳过", "继续", "比赛#选车"])
+        self.assertGreaterEqual(times[1] - times[0], 5.)
+        port.choose.assert_called_once()
 
     def test_loot_hub_and_reveal_reject_paid_overlay_and_gold_play_misread(self):
         rows = (

@@ -1071,11 +1071,15 @@ class AndroidHostSession:
                     return recovered
             return self._resume_daily_reward(started, event)
         limit = android_round_limit(opts)
-        choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "hunt_rank", "condition")
+        choices = ("special", "rampage") if season else (*"DCBAS", "cups_all", "cups", "hunt", "hunt_rank", "condition")
         if not isinstance(event, str) or event not in choices:
             raise ValueError("请选择支持的赛事")
         if event == "hunt_rank" and limit != 1:
-            raise ValueError("寻车排名仅允许一局")
+            limit = 1
+            opts = {**opts, "rounds": 1}
+            if "run_limit" in opts:
+                opts["run_limit"] = "one"
+            opts.pop("custom_rounds", None)
         if mode == "race" and not self._can_live_drive(opts):
             return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
                                      "shizuku_required", time.monotonic() - started)

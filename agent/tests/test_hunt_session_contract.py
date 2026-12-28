@@ -97,12 +97,12 @@ class HuntSessionTests(unittest.TestCase):
         self.assertEqual(hunt_hub(run, page).result, "goal")
         self.assertEqual(resolve_daily_event_route("hunt_rank")[2], "hunt_rank")
         for cap in (5, -1):
-            execute = Mock()
-            with self.assertRaises(ValueError):
-                run_android_daily_event_task(NS(), "daily_events",
-                                             dict(event="hunt_rank", mode="race", rounds=cap),
-                                             0., "stop", execute, Mock())
-            execute.assert_not_called()
+            execute = Mock(return_value=Mock(loot_meta={}, settled_facts=[], booked_rounds=1, played_rounds=1,
+                                             report=NS(status="finished"), race_in_flight=False))
+            session = NS(context=NS(), storage=NS(bundle_root=None), _emit_log=Mock())
+            run_android_daily_event_task(session, "daily_events", dict(event="hunt_rank", mode="race", rounds=cap),
+                                         0., "stop", execute, Mock())
+            self.assertEqual(execute.call_args.kwargs["max_rounds"], 1)
 
     def test_lock_and_incomplete_board_never_arm_a_refill(self):
         run, page, port, state = context()

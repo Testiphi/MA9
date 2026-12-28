@@ -75,6 +75,15 @@ class CupsRotation:
             memo.port._sweep.edges = 0
         return more
 
+    def finalize(self, outcome: Outcome) -> Outcome:
+        if outcome.kind == "finished" and outcome.result != "round" and len(self.retired) >= len(ALL_CUP_GRADES):
+            facts = outcome.facts if isinstance(outcome.facts, Mapping) else {}
+            reason = facts.get("reason")
+            if reason not in _GLOBAL_STOP_REASONS and reason not in ("all_open_cups_finished", "no_open_cups"):
+                done = self.exhausted_search()
+                return Outcome("finished", done.result, outcome.state, facts=done.facts)
+        return outcome
+
     def exhausted_search(self) -> Finish:
         self._sync_report()
         if self.completed or self.exhausted or self.played:

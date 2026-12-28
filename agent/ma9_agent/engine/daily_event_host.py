@@ -508,8 +508,8 @@ def run_android_daily_event_task(
     ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
-    if ev_arg == "hunt_rank" and limit != 1:
-        raise ValueError("寻车排名仅允许一局")
+    if ev_arg == "hunt_rank":
+        limit = 1
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword", "car_order", "car_slot_spec") if opts.get(k)}
     if live and opts.get("allow_free_fuel_fast_forward") is True:
         d_opts["allow_free_fuel_fast_forward"] = True

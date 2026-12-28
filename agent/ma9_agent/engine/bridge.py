@@ -580,7 +580,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             stop_rule=opts.get("stop_rule"), stop_target_league=opts.get("stop_target_league"))
         sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
                     "allow_rank_fallback": False, "auto_enable_td": live,
-                    **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders") if opts.get(k)}}
+                    **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
         max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,

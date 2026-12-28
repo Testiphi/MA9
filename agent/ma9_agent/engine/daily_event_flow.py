@@ -583,7 +583,7 @@ class CupsEventJob:
             outcome = self.engine.run(self.name, memo)
             if not rotation or not rotation.advance(memo, outcome, self.engine.journal):
                 break
-        return outcome
+        return rotation.finalize(outcome) if rotation else outcome
 
 
 __all__ = [

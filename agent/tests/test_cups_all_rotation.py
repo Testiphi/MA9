@@ -1,11 +1,13 @@
 """Tests for hands-free DCBAS all-cups auto-chain mode (``cups_all`` / ``CupsRotation``)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import unittest
 
 from ma9_agent import daily_event_screen as screen
+from ma9_agent.android_host import AndroidHostSession
+from ma9_agent.engine.chart import Outcome
 from ma9_agent.engine.car_picker import CarCandidate, PickerResult, PickerStatus
 from ma9_agent.engine.cups_rotation import CupsRotation
 from ma9_agent.engine.daily_event_flow import CUPS_EVENT_CHART, CupsEventJob
@@ -26,6 +28,45 @@ def _cand(cid: str, title: str, score: int = 2500) -> CarCandidate:
 
 
 class CupsAllAutoChainTests(unittest.TestCase):
+    def test_android_entry_for_rotation_and_single_rank(self):
+        session = Mock()
+        session._stop_fn.return_value = session._probe_live_account_conflict.return_value = False
+        with patch("ma9_agent.event_refill.pending_event_refill", return_value=False), \
+                patch("ma9_agent.engine.bridge.gray_engine_enabled", return_value=True), \
+                patch("ma9_agent.engine.bridge.run_android_bridged_task") as bridge:
+            for opts in (dict(event="cups_all", mode="preview"), dict(event="cups", mode="preview"),
+                         dict(event="hunt_rank", mode="race", rounds=5),
+                         dict(event="hunt_rank", mode="race", rounds=-1, run_limit="available")):
+                original = opts.copy()
+                result = AndroidHostSession._run_ticket_event(session, "daily_events", opts, 0.)
+                self.assertIs(result, bridge.return_value)
+                self.assertEqual(original, opts)
+                routed = bridge.call_args.args[2]
+                self.assertEqual(routed["event"], opts["event"])
+                if opts["event"] == "hunt_rank":
+                    self.assertEqual(routed["rounds"], 1)
+                    self.assertEqual(routed.get("run_limit", "one"), "one")
+            self.assertEqual(bridge.call_count, 4)
+
+    def test_final_retirement_reports_the_whole_sweep(self):
+        for result, reason in (("closed", "pass_required"), ("empty", "no_car_with_fuel")):
+            rot = CupsRotation()
+            port = SimpleNamespace(cups_rotation=rot, _inspected_tiles=[], _sweep=SimpleNamespace(edges=0))
+            gateway = Mock()
+            gateway.observer.catalog.pages = DEFAULT_REGISTRY.catalog_for(("daily.cups",)).pages
+            job = CupsEventJob(gateway, Mock(), port, target_grade="cups")
+            job.engine.run = Mock(side_effect=[
+                Outcome("finished", "goal", "hub", facts={"grade": "D"}),
+                *(Outcome("finished", "empty", "choose", facts={"grade": g, "reason": "no_car_with_fuel"})
+                  for g in "CBA"),
+                Outcome("finished", result, "hub", facts={"grade": "S", "reason": reason}),
+            ])
+            out = job.run()
+            self.assertEqual((out.kind, out.result, out.state), ("finished", "goal", "hub"))
+            self.assertEqual(out.facts["reason"], "all_open_cups_finished")
+            self.assertEqual(out.facts["completed_cup_grades"], ["D"])
+            self.assertEqual(set(out.facts["exhausted_cup_grades"]), set("CBAS"))
+
     def test_route_resolution_and_chart_validity(self):
         self.assertEqual(resolve_daily_event_route("cups_all"), ("daily.cups", "全部杯赛连刷（D~S杯）", "cups"))
         self.assertEqual(resolve_daily_event_route("cups"), ("daily.cups", "杯赛蓝币", "cups"))

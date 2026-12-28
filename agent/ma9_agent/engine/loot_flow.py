@@ -68,6 +68,7 @@ class LootRound:
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     garage_arrival: Sighting | None = None  # Discovery only. The picker must recheck before tapping.
     auto_claim_dispatched: bool = False
+    auto_claim_attempts: int = 0
     auto_claim_at: float = float("-inf")
     auto_claim_reward_seen: bool = False
     auto_claim_done: bool = False
@@ -180,14 +181,17 @@ def at_loot_hub(run: Run, now) -> Any:
                 if (captured_at - run.last_input_at) < 3.0 or run.streak < 3:
                     return Wait("waiting_loot_play_after_claim")
                 return Fail(Fault.HOST, "loot_auto_claim_not_cleared")
-            if (captured_at - memo.auto_claim_at) < 8.0 or run.streak < 3:
+            retry = memo.auto_claim_attempts < 2
+            if (captured_at - memo.auto_claim_at) < (5.0 if retry else 8.0) or run.streak < 3:
                 return Wait("waiting_loot_auto_claim")
-            return Fail(Fault.HOST, "loot_auto_claim_no_progress")
-        if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
+            if not retry:
+                return Fail(Fault.TRANSIENT, "loot_auto_claim_no_progress")
+        elif run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
             return Wait("waiting_loot_auto_claim")
 
         def _claimed(_facts, _sent):
             memo.auto_claim_dispatched = True
+            memo.auto_claim_attempts += 1
             memo.auto_claim_at = run.clock.monotonic()
 
         return Press("自动领取", Effect.CONTINUE, on_dispatch=_claimed)
