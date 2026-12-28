@@ -42,7 +42,19 @@ internal data class MpCarLists(
     }
 }
 
-internal data class MpCar(val id: String, val name: String, val league: String, val terms: List<String>)
+internal data class MpCar(val id: String, val name: String, val league: String, val terms: List<String>) {
+    /**
+     * Primary player-facing nickname, prioritizing Chinese community nicknames (CJK)
+     * from `planner_names.json` / `duel_mea_strategy.json`, falling back to short aliases.
+     */
+    val primaryNickname: String
+        get() {
+            val clean = terms.map { it.trim() }.filter { it.isNotEmpty() }
+            if (clean.isEmpty()) return ""
+            val cjk = clean.firstOrNull { term -> term.any { ch -> ch in '\u4e00'..'\u9fff' } }
+            return cjk ?: clean.first()
+        }
+}
 
 internal class MpCarCatalog(
     val leagueNames: List<String>,
@@ -75,8 +87,38 @@ internal class MpCarCatalog(
                 else -> compact(title).contains(compactEntry)
             }
         }
-        return candidates.singleOrNull { it.league == league } ?: candidates.singleOrNull()
+        val inLeague = candidates.filter { it.league == league }
+        inLeague.singleOrNull()?.let { return it }
+        // Tie-break exact suffix within the same league (e.g. "VENOM F5" -> "Hennessey Venom F5"
+        // instead of colliding with "Hennessey Venom F5 Revolution"; "TUATARA" -> "SSC Tuatara").
+        if (inLeague.size > 1) {
+            inLeague.filter { keysById.getValue(it.id).endsWith(" $entry") }.singleOrNull()?.let { return it }
+        }
+        candidates.singleOrNull()?.let { return it }
+        if (candidates.size > 1) {
+            candidates.filter { keysById.getValue(it.id).endsWith(" $entry") }.singleOrNull()?.let { return it }
+        }
+        // Fallback: exact alias/term match (e.g. "FP1" -> "Ford Team Fordzilla P1").
+        val byTerm = cars.filter { car ->
+            car.terms.any { compact(normal(it)) == compactEntry }
+        }
+        return byTerm.singleOrNull { it.league == league } ?: byTerm.singleOrNull()
     }
+
+    /**
+     * Format a persisted English key (`"E1400"`, `"MISTRAL"`, `"IONIQ 5 N"`, or full catalog title)
+     * with its Chinese player nickname first for UI display (e.g. `"电马 · E1400"`, `"风龙 · MISTRAL"`,
+     * `"5N · IONIQ 5 N"`), while never altering the underlying English key persisted to disk.
+     */
+    fun displayLabel(rawName: String, league: String): String {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return rawName
+        val resolved = car(trimmed, league) ?: return trimmed
+        return formatWithNickname(resolved.primaryNickname, trimmed)
+    }
+
+    /** Format a catalog vehicle for search suggestions / import checkboxes with Chinese nickname first. */
+    fun displayCar(car: MpCar): String = formatWithNickname(car.primaryNickname, car.name)
 
     fun identity(name: String, league: String): String =
         car(name, league)?.id ?: key(name).ifEmpty { name.trim().lowercase(Locale.ROOT) }
@@ -90,12 +132,44 @@ internal class MpCarCatalog(
 
     fun search(query: String, league: String): List<MpCar> {
         val text = query.trim()
-        val token = compact(normal(text))
         if (text.isEmpty()) return emptyList()
+        val token = compact(normal(text))
+        val compactQuery = text.replace(spaces, "")
         return cars.asSequence().filter { car ->
             (token.isNotEmpty() && compact(keysById.getValue(car.id)).contains(token)) ||
-                car.terms.any { it.contains(text, ignoreCase = true) }
-        }.sortedWith(compareBy<MpCar> { it.league != league }.thenBy { it.name }).toList()
+                car.terms.any { term ->
+                    term.contains(text, ignoreCase = true) ||
+                        (compactQuery.isNotEmpty() && term.replace(spaces, "").contains(compactQuery, ignoreCase = true)) ||
+                        (token.isNotEmpty() && compact(normal(term)).contains(token))
+                }
+        }.sortedWith(
+            compareBy<MpCar>(
+                { car -> !car.terms.any { it.equals(text, ignoreCase = true) } },
+                { it.league != league },
+                { it.primaryNickname.isEmpty() },
+                { it.name },
+            ),
+        ).toList()
+    }
+
+    private fun formatWithNickname(rawNick: String, baseLabel: String): String {
+        val nick = rawNick.trim()
+        if (nick.isEmpty()) return baseLabel
+        if (baseLabel.equals(nick, ignoreCase = true)) return baseLabel
+        val hasCjk = nick.any { it in '\u4e00'..'\u9fff' }
+        val prettyNick = if (!hasCjk && nick.length <= 6 && nick.all { it.isLetterOrDigit() }) {
+            nick.uppercase(Locale.ROOT)
+        } else {
+            nick
+        }
+        if (!hasCjk) {
+            val normBase = compact(normal(baseLabel))
+            val normNick = compact(normal(prettyNick))
+            if (normNick.isNotEmpty() && normBase.startsWith(normNick)) {
+                return baseLabel
+            }
+        }
+        return "$prettyNick · $baseLabel"
     }
 
     private fun key(text: String): String =

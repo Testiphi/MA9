@@ -67,7 +67,7 @@ internal class MpCarListPanel(
         search = EditText(context).apply {
             isSingleLine = true
             textSize = 12f
-            hint = "搜索车名或别名"
+            hint = "搜索中文昵称（电马/5N/风龙/杰弟）或英文车名"
             filters = arrayOf(InputFilter.LengthFilter(60))
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
             setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
@@ -164,11 +164,12 @@ internal class MpCarListPanel(
         order.addView(note("优先顺序 · ${preferred.size} 辆"))
         if (preferred.isEmpty()) order.addView(note("本段暂无优先车辆"))
         for ((index, name) in preferred.withIndex()) {
+            val label = store.catalog.displayLabel(name, league)
             val row = line()
-            row.addView(note("${index + 1}. $name", strong = true), remainder())
+            row.addView(note("${index + 1}. $label", strong = true), remainder())
             if (index > 0) {
                 val up = button("↑") { save(lists.move(league, index, index - 1)) }
-                up.contentDescription = "$name 上移"
+                up.contentDescription = "$label 上移"
                 up.setOnLongClickListener {
                     save(lists.move(league, index, 0))
                     true
@@ -177,7 +178,7 @@ internal class MpCarListPanel(
             }
             if (index < preferred.lastIndex) {
                 val down = button("↓") { save(lists.move(league, index, index + 1)) }
-                down.contentDescription = "$name 下移"
+                down.contentDescription = "$label 下移"
                 row.addView(down)
             }
             row.addView(button("禁用") { save(lists.disable(league, name, store.catalog)) })
@@ -186,8 +187,9 @@ internal class MpCarListPanel(
         val disabled = lists.excluded(league)
         if (disabled.isNotEmpty()) order.addView(note("禁用 · ${disabled.size} 辆"))
         for (name in disabled) {
+            val label = store.catalog.displayLabel(name, league)
             order.addView(line().apply {
-                addView(note(name), remainder())
+                addView(note(label), remainder())
                 addView(button("恢复") { save(lists.restore(league, name, store.catalog)) })
             })
         }
@@ -205,7 +207,7 @@ internal class MpCarListPanel(
         if (results.isEmpty()) suggestions.addView(note("没有可加入的匹配车辆"))
         for (car in results.take(10)) {
             suggestions.addView(line().apply {
-                addView(note("${car.name} · ${car.league}", strong = true), remainder())
+                addView(note("${store.catalog.displayCar(car)} · ${car.league}", strong = true), remainder())
                 addView(button("加入") {
                     setImeFocusable(false, null)
                     save(lists.append(league, listOf(car.name), store.catalog))
@@ -277,7 +279,7 @@ internal class MpCarListPanel(
         setEnabled(confirm, false)
         for (car in available) {
             preview.addView(CheckBox(context).apply {
-                this.text = "${car.name} · ${car.league}"
+                this.text = "${store.catalog.displayCar(car)} · ${car.league}"
                 textSize = 12f
                 setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
                 buttonTintList = ColorStateList.valueOf(OverlayTheme.color(OverlayTheme.ACCENT_PRIMARY))
@@ -328,8 +330,12 @@ internal class MpCarListPanel(
             val preferred = value.preferred(key)
             val disabled = value.excluded(key)
             preview.addView(note("$key · 优先 ${preferred.size} / 禁用 ${disabled.size}", strong = true))
-            if (preferred.isNotEmpty()) preview.addView(note(preferred.joinToString(" → ")))
-            if (disabled.isNotEmpty()) preview.addView(note("禁用：${disabled.joinToString("、")}"))
+            if (preferred.isNotEmpty()) {
+                preview.addView(note(preferred.joinToString(" → ") { store.catalog.displayLabel(it, key) }))
+            }
+            if (disabled.isNotEmpty()) {
+                preview.addView(note("禁用：${disabled.joinToString("、") { store.catalog.displayLabel(it, key) }}"))
+            }
         }
     }
 

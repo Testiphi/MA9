@@ -23,13 +23,36 @@ internal class MpCarListStore(context: Context) {
     }
     private val defaults by lazy { readLeagueMap(base.getJSONObject(PRIORITY)) }
 
+    private val duelNicknamesById: Map<String, String> by lazy {
+        runCatching {
+            val file = File(bundle, "generated/duel_mea_strategy.json")
+            if (!file.isFile) return@runCatching emptyMap()
+            val obj = readObject(file).optJSONObject("id_to_nickname") ?: return@runCatching emptyMap()
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val nick = obj.optString(id, "").trim()
+                    if (nick.isNotEmpty()) put(id, nick)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
     val catalog: MpCarCatalog by lazy {
         val vehicleDoc = readObject(File(bundle, "generated/vehicle_catalog.json"))
         val termsFile = File(bundle, "sources/planner_names.json")
         val terms = if (termsFile.isFile) readObject(termsFile) else JSONObject()
         val vehicles = vehicleDoc.getJSONArray("vehicles").objects().map { item ->
+            val id = item.getString("id")
             val name = item.getString("title")
-            MpCar(item.getString("id"), name, item.getString("league"), terms.optJSONArray(name).names())
+            val mergedTerms = linkedSetOf<String>()
+            for (t in terms.optJSONArray(name).names()) {
+                val clean = t.trim()
+                if (clean.isNotEmpty()) mergedTerms.add(clean)
+            }
+            duelNicknamesById[id]?.takeIf { it.isNotEmpty() }?.let { mergedTerms.add(it) }
+            MpCar(id, name, item.getString("league"), mergedTerms.toList())
         }
         val configuredAliases = mergedAliases(readLocal())
         val entries = configuredAliases.keys().asSequence().associateWith { configuredAliases.getString(it) }
