@@ -84,6 +84,21 @@ class CupsRotation:
                 return Outcome("finished", done.result, outcome.state, facts=done.facts)
         return outcome
 
+    def preview_tile(
+        self, frame: Any, ev_dir: Any, inspected: list[Any], *, allow_slots: bool, rows: list[Any],
+    ) -> Any:
+        """Scan un-retired D/C/B/A/S cup templates directly; never query a nonexistent ``cup_cups`` template."""
+        from .. import daily_event_screen as screen
+
+        active = [g for g in ALL_CUP_GRADES if self.accepts(g)]
+        for grade in active:
+            hit = next(screen.gallery_choices(frame, ev_dir, grade, inspected, allow_slots=False, rows=rows), None)
+            if hit is not None:
+                return hit
+        if allow_slots and active:
+            return next(screen.gallery_choices(frame, ev_dir, active[0], inspected, allow_slots=True, rows=rows), None)
+        return None
+
     def exhausted_search(self) -> Finish:
         self._sync_report()
         if self.completed or self.exhausted or self.played:

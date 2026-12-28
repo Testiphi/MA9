@@ -213,6 +213,17 @@ class CupsAllAutoChainTests(unittest.TestCase):
         fin = rot.exhausted_search()
         self.assertEqual((fin.result, fin.facts["reason"]), ("closed", "no_open_cups"))
 
+    def test_preview_tile_queries_real_cup_grade_templates_never_cup_cups(self):
+        from pathlib import Path
+        import numpy as np
+
+        ev_dir = Path(__file__).resolve().parents[2] / "assets/resource/image/daily_events"
+        rot = CupsRotation(completed={"D"})
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # Must cleanly scan C/B/A/S templates without raising FileNotFoundError/KeyError for nonexistent cup_cups.
+        self.assertIsNone(rot.preview_tile(frame, ev_dir, [], allow_slots=False, rows=[]))
+        self.assertIsNone(rot.preview_tile(frame, ev_dir, [], allow_slots=True, rows=[]))
+
 
 if __name__ == "__main__":
     unittest.main()

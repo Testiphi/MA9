@@ -289,10 +289,15 @@ class DailyEventHost:
     def _preview_unvisited_tile(self, seen: Any) -> bool:
         if self._ev_dir is None or seen.obs.frame is None:
             return False
-        kind = ("condition" if self.mode_key == "daily.condition" else
-                "hunt" if self.mode_key in ("daily.hunt", "daily.hunt_native") else (self.cup_grade or "cups"))
-        choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
-                                             allow_slots=(self._sweep.edges > 0), rows=list(seen.obs.rows)), None)
+        allow, rows = self._sweep.edges > 0, list(seen.obs.rows)
+        if self.cups_rotation is not None:
+            choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
+                                                     allow_slots=allow, rows=rows)
+        else:
+            kind = ("condition" if self.mode_key == "daily.condition" else
+                    "hunt" if self.mode_key in ("daily.hunt", "daily.hunt_native") else (self.cup_grade or "D"))
+            choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
+                                                 allow_slots=allow, rows=rows), None)
         if choice is None:
             return False
         tile_x, _art, tile_img = choice
