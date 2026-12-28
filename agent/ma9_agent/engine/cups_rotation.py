@@ -4,7 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from .chart import Finish, Outcome
+from .chart import Fail, Finish, Outcome
+from .recovery import Fault
 
 ALL_CUP_GRADES: tuple[str, ...] = ("D", "C", "B", "A", "S")
 _GLOBAL_STOP_REASONS = frozenset({"insufficient_tickets", "refill_unavailable"})
@@ -24,9 +25,11 @@ class CupsRotation:
     played: set[str] = field(default_factory=set)
     report: dict[str, Any] = field(default_factory=dict)
 
+    closed: set[str] = field(default_factory=set)
+
     @property
     def retired(self) -> frozenset[str]:
-        return frozenset(self.completed | self.exhausted)
+        return frozenset(self.completed | self.exhausted | self.closed)
 
     def accepts(self, grade: str | None) -> bool:
         return bool(grade and grade in ALL_CUP_GRADES and grade not in self.retired)
@@ -34,7 +37,7 @@ class CupsRotation:
     def _sync_report(self) -> None:
         self.report.update(
             completed_cup_grades=sorted(self.completed),
-            exhausted_cup_grades=sorted(self.exhausted),
+            exhausted_cup_grades=sorted(self.exhausted), closed_cup_grades=sorted(self.closed),
             played_cup_grades=sorted(self.played),
         )
 
@@ -53,7 +56,7 @@ class CupsRotation:
         if reason in ("all_open_cups_finished", "no_open_cups"):
             return False
         if grade in ALL_CUP_GRADES:
-            (self.completed if outcome.result == "goal" else self.exhausted).add(grade)
+            {"goal": self.completed, "closed": self.closed, "empty": self.exhausted}[outcome.result].add(grade)
             return len(self.retired) < len(ALL_CUP_GRADES)
         return False
 
@@ -72,7 +75,7 @@ class CupsRotation:
             )
         if more:
             memo.port._inspected_tiles.clear()
-            memo.port._sweep.edges = 0
+            memo.port._sweep.reset()
         return more
 
     def finalize(self, outcome: Outcome) -> Outcome:
@@ -99,16 +102,18 @@ class CupsRotation:
             return next(screen.gallery_choices(frame, ev_dir, active[0], inspected, allow_slots=True, rows=rows), None)
         return None
 
-    def exhausted_search(self) -> Finish:
+    def exhausted_search(self, *, confirmed=False) -> Finish | Fail:
+        if (not confirmed and len(self.retired) < len(ALL_CUP_GRADES)) or self.played - self.retired:
+            return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         self._sync_report()
-        if self.completed or self.exhausted or self.played:
-            result = "goal" if (self.completed or self.played) else "empty"
+        if self.completed or self.exhausted:
+            result = "empty" if self.exhausted else "goal"
             return Finish(
                 result,
                 {
                     "reason": "all_open_cups_finished",
                     "completed_cup_grades": sorted(self.completed),
-                    "exhausted_cup_grades": sorted(self.exhausted),
+                    "exhausted_cup_grades": sorted(self.exhausted), "closed_cup_grades": sorted(self.closed),
                     "played_cup_grades": sorted(self.played),
                 },
             )

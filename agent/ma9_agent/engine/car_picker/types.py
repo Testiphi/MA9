@@ -12,6 +12,12 @@ from ..evidence import Car
 from ..recovery import Fault
 
 
+@dataclass(frozen=True)
+class SwipeOpenedDetail:
+    seen: Any
+    direction: str = ""
+
+
 class PickerStatus(str, Enum):
     """Terminal outcome of a ``CarPicker.pick`` invocation."""
 
@@ -67,6 +73,8 @@ class ScanSummary:
     candidates_seen: tuple[CarCandidate, ...] = ()
     locked_tier_reached: bool = False
     active_tier: str | None = None
+    rewinds: int = 0
+    priority_bound: bool = False
 
 
 @dataclass(frozen=True)

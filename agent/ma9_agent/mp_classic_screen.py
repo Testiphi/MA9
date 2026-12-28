@@ -56,7 +56,6 @@ MP_DETAIL_PLAY_BTN_ROI_720P: tuple[int, int, int, int] = (980, 615, 260, 75)
 MP_DETAIL_TD_ON_ROI_720P: tuple[int, int, int, int] = (820, 650, 68, 36)
 MP_DETAIL_TD_OFF_ROI_720P: tuple[int, int, int, int] = (892, 650, 68, 36)
 MP_DETAIL_TD_ON_TAP_720P: tuple[int, int] = (854, 668)
-MP_DETAIL_BACK_TAP_720P: tuple[int, int] = (40, 30)
 MP_OWNED_TOGGLE_ROI_720P: tuple[int, int, int, int] = (1105, 83, 49, 48)
 MP_OWNED_TOGGLE_TAP_720P: tuple[int, int] = (1130, 107)
 # Top-right pink close X on the accidental "从哪里能获得图纸?" modal
@@ -514,21 +513,14 @@ class MPDetailStatus:
 
 
 def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
-    """Hardened Multiplayer car-list league detector immune to 3D confetti/result false hits.
-
-    Requires BOTH the calibrated pink league-tab underline (``_raw_selected_league``) AND
-    the dark-navy 9-league header strip (``dark_bar_frac >= 0.55``) AND absence of a giant
-    bottom-right neon-lime ``开始/继续`` button (which appears on Intro, Detail, and Result
-    screens, never on the Car List).
-    """
+    """Require a shield underline and dark header without a large Start button."""
     f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
     if layout.is_ultrawide:
         from .td_hud_ultrawide import has_ultrawide_league_underline, mp_car_list_league_ultrawide
         if has_ultrawide_league_underline(f):
-            shield_view = without_ticket_refill_timer(f, layout)
-            return mp_car_list_league_ultrawide(shield_view, layout, _lime_pixel_fraction, MP_DETAIL_PLAY_BTN_ROI_720P)
+            return mp_car_list_league_ultrawide(without_ticket_refill_timer(f, layout), layout, _lime_pixel_fraction, MP_DETAIL_PLAY_BTN_ROI_720P)
     lg = _raw_selected_league(f)
     if lg is None:
         return None
@@ -552,6 +544,14 @@ def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
 
 
 selected_league = mp_car_list_league
+
+def league_tab_point(frame, tier):
+    layout = layout_of_frame(frame)
+    if layout.is_ultrawide:
+        from .td_hud_ultrawide import _CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS
+        centers = _CLASSIC_UW_CUTOUT_CENTERS if layout.safe_inset_left else _CLASSIC_UW_CENTERS
+        return round(centers[int(tier)] * layout.canvas_width / 1600), 152
+    return layout.point_to_canvas((LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
 
 
 def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:

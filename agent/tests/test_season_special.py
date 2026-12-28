@@ -266,7 +266,7 @@ class SeasonSpecialUnitTests(unittest.TestCase):
             self.assertEqual(hero.cta_point, (1100+dx,532+dy))
             self.assertIsNone(observe_hero(rows, frame, self.vehicles, kind="weekend_rampage"))
             self.assertEqual(find_sidebar_card(rows, self.vehicles, kind="special_event", frame=frame),
-                             (name, (212, 556+dy)))
+                             (name, (277 if width == 1600 else 212, 556+dy)))
             frame[:] = 0
             self.assertIsNone(observe_hero(rows, frame, self.vehicles, kind="special_event"))
 

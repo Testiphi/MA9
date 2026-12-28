@@ -120,7 +120,7 @@ def choose_trial_car(
     scroller = GarageScrollDriver(
         host.gateway,
         host.clock,
-        lambda start, end, ms: swipe_canvas(host, start, end, ms, end_hold_ms=180),
+        lambda start, end, ms: swipe_canvas(host, start, end, ms),
         garage_pages=frozenset({"garage"}),
         origin_detector=None,
         origin_sighting_detector=origin_sighting,
@@ -139,7 +139,7 @@ def choose_trial_car(
         read_line=read_line,
         switch_td_on=lambda: switch_detail_touchdrive_on(host),
         max_swipes=14,
-        on_page=pages.append,
+        on_page=pages.append, journal=getattr(host, "journal", None),
     )
     res = picker.pick()
     if res.status is PickerStatus.READY and res.car is not None and res.candidate is not None:
@@ -151,7 +151,7 @@ def choose_trial_car(
             and score * 10 <= max_score * 9
         )
         facts = dict(
-            league=league,
+            league=league, picker_counts=picker.counts,
             max_score=max_score,
             vehicle_id=cand.vehicle_id,
             vehicle_title=cand.title,

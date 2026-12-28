@@ -17,7 +17,7 @@ import zipfile
 from typing import Any
 
 _SENSITIVE_KEY = re.compile(
-    r"url|secret|password|token|authorization|webhook|endpoint|account|uid|player_id|"
+    r"url|secret|password|token|authorization|webhook|endpoint|account|uid|player[ _]?id|玩家\s*id|数字\s*id|账号|帐号|"
     r"user_id|nickname|open_id|serial|address|before|after|balance|blue_tokens|coins",
     re.IGNORECASE,
 )
@@ -26,7 +26,7 @@ _WIN_USER_RE = re.compile(r"[A-Za-z]:\\Users\\[^\\\s\"']+\\?", re.IGNORECASE)
 _POSIX_USER_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+/")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\\\s\"':]+\\)+[^\\\s\"':]*")
 _IPV4_PORT_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{2,5})?\b")
-_UID_INLINE_RE = re.compile(r"(?i)\b(?:uid|userid|player_?id|账号|昵称)\s*[:=：]\s*[^\s,;，；\"']+")
+_UID_INLINE_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:uid|user_?id|player[ _]?id|玩家\s*(?:id|编号)|数字\s*id|账号|帐号|昵称|id(?=\s*[:=：]?\s*\d))\s*[:=：]?\s*[^\s,;，；\"']+")
 _SERIAL_INLINE_RE = re.compile(r"\b[A-Z0-9]{8,16}\b")
 
 _SAFE_UPPER_TOKENS = frozenset({
@@ -70,7 +70,7 @@ def sanitize_obj(obj: Any, *, root: Path | None = None) -> Any:
     if isinstance(obj, dict):
         cleaned = {}
         for k, v in obj.items():
-            key_str = str(k)
+            key_str = sanitize_text(str(k), root=root)
             if _SENSITIVE_KEY.search(key_str):
                 cleaned[key_str] = "<REDACTED>"
             else:

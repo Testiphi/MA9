@@ -6,8 +6,8 @@ Subcommands:
   encode  Encode a Strategy v2 track or Daily Loot route (from JSON or bundle) to `MA9R1:...`.
   decode  Verify and decode an `MA9R1:...` share code into canonical JSON.
   verify  Run fail-closed integrity, SHA-256, and strict pure-data schema verification.
-  import  Verify and safely install a route share code into `<data_root>/overrides/`.
-  reset   One-click atomic removal of `<data_root>/overrides/` restoring builtin resources.
+  import  Verify and safely install a route share code into `<data_root>/route_overrides/`.
+  reset   One-click atomic removal of `<data_root>/route_overrides/` restoring builtin resources.
 """
 from __future__ import annotations
 
@@ -182,15 +182,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--expected-event-id", type=int)
     p_ver.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
 
-    p_imp = sub.add_parser("import", help="Verify and safely write route overrides into <data_root>/overrides/")
+    p_imp = sub.add_parser("import", help="Verify and safely write route overrides into <data_root>/route_overrides/")
     _add_code_args(p_imp)
     p_imp.add_argument("--bundle-root", type=Path, default=REPO_ROOT, help="Read-only MA9 bundle root")
-    p_imp.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root for overrides/")
+    p_imp.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root for route_overrides/")
     p_imp.add_argument("--target", choices=("auto", "all", "gauntlet", "multiplayer"), default="auto")
     p_imp.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
 
-    p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/overrides/ and restore builtin defaults")
-    p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing overrides/")
+    p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/route_overrides/ and restore rule-pack or builtin defaults")
+    p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing route_overrides/")
     p_rst.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
     return parser
 

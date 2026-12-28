@@ -278,6 +278,9 @@ def run_android_gauntlet(host, opts, started):
             record["pending_challenge"] = True
         text = exc.reason if any("一" <= char <= "龥" for char in exc.reason) else "未能核验擂台当前画面，已安全停止。"
         ok, status = False, "safety_stopped"
+        if exc.status == "stop_unranked" and not qualifier:
+            _report_ledger(record, ledger, races)
+            ok, status, text = _ranked_outcome(record, exc)
     except (LedgerError, StartBlocked, OSError) as exc:
         record.update(phase="stop_safety_blocked", reason=type(exc).__name__)
         ok, status, text = False, "safety_stopped", "无法核对或保存擂台记录，已安全停止。"

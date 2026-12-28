@@ -78,11 +78,11 @@ class LootCarPolicy:
       orders by ``priority_ids`` (pushing ``drained_ids`` behind fresh priority cars).
     - Full stars and over 90% performance are ranking preferences. A confirmed
       playable car with fuel remains eligible regardless of upgrade progress.
-    - A verified list end with no eligible car ends the job, even with unknown edge cards.
+    - A verified list end with no eligible car ends the job, only after resolving all candidates.
     """
 
     priority_ids: tuple[str, ...] = DEFAULT_LOOT_PRIORITY
-    full_detail_read = True
+    full_detail_read = False
     slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()
     allow_any_fallback: bool = True
@@ -110,7 +110,7 @@ class LootCarPolicy:
         return {"preferred": self.preferred(candidate), "max_score": candidate.max_score}
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
-        if summary.swept_to_end or summary.at_right_edge:
+        if summary.swept_to_end and not summary.uncertain_count:
             return PolicyAction.EMPTY, None, "no_car_with_fuel"
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason
@@ -155,6 +155,7 @@ class LootCarPolicy:
                 return PolicyAction.UNSURE, None, "max_swipes_exceeded"
             return PolicyAction.SCROLL_NEXT, None, "scan_next"
 
+        done = summary.swept_to_end or summary.priority_bound or summary.swipes >= min(3, summary.max_swipes)
         seen_set = {canonical_car_key(s) for s in summary.seen_ids}
         ineligible_visible = {
             k for cand in visible
@@ -175,7 +176,7 @@ class LootCarPolicy:
             higher = targets[:idx]
             unresolved_higher = [
                 h for h in higher
-                if (h in fuelled_seen) or (h not in seen_set and not summary.swept_to_end)
+                if (h in fuelled_seen) or (h not in seen_set and not done)
             ]
             if target in visible_by_key and not unresolved_higher:
                 return PolicyAction.PICK, visible_by_key[target], f"priority:{target}"
@@ -185,15 +186,13 @@ class LootCarPolicy:
             for target in targets:
                 if target in fuelled_seen and target not in visible_by_key:
                     higher_unseen = any(
-                        h not in seen_set and not summary.swept_to_end
+                        h not in seen_set and not done
                         for h in targets[:targets.index(target)]
                     )
                     if not higher_unseen:
-                        if summary.swipes >= summary.max_swipes:
-                            break
                         return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
 
-        if (not summary.swept_to_end and not summary.at_right_edge and not set(targets) <= seen_set
+        if (not done and not summary.at_right_edge and not set(targets) <= seen_set
                 and summary.swipes < summary.max_swipes):
             return PolicyAction.SCROLL_NEXT, None, "seeking_priority"
 
@@ -210,11 +209,11 @@ class LootCarPolicy:
                 match = next((c for c in eligible_visible if keys & candidate_keys(c)), None)
                 if match is not None:
                     return PolicyAction.PICK, match, "fallback_eligible"
-                if not summary.at_left_edge and summary.swipes < summary.max_swipes:
+                if not summary.at_left_edge:
                     return PolicyAction.SCROLL_PREV, None, "rewind_fallback"
                 # If rewinding is exhausted, only a freshly visible alternative may be picked.
                 continue
-            if not summary.swept_to_end and not summary.at_right_edge and summary.swipes < summary.max_swipes:
+            if not done and not summary.at_right_edge:
                 return PolicyAction.SCROLL_NEXT, None, "seek_fallback"
         return self._finish_without_pick(summary)
 
@@ -312,6 +311,8 @@ class TrialCarPolicy:
 
         ranked, had_weak_only = self._rank_pool(tuple(by_key.values()))
         if not ranked:
+            if summary.uncertain_count:
+                return PolicyAction.UNSURE, None, "uncertain_cards_seen"
             if survey_done:
                 reason = "event_no_recommended_car" if had_weak_only else "event_no_available_car"
                 return PolicyAction.EMPTY, None, reason
@@ -325,8 +326,6 @@ class TrialCarPolicy:
         )
         if vis_match is not None:
             return PolicyAction.PICK, vis_match, "trial_best"
-        if summary.swipes >= summary.max_swipes:
-            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
         if not summary.at_left_edge:
             return PolicyAction.SCROLL_PREV, None, f"rewind:{best.vehicle_id or best.title}"
         if not summary.at_right_edge and not summary.locked_tier_reached:
@@ -373,7 +372,7 @@ class DailyEventCarPolicy:
         return True
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
-        if summary.swept_to_end or summary.at_right_edge:
+        if summary.swept_to_end and not summary.uncertain_count:
             return PolicyAction.EMPTY, None, "no_car_with_fuel"
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason
@@ -425,8 +424,6 @@ class DailyEventCarPolicy:
                         for h in targets[:targets.index(target)]
                     )
                     if not higher_unseen:
-                        if summary.swipes >= summary.max_swipes:
-                            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
                         return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
 
         if not summary.swept_to_end and not summary.at_right_edge:
@@ -475,8 +472,6 @@ class DailyEventCarPolicy:
         vis_match = next((c for c in eligible_visible if candidate_keys(c) & best_keys), None)
         if vis_match is not None:
             return PolicyAction.PICK, vis_match, "highest_score"
-        if summary.swipes >= summary.max_swipes:
-            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
         if not summary.at_left_edge:
             return PolicyAction.SCROLL_PREV, None, f"rewind:{best.vehicle_id or best.title}"
         if not summary.at_right_edge:

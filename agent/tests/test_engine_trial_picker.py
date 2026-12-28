@@ -189,9 +189,9 @@ class TrialPolicyPureTests(unittest.TestCase):
         s_end = ScanSummary(1, True, True, True, 0, candidates_seen=(weak_car,))
         self.assertEqual(p_unranked.decide((weak_car,), s_end), (PolicyAction.EMPTY, None, "event_no_recommended_car"))
 
-        # An unrelated card does not block the queue after the scan.
+        # Unresolved candidates prevent an empty verdict.
         s_unc = ScanSummary(1, True, True, True, 1, candidates_seen=())
-        self.assertEqual(p_unranked.decide((), s_unc)[0], PolicyAction.EMPTY)
+        self.assertEqual(p_unranked.decide((), s_unc)[0], PolicyAction.UNSURE)
 
 
 class TrialVisionAndLayoutTests(unittest.TestCase):

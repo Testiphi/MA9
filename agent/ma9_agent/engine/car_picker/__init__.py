@@ -38,9 +38,10 @@ from .trial_vision import (
     read_trial_top_tabs,
     trial_swipe_points,
 )
-from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
+from .types import SwipeOpenedDetail, CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
 
 __all__ = [
+    "SwipeOpenedDetail",
     "CarCandidate",
     "CarPicker",
     "CarSelectionPolicy",

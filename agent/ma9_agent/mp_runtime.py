@@ -8,7 +8,7 @@ from .device_port import ReceiptOverlay, capture_page, session_roots
 from .mp_classic_screen import (
     CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
     MP_DETAIL_FUEL_ROI_720P, MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P,
-    MP_DETAIL_TD_OFF_ROI_720P, MP_DETAIL_TD_ON_TAP_720P, MP_DETAIL_BACK_TAP_720P,
+    MP_DETAIL_TD_OFF_ROI_720P, MP_DETAIL_TD_ON_TAP_720P,
     MP_OWNED_TOGGLE_ROI_720P, MP_OWNED_TOGGLE_TAP_720P, MP_BLUEPRINT_CLOSE_ROI_720P,
     MP_BLUEPRINT_CLOSE_TAP_720P, MP_SAFE_SWIPE_Y_720P, parse_league_from_text,
     infer_league_from_rating, MPLobbyStatus, read_mp_lobby_status, MPDetailStatus,

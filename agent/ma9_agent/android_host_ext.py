@@ -236,7 +236,7 @@ def _summarize_route_share_status(data_root: Path) -> dict[str, Any]:
         if r.get("city") or r.get("track")
     ]
     if not valid:
-        status_zh = "路线文件校验异常，已回退内置默认路线"
+        status_zh = "路线文件校验异常，已按规则包和内置路线顺序回退"
     elif strategy_tracks > 0 or loot_routes > 0:
         parts: list[str] = []
         if strategy_tracks > 0:
@@ -245,7 +245,9 @@ def _summarize_route_share_status(data_root: Path) -> dict[str, Any]:
             parts.append(f"战利品路线 {loot_routes} 条")
         status_zh = "已生效：" + " · ".join(parts)
     elif active:
-        status_zh = f"已启用外置规则包（{pack_version}，{file_count} 项），暂无单独导入路线"
+        status_zh = f"已启用导入路线（{pack_version}，{file_count} 项）"
+    elif rule_pack_panel_status(data_root).get("active"):
+        status_zh = "当前使用外置规则包，暂无单独导入路线"
     else:
         status_zh = "当前使用内置默认路线（未覆写赛道 / 战利品）"
     return {
@@ -372,7 +374,7 @@ def reset_route_share_json(data_root: str | Path) -> str:
     return json.dumps(
         {
             "ok": True,
-            "message_zh": "已还原内置默认路线",
+            "message_zh": "已清除单独导入的路线",
             "status": _summarize_route_share_status(d_root),
         },
         ensure_ascii=False,
@@ -448,6 +450,23 @@ def notify_safety_stop_json(data_root: str | Path, reason: str, task_label: str 
     return json.dumps({"ok": ok, "sent": ok, "reason": status}, ensure_ascii=False)
 
 
+def cycle_rating_result(result):
+    """A zero-start guard can retire a series. Never convert an unsettled start or a different veto."""
+    report = getattr(result, "report", None) or {}
+    if (result.status != "safety_stopped" or getattr(result, "task_id", None) != "multiplayer"
+            or report.get("event") not in ("classic", "trial") or report.get("mode") != "race"
+            or report.get("race_in_flight") is not False or report.get("starts_sent") != 0
+            or any(report.get(k) for k in ("suspected_start", "start_attempted", "start_sent", "rounds_settled"))
+            or (report.get("stats") or {}).get("start_operations", 0) != 0):
+        return result
+    if (result.stop_reason in ("rating_loss", "rating_guard", "guarded")
+            or report.get("terminal") == "guarded" and result.stop_reason == "stopped_target_reached"):
+        from dataclasses import replace
+        return replace(result, ok=True, status="skipped", summary="已触发保分保护，本次跳过该系列赛",
+                       report=dict(report, phase="rating_guard"))
+    return result
+
+
 def bind_bridge_runtime_hooks(
     session: Any,
     bridge_obj: Any,
@@ -460,8 +479,29 @@ def bind_bridge_runtime_hooks(
         ctx.input_ready_fn = lambda: bool(bridge_obj.isInputReady())
     if callable(getattr(bridge_obj, "getSuspendedMillis", None)):
         ctx.suspended_seconds_fn = lambda: max(0.0, float(bridge_obj.getSuspendedMillis()) / 1000.0)
-    if callable(getattr(bridge_obj, "onRaceStart", None)):
-        ctx.race_recorder_start = lambda city, track: bridge_obj.onRaceStart(str(city), str(track))
+    notify = getattr(bridge_obj, "onRaceInFlight", None)
+    recorder = getattr(bridge_obj, "onRaceStart", None)
+    if callable(notify):
+        active = False
+
+        def race_state(value):
+            nonlocal active
+            if active != value:
+                try:
+                    notify(value)
+                    active = value
+                except Exception:
+                    pass  # A missing overlay must never interrupt the driver or its receipt.
+
+        ctx.race_in_flight = race_state
+    if callable(recorder) or callable(notify):
+        def start(city, track):
+            if callable(notify):
+                race_state(True)
+            if callable(recorder):
+                recorder(str(city), str(track))
+
+        ctx.race_recorder_start = start
     if callable(getattr(bridge_obj, "onRaceAction", None)):
         ctx.race_recorder_action = lambda progress, action, duration_ms=0: bridge_obj.onRaceAction(
             int(progress), str(action), int(duration_ms)

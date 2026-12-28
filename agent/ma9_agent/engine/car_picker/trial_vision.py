@@ -282,7 +282,9 @@ def detect_trial_dividers(
 
     probes: list[tuple[Literal["left", "gap", "right"], int]] = []
     if col_xs[0] >= round(100 * scale):
-        probes.append(("left", col_xs[0] - round(70 * scale)))
+        # Use the same band for both 16:9 and the wider 20:9 divider gap.
+        probes.append(("left", col_xs[0] - round(84 * scale)))
+        probes.append(("left", col_xs[0] - round(68 * scale)))
     for a, b in zip(col_xs, col_xs[1:]):
         if b - (a + card_w) >= round(80 * scale):
             probes.append(("gap", (a + card_w + b) // 2))
@@ -294,12 +296,21 @@ def detect_trial_dividers(
     bot_y0, bot_y1 = round(495 + dy), round(645 + dy)
     found: list[TrialDivider] = []
     for kind, cx in probes:
+        if kind == "left" and found and found[0].tier:
+            continue
         dots_top = _count_vertical_dots(frame, cx, top_y0, top_y1)
         dots_bot = _count_vertical_dots(frame, cx, bot_y0, bot_y1)
         has_dots = dots_top >= 4 and dots_bot >= 4
         tier = _read_divider_tier(frame, ev, cx, shield_y, reread, read_line)
         if tier is not None or has_dots:
+            if kind == "left" and found:
+                has_dots |= found.pop().has_dots
             found.append(TrialDivider(cx, tier, has_dots, kind))
+    if read_trial_top_tabs(frame).active_tier == "小白" and any(
+        d.kind == "left" and d.has_dots or d.kind == "gap" and d.tier == "菜鸟" for d in found
+    ):
+        found = [TrialDivider(max(0, col_xs[0] - round(84 * scale)), "小白", any(d.has_dots and d.kind == "left" for d in found),
+                              "left"), *(d for d in found if d.kind != "left")]
     return tuple(found)
 
 
@@ -351,7 +362,8 @@ def trial_swipe_points(
     for x in sorted({b[0] for b in boxes}):
         if not col_xs or x - col_xs[-1] > 16:
             col_xs.append(x)
-    y_mid = layout.point_to_canvas((640, 345), "center", v_anchor="center")[1]
+    from ..canvas_gestures import garage_gutter
+    y_mid = garage_gutter(layout, boxes)
     target_left = round(layout.x_to_canvas(140, "center"))
     if direction == "next":
         if len(col_xs) >= 2:
@@ -381,6 +393,7 @@ class TrialCardReader(CardReader):
         self._carry_tier: str | None = None
         self._known_tiers: dict[str, str] = {}
         self.last_locked_tier_reached: bool = False
+        self.last_at_origin = False
         self.last_at_tail: bool = False
         self.last_active_tier: str | None = None
 
@@ -509,6 +522,7 @@ class TrialCardReader(CardReader):
         row_list = list(rows)
         ev = Evidence.for_frame(row_list, frame)
         read_num = self._number_reader(frame, reread_roi, read_line)
+        self.last_at_origin = False
         self.last_active_tier = read_trial_top_tabs(frame).active_tier
         boxes = detect_trial_cards(frame)
         if not boxes:
@@ -517,6 +531,9 @@ class TrialCardReader(CardReader):
             return ()
         dividers = detect_trial_dividers(frame, ev, boxes, reread=reread_roi, read_line=read_line)
         self.last_at_tail = is_trial_right_tail(frame, boxes, dividers)
+        self.last_at_origin = any(d.kind == "left" and d.tier == "小白" for d in dividers)
+        if self.last_at_tail and self.last_active_tier == "小白" and not any(d.kind == "left" for d in dividers):
+            dividers = (TrialDivider(0, "小白", False, "left"), *dividers)
         self.last_locked_tier_reached = any(
             d.tier in TRIAL_TIERS and TRIAL_TIERS.index(d.tier) > self.max_tier_idx
             for d in dividers

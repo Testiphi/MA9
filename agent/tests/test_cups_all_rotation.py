@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import unittest
+from ma9_agent.engine.gallery_navigation import GallerySweep
 
 from ma9_agent import daily_event_screen as screen
 from ma9_agent.android_host import AndroidHostSession
@@ -51,7 +52,7 @@ class CupsAllAutoChainTests(unittest.TestCase):
     def test_final_retirement_reports_the_whole_sweep(self):
         for result, reason in (("closed", "pass_required"), ("empty", "no_car_with_fuel")):
             rot = CupsRotation()
-            port = SimpleNamespace(cups_rotation=rot, _inspected_tiles=[], _sweep=SimpleNamespace(edges=0))
+            port = SimpleNamespace(cups_rotation=rot, _inspected_tiles=[], _sweep=GallerySweep())
             gateway = Mock()
             gateway.observer.catalog.pages = DEFAULT_REGISTRY.catalog_for(("daily.cups",)).pages
             job = CupsEventJob(gateway, Mock(), port, target_grade="cups")
@@ -62,10 +63,10 @@ class CupsAllAutoChainTests(unittest.TestCase):
                 Outcome("finished", result, "hub", facts={"grade": "S", "reason": reason}),
             ])
             out = job.run()
-            self.assertEqual((out.kind, out.result, out.state), ("finished", "goal", "hub"))
+            self.assertEqual((out.kind, out.result, out.state), ("finished", "empty", "hub"))
             self.assertEqual(out.facts["reason"], "all_open_cups_finished")
             self.assertEqual(out.facts["completed_cup_grades"], ["D"])
-            self.assertEqual(set(out.facts["exhausted_cup_grades"]), set("CBAS"))
+            self.assertEqual(set(out.facts["exhausted_cup_grades"]), set("CBA" if result == "closed" else "CBAS"))
 
     def test_route_resolution_and_chart_validity(self):
         self.assertEqual(resolve_daily_event_route("cups_all"), ("daily.cups", "全部杯赛连刷（D~S杯）", "cups"))
@@ -104,7 +105,7 @@ class CupsAllAutoChainTests(unittest.TestCase):
                 return Screen("daily_gallery", w, buttons=("返回",))
             if p == "daily_cups_hub":
                 g = state["active_grade"]
-                goals = open_cups[g]
+                goals = open_cups[g] + (screen.Goal("car2", 1, 1, 60), screen.Goal("car3", 1, 1, 75))
                 return Screen(
                     "daily_cups_hub",
                     dict(w, grade=g, ranking_tab=False, goals=goals,
@@ -157,7 +158,7 @@ class CupsAllAutoChainTests(unittest.TestCase):
             def __init__(self):
                 self.cups_rotation = rot
                 self._inspected_tiles = []
-                self._sweep = SimpleNamespace(edges=0, blocked=None)
+                self._sweep = GallerySweep()
                 self.last_error_facts = {}
 
             def seek_gallery(self) -> bool:
@@ -166,6 +167,7 @@ class CupsAllAutoChainTests(unittest.TestCase):
                         state["active_grade"] = g
                         state["page"] = "daily_cups_hub"
                         return True
+                self._sweep.complete = True
                 return False
 
             def choose(self, _run, grade: str, pending_cars: tuple[str, ...]) -> PickerResult:
@@ -196,21 +198,22 @@ class CupsAllAutoChainTests(unittest.TestCase):
 
         # Call 2: still on B hub -> B now completed -> retires B -> returns to gallery -> no A/S open -> clean goal!
         out2 = job.run()
-        self.assertEqual((out2.kind, out2.result), ("finished", "goal"), rig.events[-12:])
+        self.assertEqual((out2.kind, out2.result), ("finished", "empty"), rig.events[-12:])
         self.assertEqual(out2.facts["reason"], "all_open_cups_finished")
         self.assertEqual(rot.completed, {"B", "D"})
         self.assertEqual(rot.exhausted, {"C"})
 
     def test_zero_tickets_stops_immediately_without_chaining_other_cups(self):
         rot = CupsRotation()
-        memo = SimpleNamespace(grade="D", port=SimpleNamespace(_inspected_tiles=[], _sweep=SimpleNamespace(edges=0)))
+        memo = SimpleNamespace(grade="D", port=SimpleNamespace(_inspected_tiles=[], _sweep=GallerySweep()))
         out = SimpleNamespace(kind="finished", result="empty", facts={"reason": "insufficient_tickets", "grade": "D"})
         self.assertFalse(rot.advance(memo, out, lambda *_a, **_k: None))
         self.assertEqual(rot.retired, frozenset())
 
     def test_no_open_cups_finishes_closed_cleanly(self):
         rot = CupsRotation()
-        fin = rot.exhausted_search()
+        self.assertEqual(rot.exhausted_search().reason, "gallery_search_unconfirmed")
+        fin = rot.exhausted_search(confirmed=True)
         self.assertEqual((fin.result, fin.facts["reason"]), ("closed", "no_open_cups"))
 
     def test_preview_tile_queries_real_cup_grade_templates_never_cup_cups(self):

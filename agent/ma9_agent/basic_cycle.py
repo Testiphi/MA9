@@ -185,18 +185,8 @@ def confirmed_trial_selection_skip(report):
 
 
 def rating_guard(event, before, after):
-    """Evaluate each race independently. A gain does not buy a later loss."""
-    old, new = _standing(event, before or {}), _standing(event, after or {})
-    if old is None or new is None:
-        return "评级未确认"
-    if event == "trial" and (not old["title"] or new["title"] != old["title"]):
-        return "系列赛已变化"
-    tiers = [t.label for t in League] if event == "classic" else TRIAL_TIERS
-    if tiers.index(new["league"]) < tiers.index(old["league"]):
-        return "降段保护"
-    if new["rating"] < old["rating"]:
-        return "掉分保护"
-    return None
+    from .engine.mp_flow import rating_loss
+    return rating_loss(event, before or {}, after or {})
 
 
 def resolve_basic_cycle_options(context, raw):
@@ -871,6 +861,11 @@ class BasicCycle:
                 self._lock_start()
                 raise RuntimeError("已尝试发车，不可按跳过处理")
             phase = report.get("phase")
+            if phase in ("rating_guard", "rating_loss", "guarded") or report.get("terminal") == "guarded":
+                _require(not report.get("suspected_start") and not report.get("race_in_flight")
+                         and not report.get("starts_sent"), "保分停项存在未核实发车")
+                self.stop_event(key, (report.get("facts") or {}).get("guard") or "掉分保护")
+                return
             if key == "trial" and phase in EMPTY_EVENT_STATUSES:
                 _require(confirmed_trial_selection_skip(report), "缺少未发车和车池凭据，禁止按缺油或无合适车跳过")
             if phase == "unranked_preview":
@@ -930,16 +925,9 @@ class BasicCycle:
             self.check_wallet(entry.get("blue"), entry.get("coins"))
             self.checks[key] = entry
             self.initial[key] = self.latest[key] = _standing(key, entry)
-            self.plan_items[key] = {
-                "status": "will_run",
-                "reason": "预演通过，可按现有燃油运行",
-                "car": entry.get("model"),
-                "fuel": entry.get("fuel"),
-                "capacity": entry.get("capacity"),
-                "league": entry.get("league"),
-                "rating": entry.get("rating"),
-                "milestone": score,
-            }
+            self.plan_items[key] = dict(status="will_run", reason="预演通过，可按现有燃油运行",
+                                        car=entry.get("model"), fuel=entry.get("fuel"), capacity=entry.get("capacity"),
+                                        league=entry.get("league"), rating=entry.get("rating"), milestone=score)
             return
         start = self.active_start
         _require(self.reservations == 1 and start and report.get("start_attempted") is True,
@@ -953,8 +941,10 @@ class BasicCycle:
                               and stats.get("rating_start") is None and stats.get("rating_delta") is None
                               and stats.get("rating_latest") == new["rating"]) else "首次定级未确认"
         else:
-            reason = rating_guard(key, start, post if verified else {}) if self.protected or (
-                self.rotation_policy == "trial_milestone" and new and _int(start.get("rating"))) else None
+            reason = rating_guard(key, start, post if verified else {})
+            reason = reason or (report.get("facts") or {}).get("guard") or report.get("rating_guard_reason")
+            if not reason and report.get("phase") in ("rating_guard", "rating_loss", "guarded"):
+                reason = "掉分保护"
         gain = stats.get("coins_earned")
         session_id = str(report.get("session") or f"{self.log.name}-{key}-{self.laps + 1}")
         wallet = stats.get("blue_tokens_latest"), stats.get("coins_latest")

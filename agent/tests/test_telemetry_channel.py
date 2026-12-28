@@ -136,22 +136,16 @@ class TelemetryTests(TestCase):
         self.assertEqual(result["strategy"]["fired"], 10)
         self.assertFalse(channel.race_tape(tape(), vehicle_id=SECRET)["payload"]["car"])
 
-    def test_active_rule_pack_supplies_an_address_but_never_consent(self):
-        def install(url):
-            pack = self.root/"rules.ma9p"
-            raw = json.dumps(dict(endpoint_url=url, enabled=True, mode="both")).encode()
-            build_override_pack({"data/generated/telemetry.json": raw}, pack, pack_version="1")
-            install_override_pack(pack, self.root)
-        install("https://example.org/v1/")
+    def test_rule_pack_cannot_set_destination_or_consent(self):
+        raw = json.dumps(dict(endpoint_url="https://example.org/v1/", enabled=True, mode="both")).encode()
+        rel = "data/generated/telemetry.json"
+        with self.assertRaises(ValueError):
+            build_override_pack({rel: raw}, self.root/"rules.ma9p", pack_version="1")
+        old = self.root/"overrides"/rel
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_bytes(raw)
         self.assertFalse(self.alert())
-        channel.configure(self.root, "abnormal")
-        self.alert()
-        self.posted()
-        self.assertEqual(self.send.call_args.args[0].full_url, "https://example.org/v1/")
-        install("http://127.0.0.1/")
-        self.alert()
-        channel._QUEUE.join()
-        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(channel._endpoint(self.root, channel.DEFAULT_URL), channel.DEFAULT_URL)
         self.assertFalse(channel.enqueue_race_tape(self.root, tape()))
 
     def test_private_targets_and_redirects_cannot_receive_a_second_post(self):

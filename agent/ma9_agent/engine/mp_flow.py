@@ -208,10 +208,10 @@ def judge(run, facts) -> str | None:
     run.remark(last, guard=loss or "")
     return loss
 
-
 def choose(run):
     picked = run.memo.selection = run.memo.port.choose(run.memo.lobby["league"])
-    run.log("choice", choice=picked.choice.value, reason=picked.reason, score=picked.score)
+    from .car_picker.picker import picker_diagnostics
+    run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
     if picked.choice is Choice.READY:
         return Go("launch")
     if picked.choice is Choice.EMPTY:
@@ -366,7 +366,6 @@ PAYOUT = 15.0     # Recovery of races with no finish witness or inconsistent leg
 
 
 def _log_loot_return(run, now):
-    """Record the observed counters without extending the lifetime of the race."""
     obs = now.obs
     end = obs.at if obs.done is None else obs.done
     recognized = end if obs.ocr_done is None else obs.ocr_done
@@ -401,8 +400,7 @@ def returned(run, now):
         risk = navigation_risk(now, button)
     if risk.level >= Risk.DIALOG:
         return Wait("return_dialog")
-    # Acceptance and track entry alone do not prove completion. A menu misread during a race
-    # must not free its start. Normal settlement reaches FINISHED on the result itself.
+    # A menu alone cannot free a start before the finish witness.
     if entry.phase != L.FINISHED and run.watched < PAYOUT:
         return Wait("no_finish_witness")
     balance = run.purse.monitor(now.facts)
@@ -414,6 +412,8 @@ def returned(run, now):
               and balance[1] - before[1] < coins and run.watched < PAYOUT):
             return Wait("pending_legacy_payout")
     if run.job == "daily.loot":
+        from .loot_wallet import reconcile_loot_coins
+        memo.result["coins_earned"] = coins = reconcile_loot_coins(memo, before, balance, coins)
         _log_loot_return(run, now)
     solo = SoloFinish.at_return(run, now, True) if native_solo(run) else None
     if (getattr(memo, "guard", None) and getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")

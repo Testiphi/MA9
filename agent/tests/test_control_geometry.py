@@ -146,9 +146,17 @@ class SeasonControlTests(TestCase):
                 for name in ("selected", other):
                     with self.subTest(h=h, w=w, bars=bars, scale=scale, name=name):
                         frame[h-120:,bars:w-bars] = 68
-                        target = layout.point_to_canvas((354, 673), "center", v_anchor="bottom")
-                        place(frame, screen._template(folder, name), scale, target)
-                        self.assertIs(season_tab_selected(frame, folder, layout), name == "selected")
+                        # The stored 78x62 crop contains the word alone. Paint the whole
+                        # tab including its active rail and supply the measured word box.
+                        x, y = ((498, 643) if layout.is_ultrawide else
+                                layout.point_to_canvas((354, 673), "center", v_anchor="bottom"))
+                        rows = [dict(text="赛季赛事", box=(x-39, y-31, 78, 62), confidence=.99)]
+                        center = x - (59 if layout.is_ultrawide else 32)
+                        frame[y-46:y+46, center-115:center+115] = 255 if name == "selected" else (124, 63, 23)
+                        if name == "selected":
+                            frame[y-50:y-46, center-115:center+115] = (89, 9, 238)
+                        place(frame, screen._template(folder, name), scale, (x, y))
+                        self.assertIs(season_tab_selected(frame, folder, layout, rows), name == "selected")
             frame[h-120:,bars:w-bars] = 68
             self.assertIsNone(season_tab_selected(frame, folder, layout))
 
@@ -226,7 +234,7 @@ class SeasonControlTests(TestCase):
                     patch.object(entry, "read_balances", return_value=(5,20)), \
                     patch.object(module, "route", return_value=("ready","main_tabs")), \
                     patch.object(module, "season_tab_selected", side_effect=[False,None]*13):
-                with self.assertRaisesRegex(RuntimeError,"赛季赛事"):
+                with self.assertRaisesRegex(RuntimeError,"season_tab_unconfirmed"):
                     enter(session)
             session.tap.assert_not_called()
             session.swipe.assert_not_called()

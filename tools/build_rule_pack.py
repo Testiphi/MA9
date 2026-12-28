@@ -191,7 +191,10 @@ def collect_rule_payloads(
             continue
         if norm in payloads:
             continue
-        raw = src_path.read_bytes()
+        with src_path.open("rb") as stream:
+            raw = stream.read(resource_pack.MAX_RESOURCE_BYTES + 1)
+        if len(raw) + sum(map(len, payloads.values())) > resource_updater.MAX_ZIP_TOTAL_UNCOMPRESSED:
+            raise ValueError("rule payload total exceeds decompression limit")
         resource_pack.validate_resource_payload(norm, raw)
         _validate_strategy_v2_if_applicable(norm, raw)
         payloads[norm] = raw
@@ -380,6 +383,9 @@ def verify_rule_pack(
         errors.append("pack file missing or is a symlink")
         return info
 
+    if p.stat().st_size > resource_updater.MAX_ARCHIVE_FETCH_BYTES:
+        errors.append("archive exceeds size limit")
+        return info
     raw_pack = p.read_bytes()
     info["pack_size"] = len(raw_pack)
     actual_sha = sha256(raw_pack).hexdigest()
@@ -498,7 +504,8 @@ def _load_snapshot_for_diff(target: str | Path) -> tuple[dict[str, Any], dict[st
 
     if not p.is_file():
         raise FileNotFoundError(f"diff target not found: {target}")
-    head = p.read_bytes()[:4]
+    with p.open("rb") as stream:
+        head = stream.read(4)
     if head in (b"PK\x03\x04", b"MA9P"):
         manifest, payloads = resource_pack.extract_verified_pack_entries(p)
         return manifest, payloads

@@ -14,14 +14,13 @@ from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
 from .canvas_gestures import swipe_canvas
-from .gallery_navigation import GallerySweep
+from .gallery_navigation import GallerySweep, gallery_blocked
 from .gallery_preview import preview_from_trial
 from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
-from ..viewport import layout_of_frame
 from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
                          GarageScrollDriver, PickerResult, canonical_car_key, parse_car_slot_spec)
 from .chart import Run
@@ -36,7 +35,8 @@ from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _pa
 from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
-from .evidence import Control, Risk
+from .evidence import Control
+from .menu_evidence import button_risk
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
 from .mp_flow import Drive
@@ -104,7 +104,6 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     cup_win = out_facts.get("cup_win") if isinstance(out_facts.get("cup_win"), bool) else None
     net = (t0 - t1) if (t0 is not None and t1 is not None) else None
 
-    # These fields describe the last observation, never permission to spend.
     ok = cost in ((1,) if mode == "daily.cups" else (1, 2))
     reason = "ticket_reconciled" if ok else "unexpected_ticket_cost"
     if ok and (t0 is None or t1 is None):
@@ -273,10 +272,10 @@ class DailyEventHost:
             return False
         self.host.clock.sleep(0.25)
         fresh = self.host.gateway.look(force_ocr=True)
-        if fresh.page != "daily_gallery" or fresh.risk.level > Risk.GLYPH:
+        if fresh.page != "daily_gallery" or gallery_blocked(fresh) or not fresh.complete or fresh.obs.ocr_reused:
             return False
         again = self._match_gallery_entry(fresh.obs)
-        if again is None or not ctrl.same(again):
+        if again is None or not ctrl.same(again) or button_risk(fresh.obs, again.point, label=again.label):
             return False
         ok = bool(self.host.tap(*again.point))
         self.host.gateway.foreign_input()
@@ -300,32 +299,29 @@ class DailyEventHost:
                                                  allow_slots=allow, rows=rows), None)
         if choice is None:
             return False
-        tile_x, _art, tile_img = choice
-        self._inspected_tiles.append(tile_img.copy())
-        card_y = int(round(layout_of_frame(seen.obs.frame).y_to_canvas(575, "bottom")))
-        ok = bool(self.host.tap(int(tile_x), card_y))
-        self.host.gateway.foreign_input()
-        if ok:
-            self.host.clock.sleep(1.1)
-        return ok
+        return self._sweep.preview(self, seen, choice)
+
 
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
-        # The standard gallery ROI intersects a wrapped title twice. Compare
-        # complete captures on both sides of a condition-card selection.
-        seen = (self.host.gateway.look(force_full=True) if self.condition_rotation
-                else self.host.gateway.look(force_ocr=True))
-        if seen.page != "daily_gallery":
+        seen = self.host.gateway.look(force_full=True)
+        if (seen.page != "daily_gallery" or gallery_blocked(seen) or seen.facts.get("guide")
+                or not seen.complete or seen.obs.ocr_reused or not self._sweep.confirm_preview(seen)):
+            self.last_error_facts = dict(phase="gallery_risk")
             return False
         if self.condition_rotation:
             return self.condition_rotation.seek(self, seen)
-        if seen.risk.level <= Risk.GLYPH:
-            if "blue_tokens" in seen.facts or "coins" in seen.facts:
-                self.host.gateway.purse.read(seen.facts)
-            if ctrl := self._match_gallery_entry(seen.obs):
-                return self._tap_confirmed_gallery_entry(ctrl)
-            if self._preview_unvisited_tile(seen):
+        if "blue_tokens" in seen.facts or "coins" in seen.facts:
+            self.host.gateway.purse.read(seen.facts)
+        if ctrl := self._match_gallery_entry(seen.obs):
+            if not button_risk(seen.obs, ctrl.point, label=ctrl.label) and self._tap_confirmed_gallery_entry(ctrl):
                 return True
+            self.last_error_facts = dict(phase="gallery_input_unconfirmed")
+            return False
+        if self._preview_unvisited_tile(seen):
+            return True
+        if self.last_error_facts:
+            return False
         if preview_from_trial(self, seen):
             return True
         moved = self._sweep.scroll(self.host, seen, 520)
@@ -370,7 +366,6 @@ class DailyEventHost:
         return self.mode_key
 
     def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
-        """Select an eligible daily event car via ``CarPicker`` without ever pressing Start."""
         self.last_error_facts = {}
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         scroller = GarageScrollDriver(
@@ -429,7 +424,10 @@ class DailyEventHost:
         record_event_route(self.host.journal, doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
                              detect_minimap=(doc is None))
+        flight = getattr(self.host.context, "race_in_flight", None)
         try:
+            if callable(flight):
+                flight(True)
             done = run_td_strategy_race(
                 self.host.context, doc, hud_reader=reader, smart_drive_fallback=True,
                 join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
@@ -439,6 +437,8 @@ class DailyEventHost:
                 on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),
             )
         finally:
+            if callable(flight):
+                flight(False)
             self._overlay.restore()
         self.route_info = drive_evidence(done)
         self.host.journal("race", status=done.status, reason=done.stop_reason, **self.route_info)
@@ -556,13 +556,13 @@ def run_android_daily_event_task(
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
-    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
+    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal", "tickets_empty"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
                    "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",
                    "hunt_stop_loss": "寻车已止损", "no_open_cups": "当前暂无开放的级别杯赛",
                    "all_open_cups_finished": "当前开放杯赛均已完成或可用车油尽"}.get(summary.facts.get("reason"))
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
-                  else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
+                  else "活动票不足" if term == "tickets_empty"
                   else "没有可用车辆或燃油"))
         reason = payload.get("hunt_advice") or reason
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)

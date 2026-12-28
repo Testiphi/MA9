@@ -71,7 +71,8 @@ def run_cycle(context, root, log, args):
                 params = job["params"]
                 print(f"[三项轮转] 第{job['lap']}轮 · {job['task_id']} · {params.get('event','')} · {params['mode']}",
                       flush=True)
-                result = host.run_task(job["task_id"], params)
+                from ma9_agent.android_host_ext import cycle_rating_result
+                result = cycle_rating_result(host.run_task(job["task_id"], params))
                 print(result.summary, flush=True)
                 if not result.ok or result.status not in ("completed", "skipped"):
                     reason = str(result.stop_reason or result.status or "safety_stopped")

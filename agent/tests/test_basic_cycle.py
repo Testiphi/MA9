@@ -306,6 +306,17 @@ class BasicCycleTests(unittest.TestCase):
         self.assertRaises(RuntimeError, self.cycle, "test")
         self.assertEqual(json.loads((c.log / "summary.json").read_text("utf8"))["state"], "completed")
 
+    def test_regular_cycle_protects_losing_series_and_continues_loot(self):
+        cycle = self.cycle("regular")
+        cycle.desktop_dispatch = True
+        self.assertIn("掉分保护", self.race(cycle, "classic", delta=-3, score=500))
+        self.assertEqual(set(cycle.blocked), {"classic"})
+        self.race(cycle, "trial", delta=-1, score=500)
+        self.assertEqual(set(cycle.blocked), {"classic", "trial"})
+        self.loot(cycle)
+        self.take(cycle, "daily_loot")
+        self.assertEqual(cycle.counts, dict(classic=1, trial=1, daily_loot=2))
+
     def test_loss_or_unknown_removes_only_that_event(self):
         self.preview()
         c = self.cycle("test")

@@ -22,7 +22,7 @@ from .engine.classic_detail_reader import (
 from .viewport import full_frame_roi, layout_of_frame
 from .mp_classic_screen import (
     MP_DETAIL_TD_ON_TAP_720P,
-    MP_DETAIL_BACK_TAP_720P,
+    league_tab_point,
     MP_BLUEPRINT_CLOSE_TAP_720P,
     MP_SAFE_SWIPE_Y_720P,
     MPDetailStatus,
@@ -44,7 +44,7 @@ from .common_popups import classify_common_popup, is_modal_top_bar_dimmed
 from .models import League
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
 from .selection_runtime import _context_layout, frame_of, ocr_roi
-from .vehicle_screen import LEAGUE_CENTERS
+from .screen_evidence import back_arrow_point
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
 from .mp_car_policy import _fuel_rank
 from .mp_car_exclusions import CarExclusions, same_weak_detail
@@ -66,7 +66,7 @@ def no_inertia_swipe(
     y2: int,
     *,
     duration_ms: int = 340,
-    end_hold_ms: int = 110,
+    end_hold_ms: int = 0,
     after_s: float = 0.35,
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
@@ -102,11 +102,7 @@ def no_inertia_swipe(
             sleep(after_s)
         return ok
 
-    controller = (
-        context_or_controller.tasker.controller
-        if hasattr(context_or_controller, "tasker")
-        else context_or_controller
-    )
+    controller = ctrl or context_or_controller
     if _is_stopping(context_or_controller):
         return False
     ok = bool(
@@ -141,13 +137,7 @@ def _wait_list_settled(
     settle_polls: int = 10,
     motion_threshold: float = 2.5,
 ) -> np.ndarray | None:
-    """Wait for the car list to reappear after detail Back and finish its auto-jump scroll.
-
-    Exiting a vehicle detail screen triggers an ~0.8-1.0s auto-centering scroll
-    after ``selected_league`` first becomes visible. Require 2 consecutive
-    stationary frames before re-reading or swiping so input never collides with
-    the game's own auto-jump.
-    """
+    """Require two still frames after the post-detail auto-scroll."""
     prev: np.ndarray | None = None
     prev_lg: League | None = None
     for _ in range(appear_polls):
@@ -179,7 +169,7 @@ def _wait_list_settled(
         else:
             stable = 0
         prev, prev_lg = nxt, nxt_lg
-    return prev
+    return None
 
 
 def _recover_from_blueprint_modal(
@@ -197,13 +187,28 @@ def _recover_from_blueprint_modal(
     return frame
 
 
-def _league_tab(context, tier):
-    return _context_layout(context).point_to_canvas((LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
+def _return_to_list(context, frame, capture_fn, sleep):
+    for attempt in range(2):
+        if _is_stopping(context):
+            return False
+        if attempt:
+            frame = capture_fn(context)
+        if is_blueprint_modal_open(frame, bgr=True):
+            point = layout_of_frame(frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center")
+        elif selected_league(frame) is None:
+            point = back_arrow_point(frame)
+        else:
+            point = None  # A moving list is never a second Back target.
+        if point:
+            _tap(context, *point)
+        if _wait_list_settled(context, capture_fn, sleep) is not None:
+            return True
+    return False
 
 
 def _grid_swipe(context, sleep, *, toward_end=False):
     layout = _context_layout(context)
-    start, end = (layout.point_to_canvas((x, MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
+    start, end = (layout.point_to_canvas((x, 441 if layout.is_ultrawide else MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
                   for x in ((1060, 220) if toward_end else (240, 1020)))
     return no_inertia_swipe(context, *start, *end, sleep=sleep)
 
@@ -218,11 +223,14 @@ def anchor_league_right_end(
 ) -> dict[str, Any]:
     """Jump to the high-rating right edge of ``target_league`` (supports all 9 leagues)."""
     sleep = cancellable_sleep(context, sleep)
+    frame = capture_fn(context)
+    if _is_stopping(context) or selected_league(frame) is None:
+        return {"anchored": False, "via_next_tab": False, "league": target_league.label}
     anchored_via_next = False
 
     if target_league < League.LEGEND:
         next_league = League(int(target_league) + 1)
-        if not _tap(context, *_league_tab(context, next_league)):
+        if not _tap(context, *league_tab_point(frame, next_league)):
             return {"anchored": False, "via_next_tab": False, "league": target_league.label}
         sleep(0.9)
         frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
@@ -260,9 +268,8 @@ def anchor_league_right_end(
             return {"anchored": False, "via_next_tab": False, "league": target_league.label}
 
     # Fallback / LEGEND: click target tab then scroll right until viewport stabilizes
-    if _is_stopping(context):
+    if _is_stopping(context) or selected_league(frame) is None or not _tap(context, *league_tab_point(frame, target_league)):
         return {"anchored": False, "via_next_tab": False, "league": target_league.label}
-    _tap(context, *_league_tab(context, target_league))
     sleep(0.9)
     cur_frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
     if selected_league(cur_frame) is None:
@@ -276,7 +283,7 @@ def anchor_league_right_end(
         cur_frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
         cur_lg = selected_league(cur_frame)
         if cur_lg is None:
-            break
+            return {"anchored": False, "via_next_tab": False, "league": target_league.label}
         if cur_lg > target_league:
             _grid_swipe(context, sleep)
             return {"anchored": True, "via_next_tab": True, "league": target_league.label}
@@ -534,7 +541,7 @@ def select_mp_car_smart(
         list_sample = None
         if expected_league is not None or repeated_frame is not None:
             fresh = capture_fn(context)
-            if not is_same_list_semantic(fresh, expected_league, is_dimmed_fn=is_modal_top_bar_dimmed):
+            if selected_league(fresh) is None or not is_same_list_semantic(fresh, expected_league, is_dimmed_fn=is_modal_top_bar_dimmed):
                 return "position_obstructed" if position_probe else "viewport_shifted"
             if repeated_frame is not None:
                 if position_probe and not clean_list(fresh, expected_league):
@@ -721,20 +728,10 @@ def select_mp_car_smart(
             or (not det.playable and det.fuel_cur is None)
         ):
             card_counts["uncertain_detail"] += 1
-        # Return to car list and wait for post-detail auto-jump scroll to settle
-        # before re-recognizing or swiping (avoids colliding with game auto-scroll).
-        if is_blueprint_modal_open(det_frame, bgr=True):
-            close = layout_of_frame(det_frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center")
-            if not _tap(context, *close):
-                return "stopped" if _is_stopping(context) else "viewport_shifted"
-            if _wait_list_settled(context, capture_fn, sleep) is None and _is_stopping(context):
-                return "stopped"
-        elif selected_league(det_frame) is None:
-            back = layout_of_frame(det_frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left", v_anchor="top")
-            if not _tap(context, *back):
-                return "stopped" if _is_stopping(context) else "viewport_shifted"
-            if _wait_list_settled(context, capture_fn, sleep) is None and _is_stopping(context):
-                return "stopped"
+        if is_blueprint_modal_open(det_frame, bgr=True) or selected_league(det_frame) is None:
+            if not _return_to_list(context, det_frame, capture_fn, sleep):
+                return dict(status="stopped" if _is_stopping(context) else "detail_back_failed",
+                            starts_race=False, league=league_label, attempts=attempts, star_up_skips=star_up_skips)
         return None
 
     hint = None if direct else strat.get("_position_hint")

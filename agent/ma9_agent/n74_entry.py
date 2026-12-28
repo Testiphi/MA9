@@ -7,7 +7,7 @@ import cv2
 from . import daily_event_screen as screen
 from .daily_loot import guard_reason, read_balances, require
 from .navigation import navigation_template, route
-from .season_entry import hero_button, neighbor_tabs, season_label, season_tab_selected, season_tab_text
+from .season_entry import SeasonBoundary, season_ended, season_tab_point, hero_button, neighbor_tabs, season_label, season_tab_selected, season_tab_text
 from .viewport import action_layout
 
 
@@ -80,12 +80,13 @@ def panel(rows, frame):
         area = layout.bounds_ltrb_to_canvas(rect, anchor, v_anchor="top")
         return screen.text_in(rows, area, 0.85).upper().replace("VISI0N", "VISION").replace("0WL", "OWL")
 
-    hero = label((446, 86, 890, 171))
+    right = round(layout.canvas_width * .325) if layout.is_ultrawide else 400
+    hero = label((right+46, 86, right+490, 171))
     cards = [
         y
         for y in (74, 279)
-        if label((45, y, 400, y + 68)) == "HYUNDAINVISION74"
-        and label((40, y + 70, 255, y + 120)) == "称霸模式"
+        if label((45, y, right, y + 68)) == "HYUNDAINVISION74"
+        and label((40, y + 70, right-145, y + 120)) == "称霸模式"
     ]
     if len(cards) != 1:
         return None
@@ -93,8 +94,10 @@ def panel(rows, frame):
         # Only the named N74 thumbnail may be selected. The other panel's
         # start button must never be used to discover the event identity.
         return "N74赛事卡", layout.point_to_canvas((212, cards[0] + 104), "left", v_anchor="top")
-    if hero != "HYUNDAINVISION74" or label((445, 192, 609, 242)) != "称霸模式":
+    if hero != "HYUNDAINVISION74" or label((445, 192, right+(355 if layout.is_ultrawide else 209), 242)) != "称霸模式":
         return None
+    if season_ended(rows, layout):
+        raise SeasonBoundary(ended=True)
     if (not re.fullmatch("章节[1-4]", label((1047, 156, 1212, 197), "right"))
             or label((1031, 201, 1206, 236), "right") != "我的排名"):
         return None
@@ -108,28 +111,29 @@ def open_from_home(s):
     layout = action_layout(getattr(s, "frame", None))
     if layout is None:
         return False
-    if not season_label(rows, frame=s.frame):
-        # A moving glint can hide part or all of the season tab label.
-        # The neighbouring tabs only permit waiting. Every action below
-        # still needs the full label twice and the original safety checks.
-        if season_tab_text(rows, layout) not in ("", "赛赛事", "赛季事") or not neighbor_tabs(rows, layout):
-            return False
+    # Neighbouring tabs justify waiting, never a tap.
+    if (not season_label(rows, frame=s.frame)
+            and (season_tab_text(rows, layout) not in ("", "赛赛事", "赛季事") or not neighbor_tabs(rows, layout))):
+        return False
     home = navigation_template(getattr(s, "bundle_root", s.root))
     folder = s.images / "navigation/home/season"
-    tab_point = layout.point_to_canvas((325, 666), "center", v_anchor="bottom")
+    unconfirmed = switches = 0
     previous = wallet = None
     sent = set()
     clocks = []
     for attempt in range(16):
+        if unconfirmed >= 8:
+            raise SeasonBoundary()
         if attempt:
             s.read(0.42)
         require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
+        unconfirmed += 1
         reason = guard_reason(s.frame, s.rows)
         if reason:
             previous = None
             tick = None
             if (reason == "forbidden_purchase_no_safe_dismiss" and "N74赛事卡" not in sent
-                    and layout.is_standard_16_9 and season_tab_selected(s.frame, folder, layout)):
+                    and layout.is_standard_16_9 and season_tab_selected(s.frame, folder, layout, s.rows)):
                 tick = _season_clock(s.frame, s.rows)
             balance = read_balances(s.frame, s.rows) if tick else None
             if not balance:
@@ -147,8 +151,6 @@ def open_from_home(s):
                 s.read(1.6)
             continue
         clocks.clear()
-        # Multiplayer is also a home tab. Its own hub recognition takes
-        # precedence in navigation even when the season tab is visible.
         if not season_label(s.rows, frame=s.frame) or route(s.frame, s.rows, "main", home) not in (
             ("ready", "main_tabs"), ("ready", "hub")
         ):
@@ -162,18 +164,22 @@ def open_from_home(s):
             require(wallet == balance, "赛季入口余额变化")
         wallet = balance
         action = None
-        selected = season_tab_selected(s.frame, folder, layout)
+        selected = season_tab_selected(s.frame, folder, layout, s.rows)
         if selected is True:
+            unconfirmed = 0
             action = panel(s.rows, s.frame)
-        elif selected is False:
-            action = "切换赛季赛事", tab_point
+        elif selected is False and switches < 2:
+            action = "切换赛季赛事", season_tab_point(s.rows, layout)
         if not action or action != previous or action[0] in sent:
             previous = action
             continue
         key, point = action
         s.save()
         s.tap(*point, key)
-        sent.add(key)
+        if key == "切换赛季赛事":
+            switches += 1
+        else:
+            sent.add(key)
         previous = None
         s.read(1.6)
         if key == "N74章节入口":
@@ -183,4 +189,6 @@ def open_from_home(s):
                     return True
                 s.read(0.55)
             raise RuntimeError("未确认进入 N74 章节，已停止")
+    if unconfirmed:
+        raise SeasonBoundary()
     raise RuntimeError("主页未连续确认 N VISION 74 称霸模式，请核对赛季赛事")

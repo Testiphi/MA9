@@ -102,7 +102,7 @@ class GalleryRecoveryTests(unittest.TestCase):
             a, b, duration = swipe.call_args.args
             self.assertEqual(b[0]-a[0], -660 if direction == "next" else 660)
             self.assertEqual(a[1], b[1])
-            self.assertLessEqual(a[1], 292)
+            self.assertEqual(a[1], 427)
             self.assertGreater(duration, 200)
             host.gateway.foreign_input.assert_called_once()
             host.gateway.press.assert_not_called()

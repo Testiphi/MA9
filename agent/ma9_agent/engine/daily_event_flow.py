@@ -1,7 +1,5 @@
 """Declarative ``Chart``s & transactional ``Job``s for Condition Events, Car Hunt & Class Cups.
 
-100% independent of legacy ``daily_condition_event.py`` and ``daily_events.py`` runners:
-
     approach (<-> gallery_seek) -> hub -> choose -> launch -> drive -> settle
                                                       |        |        |
                                                       +--------+--------+-> reconcile
@@ -20,7 +18,7 @@ from .daily_condition_parser import (CarTimedStopLoss, ConditionCard, ConditionP
                                      parse_race_time_ms as _parse_race_time_ms, plan_condition_round,
                                      record_condition_adaptation)
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
-from .evidence import Car
+from .evidence import Car, Risk
 from .gateway import Effect, Gateway
 from .ledger import ARMED, PRESSED, REJECTED
 from .hunt_rank_detail import HuntRankDetail
@@ -98,8 +96,6 @@ class HuntRound(_DailyRoundBase):
 
 @dataclass
 class CupsRound(_DailyRoundBase):
-    """Working memory for one round of a D/C/B/A/S Class Cup."""
-
     target_grade: str | None = None
     skipped_cars: set[str] = field(default_factory=set)
     grade: str | None = None
@@ -114,7 +110,7 @@ def _at_gallery(run: Run, now: Any) -> Any:
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
-    if "赛事入口" in controls:
+    if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
         return Press("赛事入口", Effect.OPEN)
     if isinstance(run.memo, ConditionRound) and run.streak >= 2:
         return Go("gallery_seek")
@@ -128,14 +124,17 @@ def _seek_gallery(run: Run) -> Any:
     memo.gallery_sweeps += 1
     rotation = getattr(memo.port, "condition_rotation", None)
     cups_rot = getattr(memo.port, "cups_rotation", None)
-    if memo.gallery_sweeps > (20 if (rotation or cups_rot) else 10) or not memo.port.seek_gallery():
-        blocked = (getattr(memo.port, "last_error_facts", None) or {}).get("phase")
-        if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
-            return Fail(Fault.HOST, blocked)
+    if memo.gallery_sweeps > (20 if (rotation or cups_rot) else 10):
+        return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
+    if not memo.port.seek_gallery():
+        sweep = getattr(memo.port, "_sweep", None)
+        if (getattr(memo.port, "last_error_facts", None) or not getattr(sweep, "complete", False)
+                or sweep.unconfirmed or sweep.blocked):
+            return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
+        memo.gallery_sweeps = 0
         if rotation or cups_rot:
-            memo.gallery_sweeps = 0
-            return rotation.exhausted_search(memo.port) if rotation else cups_rot.exhausted_search()
-        return Fail(Fault.LOST, "daily_event_unavailable")
+            return rotation.exhausted_search(memo.port) if rotation else cups_rot.exhausted_search(confirmed=True)
+        return Finish("closed", dict(reason="daily_event_unavailable"))
     return Go("approach")
 
 
@@ -161,18 +160,18 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     memo.before_cards, memo.plan = cards, plan
     if not rotation:
         memo.event_identity = facts.get("title")
-    if plan.all_done:
-        return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
+    if cards and plan.all_done:
+        if plan.pending_locked:
+            return Finish("closed", dict(reason="conditions_locked", pending_locked=plan.pending_locked))
+        return Finish("goal", dict(title=facts.get("title")))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if not memo.event_identity or not cards:
         return Wait("condition_cards_unreadable")
-    # Only an existing explicit free-refill request can consult the meter for that action.
-    # The normal ticket start below never infers its availability from the header.
     ref = getattr(memo.port, "ticket_refiller", None)
     if (ref is not None and ref.scope[3] == "free" and type(tickets) is int
             and (tickets == 0 or type(cost) is int and tickets < cost)):
         if not prepare_if_allowed(run, now, "condition", memo.event_identity):
-            return Finish("empty", dict(reason="refill_unavailable"))
+            return Finish("tickets_empty", dict(reason="refill_unavailable"))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     if "选车" not in (now.read.controls if now.read else {}):
@@ -219,15 +218,15 @@ def at_cups_hub(run: Run, now: Any) -> Any:
     tickets = facts.get("tickets")
     goals = tuple(facts.get("goals") or ())
     pending = tuple(g.car for g in goals if g.pending and g.car not in memo.skipped_cars)
+    if len(goals) == 3 and not any(g.pending for g in goals):
+        return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
     if type(tickets) is int and tickets < 1:
         if not pending or memo.target_grade != grade or not prepare_if_allowed(run, now, grade, grade):
-            return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
+            return Finish("tickets_empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     if not goals:
         return Wait("cups_goals_unreadable")
     if not pending:
-        if not any(g.pending for g in goals):
-            return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
-        return Finish("empty", dict(reason="all_pending_cup_cars_skipped", grade=grade))
+        return Fail(Fault.TRANSIENT, "uncertain_cards_seen")
     memo.event_identity = grade
     memo.grade, memo.before_goals, memo.pending_cars = grade, goals, pending
     memo.rotation_track, memo.ticket_cost = facts.get("rotation_track"), 1
@@ -272,7 +271,8 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
     score = picked.car.score if picked.car is not None else (
         picked.candidate.score if picked.candidate is not None else None
     )
-    run.log("choice", choice=picked.status.value, reason=picked.reason, score=score)
+    from .car_picker.picker import picker_diagnostics
+    run.log("choice", choice=picked.status.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=score)
     if picked.status is PickerStatus.READY:
         return Go("refill_check" if run.memo.refill_request else "launch")
     if picked.status is PickerStatus.EMPTY:
@@ -280,6 +280,8 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
         if isinstance(run.memo, CupsRound) and run.memo.grade:
             extra.setdefault("grade", run.memo.grade)
         return Finish("empty", extra)
+    if picked.reason in ("uncertain_cards_seen", "scan_not_at_end", "max_swipes_exceeded"):
+        return Fail(Fault.TRANSIENT, picked.reason)
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
 
@@ -460,7 +462,7 @@ def _build_daily_event_chart(
             budget=Budget(150, inputs=20),
         ),
         State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),
-        State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
+        State("tickets_empty", run=lambda run: Finish("tickets_empty", {"reason": "insufficient_tickets"})),
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),

@@ -4,7 +4,7 @@ Implements offline, deterministic, tamper-evident route sharing for MA9 Strategy
 action tables and Daily Loot route tables:
 1. Wire codec (`MA9R1:<base64url>`) with binary version header, zip-bomb safe zlib framing,
    full 256-bit SHA-256 verification, and strict pure-data schema checks.
-2. Safe export/import into ``<data_root>/overrides/`` preserving existing valid overrides,
+2. Safe export/import into ``<data_root>/route_overrides/`` preserving existing valid overrides,
    compatible with ``ResourceResolver`` priority loading and one-click reset, while never
    modifying builtin read-only resources under ``bundle_root``.
 """
@@ -34,7 +34,7 @@ from .resource_pack import (
     validate_manifest_dict,
     validate_resource_payload,
 )
-from .resource_updater import reset_override_pack
+from .resource_updater import rule_pack_panel_status
 from .route_share_schema import (
     DecodedRouteShare,
     FORBIDDEN_EXEC_KEYS,
@@ -293,10 +293,10 @@ def _merge_strategy_bundle(base_doc: Mapping[str, Any], decoded: DecodedRouteSha
 
 
 def _load_existing_overrides(data_root: Path) -> dict[str, bytes]:
-    ov_dir = data_root / "overrides"
+    ov_dir = data_root / "route_overrides"
     if not ov_dir.exists() and not ov_dir.is_symlink():
         return {}
-    st = override_status(data_root)
+    st = override_status(data_root, routes=True)
     if not st["valid"]:
         raise ValueError(f"existing overrides invalid ({'; '.join(st['warnings'][:2])}); reset before importing")
     manifest = json.loads((ov_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -327,11 +327,11 @@ def _commit_override_files(data_root: Path, files_map: Mapping[str, bytes], pack
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        _atomic_swap_directory(staging, data_root / "overrides")
+        _atomic_swap_directory(staging, data_root / "route_overrides")
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-    return override_status(data_root)
+    return override_status(data_root, routes=True)
 
 
 def _record_route_state(data_root: Path, decoded: DecodedRouteShare, targets: list[str], pack_version: str) -> None:
@@ -366,7 +366,7 @@ def _record_route_state(data_root: Path, decoded: DecodedRouteShare, targets: li
 
 
 def _select_strategy_targets(
-    b_root: Path,
+    resolver: ResourceResolver,
     existing: Mapping[str, bytes],
     decoded: DecodedRouteShare,
     target_bundle: str,
@@ -379,8 +379,8 @@ def _select_strategy_targets(
     for name in ("gauntlet", "multiplayer"):
         rel = STRATEGY_BUNDLE_RELS[name]
         raw = existing.get(rel)
-        if raw is None and (b_root / rel).is_file():
-            raw = (b_root / rel).read_bytes()
+        if raw is None and (path := resolver.resolve_resource(rel)).is_file():
+            raw = path.read_bytes()
         if raw is None:
             continue
         tracks = json.loads(raw.decode("utf-8")).get("tracks") or {}
@@ -396,28 +396,29 @@ def import_route_share(
     *,
     target_bundle: str = "auto",
 ) -> dict[str, Any]:
-    """Verify a share code and atomically write pure-data overrides under ``data_root/overrides/``."""
+    """Verify a share code and atomically write pure-data overrides under ``data_root/route_overrides/``."""
     b_root = Path(bundle_root).resolve()
     d_root = Path(data_root).resolve()
     d_root.mkdir(parents=True, exist_ok=True)
     try:
         decoded = decode_share_code(code)
         files_map = _load_existing_overrides(d_root)
+        resolver = ResourceResolver(b_root, d_root)
         written_targets: list[str] = []
         if decoded.kind == KIND_DAILY_LOOT:
             base = (
                 json.loads(files_map[LOOT_RULES_REL].decode("utf-8"))
                 if LOOT_RULES_REL in files_map
-                else _read_json_file(b_root / LOOT_RULES_REL)
+                else _read_json_file(resolver.resolve_resource(LOOT_RULES_REL))
             )
             files_map[LOOT_RULES_REL] = _merge_loot_rules(base, decoded)
             written_targets.append(LOOT_RULES_REL)
         else:
-            for rel in _select_strategy_targets(b_root, files_map, decoded, target_bundle):
+            for rel in _select_strategy_targets(resolver, files_map, decoded, target_bundle):
                 if rel in files_map:
                     base = json.loads(files_map[rel].decode("utf-8"))
-                elif (b_root / rel).is_file():
-                    base = _read_json_file(b_root / rel)
+                elif (path := resolver.resolve_resource(rel)).is_file():
+                    base = _read_json_file(path)
                 else:
                     base = {
                         "schema_version": 2, "format": STRATEGY_V2_BUNDLE_FORMAT,
@@ -436,20 +437,27 @@ def import_route_share(
 
 
 def reset_route_overrides(data_root: str | Path) -> dict[str, Any]:
-    """One-click atomic removal of ``data_root/overrides/`` and route-share state, restoring builtin defaults."""
+    """One-click atomic removal of ``data_root/route_overrides/`` and route-share state, restoring builtin defaults."""
     d_root = Path(data_root).resolve()
-    panel = reset_override_pack(d_root)
+    layer = d_root / "route_overrides"
+    if layer.is_symlink():
+        layer.unlink()
+    elif layer.exists():
+        trash = d_root / f".routes_reset_{os.urandom(8).hex()}"
+        os.replace(layer, trash)
+        shutil.rmtree(trash)
+    panel = rule_pack_panel_status(d_root)
     state_path = d_root / ROUTE_SHARE_STATE_REL
     if state_path.exists() or state_path.is_symlink():
         state_path.unlink(missing_ok=True)
     log("PKG", 12, "route_share_reset")
-    return {"ok": True, "override": override_status(d_root), "panel": panel}
+    return {"ok": True, "override": override_status(d_root, routes=True), "panel": panel}
 
 
 def route_override_status(data_root: str | Path) -> dict[str, Any]:
     """Return combined ``override_status`` and recorded imported route-share metadata."""
     d_root = Path(data_root).resolve()
-    ov = override_status(d_root)
+    ov = override_status(d_root, routes=True)
     routes: list[dict[str, Any]] = []
     state_path = d_root / ROUTE_SHARE_STATE_REL
     if ov["active"] and ov["valid"] and state_path.is_file() and not state_path.is_symlink():
@@ -485,7 +493,7 @@ def export_current_route_share(bundle_root: str | Path, data_root: str | Path) -
     )
     # A reset or an intervening rule update must not silently export a built-in route.
     identity = ("kind", "city", "track", "route_id", "variant_key", "action_count")
-    if (Path(exported["source_path"]) != root / "overrides" / rel
+    if (Path(exported["source_path"]) != root / "route_overrides" / rel
             or any(entry.get(k) != exported.get(k) for k in identity)
             or entry.get("event_id") is not None and exported.get("event_id") != entry["event_id"]
             or route_override_status(root) != state):

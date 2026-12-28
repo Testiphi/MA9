@@ -1162,8 +1162,8 @@ class Reliability(IsolatedMPTest):
     def test_ordered_anchor_requires_seen_neighbor_before_back_swipe(self):
         for arrives in (True, False):
             ctx = _FakeContext(_FakeController())
-            frames = iter([League.EMERALD, League.EMERALD, League.DIAMOND, League.EMERALD]
-                          if arrives else [League.EMERALD] * 7)
+            frames = iter([League.EMERALD, League.EMERALD, League.EMERALD, League.DIAMOND, League.EMERALD]
+                          if arrives else [League.EMERALD] * 8)
             with patch.object(car_selection, "_tap", return_value=True), \
                  patch.object(car_selection, "_recover_from_blueprint_modal", side_effect=lambda _c, f, **kw: f), \
                  patch.object(car_selection, "selected_league", side_effect=lambda frame: frame), \

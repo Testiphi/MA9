@@ -45,6 +45,10 @@ def _read_img(path: Path) -> np.ndarray:
 
 def _make_detail_frame(*, play_lit: bool = True, td_on: bool = True) -> np.ndarray:
     frame = np.full((720, 1280, 3), (40, 20, 15), dtype=np.uint8)
+    frame[:48, :58] = 245
+    for y in range(16, 44):
+        x = 33 + abs(y - 29)
+        frame[y, x-2:x+2] = 20
     for x in (181, 205, 228, 252, 275):
         frame[92:101, x-4:x+5] = (45, 200, 250)
     if play_lit:
@@ -207,7 +211,7 @@ class MPRuntimeTest(IsolatedMPTest):
         self.assertFalse(d3.playable)
         self.assertFalse(d3.touchdrive_on)
 
-        # 4. Mid-fade "开始" button over blue 3D garage background must NOT be falsely blocked
+        # 4. A fading PLAY label cannot override the blue-token pixel veto
         mid_fade = _make_detail_frame(play_lit=False, td_on=True)
         mid_fade[622:678, 1000:1210] = (230, 120, 20)  # vivid blue garage behind fading button
         d4 = read_mp_detail_status(
@@ -217,7 +221,7 @@ class MPRuntimeTest(IsolatedMPTest):
                 {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
             ],
         )
-        self.assertFalse(d4.blocked_by_star_up_or_unlock)
+        self.assertEqual(d4.blocked_reason, "currency_guard:blue_token_on_play_button")
         self.assertFalse(d4.playable)  # waits for lime button to finish lighting up
 
         # 5. Non-PLAY price / dense blue-token button MUST still be hard-blocked
