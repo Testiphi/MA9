@@ -258,7 +258,8 @@ def _resolve_loot_tile(
                 return point, tile_diag
         # The tight crop sees one digit. Only the layout proof above can
         # separate a misread ticket icon from a conflicting amount.
-        numerals = "".join(c for c in compact(cost_text) if c.isnumeric())
+        # Older Unicode tables (including Python 3.10 and 3.12) omit 两 from isnumeric().
+        numerals = "".join(c for c in compact(cost_text) if c.isnumeric() or c in "两兩")
         if numerals not in ("", "0"):
             return None, tile_diag
         uw_pt = _uw_loot_zero_review(obs.frame, rest_rows, daily_dir, read_line)

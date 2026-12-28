@@ -10,11 +10,11 @@
 - ``choose`` runs ``CarPicker`` (zero ``Effect.START_RACE`` authority);
 - ``launch`` monitors ``Purse`` and checks ``Car`` and ``ActionIntent("race_start")``
   before dispatching ``发车`` through ``Engine._start`` + ``Gateway``;
-- ``settle`` reconciles post-race solo results and 3-frame ``Purse`` income on ``loot_hub``.
+- ``settle`` reconciles solo results and records any visible wallet counters on return.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
@@ -155,6 +155,22 @@ def seek_gallery(run: Run) -> Any:
     return Go("approach")
 
 
+def at_loot_approach_hub(run: Run, now) -> Any:
+    controls = now.read.controls if now.read else {}
+    if not now.facts.get("cost_unconfirmed") and "选车" in controls:
+        return at_loot_hub(run, now)
+    return Go("hub")
+
+
+def at_loot_approach_menu(base_handler):
+    def handle(run: Run, now):
+        if run.memo.garage_request_input is not None:
+            return Wait("entering_loot_garage")
+        return base_handler(run, now)
+
+    return handle
+
+
 def at_loot_hub(run: Run, now) -> Any:
     if now.facts.get("cost_unconfirmed"):
         return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
@@ -262,6 +278,8 @@ def choose_loot(run: Run) -> Any:
             model=model if model in ("ktm", "leaf", "ds", "zl1") else "other",
             fuel=picked.car.fuel if picked.car else None, capacity=picked.car.tank if picked.car else None)
     if picked.status is PickerStatus.READY:
+        if isinstance(run, Run) and picked.detail_sighting is not None:
+            run.carry_sighting(picked.detail_sighting)
         return Go("launch")
     if picked.status is PickerStatus.EMPTY:
         return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
@@ -313,6 +331,7 @@ def at_loot_detail(run: Run, now) -> Any:
             memo.figure_review += 1
             return Wait("reread_detail_figures")
     if (isinstance(memo, LootRound) and chosen.score is not None and car.score is None
+            and (car.figures is None or car.figures != chosen.figures)
             and memo.optional_reads < 2):
         memo.optional_reads += 1
         return Wait("reread_detail_score")
@@ -374,26 +393,34 @@ def loot_receipt(run: Run, now) -> Press:
 _LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
+_AFTER_HUB = ("loot_garage", "loot_hub")
+
+
+def _loot_approach() -> State:
+    state = make_navigate_state(
+        "approach",
+        "daily.loot_hub",
+        on_target=go("hub"),
+        extra_on=dict(
+            _LOOT_RESULTS,
+            daily_gallery=at_daily_gallery,
+            loot_hub=at_loot_approach_hub,
+            loot_garage=arrived_at_garage,
+        ),
+        pages=_LOOT_ALL_MENUS,
+        waits=F({"reveal", "matching", "loading", "race"}),
+        exits=F({"hub", "gallery_seek", "choose", "entry_wait"}),
+        extra_effects=SETTLE_EFFECTS,
+        budget=Budget(150, inputs=20),
+    )
+    return replace(state, on=dict(state.on, menu=at_loot_approach_menu(state.on["menu"])),
+                   next_probes={"loot_hub": _AFTER_HUB})
+
 
 LOOT_STATES = {
     s.name: s
     for s in (
-        make_navigate_state(
-            "approach",
-            "daily.loot_hub",
-            on_target=go("hub"),
-            extra_on=dict(
-                _LOOT_RESULTS,
-                daily_gallery=at_daily_gallery,
-                loot_hub=go("hub"),
-                loot_garage=arrived_at_garage,
-            ),
-            pages=_LOOT_ALL_MENUS,
-            waits=F({"reveal", "matching", "loading", "race"}),
-            exits=F({"hub", "gallery_seek", "choose", "entry_wait"}),
-            extra_effects=SETTLE_EFFECTS,
-            budget=Budget(150, inputs=20),
-        ),
+        _loot_approach(),
         State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
         State(
             "entry_wait", on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub),
@@ -414,6 +441,8 @@ LOOT_STATES = {
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(90, inputs=12),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
+            probe_pages=("loot_hub",),
+            next_probes={"loot_hub": _AFTER_HUB},
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),
         State(
@@ -433,6 +462,14 @@ LOOT_STATES = {
             effects=SETTLE_EFFECTS,
             budget=Budget(240, inputs=16),
             exhausted=Go("reconcile"),
+            probe_pages=("solo_result", "rewards", "triple_offer", "offer", "loot_hub"),
+            next_probes={
+                "solo_result": ("rewards", "triple_offer", "offer", "loot_hub"),
+                "rewards": ("triple_offer", "offer", "loot_hub"),
+                "triple_offer": ("loot_hub",),
+                "offer": ("loot_hub",),
+                "receipt": ("loot_hub",),
+            },
         ),
         State(
             "reconcile",

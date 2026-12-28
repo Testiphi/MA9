@@ -66,6 +66,10 @@ class Run:
         self.state_visits = 0
         self.watched = 0.0    # Seconds in which every single frame led to the handler that is asked now, without a gap.
         self.idle_until = float("-inf")   # Until when this run knows that its start had not become a race yet.
+        self._handoff_sighting: Sighting | None = None
+
+    def carry_sighting(self, seen: Sighting | None) -> None:
+        self._handoff_sighting = seen if isinstance(seen, Sighting) else None
 
     @property
     def race(self) -> Entry | None:
@@ -319,7 +323,11 @@ class Engine:
             run.inputs = 0
             run.last_input_at = float("-inf")
             run.state_visits += 1
+            carried = self._can_preserve_handoff(run)
+            run._handoff_sighting = None
             self.gateway.tracker.reset()
+            if carried is not None:
+                self.gateway.tracker.push(carried)
             self.journal("state", name=name, previous=previous)
             decision = self._stay(run, state)
             if isinstance(decision, Go):
@@ -338,13 +346,25 @@ class Engine:
             else:
                 raise ChartError(f"{name} returned {decision!r}")
 
+    def _can_preserve_handoff(self, run: Run) -> Sighting | None:
+        """Only the last independent observation after all delegated input can seed a visit."""
+        carried = run._handoff_sighting
+        if (isinstance(carried, Sighting) and carried.complete and not carried.obs.ocr_reused
+                and carried.obs.reused_from is None and not carried.read.provisional
+                and carried.obs.seq > 0 and carried.obs.seq == self.gateway.observer.seq
+                and self.gateway.tracker.last is carried):
+            return carried
+        return None
+
     def _run_delegated(self, run: Run, state: State):
         self._delegated = state.effects
         try:
             decision = state.run(run)
         finally:
             self._delegated = frozenset()
-            self.gateway.foreign_input()
+            if self._can_preserve_handoff(run) is None:
+                run._handoff_sighting = None
+                self.gateway.foreign_input()
         if isinstance(decision, (Wait, Press)):
             raise ChartError(f"activity {state.name} must leave its state")
         return decision
@@ -413,6 +433,8 @@ class Engine:
             if interrupt is not None:
                 self._check_exit(now.page, interrupt, Go(decision.then))
             return Go(decision.then), inputs, held, dismissed_hazard
+        if interrupt is None:
+            self._set_probes(state.next_probes.get(now.page, state.probe_pages))
         self.clock.sleep(self.COOLDOWN)
         return None, inputs, held, dismissed_hazard
 
@@ -440,11 +462,22 @@ class Engine:
             return Go(self.chart.start)
         return Wait("midnight_resumed")
 
+    def _set_probes(self, pages: tuple[str, ...]) -> None:
+        if hasattr(self.gateway.observer, "set_probe_pages"):
+            self.gateway.observer.set_probe_pages(pages)
+
     def _stay(self, run: Run, state: State):
         """Remain in one state until something decides to leave it."""
         self._relocating = False
-        if state.run is not None:
-            return self._run_delegated(run, state)
+        self._set_probes(state.probe_pages)
+        try:
+            if state.run is not None:
+                return self._run_delegated(run, state)
+            return self._poll(run, state)
+        finally:
+            self._set_probes(())
+
+    def _poll(self, run: Run, state: State):
         polls = inputs = held = 0
         last_seen, known = None, run.entered
         owner, since, latest = None, 0.0, None

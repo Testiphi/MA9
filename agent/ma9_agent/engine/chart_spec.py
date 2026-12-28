@@ -74,6 +74,8 @@ class State:
     exhausted: Decision = Fail(Fault.STUCK, "budget")
     poll: float = .35
     frames: int = 2      # Identical sightings before a handler is asked. One frame never has consequences.
+    probe_pages: tuple[str, ...] = ()
+    next_probes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

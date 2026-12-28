@@ -68,7 +68,7 @@ def make_loot_cycle_hooks(
         return None
 
     def before_launch(_lobby: Mapping[str, Any], _picked: Any, _detail_facts: Mapping[str, Any],
-                      balance: tuple[int, int]) -> str | None:
+                      balance: tuple[int | None, int | None] | None) -> str | None:
         if getattr(cycle, "emergency_reason", None) is not None:
             return "cycle_emergency_stop"
         if callable(getattr(cycle, "poll_finish", None)) and cycle.poll_finish():
@@ -79,10 +79,11 @@ def make_loot_cycle_hooks(
             return "cycle_deadline"
         if getattr(cycle, "active_start", None) is not None or getattr(cycle, "suspected_start", False):
             return "cycle_unsettled_start"
-        if not cycle.authorize_loot(tuple(balance), state["settled"]):
+        balance_pair = tuple(balance) if balance is not None else (None, None)
+        if not cycle.authorize_loot(balance_pair, state["settled"]):
             return "cycle_deadline"
         if state["first_wallet"] is None:
-            state["first_wallet"] = _pair_list(balance)
+            state["first_wallet"] = _pair_list(balance_pair)
         return None
 
     def wrap_start_tap(send_fn: Callable[[], bool]) -> bool:

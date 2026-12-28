@@ -152,7 +152,8 @@ class CarPicker:
                     and type(car.fuel) is int and car.fuel > 0):
                 detail_facts = getattr(self.policy, "detail_facts", None)
                 extra = detail_facts(candidate, car) if detail_facts is not None else {}
-                if self.gateway.tracker.streak < 2 and (extra is None or not self._can_hand_off(seen, candidate, car)):
+                handoff = self._can_hand_off(seen, candidate, car)
+                if self.gateway.tracker.streak < 2 and (extra is None or not handoff):
                     continue
                 if extra is None:
                     return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate,
@@ -173,6 +174,7 @@ class CarPicker:
                     car=car,
                     summary=summary,
                     facts=facts,
+                    detail_sighting=seen if handoff else None,
                 )
         tag = (f"page={last_diag.get('page')},streak={last_diag.get('streak')},td={last_diag.get('td')},"
                f"fuel={last_diag.get('fuel')}/{last_diag.get('tank')},fig={last_diag.get('has_figures')}")

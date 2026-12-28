@@ -475,7 +475,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     core = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on)
     identity = (*core, "event", price) if price in (1, 2) else (*core, score, figures, price)
     return PageRead(identity, facts, controls, provisional=provisional,
-                    prefer_full_ocr=bool(zero_verified or prescribed))
+                    prefer_full_ocr=bool(prescribed))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:

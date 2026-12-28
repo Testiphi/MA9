@@ -80,3 +80,4 @@ class PickerResult:
     summary: ScanSummary | None = None
     fault: Fault = Fault.TRANSIENT
     facts: Mapping[str, Any] = field(default_factory=dict)
+    detail_sighting: Any = None

@@ -9,10 +9,11 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..popup_vision import is_modal_top_bar_dimmed
-from ..screen_evidence import back_arrow_point, compact
+from ..screen_evidence import back_arrow_point, center, compact
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_overlay
 from .evidence import Observation, Risk, RiskReport, purchase_visual
+from .page_rois import MODAL_GUARD_ROIS
 
 
 def menu_pixels(frame):
@@ -213,6 +214,21 @@ def _button_face(frame, x, y, dx, dy):
     return l, t, patch.shape[1], patch.shape[0]
 
 
+_TOKEN_PRICE = re.compile(r"\d(?:蓝币|代币|TOKENS?)|(?:蓝币|代币|TOKENS?)[:：]?\d")
+
+
+def modal_token_price(obs: Observation) -> bool:
+    """A token amount in a dialog cannot be scoped away as background navigation copy."""
+    layout = action_layout(obs.frame)
+    if not layout:
+        return False
+    regions = [area for roi in MODAL_GUARD_ROIS if (area := roi.project(layout, obs.frame.shape))]
+    rows = [row for row in obs.rows
+            if (pt := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
+            and any(l <= pt[0] < r and t <= pt[1] < b for l, t, r, b in regions)]
+    return bool(_TOKEN_PRICE.search(spend_text(rows, frame=obs.frame)))
+
+
 def navigation_risk(seen, target):
     """Scope only a positively located, non-spending text action. Never used for a race start."""
     obs = seen.obs
@@ -229,6 +245,8 @@ def navigation_risk(seen, target):
         return seen.risk
     if button_risk(obs, target.point, size=target.size):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
+    if seen.risk.level >= Risk.NOUN and modal_token_price(obs):
+        return seen.risk
     # The red trade token on an earned blueprint often reads as £. The button
     # check above still rejects it locally, and START_RACE always uses raw risk.
     if not shop and any(s in seen.risk.words for s in ("¥", "￥", "$", "€")) and seen.risk.level >= Risk.OFFER:

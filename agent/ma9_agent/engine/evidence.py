@@ -218,9 +218,7 @@ class PageRead:
     def incomplete_fields(self) -> bool:
         """A partial recognition is a reason to localize again, never a second observation."""
         facts = self.facts
-        wallet = facts.get("ready") or facts.get("auto_claim") or facts.get("zero_ticket_verified")
         return bool(self.provisional or facts.get("cost_unconfirmed") or
-                    wallet and any(facts.get(k) is None for k in ("blue_tokens", "coins")) or
                     any(k in facts and facts[k] is None for k in ("figures", "fuel", "tank")))
 
 

@@ -1,12 +1,8 @@
 """Read-only frame capture and two-tier anchor-ROI OCR observation layer (`Observer`).
 
-Hot path (L1): when a current page hint is known and an ROI reader is wired,
-runs batch ROI crop OCR over the page's wide-buffered semantic ROIs plus the
-global center modal guard, cutting OCR pixels by >=75% and skipping irrelevant
-corner artwork.
-Fallback (L2): initial localization, explicit ``force_full=True``, visual
-purchase-panel triggers, modal/offer risk escalation, or 2 consecutive L1
-misses automatically downgrade to 1 full-frame OCR to relocate the page.
+L1 reads the hinted page or a bounded set of expected pages with a shared
+center modal guard. An unconfirmed probe falls back to full OCR on the same
+capture. Ordinary page hints allow two consecutive misses before relocation.
 
 Contains zero page names, zero hardcoded UI coordinates, and zero pixel-diff
 or optical-flow dependencies.
@@ -18,6 +14,7 @@ import math
 from typing import Any, Callable, Sequence
 
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
+from .fast_roi_probe import probe_has_prompt, probe_plan_for, visible_probe_pages
 from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
 from .result_candidates import read_only_result, result_regions
 
@@ -62,7 +59,11 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.last_roi_mode = ""
         self.capture_ms = 0
+        self._probe_pages: tuple[str, ...] = ()
         self.invalidate_cache()
+
+    def set_probe_pages(self, pages: Sequence[str] | None) -> None:
+        self._probe_pages = tuple(dict.fromkeys(pages or ()))
 
     def invalidate_cache(self) -> None:
         """Reset current-page ROI hint after input or foreign interaction."""
@@ -109,16 +110,7 @@ class Observer:
         assert self._roi is not None
         return tuple(read_roi_list(self._roi, frame, rects))
 
-    def _try_roi_read(self, shot: Observation) -> Sighting | None:
-        prov, hint = self._roi_provider, self._roi_hint
-        if (prov is None or hint is None
-                or (self._batch_roi is None and self._roi is None)
-                or shot.frame is None or not hasattr(shot.frame, "shape")
-                or prov.needs_full_scan(shot.frame)):
-            return None
-        rects = prov.rois_for(hint, shot.frame)
-        if not rects:
-            return None
+    def _read_regions(self, shot: Observation, rects: Sequence[Rect]) -> Sighting | None:
         began = self.clock.monotonic()
         try:
             rows = self._run_roi_ocr(shot.frame, rects)
@@ -130,21 +122,41 @@ class Observer:
         self.ocr_calls += 1
         self.roi_ocr_calls += 1
         self.last_roi_mode = "roi"
-        self.last_pixel_ratio = prov.pixel_ratio(hint, shot.frame)
+        h, w = shot.frame.shape[:2]
+        self.last_pixel_ratio = roi_union_pixels(rects, shot.frame.shape) / (h * w)
         self.check()
-        seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        return self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
+
+    def _try_roi_read(self, shot: Observation) -> Sighting | None:
+        prov, hint = self._roi_provider, self._roi_hint
+        if (prov is None or hint is None
+                or (self._batch_roi is None and self._roi is None)
+                or shot.frame is None or not hasattr(shot.frame, "shape")):
+            return None
+        probing = hint in self._probe_pages
+        if probing:
+            if not visible_probe_pages((hint,), shot.frame, prov):
+                return None
+        elif prov.needs_full_scan(shot.frame):
+            return None
+        rects = prov.rois_for(hint, shot.frame)
+        if not rects or (seen := self._read_regions(shot, rects)) is None:
+            return None
         if seen.page is not None:
             # Keep this reading intact (including all vetoes). Subsequent independent
             # captures stay on full OCR until a page change or an input resets the hint.
-            if seen.read.prefer_full_ocr:
+            incomplete = seen.read.incomplete_fields()
+            if seen.read.prefer_full_ocr or incomplete:
                 self._full_only = seen.page
-            if (seen.read.incomplete_fields() or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
+            if (incomplete or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
+                    or (probing and seen.page != hint)
+                    or (self._probe_pages and probe_has_prompt(seen))
                     or (seen.spec is not None and seen.spec.modal and not seen.read.controls)
                     or (not self._is_covered(hint) and self._is_covered(seen.page))):
                 return None  # Immediate L2 safety/fidelity escalation on risk, modal, or covered fallback.
             self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
             return seen
-        if assess_risk(rows, shot.frame).level >= Risk.OFFER:
+        if probing or assess_risk(seen.obs.rows, shot.frame).level >= Risk.OFFER:
             return None  # Immediate L2 safety escalation on unframed offer/price text.
         self._roi_misses += 1
         if self._roi_misses >= self.ROI_MISS_LIMIT:
@@ -152,9 +164,30 @@ class Observer:
             return None  # Two consecutive L1 misses -> auto-downgrade to 1 full-frame L2 scan.
         return seen
 
+    def _try_probe_roi_read(self, shot: Observation) -> Sighting | None:
+        if (self._roi_hint is not None or self._full_only is not None or not self._probe_pages
+                or self._roi_provider is None or (self._batch_roi is None and self._roi is None)):
+            return None
+        allowed, rects = probe_plan_for(self._probe_pages, shot.frame, self._roi_provider)
+        if not allowed or not rects:
+            return None
+        seen = self._read_regions(shot, rects)
+        if (seen is None or seen.page not in allowed or seen.spec is None or seen.spec.modal or seen.spec.hazard
+                or seen.read.incomplete_fields() or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
+                or probe_has_prompt(seen)):
+            return None
+        if seen.read.prefer_full_ocr:
+            self._full_only = seen.page
+        else:
+            self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
+        return seen
+
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
-        if not force_full and (roi_seen := self._try_roi_read(shot)) is not None:
-            return roi_seen
+        if not force_full:
+            if (roi_seen := self._try_roi_read(shot)) is not None:
+                return roi_seen
+            if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
+                return probe_seen
         began = self.clock.monotonic()
         rows = tuple(self._recognize(shot.frame))
         finished = self.clock.monotonic()

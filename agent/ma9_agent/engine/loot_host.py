@@ -176,7 +176,8 @@ class LootHost:
             column_memory=self._column_memory,
             event_key="daily.loot",
         )
-        self.host.observer.invalidate_cache()
+        if run.memo.garage_arrival is None or run.memo.garage_arrival.page != "loot_garage":
+            self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
@@ -220,7 +221,8 @@ class LootHost:
         return doc, source if doc else "smart_drive"
 
     def _gap(self, frame: np.ndarray) -> str | None:
-        seen = self.host.identify(frame)
+        identify = getattr(getattr(self.host, "observer", None), "identify_after_hud_gap", None)
+        seen = identify(frame, fallback=self.host.identify) if identify else self.host.identify(frame)
         if seen.page in ("solo_result", "standings"):
             t = seen.facts.get("race_time")
             return f"receipt:time:{t}" if t else "receipt:solo"
