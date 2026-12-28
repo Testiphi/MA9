@@ -363,6 +363,16 @@ class GalleryTests(unittest.TestCase):
                 _loot_offer(NS(memo=memo, race=True), now)
             self.assertEqual(reconcile_loot_coins(memo, None, None, 3847), expected)
 
+    def test_missing_triple_amount_cannot_authorize_offer_base(self):
+        from ma9_agent.engine.loot_flow import _loot_offer, RESULTS
+        for facts in ({}, {"triple_coins": None}):
+            with self.subTest(facts=facts), patch.dict(RESULTS, triple_offer=Mock()):
+                memo = NS(result={"coins_earned": 3847})
+                now = NS(facts=dict(coins_earned=4200, fading=False, **facts))
+                _loot_offer(NS(memo=memo, race=True), now)
+                self.assertNotIn("offer_base", memo.result)
+                self.assertEqual(reconcile_loot_coins(memo, None, None, 3847), 3847)
+
     def test_wallet_change_requires_a_rolling_counter_and_matching_payout(self):
         memo = NS(result={}, passive_awards=(0, 0), awards_uncertain=False)
         for shown, delta, expected in ((400, 401, 400), (4200, 8400, 4200), (4200, 9200, 4200),

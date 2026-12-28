@@ -413,7 +413,7 @@ def loot_receipt(run: Run, now) -> Press:
 def _loot_offer(run, now):
     base = now.facts.get("coins_earned")
     if (run.race and type(base) is int and 0 < base <= 20_000 and not now.facts.get("fading")
-            and now.facts.get("triple_coins") in (None, 3*base)):
+            and now.facts.get("triple_coins") == 3 * base):
         run.memo.result["offer_base"] = base
     return RESULTS["triple_offer"](run, now)
 
