@@ -63,8 +63,53 @@ _PROMPT = re.compile(
     r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
 )
 _BARE_ACTION = re.compile(r"购买|充值|价格[:]?|开通|补充|解锁|升星|刷新")
+_TICKET_TIMER = re.compile(r"\d{1,2}\s*[分秒]|\d{1,2}:\d{2}")
+_TICKET_RATIO = re.compile(r"\d{1,2}\s*/\s*\d+\+?")
 _TEXT_NAV = frozenset({"进入", "比赛", "继续", "下一步", "选择", "CONTINUE", "NEXT", "ENTER"})
 _BANNER = re.compile("广告|兑换|登录|重试")
+
+
+def _is_ticket_regen_hud(row, rows, layout, dim: bool) -> bool:
+    """Allow passive upper-right ticket regen HUD '补充' only on bright frames with right-adjacent timer/tickets."""
+    if dim:
+        return False
+    box = row.get("box")
+    if not box or len(box) != 4:
+        return False
+    bx, by, bw, bh = box
+    if bw <= 0 or bh <= 0:
+        return False
+    cx, cy = bx + bw / 2.0, by + bh / 2.0
+    hud_left = max(layout.active_left + layout.active_width * 0.45, layout.x_to_canvas(580, "right"))
+    hud_right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    hud_top = layout.y_to_canvas(60, "top")
+    hud_bottom = max(layout.y_to_canvas(245, "top"), layout.y_to_canvas(235, "stretch"))
+    if not (hud_left <= cx <= hud_right and hud_top <= cy <= hud_bottom):
+        return False
+    scale = max(layout.canvas_height / 720.0, layout.active_width / 1280.0)
+    max_dx = 440.0 * scale
+    neighbors = []
+    for other in rows:
+        if other is row:
+            continue
+        obox = other.get("box")
+        if not obox or len(obox) != 4:
+            continue
+        ox, oy, ow, oh = obox
+        if ow <= 0 or oh <= 0:
+            continue
+        dx = ox - (bx + bw)
+        ocy = oy + oh / 2.0
+        if -6.0 * scale <= dx <= max_dx and abs(ocy - cy) <= max(bh, oh, 24.0) * 0.9:
+            neighbors.append((ox, compact(other.get("text"))))
+    if not neighbors:
+        return False
+    neighbors.sort(key=lambda item: item[0])
+    for _, otext in neighbors:
+        if _TICKET_TIMER.search(otext) or _TICKET_RATIO.search(otext):
+            return True
+    merged_right = "".join(otext for _, otext in neighbors)
+    return bool(_TICKET_TIMER.search(merged_right) or _TICKET_RATIO.search(merged_right))
 
 
 def _two_buttons(frame, layout):
@@ -102,8 +147,11 @@ def navigation_modal(obs):
         return True
     for row in obs.rows:
         text = compact(row.get("text")).upper()
+        bare_action = bool(_BARE_ACTION.fullmatch(text)) and not (
+            text == "补充" and _is_ticket_regen_hud(row, obs.rows, layout, dim)
+        )
         if text == "购买商品包" or (not grid and (
-                _BARE_ACTION.fullmatch(text) or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text))):
+                bare_action or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text))):
             return True
         if len(row.get("box") or ()) != 4 and (SPEND.search(text) or "价格" in text):
             return True

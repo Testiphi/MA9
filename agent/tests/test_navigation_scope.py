@@ -206,6 +206,72 @@ class NavigationScopeTests(TestCase):
         for price in (dict(unit, box=[671, 475, 13, 20]), dict(unit, box=[]), dict(unit, text="2元")):
             self.assertTrue(navigation_modal(replace(obs, rows=(score, price))))
 
+    def test_ticket_regen_hud_bare_refill_label_allowed_only_on_bright_top_right_hud(self):
+        from ma9_agent.engine.menu_evidence import navigation_modal
+        from ma9_agent.viewport import ViewportLayout, bind_capture
+
+        def bright_frame(h: int, w: int, *, inset_l: int = 0, inset_r: int = 0, pillar: int = 0):
+            frame = np.full((h, w, 3), 38, np.uint8)
+            frame[:58, pillar:w - pillar] = 232
+            if pillar:
+                frame[:, :pillar] = 0
+                frame[:, w - pillar:] = 0
+            layout = ViewportLayout(w, h, w, h, pillar, w - pillar, inset_l, inset_r)
+            return bind_capture(frame, layout=layout)
+
+        # 1) 16:10 Y700 tablet (1280x802) reproducing live s0055.png (<60s colon drop on '补充')
+        y700 = bright_frame(802, 1280)
+        s0055_rows = (
+            word("补充", 847, 187, 42, 23),
+            word("37秒", 918, 178, 87, 38),
+            word("4", 1110, 185, 15, 21),
+            word("/10-", 1121, 182, 66, 31),
+        )
+        self.assertFalse(navigation_modal(Observation(1, 0., y700, s0055_rows)))
+        # Timer missing on a frame, split ticket ratio '4' + '/10' on the same row still proves passive HUD
+        self.assertFalse(navigation_modal(Observation(2, 0., y700, (s0055_rows[0], s0055_rows[2], s0055_rows[3]))))
+        # Ticket ratio missing on a frame, red countdown '37秒' alone still proves passive HUD
+        self.assertFalse(navigation_modal(Observation(3, 0., y700, (s0055_rows[0], s0055_rows[1]))))
+
+        # 2) 16:9 (1280x720) garage/hub ticket regen strip
+        f169 = bright_frame(720, 1280)
+        self.assertFalse(navigation_modal(Observation(4, 0., f169, (
+            word("补充", 727, 95, 44, 26), word("01分58秒", 800, 91, 130, 33), word("4/10+", 1030, 92, 104, 30),
+        ))))
+
+        # 3) 20:9 ultrawide (1600x720) with cutout safe_insets and with pillarbox
+        uw = bright_frame(720, 1600, inset_l=64, inset_r=64)
+        self.assertFalse(navigation_modal(Observation(5, 0., uw, (
+            word("补充", 1103, 187, 42, 23), word("28秒", 1174, 178, 87, 38),
+        ))))
+        pb = bright_frame(720, 1600, pillar=160)
+        self.assertFalse(navigation_modal(Observation(6, 0., pb, (
+            word("补充", 1007, 187, 42, 23), word("4/10+", 1190, 182, 104, 30),
+        ))))
+
+        # 4) Negative cases: ANY real refill modal / dimmed top bar / center button / unlocated row MUST stay blocked
+        dim_y700 = y700.copy()
+        dim_y700[:58] = 65
+        self.assertTrue(navigation_modal(Observation(7, 0., dim_y700, s0055_rows)))
+        # Centered refill button even on bright frame (no HUD band)
+        self.assertTrue(navigation_modal(Observation(8, 0., y700, (
+            word("补充", 610, 460, 80, 34), word("37秒", 720, 460, 87, 34),
+        ))))
+        # Top-right '补充' without any timer or ticket ratio on the same row
+        self.assertTrue(navigation_modal(Observation(9, 0., y700, (word("补充", 847, 187, 42, 23),))))
+        # Unlocated '补充' (empty box) stays blocked
+        self.assertTrue(navigation_modal(Observation(10, 0., y700, (
+            dict(word("补充", 847, 187, 42, 23), box=[]), word("37秒", 918, 178, 87, 38),
+        ))))
+        # Ultrawide center-left '补充' outside right HUD band stays blocked even with timer text
+        self.assertTrue(navigation_modal(Observation(11, 0., uw, (
+            word("补充", 640, 187, 42, 23), word("28秒", 710, 178, 87, 38),
+        ))))
+        # Other bare spending verbs in the top-right HUD band still stay blocked
+        self.assertTrue(navigation_modal(Observation(12, 0., y700, (
+            word("购买", 847, 187, 42, 23), word("37秒", 918, 178, 87, 38),
+        ))))
+
     def test_pack_advertisement_needs_an_isolated_real_cross_and_only_allows_dismiss(self):
         from ma9_agent.engine.overlay_pages import _offer_cross
         frame = np.full((720, 1280, 3), 25, np.uint8)
