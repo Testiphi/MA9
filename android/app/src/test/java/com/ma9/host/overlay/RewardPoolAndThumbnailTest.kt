@@ -93,6 +93,45 @@ class RewardPoolAndThumbnailTest {
     }
 
     @Test
+    fun perPoolMultiPriorityToggleOrderingClearAnd96CapWorkCleanly() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        val c1 = "car_2d01b07aa756240e"
+        val c2 = "car_64f7bfa3b924ffa8"
+        val c3 = "car_322998669997b09d"
+
+        // Tapping multiple candidates inside one tier builds an ordered priority queue
+        store.togglePreferredPoolChoice("bp_legend", RewardType.BLUEPRINT, c1)
+        store.togglePreferredPoolChoice("bp_legend", RewardType.BLUEPRINT, c2)
+        store.togglePreferredPoolChoice("bp_legend", RewardType.BLUEPRINT, c3)
+        assertEquals(listOf(c1, c2, c3), store.preferredPoolChoices("bp_legend"))
+        assertEquals(c1, store.preferredPoolChoice("bp_legend"))
+
+        // Tapping c2 again removes it while preserving relative order c1 -> c3
+        store.togglePreferredPoolChoice("bp_legend", RewardType.BLUEPRINT, c2)
+        assertEquals(listOf(c1, c3), store.preferredPoolChoices("bp_legend"))
+
+        val emitted = store.rewardChoices(listOf("bp_legend")).getJSONArray("blueprint")
+        assertEquals(2, emitted.length())
+        assertEquals(c1, emitted.getString(0))
+        assertEquals(c3, emitted.getString(1))
+
+        // Priority badges render circled digits 1..10 cleanly
+        assertEquals("①", RewardSelector.priorityBadge(1))
+        assertEquals("⑩", RewardSelector.priorityBadge(10))
+        assertEquals("#11", RewardSelector.priorityBadge(11))
+
+        // Per-pool clear resets only that tier
+        store.clearPoolChoices("bp_legend")
+        assertTrue(store.preferredPoolChoices("bp_legend").isEmpty())
+
+        // Capacity cap aligns with Python MAX_REWARD_CHOICES = 96
+        assertEquals(96, OverlayConfigStore.MAX_REWARD_CHOICES)
+        val ninetySeven = (1..97).map { i -> "car_%016x".format(i) }
+        store.setPreferredPoolChoices("bp_bronze", RewardType.BLUEPRINT, ninetySeven)
+        assertEquals(96, store.preferredPoolChoices("bp_bronze").size)
+    }
+
+    @Test
     fun thumbnailLoaderEnforcesRunningBlockMagicAndLayerBOverridePrecedence() {
         assertFalse(RewardThumbnailLoader.shouldAllowBackgroundWork(isTaskRunning = true))
         assertTrue(RewardThumbnailLoader.shouldAllowBackgroundWork(isTaskRunning = false))

@@ -19,11 +19,9 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * UX-3 Grouped Milestone Reward Selector (A+B zero-jank thumbnail cards + collapsible full-catalog fallback).
- *
- * Groups candidates by real milestone pack pools from `mp_reward_pools.json` (hot-updatable via `.ma9p`)
- * so players choose directly from "which cars are actually inside each pack" instead of paging through
- * 260+ vehicles, while keeping a collapsible bottom "搜索全部车辆（兜底）" fallback for sudden rotations.
+ * Grouped Milestone Reward Selector with compact collapsible accordion tiers,
+ * multi-priority tap ordering (`① / ② / ③`), A+B zero-jank WebP thumbnails,
+ * and collapsible full-catalog fallback (`搜索全部车辆（兜底）`).
  */
 internal class RewardSelector(
     private val context: Context,
@@ -43,15 +41,25 @@ internal class RewardSelector(
             fun data(path: String) = context.assets.open("ma9_bundle/data/$path")
                 .bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
             val names = data("sources/planner_names.json")
+            val duelNicks = runCatching {
+                data("generated/duel_mea_strategy.json").optJSONObject("id_to_nickname")
+            }.getOrNull()
             val list = data("generated/vehicle_catalog.json").getJSONArray("vehicles")
             List(list.length()) { index ->
                 val car = list.getJSONObject(index)
+                val id = car.getString("id")
                 val title = car.getString("title")
-                val nickname = names.optJSONArray(title)?.optString(0).orEmpty()
+                val arr = names.optJSONArray(title)
+                val terms = if (arr != null) List(arr.length()) { arr.optString(it, "").trim() }.filter { it.isNotEmpty() } else emptyList()
+                val duelNick = duelNicks?.optString(id, "").orEmpty().trim()
+                val primaryNick = terms.firstOrNull { t -> t.any { it in '\u4e00'..'\u9fff' } }
+                    ?: duelNick.takeIf { it.any { ch -> ch in '\u4e00'..'\u9fff' } }
+                    ?: terms.firstOrNull()
+                    ?: duelNick
                 Car(
-                    car.getString("id"),
+                    id,
                     car.getString("class"),
-                    if (nickname.isBlank()) title else "$nickname · $title",
+                    if (primaryNick.isBlank()) title else "$primaryNick · $title",
                 )
             }.sortedBy { it.name.lowercase() }
         }.getOrDefault(emptyList())
@@ -101,14 +109,15 @@ internal class RewardSelector(
         val ids = config.preferredRewardList(type, poolOrder)
         return when (ids.size) {
             0 -> "自动"
-            1 -> carById[ids[0]]?.name?.substringBefore(" · ") ?: "已选 1 辆"
-            else -> "已选 ${ids.size} 档"
+            1 -> carById[ids[0]]?.name?.substringBefore(" · ") ?: "已选 1 项"
+            else -> "已选 ${ids.size} 项"
         }
     }
 
     fun create(): LinearLayout {
         val host = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         var open: RewardType? = null
+        var expandedPoolId: String? = null
         var fallbackExpanded = false
         var grade = "S"
         var page = 0
@@ -122,9 +131,14 @@ internal class RewardSelector(
                 val caption = summaryFor(type)
                 val arrow = if (open == type) "▴" else "▾"
                 val field = item("$arrow ${type.title}  $caption", open == type) {
-                    open = if (open == type) null else type
+                    val nextOpen = if (open == type) null else type
+                    open = nextOpen
                     fallbackExpanded = false
                     page = 0
+                    // Keep multi-tier blueprint accordion collapsed by default to prevent wall-of-cards scrolling;
+                    // auto-expand when a reward type only has a single tier (e.g. 34,000 decal pool).
+                    val typePools = nextOpen?.let { t -> poolCatalog?.pools?.filter { it.type == t }.orEmpty() }.orEmpty()
+                    expandedPoolId = if (typePools.size == 1) typePools.first().id else null
                     draw()
                 }
                 fields.addView(field, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
@@ -137,7 +151,7 @@ internal class RewardSelector(
                 host.addView(
                     OverlayWidgets.makeNote(
                         context,
-                        "仅多人上动态奖励。按各档位自选池分别点选心仪车，未命中取最左非红币，全红取最高。",
+                        "仅多人上动态奖励（9段位图纸 + 34000多通车贴）。按档展开点选排优先级，未命中取最左非红币，全红取最高。",
                     ),
                     OverlayWidgets.vMargin(context, topDp = 3f),
                 )
@@ -156,13 +170,26 @@ internal class RewardSelector(
                 OverlayWidgets.vMargin(context, topDp = 5f),
             )
 
-            // Layer 1: Grouped candidate pools from hot-updatable mp_reward_pools.json
+            // Layer 1: Compact collapsible accordion tiers from hot-updatable mp_reward_pools.json
             val pools = poolCatalog?.pools?.filter { it.type == type }.orEmpty()
             for (pool in pools) {
-                host.addView(buildPoolCard(pool, type) {
-                    draw()
-                    changed()
-                }, OverlayWidgets.vMargin(context, topDp = 6f))
+                val isExpanded = expandedPoolId == pool.id
+                host.addView(
+                    buildAccordionPoolCard(
+                        pool = pool,
+                        type = type,
+                        expanded = isExpanded,
+                        onToggleExpand = {
+                            expandedPoolId = if (isExpanded) null else pool.id
+                            draw()
+                        },
+                        onMutated = {
+                            draw()
+                            changed()
+                        },
+                    ),
+                    OverlayWidgets.vMargin(context, topDp = 5f),
+                )
             }
 
             // Layer 2: Collapsible full-catalog fallback ("搜索全部车辆（兜底）")
@@ -227,62 +254,128 @@ internal class RewardSelector(
         return host
     }
 
-    private fun buildPoolCard(
+    private fun buildAccordionPoolCard(
         pool: RewardPoolRegistry.RewardPool,
         type: RewardType,
+        expanded: Boolean,
+        onToggleExpand: () -> Unit,
         onMutated: () -> Unit,
     ): LinearLayout {
-        val selectedId = config.preferredPoolChoice(pool.id)
+        val selectedIds = config.preferredPoolChoices(pool.id)
+        val hasSelection = selectedIds.isNotEmpty()
+        val labelById = pool.candidates.associate { it.id to it.label.substringBefore(" · ") }
+
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = OverlayTheme.roundedBg(
                 context,
-                OverlayTheme.BG_WELL,
+                if (expanded) OverlayTheme.BG_WELL else OverlayTheme.BG_CARD,
                 9f,
-                OverlayTheme.BORDER_SUBTLE,
-                1f,
+                if (hasSelection || expanded) OverlayTheme.BORDER_ACTIVE else OverlayTheme.BORDER_SUBTLE,
+                if (hasSelection) 1.2f else 1f,
             )
             val p = OverlayTheme.dp(context, 7f)
-            setPadding(p, p, p, p)
+            setPadding(p, OverlayTheme.dp(context, 6f), p, OverlayTheme.dp(context, 6f))
         }
 
         val head = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { onToggleExpand() }
         }
+        val arrow = if (expanded) "▾" else "▸"
+        val titleText = "$arrow ${pool.title}"
         head.addView(
             TextView(context).apply {
-                text = pool.title
+                text = titleText
                 textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+                setTextColor(
+                    OverlayTheme.color(if (hasSelection || expanded) OverlayTheme.TEXT_PRIMARY else OverlayTheme.TEXT_SECONDARY),
+                )
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
             },
         )
-        if (selectedId.isNotEmpty()) {
-            head.addView(
+        // Highlighted count pill badge ("已选 X 项" vs muted "未选")
+        head.addView(
+            TextView(context).apply {
+                text = if (hasSelection) "已选 ${selectedIds.size} 项" else "未选"
+                textSize = 10f
+                setTypeface(null, if (hasSelection) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(
+                    OverlayTheme.color(if (hasSelection) OverlayTheme.ACCENT_SKY else OverlayTheme.TEXT_MUTED),
+                )
+                val hPad = OverlayTheme.dp(context, 7f)
+                val vPad = OverlayTheme.dp(context, 2f)
+                setPadding(hPad, vPad, hPad, vPad)
+                background = OverlayTheme.roundedBg(
+                    context,
+                    if (hasSelection) OverlayTheme.BG_CARD_SELECTED else OverlayTheme.BTN_SECONDARY,
+                    999f,
+                    if (hasSelection) OverlayTheme.BORDER_ACTIVE else null,
+                    if (hasSelection) 1f else 0f,
+                )
+                layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginStart = OverlayTheme.dp(context, 6f)
+                }
+            },
+        )
+        card.addView(head)
+
+        // When collapsed with active selections, show compact priority summary line (e.g. "① 极光  ② 冰山")
+        if (!expanded && hasSelection) {
+            val preview = selectedIds.mapIndexed { idx, cid ->
+                "${priorityBadge(idx + 1)} ${labelById[cid] ?: carById[cid]?.name?.substringBefore(" · ") ?: cid}"
+            }.joinToString("  ")
+            card.addView(
+                OverlayWidgets.makeNote(context, preview, OverlayTheme.ACCENT_SKY).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                OverlayWidgets.vMargin(context, topDp = 3f),
+            )
+            return card
+        }
+        if (!expanded) return card
+
+        // Expanded content: note + per-tier clear + 2-column thumbnail priority grid
+        val metaRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (pool.note.isNotEmpty()) {
+            metaRow.addView(
+                OverlayWidgets.makeNote(context, pool.note).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                },
+            )
+        }
+        if (hasSelection) {
+            metaRow.addView(
                 TextView(context).apply {
-                    text = "恢复自动"
+                    text = "清空本档"
                     textSize = 10f
                     setTextColor(OverlayTheme.color(OverlayTheme.ACCENT_SKY))
                     setPadding(OverlayTheme.dp(context, 6f), OverlayTheme.dp(context, 2f), OverlayTheme.dp(context, 6f), OverlayTheme.dp(context, 2f))
                     setOnClickListener {
-                        config.setPreferredPoolChoice(pool.id, type, "")
+                        config.clearPoolChoices(pool.id)
                         onMutated()
                     }
                 },
             )
         }
-        card.addView(head)
-        if (pool.note.isNotEmpty()) {
-            card.addView(OverlayWidgets.makeNote(context, pool.note))
+        if (metaRow.childCount > 0) {
+            card.addView(metaRow, OverlayWidgets.vMargin(context, topDp = 3f))
         }
 
-        // 2-column thumbnail candidate grid (zero-jank A+B RewardThumbnailLoader!)
+        // 2-column thumbnail candidate grid (zero-jank A+B RewardThumbnailLoader + priority numbering)
         for (pair in pool.candidates.chunked(2)) {
             val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             for ((idx, cand) in pair.withIndex()) {
-                val active = cand.id == selectedId
+                val rankIdx = selectedIds.indexOf(cand.id)
+                val active = rankIdx >= 0
                 val tile = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -297,7 +390,7 @@ internal class RewardSelector(
                     val tp = OverlayTheme.dp(context, 5f)
                     setPadding(tp, tp, tp, tp)
                     setOnClickListener {
-                        config.setPreferredPoolChoice(pool.id, type, if (active) "" else cand.id)
+                        config.togglePreferredPoolChoice(pool.id, type, cand.id)
                         onMutated()
                     }
                 }
@@ -319,7 +412,7 @@ internal class RewardSelector(
                 tile.addView(thumb)
                 tile.addView(
                     TextView(context).apply {
-                        text = if (active) "✓ ${cand.label}" else cand.label
+                        text = if (active) "${priorityBadge(rankIdx + 1)} ${cand.label}" else cand.label
                         textSize = 10.5f
                         setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
                         setTextColor(OverlayTheme.color(if (active) OverlayTheme.ACCENT_SKY else OverlayTheme.TEXT_PRIMARY))
@@ -345,5 +438,12 @@ internal class RewardSelector(
             card.addView(row, OverlayWidgets.vMargin(context, topDp = 5f))
         }
         return card
+    }
+
+    internal companion object {
+        private val CIRCLED = arrayOf("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩")
+
+        fun priorityBadge(rankOneBased: Int): String =
+            if (rankOneBased in 1..CIRCLED.size) CIRCLED[rankOneBased - 1] else "#$rankOneBased"
     }
 }

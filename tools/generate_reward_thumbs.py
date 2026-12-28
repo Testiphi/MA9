@@ -29,7 +29,7 @@ GRADE_COLORS = {
 
 
 def render_card(car_id: str, grade: str, kind: str) -> np.ndarray:
-    w, h = 112, 64
+    w, h = 96, 54
     hi, lo = GRADE_COLORS.get(grade.upper(), GRADE_COLORS["B"])
     seed = zlib.crc32(f"{car_id}:{kind}".encode("utf-8")) & 0xFFFFFFFF
     img = np.zeros((h, w, 3), dtype=np.uint8)
@@ -42,47 +42,47 @@ def render_card(car_id: str, grade: str, kind: str) -> np.ndarray:
 
     # Subtle blueprint grid or decal racing stripes
     if kind == "blueprint":
-        for gx in range(12, w, 14):
+        for gx in range(12, w, 12):
             cv2.line(img, (gx, 0), (gx, h), (min(255, hi[0] + 28), min(255, hi[1] + 28), min(255, hi[2] + 28)), 1)
-        for gy in range(12, h, 14):
+        for gy in range(12, h, 12):
             cv2.line(img, (0, gy), (w, gy), (min(255, hi[0] + 20), min(255, hi[1] + 20), min(255, hi[2] + 20)), 1)
     else:
-        shift = int(seed % 14) - 7
-        pts = np.array([[w - 38 + shift, 0], [w - 22 + shift, 0], [w - 46 + shift, h], [w - 62 + shift, h]], np.int32)
+        shift = int(seed % 12) - 6
+        pts = np.array([[w - 32 + shift, 0], [w - 18 + shift, 0], [w - 38 + shift, h], [w - 52 + shift, h]], np.int32)
         cv2.fillConvexPoly(img, pts, (min(255, hi[0] + 45), min(255, hi[1] + 45), min(255, hi[2] + 45)), cv2.LINE_AA)
 
     # Sleek clean-room hypercar silhouette (slight deterministic camber/nose variation per car_id)
     nose_dy = int((seed % 5) - 2)
     wing_dy = int(((seed >> 4) % 5) - 2)
     body = np.array([
-        [14, 46],
-        [20, 36 + wing_dy],
-        [34, 33],
-        [49, 24],
-        [72, 24],
-        [87, 34],
-        [100, 39 + nose_dy],
-        [102, 47],
-        [14, 47],
+        [12, 39],
+        [17, 30 + wing_dy],
+        [29, 28],
+        [42, 20],
+        [62, 20],
+        [74, 29],
+        [85, 33 + nose_dy],
+        [87, 40],
+        [12, 40],
     ], np.int32)
     cv2.fillPoly(img, [body], (22, 26, 36), cv2.LINE_AA)
     cv2.polylines(img, [body], True, hi, 1, cv2.LINE_AA)
-    cabin = np.array([[47, 32], [54, 26], [70, 26], [78, 32]], np.int32)
+    cabin = np.array([[40, 27], [46, 22], [60, 22], [66, 27]], np.int32)
     cv2.fillConvexPoly(img, cabin, (min(255, hi[0] + 55), min(255, hi[1] + 55), min(255, hi[2] + 55)), cv2.LINE_AA)
     # Wheels
-    for wx in (31, 84):
-        cv2.circle(img, (wx, 47), 8, (14, 16, 22), -1, cv2.LINE_AA)
-        cv2.circle(img, (wx, 47), 4, hi, 1, cv2.LINE_AA)
+    for wx in (26, 72):
+        cv2.circle(img, (wx, 40), 7, (14, 16, 22), -1, cv2.LINE_AA)
+        cv2.circle(img, (wx, 40), 3, hi, 1, cv2.LINE_AA)
 
     # Top-left grade badge pill
-    cv2.rectangle(img, (5, 5), (25, 22), hi, -1)
-    cv2.putText(img, grade.upper()[:1], (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (14, 18, 28), 2, cv2.LINE_AA)
+    cv2.rectangle(img, (4, 4), (21, 19), hi, -1)
+    cv2.putText(img, grade.upper()[:1], (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (14, 18, 28), 2, cv2.LINE_AA)
 
     # Top-right kind tag (BP / DC)
     tag = "BP" if kind == "blueprint" else "DC"
-    cv2.rectangle(img, (w - 29, 5), (w - 5, 21), (18, 24, 38), -1)
-    cv2.rectangle(img, (w - 29, 5), (w - 5, 21), hi, 1)
-    cv2.putText(img, tag, (w - 26, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (235, 242, 255), 1, cv2.LINE_AA)
+    cv2.rectangle(img, (w - 25, 4), (w - 4, 18), (18, 24, 38), -1)
+    cv2.rectangle(img, (w - 25, 4), (w - 4, 18), hi, 1)
+    cv2.putText(img, tag, (w - 22, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (235, 242, 255), 1, cv2.LINE_AA)
     return img
 
 
@@ -102,14 +102,23 @@ def main() -> int:
                 continue
             seen.add(fname)
             card = render_card(cid, grade, kind)
-            ok, buf = cv2.imencode(".webp", card, [int(cv2.IMWRITE_WEBP_QUALITY), 82])
+            ok, buf = cv2.imencode(".webp", card, [int(cv2.IMWRITE_WEBP_QUALITY), 72])
             if not ok:
                 raise RuntimeError(f"failed to encode {fname}")
             out_path = OUT_DIR / fname
             out_path.write_bytes(buf.tobytes())
             generated += 1
             total_bytes += out_path.stat().st_size
-    print(f"Generated {generated} Clean-Room WebP thumbnails ({total_bytes} bytes = {total_bytes/1024:.1f} KB)")
+    # Prune stale thumbnails no longer referenced by mp_reward_pools.json
+    removed = 0
+    for existing in OUT_DIR.glob("*.webp"):
+        if existing.name not in seen:
+            existing.unlink()
+            removed += 1
+    print(
+        f"Generated {generated} Clean-Room WebP thumbnails ({total_bytes} bytes = {total_bytes/1024:.1f} KB, "
+        f"pruned {removed} stale)"
+    )
     assert total_bytes < 150 * 1024, f"total thumbnail bytes exceeded 150 KB: {total_bytes}"
     return 0
 

@@ -42,6 +42,38 @@ class Ux3RewardPoolsTests(unittest.TestCase):
                     total_thumb_bytes += len(data)
         self.assertGreater(total_thumb_bytes, 0)
         self.assertLess(total_thumb_bytes, 150 * 1024)
+        bp_pools = [p for p in doc["pools"] if p["kind"] == "blueprint"]
+        decal_pools = [p for p in doc["pools"] if p["kind"] == "decal"]
+        self.assertEqual(len(bp_pools), 9)
+        self.assertEqual(len(decal_pools), 1)
+        self.assertEqual(decal_pools[0]["id"], "decal_34000")
+        bp_ids = [c["id"] for p in bp_pools for c in p["candidates"]]
+        self.assertEqual(len(bp_ids), 69)
+        self.assertEqual(len(set(bp_ids)), 69)
+        self.assertEqual(len(decal_pools[0]["candidates"]), 10)
+
+    def test_techrules_at96_short_card_alias_and_96_choice_limit(self):
+        catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+        by_title = {v["title"]: v["id"] for v in catalog}
+        at96_track = by_title["Techrules AT96 Track Version"]
+        at96_dragon = by_title["Techrules AT96 Dragon Boat Edition"]
+
+        # 34,000 decal #10 prints "TECHRULES" + "AT96" (without "Track Version")
+        picker = CatalogPicker(ROOT, {"decal": at96_track})
+        self.assertEqual(picker.rank("AT96", "TECHRULES", "decal"), 0)
+        self.assertEqual(picker.rank("AT96", "Techrules", "decal"), 0)
+        # Never matches empty maker or wrong kind, and never collides with Dragon Boat Edition
+        self.assertGreater(picker.rank("AT96", "", "decal"), 0)
+        self.assertGreater(picker.rank("AT96", "TECHRULES", "blueprint"), 0)
+        dragon_picker = CatalogPicker(ROOT, {"decal": at96_dragon})
+        self.assertGreater(dragon_picker.rank("AT96", "TECHRULES", "decal"), 0)
+
+        # All 69 live milestone blueprint IDs (and up to 96) accepted cleanly; 97 rejected
+        all_96 = [v["id"] for v in catalog[:96]]
+        self.assertEqual(len(checked_choices({"blueprint": all_96})["blueprint"]), 96)
+        all_97 = [v["id"] for v in catalog[:97]]
+        with self.assertRaises(ValueError):
+            checked_choices({"blueprint": all_97})
 
     def test_checked_choices_and_catalog_picker_support_ordered_priority_lists(self):
         catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]

@@ -10,6 +10,14 @@ import unicodedata
 from .task_options import attachment
 
 KINDS = {"blueprint":"图纸", "decal":"车贴"}
+MAX_REWARD_CHOICES = 96
+
+# Live dynamic-reward cards that omit a catalog edition suffix on their printed face.
+# Keyed by (_key(maker), _key(model)) -> _key(canonical catalog title) to prevent fuzzy collisions
+# (e.g. 34,000 decal #10 prints "TECHRULES" + "AT96" for A-class Track Version, never S-class Dragon Boat).
+_CARD_SHORT_ALIASES: dict[tuple[str, str], str] = {
+    ("TECHRULES", "AT96"): "TECHRULESAT96TRACKVERSION",
+}
 
 
 def _check_car_id(value):
@@ -31,7 +39,7 @@ def checked_choices(values):
         if isinstance(value, str):
             chosen[kind] = _check_car_id(value)
         elif isinstance(value, (list, tuple)):
-            if len(value) > 32:
+            if len(value) > MAX_REWARD_CHOICES:
                 raise ValueError("动态奖励候选列表过长")
             ordered = []
             seen = set()
@@ -100,7 +108,10 @@ class CatalogPicker:
 
     def _matches(self, target_id, label, maker):
         full = self.titles[target_id]
-        if _key(maker) + label == full or label == full:
+        maker_key = _key(maker)
+        if maker_key + label == full or label == full:
+            return True
+        if maker_key and _CARD_SHORT_ALIASES.get((maker_key, label)) == full:
             return True
         # Trust a model without its maker only if no other vehicle has the
         # same suffix. In particular GT must never mean a GT3 or CLK-GTR.

@@ -76,6 +76,7 @@ class OverlayConfigStore internal constructor(
         private const val KEY_MP_WEEKEND_STOP_MILESTONE = "mp_weekend_stop_at_milestone"
         private const val KEY_MP_WEEKEND_CAR_SLOTS = "car_slots_mp_weekend"
         private const val KEY_MP_REWARD_POOL_CHOICES = "mp_reward_pool_choices_v1"
+        const val MAX_REWARD_CHOICES = 96
 
         val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
         val MP_TASK_TO_EVENT = linkedMapOf(
@@ -741,22 +742,78 @@ class OverlayConfigStore internal constructor(
         return runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
     }
 
-    fun preferredPoolChoice(poolId: String): String {
-        val entry = readPoolChoicesObject().optJSONObject(poolId) ?: return ""
-        val id = entry.optString("car", "")
-        return if (id.matches(Regex("car_[0-9a-f]{16}"))) id else ""
+    fun preferredPoolChoices(poolId: String): List<String> {
+        val entry = readPoolChoicesObject().optJSONObject(poolId) ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        val arr = entry.optJSONArray("cars")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "")
+                if (id.matches(Regex("car_[0-9a-f]{16}"))) out.add(id)
+            }
+        }
+        val legacy = entry.optString("car", "")
+        if (legacy.matches(Regex("car_[0-9a-f]{16}"))) out.add(legacy)
+        return out.toList()
     }
 
+    fun preferredPoolChoice(poolId: String): String =
+        preferredPoolChoices(poolId).firstOrNull().orEmpty()
+
     fun setPreferredPoolChoice(poolId: String, type: RewardType, id: String) {
+        if (id.isEmpty()) {
+            clearPoolChoices(poolId)
+        } else {
+            setPreferredPoolChoices(poolId, type, listOf(id))
+        }
+    }
+
+    fun setPreferredPoolChoices(poolId: String, type: RewardType, ids: List<String>) {
+        if (poolId.isBlank()) return
+        val clean = LinkedHashSet<String>()
+        for (raw in ids) {
+            if (raw.matches(Regex("car_[0-9a-f]{16}")) && clean.size < MAX_REWARD_CHOICES) {
+                clean.add(raw)
+            }
+        }
+        val root = readPoolChoicesObject()
+        if (clean.isEmpty()) {
+            root.remove(poolId)
+        } else {
+            val arr = JSONArray()
+            for (cid in clean) arr.put(cid)
+            root.put(
+                poolId,
+                JSONObject()
+                    .put("kind", type.key)
+                    .put("car", clean.first())
+                    .put("cars", arr),
+            )
+        }
+        if (root.length() == 0) {
+            prefs.edit().remove(KEY_MP_REWARD_POOL_CHOICES).apply()
+        } else {
+            prefs.edit().putString(KEY_MP_REWARD_POOL_CHOICES, root.toString()).apply()
+        }
+    }
+
+    fun togglePreferredPoolChoice(poolId: String, type: RewardType, id: String) {
+        if (poolId.isBlank() || !id.matches(Regex("car_[0-9a-f]{16}"))) return
+        val current = preferredPoolChoices(poolId).toMutableList()
+        if (id in current) {
+            current.remove(id)
+        } else {
+            val existingTotal = preferredRewardList(type).size
+            if (existingTotal >= MAX_REWARD_CHOICES) return
+            current.add(id)
+        }
+        setPreferredPoolChoices(poolId, type, current)
+    }
+
+    fun clearPoolChoices(poolId: String) {
         if (poolId.isBlank()) return
         val root = readPoolChoicesObject()
-        if (id.isEmpty()) {
-            root.remove(poolId)
-        } else if (id.matches(Regex("car_[0-9a-f]{16}"))) {
-            root.put(poolId, JSONObject().put("kind", type.key).put("car", id))
-        } else {
-            return
-        }
+        root.remove(poolId)
         if (root.length() == 0) {
             prefs.edit().remove(KEY_MP_REWARD_POOL_CHOICES).apply()
         } else {
@@ -789,14 +846,21 @@ class OverlayConfigStore internal constructor(
             if (!visited.add(pid)) return
             val entry = root.optJSONObject(pid) ?: return
             if (entry.optString("kind") != type.key) return
-            val id = entry.optString("car", "")
-            if (id.matches(Regex("car_[0-9a-f]{16}"))) out.add(id)
+            val arr = entry.optJSONArray("cars")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i, "")
+                    if (id.matches(Regex("car_[0-9a-f]{16}")) && out.size < MAX_REWARD_CHOICES) out.add(id)
+                }
+            }
+            val legacy = entry.optString("car", "")
+            if (legacy.matches(Regex("car_[0-9a-f]{16}")) && out.size < MAX_REWARD_CHOICES) out.add(legacy)
         }
         for (pid in poolOrder) collectPool(pid)
         val keys = root.keys()
         while (keys.hasNext()) collectPool(keys.next())
         val fallback = preferredReward(type)
-        if (fallback.matches(Regex("car_[0-9a-f]{16}"))) out.add(fallback)
+        if (fallback.matches(Regex("car_[0-9a-f]{16}")) && out.size < MAX_REWARD_CHOICES) out.add(fallback)
         return out.toList()
     }
 
