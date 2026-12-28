@@ -45,6 +45,8 @@ class PythonBridge(
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    private val onRaceStart: (String, String) -> Unit = { _, _ -> },
+    private val onRaceAction: (Int, String, Int) -> Unit = { _, _, _ -> },
     private val onLogMessage: (String) -> Unit,
 ) {
     /**
@@ -192,6 +194,11 @@ class PythonBridge(
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
 
+        fun onRaceStart(city: String, track: String) = onRaceStart.invoke(city, track)
+
+        fun onRaceAction(progress: Int, action: String, durationMs: Int) =
+            onRaceAction.invoke(progress, action, durationMs)
+
         fun getSupportsMultitouch(): Boolean = inputBackend.supportsMultitouch
 
         fun getInputBackendName(): String = inputBackend.name
@@ -295,6 +302,24 @@ class PythonBridge(
                 city, track, eventsJson, kind, eventId, title, notes,
             ).toString(),
         )
+
+        fun encodeRecordedRouteShareAsync(
+            city: String,
+            track: String,
+            eventsJson: String,
+            kind: String = "strategy_v2",
+            eventId: Int = 0,
+            title: String = "",
+            notes: String = "",
+            done: (JSONObject?) -> Unit,
+        ) {
+            configIo.execute {
+                val result = runCatching {
+                    encodeRecordedRouteShare(city, track, eventsJson, kind, eventId, title, notes)
+                }
+                done(result.getOrNull())
+            }
+        }
 
         fun getWebhookConfig(dataRootPath: String): JSONObject {
             val py = Python.getInstance()

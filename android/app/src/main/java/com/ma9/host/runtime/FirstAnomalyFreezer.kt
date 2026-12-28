@@ -50,8 +50,9 @@ internal class FirstAnomalyFreezer {
 
     private val frozenForRun = AtomicBoolean(false)
 
-    fun beginRun() {
+    fun beginRun(dataRoot: File? = null) {
         frozenForRun.set(false)
+        if (dataRoot != null) clearOnDisk(dataRoot)
     }
 
     fun isFrozenForRun(): Boolean = frozenForRun.get()

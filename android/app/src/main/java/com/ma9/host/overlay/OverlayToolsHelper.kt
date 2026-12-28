@@ -373,6 +373,15 @@ internal class OverlayToolsHelper(
                 onClick = { copyActiveRoute(tvRouteFb) },
             ), OverlayWidgets.vMargin(context, topDp = 6f),
         )
+        routeCard.addView(
+            OverlayWidgets.makeButton(
+                context, label = "导出最近一局录制路线码（MA9R1）",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.STATE_RUNNING_TEXT, icon = OverlayIcon.EXPORT, heightDp = 32f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = { exportRecordedRoute(tvRouteFb) },
+            ), OverlayWidgets.vMargin(context, topDp = 6f),
+        )
         etRouteShareCode = etRoute
         tvRouteShareStatus = tvRouteStatus
         tvRouteShareFeedback = tvRouteFb
@@ -525,6 +534,41 @@ internal class OverlayToolsHelper(
                 }
                 feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
                 feedback.text = msg
+            }
+        }
+    }
+
+    private fun exportRecordedRoute(feedback: TextView) {
+        actions.onSetImeFocusable(false)
+        val recorder = com.ma9.host.service.Ma9ForegroundService.routeRecorder
+        val (city, track) = recorder.currentTrack()
+        val count = recorder.eventCount()
+        if (city.isBlank() || track.isBlank() || count <= 0) {
+            feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+            feedback.text = "暂无最近一局录制动作，请先完成一局实车比赛"
+            return
+        }
+        val eventsJson = recorder.toEventsJson()
+        feedback.text = "正在生成录制路线码（$city · $track，$count 步）…"
+        feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+        PythonBridge.encodeRecordedRouteShareAsync(city, track, eventsJson) { result ->
+            feedback.post {
+                if (feedback !== tvRouteShareFeedback || !feedback.isAttachedToWindow) return@post
+                val ok = result?.optBoolean("ok", false) == true
+                val code = result?.optString("code").orEmpty()
+                if (ok && code.startsWith("MA9R1:")) {
+                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("MA9 录制路线码", code))
+                    val steps = result?.optInt("action_count", count) ?: count
+                    val msg = "已复制录制路线码：$city · $track（${steps} 步，待实测确认）"
+                    feedback.setTextColor(OverlayTheme.color(OverlayTheme.STATE_RUNNING_TEXT))
+                    feedback.text = msg
+                    Toast.makeText(rawContext, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    val msg = result?.optString("message_zh").orEmpty().ifBlank { "生成录制路线码失败，请稍后重试" }
+                    feedback.setTextColor(OverlayTheme.color(OverlayTheme.STATE_STOPPED_TEXT))
+                    feedback.text = msg
+                }
             }
         }
     }

@@ -57,20 +57,31 @@ internal object RunningMarker {
     }.getOrDefault(false)
 
     /**
-     * Detect and consume a stale `running.marker` left behind by a killed previous process.
-     * Returns `null` if no marker exists or if it belongs to the current live PID.
+     * Preserve `running.marker` when the service is torn down by Android (`service_destroyed`)
+     * so the next launch can still detect and explain the background reclaim.
      */
-    fun consumeUncleanExit(dataRoot: File, currentPid: Int): UncleanExitNotice? {
+    fun shouldClearOnExit(stopReason: String?): Boolean = stopReason != "service_destroyed"
+
+    /**
+     * Detect and consume a stale `running.marker` left behind by a killed previous process
+     * (or an OS-reclaimed service when no task is currently running).
+     * Returns `null` if no marker exists or if it belongs to the current live PID while active.
+     */
+    fun consumeUncleanExit(
+        dataRoot: File,
+        currentPid: Int,
+        allowSamePidWhenIdle: Boolean = false,
+    ): UncleanExitNotice? {
         val file = markerFile(dataRoot)
         if (!file.isFile) return null
         val parsed = runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
         val prevPid = parsed?.optInt("pid", -1) ?: -1
-        if (prevPid == currentPid && currentPid > 0) return null
+        if (!allowSamePidWhenIdle && prevPid == currentPid && currentPid > 0) return null
         runCatching { file.delete() }
         val taskId = parsed?.optString("task_id", "").orEmpty().ifBlank { "unknown" }
         val rawLabel = parsed?.optString("task_label", "").orEmpty().ifBlank { "自动任务" }
         val started = parsed?.optLong("started_epoch_ms", 0L) ?: 0L
-        val msg = "检测到上次运行「$rawLabel」期间应用被系统后台回收，已自动停止，请先核对游戏画面与余油后再继续"
+        val msg = "检测到上次运行「$rawLabel」期间应用被系统后台回收，已自动停止。请先核对游戏画面与余油，并建议在系统电池设置中将 MA9 与游戏设为无限制、在最近任务中加锁后再继续"
         return UncleanExitNotice(taskId, rawLabel, prevPid, started, msg)
     }
 }

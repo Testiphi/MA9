@@ -62,6 +62,8 @@ class ProguardRulesContractTest {
             "getSuspendedMillis",
             "onLog",
             "onLootProgress",
+            "onRaceStart",
+            "onRaceAction",
             "getSupportsMultitouch",
             "getInputBackendName",
             "getSafeInsetLeft",

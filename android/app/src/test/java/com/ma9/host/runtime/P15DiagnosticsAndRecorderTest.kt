@@ -33,6 +33,19 @@ class P15DiagnosticsAndRecorderTest {
             assertNotNull(notice)
             assertEquals("daily_loot", notice!!.taskId)
             assertTrue("系统后台回收" in notice.messageZh)
+            assertTrue("电池" in notice.messageZh && "加锁" in notice.messageZh)
+            assertFalse(RunningMarker.markerFile(root).exists())
+
+            // Service destroyed by OS MUST NOT clear running.marker; user stops DO clear it.
+            assertFalse(RunningMarker.shouldClearOnExit("service_destroyed"))
+            assertTrue(RunningMarker.shouldClearOnExit("service_shutdown"))
+            assertTrue(RunningMarker.shouldClearOnExit("overlay_stop_button"))
+            assertTrue(RunningMarker.shouldClearOnExit(null))
+
+            // Same-PID reclaim when idle (after service_destroyed) IS detected when allowSamePidWhenIdle=true.
+            assertTrue(RunningMarker.markRunning(root, "daily_loot", "车辆战利品（实车）", pid = 2002))
+            val samePidNotice = RunningMarker.consumeUncleanExit(root, currentPid = 2002, allowSamePidWhenIdle = true)
+            assertNotNull(samePidNotice)
             assertFalse(RunningMarker.markerFile(root).exists())
 
             // Clean mark + clear leaves no unclean-exit notice for next process.
@@ -124,6 +137,11 @@ class P15DiagnosticsAndRecorderTest {
                 assertTrue(FirstAnomalyFreezer.FILE_JOURNAL in names)
                 assertTrue(FirstAnomalyFreezer.FILE_FRAME in names)
             }
+
+            // Starting a new clean run with dataRoot wipes prior run's frozen anomaly on disk.
+            freezer.beginRun(root)
+            assertFalse(freezer.isFrozenForRun())
+            assertNull(FirstAnomalyFreezer.readFrozen(root))
         } finally {
             root.deleteRecursively()
         }

@@ -451,6 +451,27 @@ class TDRaceRunSummary:
         }
 
 
+_RECORDER_OP_MAP: dict[str, str] = {
+    "D+": "hold_drift", "36": "double_tap_360", "TC": "nitro_cut",
+    "N1": "nitro_yellow", "N2": "nitro_sw", "RL": "swipe_left", "RR": "swipe_right", "RT": "tap",
+}
+
+
+def _emit_recorder_start(context: Any, doc: Mapping[str, Any] | None) -> None:
+    fn = getattr(context, "race_recorder_start", None)
+    if callable(fn) and isinstance(doc, Mapping):
+        city, track = str(doc.get("city") or "").strip(), str(doc.get("track") or "").strip()
+        if city and track:
+            fn(city, track)
+
+
+def _emit_recorder_event(context: Any, op: str, progress: int, duration_ms: int = 0) -> None:
+    action = _RECORDER_OP_MAP.get(op)
+    fn = getattr(context, "race_recorder_action", None) if action else None
+    if callable(fn):
+        fn(max(0, min(100, int(progress))), action, max(0, int(duration_ms)))
+
+
 def run_td_strategy_race(
     context: Any,
     strategy_doc: Mapping[str, Any] | None = None,
@@ -535,11 +556,7 @@ def run_td_strategy_race(
             training_tape.settings.update(detect_icons=True, route_retry_count=0)
         actuator.trace_inputs(training_tape)
 
-    track_label = (
-        f"{controller.doc['city']}/{controller.doc['track']}"
-        if controller.doc is not None
-        else None
-    )
+    track_label = f"{controller.doc['city']}/{controller.doc['track']}" if controller.doc is not None else None
     strategy_status = controller.doc.get("status") if controller.doc is not None else None
     strategy_fp = compute_strategy_fingerprint(controller.doc)
     planned_actions = len(controller.actions)
@@ -581,6 +598,7 @@ def run_td_strategy_race(
     def _rec_event(t_ms: int, p: int, op: str, nitro_pct: int, src: str, tag: str) -> None:
         if len(control_events) < 160:
             control_events.append([t_ms, p, op, nitro_pct, src, tag[:24]])
+        _emit_recorder_event(context, op, p)
 
     try:
         while True:
@@ -690,6 +708,7 @@ def run_td_strategy_race(
                         training_tape.origin_ns = capture_ns
                     if on_enter is not None:
                         on_enter()
+                    _emit_recorder_start(context, manual_replay.plan if manual_replay is not None else controller.doc)
                 if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
                     last_progress_seen = reading.accepted_progress
                     last_progress_advance_t = now

@@ -29,6 +29,7 @@ import com.ma9.host.runtime.FirstAnomalyFreezer
 import com.ma9.host.runtime.GauntletDefensePolicy
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
+import com.ma9.host.runtime.LightweightRouteRecorder
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
@@ -94,6 +95,24 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
         @Volatile private var activeInput: InputChannelSuspendController? = null
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
+
+        internal val routeRecorder = LightweightRouteRecorder()
+
+        @Volatile
+        private var pendingUncleanExitNotice: RunningMarker.UncleanExitNotice? = null
+
+        internal fun consumePendingUncleanExitNotice(): RunningMarker.UncleanExitNotice? {
+            val current = pendingUncleanExitNotice
+            pendingUncleanExitNotice = null
+            return current
+        }
+
+        internal fun recordUncleanExitNotice(notice: RunningMarker.UncleanExitNotice) {
+            broadcastLog("[系统回收] ${notice.messageZh}")
+            if (!isTaskRunning) {
+                broadcastSnapshot(currentSnapshot.copy(detail = notice.messageZh))
+            }
+        }
 
         @Volatile
         var isProjectionReady: Boolean = false
@@ -267,6 +286,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val huntAdvice by lazy { HuntAdvice(this) }
     @Volatile private var cycleFinish: AtomicBoolean? = null
     @Volatile private var lastStopReason: String = ""
+    @Volatile private var userShutdownRequested: Boolean = false
 
     private val inputWatchdogRunnable: Runnable = object : Runnable {
         override fun run() {
@@ -465,6 +485,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
 
                 override fun onShutdownService() {
+                    userShutdownRequested = true
+                    RunningMarker.clear(File(dataRootPath()))
                     EmergencyStopBus.triggerStop("service_shutdown")
                     stopSelf()
                 }
@@ -595,10 +617,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
         Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
-        RunningMarker.consumeUncleanExit(File(dataRootPath()), android.os.Process.myPid())?.let { notice ->
+        RunningMarker.consumeUncleanExit(
+            File(dataRootPath()),
+            android.os.Process.myPid(),
+            allowSamePidWhenIdle = !isTaskRunning,
+        )?.let { notice ->
             lastStopReason = notice.messageZh
-            broadcastLog("[系统回收] ${notice.messageZh}")
-            broadcastSnapshot(currentSnapshot.copy(detail = notice.messageZh))
+            pendingUncleanExitNotice = notice
+            recordUncleanExitNotice(notice)
         }
     }
 
@@ -728,6 +754,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             }
 
             ACTION_SHUTDOWN -> {
+                userShutdownRequested = true
+                RunningMarker.clear(File(dataRootPath()))
                 EmergencyStopBus.triggerStop("service_shutdown")
                 stopSelf()
             }
@@ -907,7 +935,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             !qualifier && !rankClaim && !recoverInterrupted && grants.isEmpty()
         val hotQueue = if (cycleRequest == null) QueueHotSync(queueCopy, hotSyncEligible) else null
         activeHotQueue = hotQueue
-        firstAnomalyFreezer.beginRun()
         isTaskRunning = true
         lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim &&
             !recoverInterrupted && grants.isEmpty()) queueCopy else emptyList()
@@ -944,6 +971,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             var rotationEmergency = false
             var rotationStopReason: String? = null
             try {
+                firstAnomalyFreezer.beginRun(File(dataRootPath()))
                 // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
                 // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
                 runCatching { Thread.sleep(280L) }
@@ -1057,6 +1085,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
                             loot?.confirmed(session, rounds, coins, rate)
+                        },
+                        onRaceStart = { city, track -> routeRecorder.start(city, track) },
+                        onRaceAction = { progress, action, durationMs ->
+                            routeRecorder.record(progress, action, durationMs.toLong())
                         },
                         onLogMessage = { line ->
                             if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
@@ -1196,7 +1228,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
-                RunningMarker.clear(File(dataRootPath()))
+                if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
+                    RunningMarker.clear(File(dataRootPath()))
+                }
                 inputSuspendController.endRun()
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
@@ -1425,8 +1459,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9Application.inputRouter.removeDiagListener(shizukuDiagListener)
         Ma9AccessibilityService.removeConnectionListener(a11yConnectionListener)
         removeLogListener(overlayLogListener)
-        EmergencyStopBus.triggerStop("service_destroyed")
-        RunningMarker.clear(File(dataRootPath()))
+        if (userShutdownRequested) {
+            if (!EmergencyStopBus.isStopping()) {
+                EmergencyStopBus.triggerStop("service_shutdown")
+            }
+            RunningMarker.clear(File(dataRootPath()))
+        } else {
+            EmergencyStopBus.triggerStop("service_destroyed")
+        }
         isProjectionReady = false
         isTaskRunning = false
         overlayController.dismiss()

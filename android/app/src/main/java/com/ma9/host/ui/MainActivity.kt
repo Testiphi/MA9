@@ -46,6 +46,7 @@ import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 import java.io.File
@@ -634,9 +635,26 @@ class MainActivity : AppCompatActivity() {
         }
         Ma9Application.shizukuBackend.refreshOnForeground()
         applyHostTheme()
+        checkUncleanExitRecovery()
         refreshPermissions()
         refreshChannelsAsync()
         dashboardWebView?.reload()
+    }
+
+    private fun checkUncleanExitRecovery() {
+        val fromService = Ma9ForegroundService.consumePendingUncleanExitNotice()
+        val fromDisk = if (fromService == null && !Ma9ForegroundService.isTaskRunning) {
+            RunningMarker.consumeUncleanExit(
+                File(dataRootPath()),
+                android.os.Process.myPid(),
+                allowSamePidWhenIdle = true,
+            )?.also { Ma9ForegroundService.recordUncleanExitNotice(it) }
+        } else {
+            null
+        }
+        val notice = fromService ?: fromDisk ?: return
+        tvRunStateDetail.text = notice.messageZh
+        Toast.makeText(this, notice.messageZh, Toast.LENGTH_LONG).show()
     }
 
     override fun onStop() {

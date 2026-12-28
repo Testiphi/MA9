@@ -74,6 +74,34 @@ class RouteRecorderMa9R1Tests(unittest.TestCase):
         bad = json.loads(encode_recorded_route_share_json("A", "B", "[]"))
         self.assertFalse(bad["ok"])
 
+    def test_android_bridge_and_td_race_adapter_live_recorder_hooks(self):
+        from types import SimpleNamespace
+        from ma9_agent.android_host_ext import bind_bridge_runtime_hooks
+        from ma9_agent.td_race_adapter import _emit_recorder_event, _emit_recorder_start
+
+        started: list[tuple[str, str]] = []
+        recorded: list[tuple[int, str, int]] = []
+        bridge = SimpleNamespace(
+            onRaceStart=lambda c, t: started.append((c, t)),
+            onRaceAction=lambda p, a, d: recorded.append((p, a, d)),
+        )
+        session = SimpleNamespace(context=SimpleNamespace())
+        bind_bridge_runtime_hooks(session, bridge, "daily_loot", ())
+
+        _emit_recorder_start(session.context, {"city": "大桥海湾", "track": "喧闹铁路"})
+        _emit_recorder_event(session.context, "RL", 12)
+        _emit_recorder_event(session.context, "N1", 25)
+        _emit_recorder_event(session.context, "D+", 40, 800)
+        _emit_recorder_event(session.context, "D-", 45)  # ignored non-start release marker
+        _emit_recorder_event(session.context, "N2", 68)
+        _emit_recorder_event(session.context, "TK", 70)  # ignored internal takeover marker
+
+        self.assertEqual(started, [("大桥海湾", "喧闹铁路")])
+        self.assertEqual(
+            recorded,
+            [(12, "swipe_left", 0), (25, "nitro_yellow", 0), (40, "hold_drift", 800), (68, "nitro_sw", 0)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

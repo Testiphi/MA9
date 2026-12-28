@@ -460,5 +460,11 @@ def bind_bridge_runtime_hooks(
         ctx.input_ready_fn = lambda: bool(bridge_obj.isInputReady())
     if callable(getattr(bridge_obj, "getSuspendedMillis", None)):
         ctx.suspended_seconds_fn = lambda: max(0.0, float(bridge_obj.getSuspendedMillis()) / 1000.0)
+    if callable(getattr(bridge_obj, "onRaceStart", None)):
+        ctx.race_recorder_start = lambda city, track: bridge_obj.onRaceStart(str(city), str(track))
+    if callable(getattr(bridge_obj, "onRaceAction", None)):
+        ctx.race_recorder_action = lambda progress, action, duration_ms=0: bridge_obj.onRaceAction(
+            int(progress), str(action), int(duration_ms)
+        )
     if task_id in pilot_task_ids and callable(getattr(bridge_obj, "inspectCurrentGame", None)):
         ctx.daily_game_port = SimpleNamespace(inspect=lambda: str(bridge_obj.inspectCurrentGame()))
