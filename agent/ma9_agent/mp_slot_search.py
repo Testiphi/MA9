@@ -17,7 +17,7 @@ from .viewport import full_frame_roi
 from .mp_stats import parse_top_bar_currencies
 from .screen_evidence import Evidence, merged
 from .screen_risk import PRICE_OR_CONFIRMATION, isolated_symbols, review_wallet
-from .vehicle_screen import LEAGUE_CENTERS
+from .mp_classic_screen import league_tab_point
 from .viewport import layout_of_frame
 
 
@@ -113,7 +113,7 @@ class SlotNavigator:
         self.check()
         fresh = self.capture(self.context)
         self.check()
-        if (selected_league(fresh) != selected_league(self.frame)
+        if (selected_league(fresh) is None or selected_league(fresh) != selected_league(self.frame)
                 or is_owned_filter_enabled_visual(fresh) != owned
                 or is_modal_top_bar_dimmed(fresh) or is_blueprint_modal_open(fresh)
                 or is_forbidden_purchase_visual(fresh) or not stationary_with_wallet(self.frame, fresh)):
@@ -123,6 +123,8 @@ class SlotNavigator:
         """A toggle can reset the league asynchronously. Never toggle it a second time."""
         initial = initial.copy()
         tier = selected_league(initial)
+        if tier is None:
+            raise SlotBlocked("not_on_car_list")
         self.sample({tier}, owned=False)
         if not stationary(initial, self.frame):
             raise SlotBlocked("position_obstructed")
@@ -160,8 +162,7 @@ class SlotNavigator:
 
         def reselect(_, attempt):
             self._verify_control(True)
-            target = layout_of_frame(self.frame).point_to_canvas(
-                (LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
+            target = league_tab_point(self.frame, tier)
             if not click(self.context, *target):
                 self.check()
                 raise SlotBlocked("card_click_failed")
@@ -195,9 +196,9 @@ class SlotNavigator:
         old = self.frame
         self.check()
         layout = layout_of_frame(old)
-        begin, end = (layout.point_to_canvas((x, MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
+        begin, end = (layout.point_to_canvas((x, 441 if layout.is_ultrawide else MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
                       for x in (x1, x2))
-        if not touch_swipe(self.context, begin, end, 130, end_hold_ms=149, sleep=self.sleep):
+        if not touch_swipe(self.context, begin, end, 130, end_hold_ms=0, sleep=self.sleep):
             self.check()
             raise SlotBlocked("ordered_swipe_failed")
         self.sleep(.055)

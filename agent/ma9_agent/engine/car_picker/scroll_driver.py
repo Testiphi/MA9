@@ -16,12 +16,12 @@ import cv2
 import numpy as np
 
 from ...viewport import capture_overlay, layout_of_frame, template_scales, try_to_height_720p
-from ..canvas_gestures import correction, horizontal_drag, horizontal_shift, settled_frame, swipe_veto
+from ..canvas_gestures import garage_gutter, correction, horizontal_drag, horizontal_shift, settled_frame, swipe_veto
 from ..evidence import Sighting
 from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
-from .types import CarCandidate
+from .types import CarCandidate, SwipeOpenedDetail
 
 
 def is_loot_left_origin(frame: np.ndarray) -> bool:
@@ -139,7 +139,7 @@ class ViewportMemory:
                         self.fuelled.discard(k)
             else:
                 tag = f"id:{primary}" if primary else f"vp:{swipes}:{idx}:{cand.box[0] // 80}"
-                if not (primary and primary in self.resolved):
+                if cand.uncertain and not (primary and primary in self.resolved):
                     self.unresolved_slots.add(tag)
         return len(self.unresolved_slots)
 
@@ -166,6 +166,7 @@ class GarageScrollDriver:
         self.origin_sighting_detector = origin_sighting_detector
         self.swipe_planner = swipe_planner
         self.last_settled: Sighting | None = None
+        self.moves = {"prev": 0, "next": 0}
 
     def _validate_sighting(self, seen: Sighting) -> None:
         if seen.spec is not None and (seen.spec.hazard or seen.spec.modal):
@@ -181,7 +182,8 @@ class GarageScrollDriver:
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
 
-    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.16) -> Sighting:
+    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.16,
+                            after_drag=False) -> Sighting | SwipeOpenedDetail:
         """Spend at most 2.2 s on motion, then validate a fresh observation before any input."""
         deadline = self.clock.monotonic() + 2.2
         for _ in range(2):
@@ -190,6 +192,11 @@ class GarageScrollDriver:
             if frame is None:
                 break
             seen = self.gateway.look(force_ocr=True)
+            if after_drag and seen.page == "menu":
+                self.clock.sleep(.35)
+                seen = self.gateway.look(force_ocr=True)
+            if after_drag and seen.page == "detail" and not swipe_veto(seen):
+                return SwipeOpenedDetail(seen)
             if seen.page is None:
                 continue
             self._validate_sighting(seen)
@@ -204,7 +211,7 @@ class GarageScrollDriver:
         frame = frame_or_sighting.obs.frame if isinstance(frame_or_sighting, Sighting) else frame_or_sighting
         return bool(self.origin_detector and frame is not None and self.origin_detector(frame))
 
-    def ensure_origin(self, *, max_rewinds: int = 6, arrival: Sighting | None = None) -> tuple[Sighting, bool]:
+    def ensure_origin(self, *, max_rewinds: int = 6, arrival: Sighting | None = None) -> tuple[Sighting, bool] | SwipeOpenedDetail:
         """Settle the garage and rewind left until the list origin is reached."""
         seen = arrival or getattr(getattr(self.gateway, "tracker", None), "last", None)
         if (self.garage_pages == frozenset({"loot_garage"}) and seen and seen.page == "loot_garage"
@@ -220,7 +227,10 @@ class GarageScrollDriver:
         if self.at_origin(seen):
             return seen, True
         for _ in range(max_rewinds):
-            moved, at_left, _ = self.step("prev", wide=True, before=seen)
+            step = self.step("prev", wide=True, before=seen)
+            if isinstance(step, SwipeOpenedDetail):
+                return step
+            moved, at_left, _ = step
             seen = self.last_settled or self.wait_settled_garage()
             if at_left or not moved or self.at_origin(seen):
                 return seen, True
@@ -232,7 +242,7 @@ class GarageScrollDriver:
         *,
         wide: bool = False,
         before: Sighting | None = None,
-    ) -> tuple[bool, bool, bool]:
+    ) -> tuple[bool, bool, bool] | SwipeOpenedDetail:
         """Execute one risk-checked horizontal swipe and isolate ``Gateway`` + ``Purse``."""
         if before is not None:
             self._validate_sighting(before)
@@ -245,18 +255,23 @@ class GarageScrollDriver:
         if self.swipe_planner is not None:
             start, end, dur = self.swipe_planner(before_frame, direction, wide)
         else:
+            from ...vehicle_screen import detect_cards
             layout = layout_of_frame(before_frame)
+            y = garage_gutter(layout, detect_cards(before_frame))
             if direction == "next":
-                p1, p2, dur = ((1080, 345), (220, 345), 460) if wide else ((980, 345), (320, 345), 420)
+                p1, p2, dur = ((1080, y), (220, y), 460) if wide else ((980, y), (320, y), 420)
             else:
-                p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
-            start = layout.point_to_canvas(p1, "center", v_anchor="center")
-            end = layout.point_to_canvas(p2, "center", v_anchor="center")
+                p1, p2, dur = ((180, y), (1120, y), 320) if wide else ((300, y), (960, y), 380)
+            start = round(layout.x_to_canvas(p1[0], "center")), y
+            end = round(layout.x_to_canvas(p2[0], "center")), y
         drag = horizontal_drag(before_frame, start, end, dur)
         if not drag:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_obstructed")
         start, end, dur = drag
+        self.moves[direction] += 1
         after = self._drag(start, end, dur)
+        if isinstance(after, SwipeOpenedDetail):
+            return SwipeOpenedDetail(after.seen, direction)
         actual = horizontal_shift(_car_rows(before_frame), _car_rows(after.obs.frame), start[0]-end[0])
         trim = correction(after.obs.frame, start, end, actual)
         if (trim and before.page == after.page and after.complete and not after.obs.ocr_reused
@@ -270,6 +285,8 @@ class GarageScrollDriver:
                 after = self.wait_settled_garage()
             elif correction(fresh, start, end, actual):
                 after = self._drag(*trim)
+        if isinstance(after, SwipeOpenedDetail):
+            return SwipeOpenedDetail(after.seen, direction)
         moved = carousel_distance(before_frame, after.obs.frame) >= 3.0
         at_left = self.at_origin(after) or (direction == "prev" and not moved)
         return moved, at_left, direction == "next" and not moved
@@ -282,4 +299,4 @@ class GarageScrollDriver:
             self.gateway.foreign_input()
         if not ok:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
-        return self.wait_settled_garage()
+        return self.wait_settled_garage(after_drag=True)

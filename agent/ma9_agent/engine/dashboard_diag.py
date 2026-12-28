@@ -126,9 +126,10 @@ def _client_lamp(data_root: Path, rest_until: float, now_ts: float) -> dict[str,
             "value_zh": f"冷却{mins}分",
             "advice_zh": "顶号冷却结束自动恢复，勿强行抢登",
         }
+    from ..issue_report import sanitize_text
     ch_doc = read_json_dict(data_root / "config/game_channel.json")
     installed = ch_doc.get("installed")
-    selected = str(ch_doc.get("selected_channel") or "").strip()
+    selected = sanitize_text(str(ch_doc.get("selected_channel") or "").strip())
     if isinstance(installed, list):
         if not installed:
             return {
@@ -141,7 +142,7 @@ def _client_lamp(data_root: Path, rest_until: float, now_ts: float) -> dict[str,
         if selected and selected != "自动":
             val = f"{selected[:4]}端就绪"
         elif len(installed) == 1 and isinstance(installed[0], Mapping):
-            only = str(installed[0].get("channel") or "国服")[:4]
+            only = sanitize_text(str(installed[0].get("channel") or "国服"))[:4]
             val = f"{only}端就绪"
         else:
             val = f"已装{len(installed)}渠道"

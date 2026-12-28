@@ -424,6 +424,7 @@ class CardReader:
         slot_offset: int = 0,
         priority_only: bool = False,
         recheck: CarCandidate | None = None,
+        focus_column: int | None = None,
     ) -> tuple[CarCandidate, ...]:
         """Read the grid, or just the same card if the new frame independently locates its box."""
         if frame is None or not hasattr(frame, "shape"):
@@ -436,6 +437,11 @@ class CardReader:
         boxes = detect_cards(frame)
         if self.event_grid and not boxes:
             boxes = event_card_boxes(frame, row_list)
+        if self.use_loot_templates and focus_column is not None and boxes:
+            # A bookmark is a search hint only. Same/adjacent cards still need live evidence.
+            boxes = [b for b in boxes if abs(b[0] + b[2] // 2 - focus_column) <= b[2] * 1.85]
+            if not boxes:
+                return ()
         focus = None
         if self.use_loot_templates and recheck is not None and len(boxes) >= 2:
             key = canonical_car_key(recheck.title)
@@ -529,7 +535,8 @@ class CardReader:
                 vid = str(cat_entry.get("id") or matched_tmpl)
                 title = cat_entry.get("title") or DEFAULT_LOOT_TITLES.get(matched_tmpl, matched_tmpl)
             else:
-                candidates.append(CarCandidate(None, None, None, None, None, None, None, None, tap_pt, box,
+                score = _read_card_score(ev, box, None, lambda _: "")[0] if self.use_loot_templates else None
+                candidates.append(CarCandidate(None, None, score, None, None, None, None, None, tap_pt, box,
                                                playable=False, uncertain=True, reason="identity_unknown", slot=slot))
                 continue
 
@@ -555,7 +562,7 @@ class CardReader:
             candidates.append(CarCandidate(
                 vid, title, score, max_score, fuel_cur, fuel_cap, stars, max_stars, tap_pt, box,
                 playable=(fuel_cur > 0), uncertain=False,
-                reason="ready" if fuel_cur > 0 else "no_fuel", slot=slot,
+                reason="ready" if fuel_cur > 0 else "no_fuel", slot=slot, tier=cat_entry.get("class"),
             ))
 
         # Include template-anchored D-class loot cards even when dark/blue border contrast hid detect_cards.

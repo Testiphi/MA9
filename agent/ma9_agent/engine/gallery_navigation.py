@@ -8,6 +8,37 @@ from ..viewport import action_layout, capture_overlay, layout_of_frame
 from .canvas_gestures import correction, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto
 
 
+def gallery_blocked(seen):
+    from . import menu_evidence
+    modal = getattr(menu_evidence, "positive_spend_modal", None)
+    if menu_evidence.navigation_blocked(seen) or (callable(modal) and modal(seen)):
+        return True
+    # Some clients paint the purchase button before dimming the rest of
+    # the page. Ignore sidebar advertisements and the inactive tile row.
+    layout = layout_of_frame(seen.obs.frame)
+    return any(word.text in {"购买", "确认购买", "立即购买", "买票", "补充票券", "购买票券", "支付", "付款"}
+               and abs(word.x - layout.canvas_width / 2) <= .16 * layout.active_width
+               and .32 * layout.canvas_height <= word.y <= .68 * layout.canvas_height
+               for word in seen.obs.evidence.words)
+
+
+def gallery_failure(seen, sweep):
+    if gallery_blocked(seen):
+        return "gallery_risk"
+    if (seen.page != "daily_gallery" or seen.facts.get("guide") or not seen.complete
+            or seen.obs.ocr_reused or seen.obs.reused_from is not None):
+        return "gallery_search_unconfirmed"
+    if not sweep.confirm_preview(seen):
+        return "gallery_input_unconfirmed"
+    return None
+
+
+def _preview_art(frame):
+    # Exclude the header wallet, animated timers, and the carousel itself.
+    h, w = frame.shape[:2]
+    return cv2.resize(frame[h//4:h//2, w//6:5*w//6], (80, 24), interpolation=cv2.INTER_AREA)
+
+
 def can_scroll_gallery(seen, read_line=None) -> bool:
     """A long drag on a known gallery does not select or buy a card."""
     return (seen.page == "daily_gallery" and not seen.facts.get("guide")
@@ -51,12 +82,60 @@ class GallerySweep:
     direction: int = -1
     edges: int = 0
     blocked: str = ""
+    complete: bool = False
+    unconfirmed: bool = False
+    pending_art: np.ndarray | None = None
+
+    def reset(self):
+        self.edges = 0
+        self.complete = self.unconfirmed = False
+        self.pending_art = None
+        self.blocked = ""
+
+    def _unsettled(self):
+        # Permit a new observation, but never certify absence on this sweep.
+        self.unconfirmed = True
+        return True
+
+    def _reject(self, reason):
+        self.unconfirmed = True
+        self.blocked = reason
+        return False
+
+    def confirm_preview(self, seen):
+        if self.pending_art is None:
+            return True
+        previous, self.pending_art = self.pending_art, None
+        if (not seen.complete or seen.obs.ocr_reused or seen.read.provisional
+                or cv2.absdiff(previous, _preview_art(seen.obs.frame)).mean() < 3.0):
+            return self._reject("gallery_input_unconfirmed")
+        return True
+
+    def preview(self, port, seen, choice):
+        from .menu_evidence import button_risk
+        x, _, tile = choice
+        point = (int(x), round(layout_of_frame(seen.obs.frame).y_to_canvas(575, "bottom")))
+        if (seen.page != "daily_gallery" or not seen.complete or seen.obs.ocr_reused
+                or gallery_blocked(seen) or button_risk(seen.obs, point, artwork=True)):
+            port.last_error_facts = dict(phase="gallery_risk")
+            return self._reject("gallery_risk")
+        self.pending_art = _preview_art(seen.obs.frame)
+        ok = bool(port.host.tap(*point))
+        port.host.gateway.foreign_input()
+        if not ok:
+            port.last_error_facts = dict(phase="gallery_input_unconfirmed")
+            return self._reject("gallery_input_unconfirmed")
+        port.host.clock.sleep(1.1)
+        port._inspected_tiles.append(tile.copy())
+        return True
 
     def scroll(self, host, seen, duration_ms: int, *, stop_at=None) -> bool:
+        self.complete = False
         self.blocked = ""
         for attempt in range(3):
             veto = swipe_veto(seen)
             if veto in ("session", "payment", "overlay"):
+                self.unconfirmed = True
                 self.blocked = "gallery_risk"
                 host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
                              risk_band=_risk_band(seen), reason=self.blocked)
@@ -96,11 +175,10 @@ class GallerySweep:
                 host.gateway.foreign_input()
             host.journal("gallery_swipe", start=p1, end=p2, sent=ok)
             if not ok:
-                self.blocked = "gallery_input_unconfirmed"
-                return False
+                return self._reject("gallery_input_unconfirmed")
             frame = settled_frame(host.observer, host.clock, _gallery_strip, threshold=2.2)
             if frame is None or action_layout(frame) != layout:
-                return True
+                return self._unsettled()
             after = _gallery_strip(frame)
             if turn or capture_overlay(frame) != capture_overlay(seen.obs.frame):
                 break
@@ -110,14 +188,16 @@ class GallerySweep:
                 break
             check = host.gateway.look(force_full=True)
             # Found the card during correction? Stop moving. The next chart visit rechecks it.
-            if ((stop_at and stop_at(check)) or not check.complete or check.obs.ocr_reused
+            if stop_at and stop_at(check):
+                return True
+            if (not check.complete or check.obs.ocr_reused
                     or check.obs.reused_from is not None or check.read.provisional
                     or not can_scroll_gallery(check) or action_layout(check.obs.frame) != layout
                     or capture_overlay(check.obs.frame) != capture_overlay(frame)):
-                return True
+                return self._unsettled()
             current = _gallery_strip(check.obs.frame)
             if current is None or current.shape != after.shape or cv2.absdiff(current, after).mean() >= 2.2:
-                return True
+                return self._unsettled()
             p1, p2, duration_ms = trim
         host.observer.invalidate_cache()
         if before is not None and after is not None and before.shape == after.shape:
@@ -125,6 +205,7 @@ class GallerySweep:
                 self.direction *= -1
                 self.edges += 1
                 if self.edges >= 2:
+                    self.complete = not self.unconfirmed
                     self.edges = 0
                     return False
         return True

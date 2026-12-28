@@ -1,16 +1,11 @@
-"""Platform-neutral device, multi-touch, OCR, and sandbox storage ports for desktop & Android hosts.
-
-Isolates low-level capture, OCR, single/multi-touch input, cancellation, viewport projection,
-and read-only bundle vs. writable sandbox paths behind minimal pure-Python contracts so MA9
-workflows and TouchDrive actuators can run on Android hosts (Chaquopy / embedded Python over
-Shizuku / MaaTouch or AccessibilityService + MediaProjection) without importing ``maa.*``.
-"""
+"""Shared desktop and Android capture, storage and input ports."""
 from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import time
+from threading import RLock
 from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
 import numpy as np
@@ -168,61 +163,24 @@ class DevicePort(Protocol):
     def capture(self) -> np.ndarray:
         """Capture and return a 720p-height BGR frame (1280x720 on 16:9, Wx720 on ultrawide)."""
 
-    def ocr(
-        self,
-        image: np.ndarray,
-        roi: tuple[int, int, int, int] | None = None,
-        *,
-        model: str = "",
-        only_rec: bool = False,
-    ) -> list[dict[str, Any]]:
+    def ocr(self, image: np.ndarray, roi: tuple[int, int, int, int] | None = None, *,
+            model: str = "", only_rec: bool = False) -> list[dict[str, Any]]:
         """Run OCR on ``image`` within ``(x, y, w, h)`` and return ``{text, confidence, box}`` dicts."""
 
-    def tap(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def tap(self, x: int, y: int, *,
+            contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         """Tap ``(x, y)`` (or project from 1280x720 reference space when ``anchor`` is given)."""
 
-    def swipe(
-        self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        duration_ms: int = 400,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400, *,
+              contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         """Swipe from ``(x1, y1)`` to ``(x2, y2)`` over ``duration_ms``."""
 
-    def touch_down(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_down(self, x: int, y: int, *,
+                   contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         """Press and hold ``contact`` at ``(x, y)``."""
 
-    def touch_move(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_move(self, x: int, y: int, *,
+                   contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         """Move held ``contact`` to ``(x, y)``."""
 
     def touch_up(self, *, contact: int = 0) -> bool:
@@ -291,14 +249,8 @@ class MaaDeviceAdapter:
             return captured_layout(frame, self._safe_inset_left, self._safe_inset_right)
         return self._last_layout or ViewportLayout.from_frame(None)
 
-    def ocr(
-        self,
-        image: np.ndarray,
-        roi: tuple[int, int, int, int] | None = None,
-        *,
-        model: str = "",
-        only_rec: bool = False,
-    ) -> list[dict[str, Any]]:
+    def ocr(self, image: np.ndarray, roi: tuple[int, int, int, int] | None = None, *,
+            model: str = "", only_rec: bool = False) -> list[dict[str, Any]]:
         from .selection_runtime import read_ocr_region
 
         target_roi = roi if roi is not None else (0, 0, int(image.shape[1]), int(image.shape[0]))
@@ -313,15 +265,8 @@ class MaaDeviceAdapter:
     ) -> tuple[int, int]:
         return input_point(self.layout_of(), x, y, anchor, v_anchor, to_raw=True)
 
-    def tap(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def tap(self, x: int, y: int, *,
+            contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         before_delivery("tap")
@@ -332,18 +277,8 @@ class MaaDeviceAdapter:
             return bool(ctrl.post_click(int(x), int(y), contact=int(contact)).wait().succeeded)
         return bool(ctrl.post_click(int(x), int(y)).wait().succeeded)
 
-    def swipe(
-        self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        duration_ms: int = 400,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400, *,
+              contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         before_delivery("swipe")
@@ -359,15 +294,8 @@ class MaaDeviceAdapter:
             )
         return bool(ctrl.post_swipe(int(x1), int(y1), int(x2), int(y2), int(duration_ms)).wait().succeeded)
 
-    def touch_down(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_down(self, x: int, y: int, *,
+                   contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         before_delivery("swipe")
@@ -376,15 +304,8 @@ class MaaDeviceAdapter:
             self.context.tasker.controller.post_touch_down(int(x), int(y), contact=int(contact)).wait().succeeded
         )
 
-    def touch_move(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_move(self, x: int, y: int, *,
+                   contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         x, y = self._to_controller_xy(x, y, anchor, v_anchor)
@@ -458,7 +379,10 @@ class CallableDevicePort:
         self._safe_inset_left = safe_inset_left
         self._safe_inset_right = safe_inset_right
         self._last_layout: ViewportLayout | None = None
-        self._held_points: dict[int, tuple[int, int]] = {}
+        self._contact_lock = RLock()
+        self._active_contacts: set[int] = set()
+        self._pending_down: set[int] = set()
+        self._pending_move: set[int] = set()
         self._acc_swipes: dict[int, list[Any]] = {}
         self._interrupted: set[int] = set()
         self._capture_failed = False
@@ -469,18 +393,37 @@ class CallableDevicePort:
         self._safe_inset_left = max(0, int(left))
         self._safe_inset_right = max(0, int(right))
 
+    def interrupt_contacts(self):
+        with self._contact_lock:
+            # Deferred accessibility swipes still own a native slot until cancelled.
+            self._active_contacts.update(self._acc_swipes)
+            self._interrupted.update(self._pending_down | self._active_contacts)
+            self._acc_swipes.clear()
+            # A late native move must never land after its compensating up.
+            # Its owner drains the slot on return even if the stop flag clears.
+            for slot in self._active_contacts - self._pending_move:
+                self._active_contacts.discard(slot)
+                try:
+                    if self._touch_up_fn:
+                        self._touch_up_fn(slot)
+                except Exception:
+                    continue  # A failed slot must not prevent release of its peers.
+
     def _wait_if_paused(self) -> bool:
-        """Block cooperatively while host is paused; return True if stopping was triggered."""
-        if self._pause_wait_fn is not None and self._pause_wait_fn():
-            return True
-        return self.stopping()
+        return self.stopping(wait=True)
 
     @property
     def supports_multitouch(self) -> bool:
         return self._supports_multitouch
 
-    def stopping(self) -> bool:
-        return bool(self._stop_fn())
+    def stopping(self, *, wait=False) -> bool:
+        stop = True
+        try:
+            stop = bool(self._stop_fn() or (wait and self._pause_wait_fn and self._pause_wait_fn()))
+            return stop
+        finally:
+            if stop:
+                self.interrupt_contacts()
 
     def sleep(self, seconds: float) -> bool:
         self.action_epoch += 1
@@ -505,25 +448,18 @@ class CallableDevicePort:
             self._capture_failed = False
             return canvas
         finally:
-            # A deferred swipe belongs to its original capture, even when the resized surface is identical.
-            if self._capture_failed or self._acc_swipes or (previous is not None and previous != self._last_layout):
-                self._interrupted.update(self._held_points)
-                self._held_points.clear()
-                self._acc_swipes.clear()
+            with self._contact_lock:
+                if (self._capture_failed or self._acc_swipes or (self._pending_down and not self._supports_multitouch)
+                        or (previous and previous != self._last_layout)):
+                    self.interrupt_contacts()
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
         if frame is not None:
             return captured_layout(frame, self._safe_inset_left, self._safe_inset_right)
         return self._last_layout or ViewportLayout.from_frame(None)
 
-    def ocr(
-        self,
-        image: np.ndarray,
-        roi: tuple[int, int, int, int] | None = None,
-        *,
-        model: str = "",
-        only_rec: bool = False,
-    ) -> list[dict[str, Any]]:
+    def ocr(self, image: np.ndarray, roi: tuple[int, int, int, int] | None = None, *,
+            model: str = "", only_rec: bool = False) -> list[dict[str, Any]]:
         if self._wait_if_paused():
             raise RuntimeError("stopped")
         from .ocr_pipeline import request_roi
@@ -550,33 +486,16 @@ class CallableDevicePort:
                 y = round(layout.y_to_canvas(y, vertical))
         return layout is None or (0 <= x < layout.canvas_width and 0 <= y < layout.canvas_height)
 
-    def tap(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def tap(self, x: int, y: int, *,
+            contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if not self._valid_target(x, y, anchor, v_anchor) or not before_delivery("tap", wait=self._wait_if_paused):
             return False
         self.action_epoch += 1
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         return bool(self._tap_fn(tx, ty, int(contact)))
 
-    def swipe(
-        self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        duration_ms: int = 400,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400, *,
+              contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if (not self._valid_target(x1, y1, anchor, v_anchor) or not self._valid_target(x2, y2, anchor, v_anchor)
                 or not before_delivery("swipe", wait=self._wait_if_paused)):
             return False
@@ -586,48 +505,86 @@ class CallableDevicePort:
         return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
 
     def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
-        if not self._valid_target(x, y, anchor, v_anchor) or self.stopping():
+        slot = int(contact)
+        if self._wait_if_paused() or not self._valid_target(x, y, anchor, v_anchor):
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
-        slot = int(contact)
         before_delivery("swipe")
-        self._interrupted.discard(slot)
-        self._held_points[slot] = (tx, ty)
-        if self._touch_down_fn is not None:
-            if self._touch_down_fn(tx, ty, slot):
-                return True
-            if not self._supports_multitouch:
+        with self._contact_lock:
+            if slot in self._pending_down or slot in self._active_contacts or slot in self._acc_swipes:
+                return False
+            self._interrupted.discard(slot)
+            self._pending_down.add(slot)
+        try:
+            pressed = self._touch_down_fn is None or self._touch_down_fn(tx, ty, slot)
+            stopped = self.stopping()
+        except BaseException:
+            with self._contact_lock:
+                self._pending_down.discard(slot)
+                self._active_contacts.add(slot)
+                self.interrupt_contacts()
+            raise
+        with self._contact_lock:
+            self._pending_down.discard(slot)
+            if pressed:
+                self._active_contacts.add(slot)
+            elif not self._supports_multitouch:
                 self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
-                return True
-            return False
-        return True
+            if stopped or slot in self._interrupted:
+                self.interrupt_contacts()
+                return False
+            return bool(pressed or slot in self._acc_swipes)
 
     def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
-        if not self._valid_target(x, y, anchor, v_anchor) or int(contact) in self._interrupted or self.stopping():
+        slot = int(contact)
+        if self._wait_if_paused() or not self._valid_target(x, y, anchor, v_anchor):
+            self.interrupt_contacts()
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
-        slot = int(contact)
-        self._held_points[slot] = (tx, ty)
-        if slot in self._acc_swipes:
-            self._acc_swipes[slot][2], self._acc_swipes[slot][3] = tx, ty
-            return True
-        return bool(self._touch_move_fn(tx, ty, slot)) if self._touch_move_fn is not None else True
+        with self._contact_lock:
+            if slot in self._acc_swipes:
+                self._acc_swipes[slot][2:4] = tx, ty
+                return True
+            if slot not in self._active_contacts or slot in self._pending_move or slot in self._interrupted:
+                return False
+            self._pending_move.add(slot)
+        completed = False
+        try:
+            moved = self._touch_move_fn is None or self._touch_move_fn(tx, ty, slot)
+            completed = bool(moved and not self.stopping())
+        finally:
+            with self._contact_lock:
+                self._pending_move.discard(slot)
+                if not completed or slot in self._interrupted:
+                    self.interrupt_contacts()
+                active = slot in self._active_contacts
+        return completed and active
 
     def touch_up(self, *, contact: int = 0) -> bool:
         slot = int(contact)
-        self._held_points.pop(slot, None)
-        if slot in self._interrupted:
-            self._interrupted.discard(slot)
-            if self._touch_up_fn is not None:
-                self._touch_up_fn(slot)
-            return False
-        if slot in self._acc_swipes:
-            x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
-            if abs(x2 - x1) + abs(y2 - y1) >= 16:
+        with self._contact_lock:
+            if slot in self._pending_down or slot in self._pending_move:
+                self._interrupted.add(slot)
+                return False
+            if slot in self._interrupted:
+                return False
+            if slot in self._acc_swipes:
+                if self.stopping():
+                    return False
+                x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
+                if abs(x2 - x1) + abs(y2 - y1) < 16:
+                    return False
                 self.action_epoch += 1
-                return bool(self._swipe_fn(x1, y1, x2, y2, max(120, min(1600, int((time.monotonic() - t0) * 1000))), slot))
-            return False  # The down was refused and no synthetic swipe was dispatched.
-        return bool(self._touch_up_fn(slot)) if self._touch_up_fn is not None else True
+                ms = max(120, min(1600, int((time.monotonic() - t0) * 1000)))
+                return bool(self._swipe_fn(x1, y1, x2, y2, ms, slot))
+            try:
+                ok = self._touch_up_fn is None or self._touch_up_fn(slot)
+                if ok:
+                    self._active_contacts.discard(slot)
+                return bool(ok)
+            finally:
+                if slot in self._active_contacts:
+                    self.interrupt_contacts()
 
     def set_overlay_stealth(self, stealth: bool) -> bool:
         if self._overlay_stealth_fn is not None:

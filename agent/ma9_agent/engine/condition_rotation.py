@@ -44,7 +44,7 @@ def _gallery_title(obs):
 def _selectable(seen, control):
     return (seen.page == "daily_gallery" and seen.complete and not seen.obs.ocr_reused
             and not seen.facts.get("guide") and not navigation_blocked(seen)
-            and not button_risk(seen.obs, control.point, size=control.size))
+            and not button_risk(seen.obs, control.point, size=control.size, artwork=control.label == "预览"))
 
 
 @dataclass
@@ -55,6 +55,7 @@ class ConditionRotation:
     keyword: str = ""
     rules: LiveEventsRules = DEFAULT_LIVE_EVENTS
     played: set[str] = field(default_factory=set)
+    closed: set[str] = field(default_factory=set)
     report: dict = field(default_factory=dict)
     checked_sibling: bool = False
     plans: dict = field(default_factory=dict)
@@ -65,7 +66,7 @@ class ConditionRotation:
     prefer_neighbour: bool = False
 
     def accepts(self, identity: str) -> bool:
-        return bool(identity and identity != self.parked and identity not in self.completed | self.exhausted
+        return bool(identity and identity != self.parked and identity not in self.completed | self.exhausted | self.closed
                     and (not self.keyword or self.keyword in identity))
 
     def visit(self, memo, now):
@@ -109,7 +110,7 @@ class ConditionRotation:
             # One visible car may be drained while a different car has goals beyond the viewport.
             self.depleted.setdefault(identity, set()).update(memo.plan.priority_cars)
             return True
-        (self.completed if outcome.result == "goal" else self.exhausted).add(identity)
+        {"goal": self.completed, "empty": self.exhausted, "closed": self.closed}[outcome.result].add(identity)
         self.parked = ""
         self.prefer_neighbour = True
         return not self.keyword and (bool(siblings) or self.scanned)
@@ -128,7 +129,7 @@ class ConditionRotation:
                     style="stunt" if memo.plan and memo.plan.stunt_targets else "speed")
         if more:
             memo.port._inspected_tiles.clear()
-            memo.port._sweep.edges = 0
+            memo.port._sweep.reset()
         return more
 
     def tag(self, identity):
@@ -163,9 +164,10 @@ class ConditionRotation:
         choices = []
         for x, trial, tile in screen.gallery_choices(frame, port._ev_dir, "condition", port._inspected_tiles,
                                                      allow_slots=port._sweep.edges > 0, rows=obs.rows):
-            if current and abs(x-current) < 100 or not safe_card_body(obs, (x, y)):
+            if current and abs(x-current) < 100:
                 continue
-            if button_risk(obs, (x, y), size=(86, 56)):
+            if not safe_card_body(obs, (x, y)) or button_risk(obs, (x, y), size=(86, 56), artwork=True):
+                port._sweep.unconfirmed = True
                 continue
             # Prefer an adjacent trial after returning from a sibling. A slot never authorizes entry.
             same_clock = any(abs(px-x) < 56 and 44 <= y-py <= 131 and text in title_clocks
@@ -184,10 +186,12 @@ class ConditionRotation:
             control, title = active
             if _selectable(seen, control):
                 return control, title, None
+            port._sweep.unconfirmed = True
         if tile := self._preview(port, seen.obs):
             control, art = tile
             if _selectable(seen, control):
                 return control, "", art
+            port._sweep.unconfirmed = True
         return None
 
     def seek(self, port, seen):
@@ -199,6 +203,7 @@ class ConditionRotation:
             fresh = host.gateway.look(force_full=True)
             check = self._next(port, fresh)
             if not check or not control.same(check[0]) or title and check[1] and check[1] != title:
+                port._sweep.unconfirmed = True
                 return True  # Observe the new position again before any input.
             if image is not None and (check[2] is None or image.shape != check[2].shape
                                       or cv2.absdiff(image, check[2]).mean() >= 12):
@@ -223,11 +228,15 @@ class ConditionRotation:
         return moved
 
     def exhausted_search(self, port):
+        if not port._sweep.complete or port._sweep.unconfirmed or port._sweep.blocked:
+            return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         if self.parked:
             self.parked = ""
             port._inspected_tiles.clear()
-            port._sweep.edges = 0
+            port._sweep.reset()
             return Go("approach")
+        if self.played - (self.completed | self.exhausted | self.closed):
+            return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         if self.completed or self.exhausted:
             return Finish("empty" if self.exhausted else "goal",
                           {"completed_events": len(self.completed), "exhausted_events": len(self.exhausted)})

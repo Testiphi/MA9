@@ -27,6 +27,8 @@ class LootPort(Protocol):
 
     def seek_gallery(self) -> bool: ...
 
+    def recenter_gallery(self) -> bool: ...
+
     def choose(self, run: Run) -> PickerResult: ...
 
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
@@ -53,6 +55,8 @@ class LootRound:
     reveal_attempts: int = 0
     reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
+    recenter: bool = False
+    recentered: bool = False
     gallery_since: float | None = None
     preview_requested: bool = False
     preview_target: Control | None = None
@@ -111,6 +115,15 @@ def at_daily_gallery(run: Run, now) -> Any:
             memo.entry_attempts += 1
 
         return Press("战利品入口", Effect.OPEN, then="entry_wait", on_dispatch=entered_gallery)
+    if now.facts.get("loot_selected"):
+        if run.streak < 2:
+            return Wait("waiting_for_loot_title")
+        if getattr(run.memo, "recentered", False):
+            return Fail(Fault.HOST, "loot_selection_unconfirmed")
+        run.memo.recenter = True
+        run.log("gallery_blocked", reason="gallery_uncertain",
+                entry_state=now.facts.get("entry_state", "title_without_action"))
+        return Go("gallery_seek")
     if getattr(run.memo, "preview_uncertain", False):
         at = run.clock.monotonic()
         if getattr(run.memo, "preview_uncertain_at", None) is None:
@@ -124,7 +137,7 @@ def at_daily_gallery(run: Run, now) -> Any:
         run.memo.preview_uncertain_at = None
     card = controls.get("战利品卡片")
     requested = getattr(run.memo, "preview_requested", False)
-    if now.facts.get("loot_selected") or (requested and not retry_unchanged_preview(run, now, card)):
+    if requested and not retry_unchanged_preview(run, now, card):
         if run.watched >= 9 and run.streak >= 3:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
         return Wait("waiting_for_loot_title")
@@ -152,9 +165,14 @@ def at_daily_gallery(run: Run, now) -> Any:
 
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
+    if memo.recenter:
+        memo.recenter, memo.recentered = False, True
+        if not memo.port.recenter_gallery():
+            return Fail(Fault.HOST, "loot_selection_unconfirmed")
+        return Go("approach")
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > 10:
-        return Finish("missing", dict(reason="daily_loot_unavailable"))
+        return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     if not memo.port.seek_gallery():
         error = getattr(memo.port, "last_error_facts", None) or {}
         blocked = error.get("phase")
@@ -164,6 +182,8 @@ def seek_gallery(run: Run) -> Any:
             return Go("approach")
         if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, blocked)
+        if getattr(getattr(memo.port, "_sweep", None), "unconfirmed", False) is True:
+            return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         return Finish("missing", dict(reason="daily_loot_unavailable"))
     return Go("approach")
 
@@ -302,7 +322,8 @@ def choose_loot(run: Run) -> Any:
     if began is not None:
         run.log("stage_result", stage="business", page="loot_garage", method="ocr",
                 confirmed=picked.status is PickerStatus.READY, elapsed_ms=round((run.clock.monotonic()-began)*1000))
-    run.log("choice", choice=picked.status.value, reason=picked.reason, score=score,
+    from .car_picker.picker import picker_diagnostics
+    run.log("choice", choice=picked.status.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=score,
             model=model if model in ("ktm", "leaf", "ds", "zl1") else "other",
             fuel=picked.car.fuel if picked.car else None, capacity=picked.car.tank if picked.car else None)
     if picked.status is PickerStatus.READY:
@@ -314,6 +335,8 @@ def choose_loot(run: Run) -> Any:
     if picked.fault is Fault.TRANSIENT and (picked.reason.startswith("detail_not_confirmed:page=detail,")
                                             or picked.reason == "detail_identity_mismatch"):
         return Fail(Fault.HOST, "loot_detail_unconfirmed")
+    if picked.reason in ("uncertain_cards_seen", "scan_not_at_end", "max_swipes_exceeded"):
+        return Fail(Fault.TRANSIENT, picked.reason)
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
 
@@ -387,7 +410,15 @@ def loot_receipt(run: Run, now) -> Press:
     return Press("继续", Effect.CONTINUE, on_dispatch=run.memo.record_award if run.race else None)
 
 
-_LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
+def _loot_offer(run, now):
+    base = now.facts.get("coins_earned")
+    if (run.race and type(base) is int and 0 < base <= 20_000 and not now.facts.get("fading")
+            and now.facts.get("triple_coins") == 3 * base):
+        run.memo.result["offer_base"] = base
+    return RESULTS["triple_offer"](run, now)
+
+
+_LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
 _AFTER_HUB = ("loot_garage", "loot_hub")

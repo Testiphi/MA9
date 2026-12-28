@@ -223,6 +223,16 @@ class ReturnLedgerTests(unittest.TestCase):
         self.assertEqual([data["samples"] for data in entries], [1])
         self.assertFalse(any("13800" in str(data) or "630" in str(data) for data in entries))
 
+    def test_truncated_rewards_align_wallet_ledger_and_callback_once(self):
+        rig, run, callbacks = self.setup_round()
+        run.memo.result["coins_earned"] = 3847
+        run.memo.passive_awards, run.memo.awards_uncertain = (0, 0), False
+        rig.screen = lambda: Screen("loot_hub", dict(blue_tokens=630, coins=14200))
+        decision = returned(run, rig.gateway.look())
+        self.assertEqual(decision.result, "round")
+        self.assertEqual(rig.ledger.income(), {"daily.loot": (1, 4200)})
+        self.assertEqual([(row["coins"], row["coins_earned"]) for row in callbacks], [(4200, 4200)])
+
     def test_partial_or_reused_return_never_closes_a_race(self):
         rig, run, callbacks = self.setup_round()
         rig.screen = lambda: Screen("loot_hub", dict(blue_tokens=630, coins=13800))

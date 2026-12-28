@@ -126,6 +126,30 @@ class LootHost:
     def searching_art(self) -> bool:
         return self._sweep.edges == 0
 
+    def recenter_gallery(self):
+        from .gallery_navigation import can_scroll_gallery
+        from .canvas_gestures import horizontal_drag
+        from .menu_evidence import navigation_blocked
+        from ..viewport import layout_of_frame
+        seen = self.host.gateway.look(force_full=True)
+        if not can_scroll_gallery(seen) or navigation_blocked(seen):
+            return False
+        if "战利品入口" in seen.read.controls:
+            return True
+        if not seen.facts.get("loot_selected"):
+            return False
+        self.host.gateway.purse.read(seen.facts)
+        layout = layout_of_frame(seen.obs.frame)
+        points = [layout.point_to_canvas((x, 575), "center", v_anchor="bottom") for x in (730, 550)]
+        drag = horizontal_drag(seen.obs.frame, *points, 350, gallery=True)
+        if not drag:
+            return False
+        try:
+            return self._swipe_canvas(*drag)
+        finally:
+            self.host.gateway.foreign_input()
+            self.host.clock.sleep(.65)
+
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
         previous, self.last_error_facts = self.last_error_facts, {}
@@ -266,7 +290,10 @@ class LootHost:
             detect_icons=True,
             detect_minimap=doc is None,
         )
+        flight = getattr(self.host.context, "race_in_flight", None)
         try:
+            if callable(flight):
+                flight(True)
             done = run_td_strategy_race(
                 self.host.context,
                 doc,
@@ -285,6 +312,8 @@ class LootHost:
                 on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),
             )
         finally:
+            if callable(flight):
+                flight(False)
             self._overlay.restore()
         error = self._record_drive(done, plan["actions"] if plan else ())
         if done.status == "stopped":

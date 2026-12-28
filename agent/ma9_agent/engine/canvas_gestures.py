@@ -43,8 +43,18 @@ def swipe_veto(seen):
     return None
 
 
+def garage_gutter(layout, boxes=()):
+    """Return the midpoint of the open strip between the two rows of cards."""
+    center = round(layout.y_to_canvas(441 if layout.is_ultrawide else 427, "center"))
+    bottoms = [y+h for _, y, _, h in boxes if abs(y+h-center) <= 32]
+    tops = [y for _, y, _, _ in boxes if abs(y-center) <= 32]
+    if bottoms and tops and max(bottoms) < min(tops):
+        return (max(bottoms) + min(tops)) // 2
+    return center
+
+
 def horizontal_drag(frame, start, end, duration_ms, *, gallery=False):
-    """Prefer a whole lane in the same row or another card row, then trim around the overlay."""
+    """Trim around overlays without ever leaving the garage gutter."""
     layout = action_layout(frame)
     x0, x1 = sorted((start[0], end[0]))
     if (not layout or start[1] != end[1] or x1-x0 < 180 or duration_ms < 200
@@ -55,7 +65,7 @@ def horizontal_drag(frame, start, end, duration_ms, *, gallery=False):
         # Between the timer ribbon and the entry buttons on the bottom row.
         rows = [round(layout.y_to_canvas(y, "stretch")) for y in (539, 617)]
     else:
-        rows = [round(layout.y_to_canvas(y, "center")) for y in (289, 545, 586)]
+        rows = []
     y = start[1]
     if not 0 < y < layout.canvas_height:
         return None
@@ -66,7 +76,7 @@ def horizontal_drag(frame, start, end, duration_ms, *, gallery=False):
     if right < x0-26 or left > x1+26:
         return start, end, duration_ms
     low, high = round(.18*layout.canvas_height), round(.86*layout.canvas_height)
-    for row in (y, *rows, y-140, y+100, round(.42*layout.canvas_height), low, high):
+    for row in ((y, *rows, y-140, y+100, round(.42*layout.canvas_height), low, high) if gallery else (y,)):
         if low <= row <= high and (row <= top-18 or row >= bottom+18):
             return (start[0], row), (end[0], row), duration_ms
     a, b = max(((x0, left-48), (right+48, x1)), key=lambda pair: pair[1]-pair[0])

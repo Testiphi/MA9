@@ -96,7 +96,7 @@ print("ANDROID_ZERO_MAA_OK", len(modules))
         proc = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", "-c", code],
             cwd=str(ROOT),
-            env={**os.environ, "PYTHONPATH": str(ROOT / "agent")},
+            env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "agent"), str(Path(np.__file__).resolve().parents[1])))},
             capture_output=True,
             text=True,
             check=False,

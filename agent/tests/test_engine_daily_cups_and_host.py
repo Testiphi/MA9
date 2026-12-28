@@ -429,7 +429,7 @@ class PureDailyEventPolicyAndReconcileTests(unittest.TestCase):
         s_end_clean = ScanSummary(2, False, True, True, 0)
         s_end_dirty = ScanSummary(2, False, True, True, 1)
         self.assertEqual(cup_pol.decide((c_other, c_dry), s_end_clean)[0], PolicyAction.EMPTY)
-        self.assertEqual(cup_pol.decide((c_other, c_dry), s_end_dirty)[0], PolicyAction.EMPTY)
+        self.assertEqual(cup_pol.decide((c_other, c_dry), s_end_dirty)[0], PolicyAction.UNSURE)
 
         # Hunt: prefers highest-score fuelled car after full survey, rewinds when strongest was earlier.
         hunt_pol = DailyEventCarPolicy(allow_any_fallback=True, prefer_highest_score=True)
@@ -543,6 +543,7 @@ class DailyEventHostAndBridgeIntegrationTests(unittest.TestCase):
             # Spend word on gallery -> seek_gallery refuses with 0 new taps!
             rows.append(_row("购买", 600, 360, 64, 28))
             self.assertFalse(dh.seek_gallery())
+            self.assertEqual(dh.last_error_facts["phase"], "gallery_risk")
             self.assertEqual(len(taps), 1)
 
             # on_settled tracks drained cars, skipped lost cup cars, and reconciliation records!

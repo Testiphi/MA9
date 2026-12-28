@@ -51,12 +51,6 @@ def configure(root, mode, endpoint_url=None):
         return cfg
 
 def _endpoint(root, url):
-    # The rule pack can only supply a destination. Consent belongs to this device.
-    if url == DEFAULT_URL and (root / "overrides/data/generated/telemetry.json").is_file():
-        from .resource_pack import resolve_resource
-        path = resolve_resource("data/generated/telemetry.json", bundle_root=root, data_root=root)
-        if path.resolve() == (root / "overrides/data/generated/telemetry.json").resolve():
-            url = _read(path).get("endpoint_url", url)
     return validate_https_rule_url(url)
 
 def _deliver(root, envelope):

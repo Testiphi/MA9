@@ -1,16 +1,4 @@
-"""Pure-data external resource hot-override layer (`ResourceResolver`).
-
-Allows hot-updating pure data assets (track strategy JSONs, 7-day schedules/routes,
-track/vehicle alias tables, and PNG templates) under ``<data_root>/overrides/``
-without loading executable code or touching spending/risk/security thresholds.
-
-Every lookup enforces:
-1. Strict path prefix + extension whitelist (``data/generated/``, ``data/sources/``,
-   ``resource/image/``; ``.json``, ``.png``, ``.txt`` only);
-2. ``overrides/manifest.json`` schema, file size, SHA-256, PNG header/trailer, and
-   JSON domain schema checks;
-3. Fail-closed automatic fallback to ``bundle_root`` with structured ``PKG`` logs.
-"""
+"""Independently verify each route, rule and built-in resource layer before use."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -34,7 +22,10 @@ FORBIDDEN_EXTENSIONS: frozenset[str] = frozenset({
     ".py", ".pyc", ".pyo", ".pyd", ".so", ".dex", ".dll", ".exe",
     ".bat", ".cmd", ".ps1", ".sh", ".jar", ".apk", ".npz", ".onnx",
 })
-FORBIDDEN_PATHS: frozenset[str] = frozenset({"data/generated/user_garage_catalog_overlay.json"})
+FORBIDDEN_PATHS = frozenset({"data/generated/user_garage_catalog_overlay.json",
+                             "data/generated/telemetry.json", "config/telemetry.json"})
+ROUTE_PATHS = frozenset({"data/sources/daily_loot_rules.json", "data/generated/all_261_strategies_v2.json",
+                         "data/generated/gauntlet_strategies_v2.json", "data/generated/multiplayer_strategies_v2.json"})
 FORBIDDEN_JSON_KEYS: frozenset[str] = frozenset({
     "__class__", "python", "exec", "eval", "subprocess", "command_line", "shell_cmd",
 })
@@ -66,7 +57,7 @@ def normalize_rel_path(rel_path: str | Path) -> str:
         raise ValueError(f"forbidden resource extension in {norm!r}")
     if not any(norm.startswith(prefix) for prefix in ALLOWED_PREFIXES):
         raise ValueError(f"resource outside allowed prefixes: {norm!r}")
-    if norm in FORBIDDEN_PATHS:
+    if norm.casefold() in FORBIDDEN_PATHS or parts[-1].casefold() == "telemetry.json":
         raise ValueError(f"protected/personal resource forbidden: {norm!r}")
     return norm
 
@@ -388,9 +379,9 @@ def _inactive_status(valid: bool, warnings: list[str] | None = None) -> dict[str
     }
 
 
-def override_status(data_root: str | Path) -> dict[str, Any]:
+def override_status(data_root: str | Path, *, routes=False) -> dict[str, Any]:
     """Inspect ``<data_root>/overrides`` and return active rule-pack version, file count, and alerts."""
-    overrides = Path(data_root).resolve() / "overrides"
+    overrides = Path(data_root).resolve() / ("route_overrides" if routes else "overrides")
     if not overrides.exists():
         return _inactive_status(True)
     warnings: list[str] = []
@@ -402,6 +393,8 @@ def override_status(data_root: str | Path) -> dict[str, Any]:
             raise ValueError("manifest_missing")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         files = validate_manifest_dict(manifest)
+        if routes and not files.keys() <= ROUTE_PATHS:
+            raise ValueError("not_route_data")
     except Exception as exc:
         return _inactive_status(False, [f"manifest_invalid:{exc}"])
     actual_files = [
@@ -424,6 +417,9 @@ def override_status(data_root: str | Path) -> dict[str, Any]:
             warnings.append(f"unlisted_file:{norm}")
             continue
         seen_norms.add(norm)
+        if disk_file.stat().st_size > MAX_RESOURCE_BYTES or not disk_file.resolve().is_relative_to(overrides):
+            warnings.append(f"invalid_resource:{norm}")
+            continue
         raw = disk_file.read_bytes()
         spec = files[norm]
         if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
@@ -525,7 +521,13 @@ class ResourceResolver:
         """Resolve a whitelisted data/image path, falling back to ``bundle_root`` on any anomaly."""
         norm = normalize_rel_path(rel_path)
         builtin = self.builtin_path(norm)
-        overrides = self.data_root / "overrides"
+        if norm in ROUTE_PATHS:
+            route = self._layer(norm, self.data_root / "route_overrides", builtin, routes=True)
+            if route != builtin:
+                return route
+        return self._layer(norm, self.data_root / "overrides", builtin)
+
+    def _layer(self, norm, overrides, builtin, *, routes=False):
         if not overrides.exists():
             return builtin
         if overrides.is_symlink() or not overrides.is_dir():
@@ -536,6 +538,8 @@ class ResourceResolver:
                 return self._note_fallback(norm, "manifest_missing")
             manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
             files = validate_manifest_dict(manifest_doc)
+            if routes and not files.keys() <= ROUTE_PATHS:
+                raise ValueError("not_route_data")
         except Exception as exc:
             return self._note_fallback(norm, f"manifest_invalid:{type(exc).__name__}")
         if norm not in files:
@@ -546,6 +550,8 @@ class ResourceResolver:
                 return self._note_fallback(norm, "override_file_missing_or_symlink")
             if not candidate.resolve().is_relative_to(overrides.resolve()):
                 return self._note_fallback(norm, "override_path_escape")
+            if candidate.stat().st_size > MAX_RESOURCE_BYTES:
+                return self._note_fallback(norm, "resource_too_large")
             raw = candidate.read_bytes()
             spec = files[norm]
             if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:

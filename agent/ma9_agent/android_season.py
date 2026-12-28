@@ -278,6 +278,15 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
             note = str(exc) if isinstance(exc, TicketRefillError) else "补票后续流程未完成，请核对票券和余额"
             return result_cls(False, "season_events", "safety_stopped", f"{label} · {note}",
                               "season_refill_unconfirmed", time.monotonic() - started, report)
+        from .season_entry import SeasonBoundary
+        if isinstance(exc, SeasonBoundary) and not host._stop_fn() and not ledger.in_flight:
+            closed = getattr(exc.decision, "result", "") == "closed"
+            reason = "season_event_ended" if closed else "season_tab_unconfirmed"
+            report = dict(event=event, reason=reason, result="closed" if closed else "failed",
+                          rounds=session.rounds, starts_sent=ledger.used("season." + event) - initial_starts)
+            return result_cls(closed, "season_events", "skipped" if closed else "failed",
+                              f"{label} · " + ("赛事已结束" if closed else "未确认切换到赛季赛事"),
+                              None if closed else reason, time.monotonic() - started, report)
         if session.n and not host._stop_fn():
             session.save()
         raise

@@ -178,6 +178,8 @@ def _collect_safe_zip_infos(zf: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
         raise ValueError("拒绝携带 ZIP 注释的规则包")
     file_infos: list[zipfile.ZipInfo] = []
     for info in zf.infolist():
+        if info.filename.startswith(("/", "\\")):
+            raise ValueError("ZIP 绝对路径非法")
         if info.flag_bits & 0x1:
             raise ValueError("拒绝加密的 ZIP 规则包")
         if ((info.external_attr >> 16) & 0o170000) == 0o120000:
@@ -203,6 +205,28 @@ def _collect_safe_zip_infos(zf: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
     return by_name
 
 
+MAX_ZIP_RATIO = 200
+
+
+def _read_zip_member(zf, info, total):
+    """Bound actual decompressed bytes, including the manifest, before appending each block."""
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or info.compress_size <= 0:
+        raise ValueError("ZIP 压缩格式或压缩长度非法")
+    data = bytearray()
+    with zf.open(info) as stream:
+        while chunk := stream.read(64 * 1024):
+            size = len(data) + len(chunk)
+            total += len(chunk)
+            if size > MAX_RESOURCE_BYTES or total > MAX_ZIP_TOTAL_UNCOMPRESSED:
+                raise ValueError("ZIP 解压数据超出安全上限")
+            if size > MAX_ZIP_RATIO * info.compress_size:
+                raise ValueError("ZIP 膨胀比超出安全上限")
+            data.extend(chunk)
+    if len(data) != info.file_size:
+        raise ValueError("ZIP 解压大小与声明不符")
+    return bytes(data), total
+
+
 def extract_verified_zip_entries(zip_source: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Verify a pure-data ZIP ``.ma9p``/``.zip`` archive fail-closed and return ``(manifest, payloads)``."""
     raw_size = zip_source.stat().st_size
@@ -217,7 +241,8 @@ def extract_verified_zip_entries(zip_source: Path) -> tuple[dict[str, Any], dict
         with zipfile.ZipFile(zip_source, "r") as zf:
             by_name = _collect_safe_zip_infos(zf)
             prefix = _strip_zip_common_wrapper(list(by_name))
-            manifest = json.loads(zf.read(by_name[prefix + "manifest.json"]).decode("utf-8"))
+            raw, total = _read_zip_member(zf, by_name[prefix + "manifest.json"], 0)
+            manifest = json.loads(raw.decode("utf-8"))
             expected_files = validate_manifest_dict(manifest)
             payloads: dict[str, bytes] = {}
             for full_rel, info in by_name.items():
@@ -229,7 +254,9 @@ def extract_verified_zip_entries(zip_source: Path) -> tuple[dict[str, Any], dict
                 norm = normalize_rel_path(sub_rel)
                 if norm not in expected_files:
                     raise ValueError(f"ZIP 含未登记文件: {sub_rel}")
-                raw = zf.read(info)
+                if norm in payloads:
+                    raise ValueError("ZIP 规范化路径重复")
+                raw, total = _read_zip_member(zf, info, total)
                 spec = expected_files[norm]
                 if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
                     raise ValueError(f"规则文件哈希校验失败: {norm}")

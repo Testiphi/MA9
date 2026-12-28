@@ -1,9 +1,4 @@
-"""Connects the engine to a real context on either host. The only module here that knows them.
-
-Existing selection, driving and daily sessions are reused as activities. They
-receive the engine's capture and stop checks. The daily sessions press Start
-themselves, so their tap is handed to the engine, which decides about it.
-"""
+"""Connect the engine to desktop and Android contexts."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -242,7 +237,10 @@ class RaceHost:
                          event_id=doc.get("event_id") if isinstance(doc, Mapping) else None,
                          raw=getattr(track, "raw_text", None), lines=list(getattr(track, "observed_lines", ()))[:4])
         reader = TDHudReader(resolve_progress_template_path(host.root), detect_icons=True, detect_minimap=True)
+        flight = getattr(host.context, "race_in_flight", None)
         try:
+            if callable(flight):
+                flight(True)
             done = run_td_strategy_race(
                 host.context, doc, hud_reader=reader, enable_aerial_guard=True, smart_drive_fallback=True,
                 join_in_progress=joining, max_duration_s=self.max_race_s, start_timeout_s=75.0, on_enter=entered,
@@ -250,6 +248,8 @@ class RaceHost:
                 monotonic=getattr(host.clock, "monotonic", time.monotonic),
                 on_hud_gap=lambda frame: self._overlay.gap(frame, host.capture, self._gap))
         finally:
+            if callable(flight):
+                flight(False)
             self._overlay.restore()
         host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress,
                      strategy=getattr(done, "strategy_track", None), fired=getattr(done, "fired_actions", 0),

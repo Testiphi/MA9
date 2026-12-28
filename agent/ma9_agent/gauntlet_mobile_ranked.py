@@ -35,6 +35,9 @@ def _ranked_home_pair(first, before, second, after, *, qualification=False):
 def ranked_attack_boundary(obs, decision, *, live, debit, owned_count, mobile=None):
     """Only permit inputs tied to this ranked run and its own ticket receipt."""
     from .gauntlet_daily_fsm import GauntletActionKind as kind, GauntletScreenState as page
+    if not debit and obs.screen in (page.QUALIFICATION_INTRO, page.QUALIFICATION_SETUP,
+                                     page.QUALIFICATION_RESULTS, page.QUALIFICATION_FAILED_ZERO):
+        raise Halt("尚未取得擂台排名", "stop_unranked")
     action = decision.action
     if decision.terminal:
         return

@@ -3006,7 +3006,7 @@ def run_gauntlet_daily_loop(
     if stopping(context):
         stop_status, stop_reason = "stopped", "tasker_stopping"
     if stop_status not in {"stopped", "stop_daily_done", "stop_no_tickets", "stop_saved_tickets",
-                           "stop_hold_qualified", "stop_season_ended", "stop_dry_run_ready"}:
+                           "stop_hold_qualified", "stop_season_ended", "stop_dry_run_ready", "stop_unranked"}:
         guard = io.evidence(stop_status, stop_reason)
     return GauntletDailyRunSummary(
         status=stop_status, stop_reason=stop_reason, mode=active_policy.mode.value,

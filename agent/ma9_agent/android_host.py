@@ -961,6 +961,9 @@ class AndroidHostSession:
             res = run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
         finally:
             self.context.mp_single_trial = None
+        if cycle is not None:
+            from .android_host_ext import cycle_rating_result
+            res = cycle_rating_result(res)
         if res.status == "safety_stopped" and self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
         return res
@@ -1472,21 +1475,7 @@ def run_chaquopy_task(
     bridge_obj: Any,
     cycle=None,
 ) -> str:
-    """Single Chaquopy-friendly entrypoint invoked from Kotlin ``PythonBridge.kt``.
-
-    Expected methods on ``bridge_obj`` (Java/Kotlin object):
-      - ``captureFrameMeta()`` and optional ``capturePageFrameMeta()`` return dimensions and stride
-      - ``takeLastRgbaBytes()`` supplies the bytes of that same request
-      - ``ocrDetectBgr(pixels, w, h, threshold)`` returns sparse detector output
-      - ``ocrLinesBgr(pixels, widths, padded, model, classes)`` returns CTC winners
-      - ``tap(x: Int, y: Int, contact: Int) -> Boolean``
-      - ``swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) -> Boolean``
-      - ``isStopping() -> Boolean``
-      - ``onLog(message: String) -> Unit``
-      - ``getSupportsMultitouch() -> Boolean``
-      - ``getSafeInsetLeft() -> Int``
-      - ``getSafeInsetRight() -> Int``
-    """
+    """Bind Kotlin capture, OCR, input and optional race-state callbacks for one task."""
     params = json.loads(params_json) if params_json else {}
 
     from .ocr_pipeline import BridgeOcr
@@ -1586,4 +1575,10 @@ def run_chaquopy_task(
         session.context.basic_cycle = cycle
     from .android_host_ext import bind_bridge_runtime_hooks
     bind_bridge_runtime_hooks(session, bridge_obj, task_id, PHASE2_PILOT_TASK_IDS)
-    return session.run_task(task_id, params).to_json()
+    try:
+        return session.run_task(task_id, params).to_json()
+    finally:
+        if callable(notify := getattr(session.context, "race_in_flight", None)):
+            notify(False)
+        if callable(release := getattr(session.port, "interrupt_contacts", None)):
+            release()

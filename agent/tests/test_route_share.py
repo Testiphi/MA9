@@ -331,7 +331,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             data_root.mkdir()
 
             # 0. Initially no overrides; Resolver points to ROOT builtin.
-            self.assertEqual(override_status(data_root)["pack_version"], "builtin")
+            self.assertEqual(override_status(data_root, routes=True)["pack_version"], "builtin")
             self.assertEqual(
                 ResourceResolver(ROOT, data_root).resolve_resource(rs.LOOT_RULES_REL),
                 (ROOT / rs.LOOT_RULES_REL).resolve(),
@@ -346,7 +346,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             self.assertEqual(imp_loot["override"]["file_count"], 1)
 
             resolved_loot_path = ResourceResolver(ROOT, data_root).resolve_resource(rs.LOOT_RULES_REL)
-            self.assertTrue(str(resolved_loot_path).startswith(str((data_root / "overrides").resolve())))
+            self.assertTrue(str(resolved_loot_path).startswith(str((data_root / "route_overrides").resolve())))
             # Untouched strategy bundle still resolves to ROOT builtin!
             self.assertEqual(
                 ResourceResolver(ROOT, data_root).resolve_resource(rs.STRATEGY_BUNDLE_RELS["all"]),
@@ -367,7 +367,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             # Export with data_root resolves from the active override!
             exported_ov = rs.export_route_share(ROOT, kind=rs.KIND_DAILY_LOOT, data_root=data_root, event_id=61)
             self.assertEqual(exported_ov["route_id"], "daily_ktm_king_share_v1")
-            self.assertTrue(exported_ov["source_path"].startswith(str((data_root / "overrides").resolve())))
+            self.assertTrue(exported_ov["source_path"].startswith(str((data_root / "route_overrides").resolve())))
 
             # 2. Import a Daily Loot variant on event_id=45 -> preserves event_id=61 AND existing ktm_1738 variant!
             v_payload = {
@@ -393,7 +393,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             bad_var["event_id"] = 999
             with self.assertRaises(ValueError):
                 rs.import_route_share(rs.encode_share_code(bad_var), ROOT, data_root)
-            self.assertTrue(override_status(data_root)["active"])
+            self.assertTrue(override_status(data_root, routes=True)["active"])
 
             # 3. Import Strategy v2 share code for 冰火岛/地心之外 (in both all_261 and gauntlet)
             strat_code = rs.encode_share_code(_sample_strategy_payload())
@@ -417,10 +417,10 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             dup_city["city"] = "沙漠迷雾"
             with self.assertRaises(ValueError):
                 rs.import_route_share(rs.encode_share_code(dup_city), ROOT, data_root)
-            self.assertTrue(override_status(data_root)["valid"])
+            self.assertTrue(override_status(data_root, routes=True)["valid"])
 
             # 4. Tampering on disk causes ResourceResolver fallback AND blocks subsequent imports until reset
-            tampered = data_root / "overrides" / rs.LOOT_RULES_REL
+            tampered = data_root / "route_overrides" / rs.LOOT_RULES_REL
             tampered.write_text('{"schema_version": 1, "tampered": true}', encoding="utf-8")
             self.assertEqual(
                 ResourceResolver(ROOT, data_root).resolve_resource(rs.LOOT_RULES_REL),
@@ -435,7 +435,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
             self.assertFalse(rst["override"]["active"])
             self.assertTrue(rst["override"]["valid"])
             self.assertEqual(rst["override"]["pack_version"], "builtin")
-            self.assertFalse((data_root / "overrides").exists())
+            self.assertFalse((data_root / "route_overrides").exists())
             self.assertFalse((data_root / rs.ROUTE_SHARE_STATE_REL).exists())
             self.assertNotIn("61", load_loot_rules(ROOT, data_root)["routes"])
 
@@ -552,7 +552,7 @@ class RouteShareCliTests(unittest.TestCase):
             # Reject illegal code on import (exit 1) while preserving active override
             p_imp_bad = self._run_cli("import", "MA9R1:invalid", "--bundle-root", str(ROOT), "--data-root", str(data_root))
             self.assertEqual(p_imp_bad.returncode, 1)
-            self.assertTrue(override_status(data_root)["active"])
+            self.assertTrue(override_status(data_root, routes=True)["active"])
 
             # 6. reset -> restores builtin defaults
             p_rst = self._run_cli("reset", "--data-root", str(data_root), "--json")
@@ -634,7 +634,7 @@ class AndroidHostExtRouteShareTests(unittest.TestCase):
             imported = rs.import_route_share(rs.encode_share_code(_sample_strategy_payload()), ROOT, tmp,
                                              target_bundle="multiplayer")
             result = rs.export_current_route_share(ROOT, tmp)
-            self.assertEqual(Path(result["source_path"]), Path(tmp).resolve() / "overrides" / imported["targets"][0])
+            self.assertEqual(Path(result["source_path"]), Path(tmp).resolve() / "route_overrides" / imported["targets"][0])
             self.assertEqual(imported["targets"], [rs.STRATEGY_BUNDLE_RELS["multiplayer"]])
             original = rs.export_route_share(ROOT, kind=rs.KIND_DAILY_LOOT, event_id=45, variant_key="ktm_1738")
             rs.import_route_share(original["code"], ROOT, tmp)
@@ -663,7 +663,7 @@ class AndroidHostExtRouteShareTests(unittest.TestCase):
                 state.write_text(json.dumps(changed), encoding="utf-8")
                 reject()
             state.write_bytes(original)
-            (root / "overrides" / rs.LOOT_RULES_REL).write_bytes(b"{}")
+            (root / "route_overrides" / rs.LOOT_RULES_REL).write_bytes(b"{}")
             reject()
 
     """Test Android Chaquopy JSON endpoints for MA9R1 clipboard import, status, and reset."""

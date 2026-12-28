@@ -69,6 +69,7 @@ class Carousel:
                 self.title, self.page = title, "condition_event_hub"
                 self.entered.append(title)
                 return True
+        self._sweep.complete = True
         return False
 
     def choose(self, run, plan):

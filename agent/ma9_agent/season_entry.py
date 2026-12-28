@@ -27,9 +27,41 @@ KIND_SUBTITLES: dict[str, tuple[str, ...]] = {
 }
 
 
+class SeasonBoundary(RuntimeError):
+    """Transport a chart decision through the legacy season runner."""
+    def __init__(self, *, ended=False):
+        from .engine.chart import Fail, Finish
+        from .engine.recovery import Fault
+        self.decision = (Finish("closed", {"reason": "season_event_ended"}) if ended
+                         else Fail(Fault.TRANSIENT, "season_tab_unconfirmed"))
+        super().__init__("赛事已结束" if ended else "season_tab_unconfirmed")
+
+
+def _tab_words(rows, layout):
+    left, top, right, bottom = layout.bounds_ltrb_to_canvas((285, 617, 423, 715), "center", v_anchor="bottom")
+    if layout.is_ultrawide:
+        left, top = round(.20 * layout.canvas_width), 598
+        right = round(.35 * layout.canvas_width) + layout.safe_inset_left
+    for row in rows:
+        if row.get("confidence", 0) < .82 or len(row.get("box") or ()) != 4:
+            continue
+        x, y, w, h = row["box"]
+        if left <= x+w/2 <= right and top <= y+h/2 <= bottom:
+            yield y+h/2, x+w/2, screen.compact(row["text"])
+
+
 def season_tab_text(rows, layout):
-    rect = layout.bounds_ltrb_to_canvas((285, 627, 423, 715), "center", v_anchor="bottom")
-    return screen.text_in(rows, rect, .82)
+    return "".join(t for _, _, t in sorted(_tab_words(rows, layout)))
+
+
+def season_tab_point(rows, layout):
+    words = sorted(_tab_words(rows, layout))
+    if "".join(t for _, _, t in words) != "赛季赛事":
+        return None
+    # The two lines are right-aligned beside the icon, inside the same tab.
+    x = sum(w[1] for w in words) / len(words)
+    y = sum(w[0] for w in words) / len(words)
+    return round(x - (59 if layout.is_ultrawide else 32)), round(y)
 
 
 def season_label(rows, *, frame=None):
@@ -43,15 +75,37 @@ def neighbor_tabs(rows, layout):
     return tab((495, 627, 640, 715)) == "每日赛事" and tab((714, 627, 858, 715)) == "多人游戏"
 
 
-def season_tab_selected(frame, folder, layout):
-    """An unknown tab cannot confirm a previous selection or scroll."""
-    roi = layout.bounds_ltrb_to_canvas((310, 637, 398, 709), "center", v_anchor="bottom")
-    if screen.match(frame, folder, "selected", roi, .93, fixed_centers=True):
+def season_tab_selected(frame, folder=None, layout=None, rows=None):
+    """White face with a pink top rail. Unknown colours authorize no input."""
+    layout = layout or layout_of_frame(frame)
+    point = season_tab_point(rows, layout) if rows is not None else None
+    if rows is not None and point is None:
+        return None
+    if point is None:
+        point = ((round(.274*layout.canvas_width) + layout.safe_inset_left, 642) if layout.is_ultrawide
+                 else layout.point_to_canvas((325, 666), "center", v_anchor="bottom"))
+    x, y = point
+    face = frame[y-24:y+23, x-53:x+53]
+    rail = frame[max(0, y-82):y-24, x-53:x+53]
+    if not face.size or not rail.size:
+        return None
+    white = (face.min(axis=2) >= 215).mean()
+    b, g, r = cv2.split(rail)
+    pink = ((r > 190) & (g < 110) & (b > 45)).mean(axis=1).max()
+    if white > .53 and pink > .48:
         return True
-    if any(screen.match(frame, folder, path.stem, roi, .92, fixed_centers=True)
-           for path in folder.glob("unselected_*.png")):
+    b, g, r = cv2.split(face)
+    if white < .32 and (b.astype("int16") - r > 22).mean() > .5:
         return False
     return None
+
+
+def season_ended(rows, layout):
+    """Read only the hero timer, never the clock of a neighbouring thumbnail."""
+    return any(screen.compact(row.get("text", "")).replace("：", ":") in ("00:00:00", "00:00:00:00")
+               and row.get("confidence", 0) >= .85 and len(box := row.get("box") or ()) == 4
+               and box[0] + box[2]/2 > layout.canvas_width*.48 and 390 <= box[1] < layout.canvas_height-115
+               for row in rows)
 
 
 def hero_button(canvas, rows, layout, *, domination=False):
@@ -135,14 +189,21 @@ def observe_hero(
     allowed_subs = KIND_SUBTITLES.get(kind, ())
     if not allowed_subs:
         return None
-    raw_hero = screen.text_in(rows, layout.bounds_ltrb_to_canvas((440, 82, 910, 162), "left", v_anchor="top"), 0.80)
+    # A stretched hero starts beyond the expanded sidebar. Keep its title and subtitle together.
+    left = round(layout.canvas_width * .325) if layout.is_ultrawide else 440
+    width = 610 if layout.is_ultrawide else 470
+    area = layout.bounds_ltrb_to_canvas((left, 82, left + width, 162), "left", v_anchor="top")
+    raw_hero = screen.text_in(rows, area, 0.80)
     car = match_catalog_car(raw_hero, vehicles, target_car=target_car)
     if not car:
         return None
-    sub = screen.text_in(rows, layout.bounds_ltrb_to_canvas((440, 155, 650, 238), "left", v_anchor="top"), 0.82)
+    area = layout.bounds_ltrb_to_canvas((left, 155, left + width - 260, 238), "left", v_anchor="top")
+    sub = screen.text_in(rows, area, 0.82)
     matched_sub = next((s for s in allowed_subs if s in sub), None)
     if not matched_sub:
         return None
+    if season_ended(rows, layout):
+        raise SeasonBoundary(ended=True)
     button = hero_button(canvas, rows, layout, domination=kind == "domination")
     if not button:
         return None
@@ -158,13 +219,15 @@ def find_sidebar_card(
     frame=None,
     read_line=None,
 ) -> tuple[str, tuple[int, int]] | None:
-    """Locate a visible card in the ``赛季赛事`` left sidebar ``x in [35, 405], y in [65, 590]``."""
+    """Find a unique matching card in the visible left sidebar."""
     allowed_subs = KIND_SUBTITLES.get(kind, ())
     if not allowed_subs:
         return None
     veh_tuple = tuple(vehicles)
     layout = layout_of_frame(frame)
     left, top, right, bottom = layout.bounds_ltrb_to_canvas((35, 95, 395, 585), "left", v_anchor="top")
+    if layout.is_ultrawide:
+        right = max(right, round(layout.canvas_width * .325) + layout.safe_inset_left)
     bottom = round(layout.y_to_canvas(585, "bottom"))
     sub_hits: list[tuple[float, str]] = []
     for r in rows:
@@ -200,7 +263,7 @@ def find_sidebar_card(
         car = match_catalog_car(raw_title, veh_tuple, target_car=target_car)
         if car:
             tap_y = max(95, min(bottom-10, int(round(sub_cy + 16))))
-            candidates.append((car, (left+177, tap_y)))
+            candidates.append((car, ((left+right)//2 if layout.is_ultrawide else left+177, tap_y)))
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1 and target_car:
@@ -222,11 +285,7 @@ def open_season_event(
     target_car: str | None = None,
     inside_predicate=None,
 ) -> str | None:
-    """Enter a ``赛季赛事`` event from the Home screen if ``s`` is currently on Home.
-
-    Returns the matched catalog car name when entered from Home, or ``None`` if ``s`` is
-    already inside the event page (leaving ``s`` to verify its in-event screen directly).
-    """
+    """Enter only after observing the selected season tab."""
     rows = getattr(s, "rows", [])
     if inside_predicate is not None and inside_predicate():
         return None
@@ -236,30 +295,28 @@ def open_season_event(
     if kind == "weekend_rampage" and is_mp_weekend_showdown(rows, frame=s.frame) and not season_label(rows, frame=s.frame):
         raise RuntimeError("season_mp_showdown_mismatch: 当前页面为多人游戏『周末对决』，非赛季赛事『周末爆冲』")
     home = navigation_template(getattr(s, "bundle_root", s.root))
-    if not season_label(rows, frame=s.frame):
-        on_home_tabs = neighbor_tabs(rows, layout) or (
-            getattr(s, "frame", None) is not None
-            and route(s.frame, rows, "main", home) in (("ready", "main_tabs"), ("ready", "hub"))
-        )
-        if not on_home_tabs:
-            return None
+    if (not season_label(rows, frame=s.frame) and not neighbor_tabs(rows, layout)
+            and route(s.frame, rows, "main", home) not in (("ready", "main_tabs"), ("ready", "hub"))):
+        return None
     folder = s.images / "navigation/home/season"
-    tab_point = layout.point_to_canvas((325, 666), "center", v_anchor="bottom")
+    unconfirmed = switches = 0
     upper = layout.point_to_canvas((210, 160), "left", v_anchor="top")
     lower = layout.point_to_canvas((210, 520), "left", v_anchor="bottom")
     previous_action = None
     scroll_dir = -1  # -1 = swipe up (scroll down list), +1 = swipe down (scroll up list)
     reversals = 0
     prev_strip = None
-    switched_tab = False
 
     for attempt in range(26):
+        if unconfirmed >= 8:
+            raise SeasonBoundary()
         if attempt:
             s.read(0.42)
         require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
         require(not event_menu_warning(s.frame, s.rows), "赛季入口有价格、确认提示或商店，未操作")
         if inside_predicate is not None and inside_predicate():
             return getattr(s, "featured_car", None)
+        unconfirmed += 1
         reason = guard_reason(s.frame, s.rows)
         if reason:
             previous_action = None
@@ -270,14 +327,15 @@ def open_season_event(
         ):
             previous_action = None
             continue
-        selected = season_tab_selected(s.frame, folder, layout)
+        selected = season_tab_selected(s.frame, folder, layout, s.rows)
         if selected is not True:
-            if selected is False and not switched_tab:
+            if selected is False and switches < 2:
+                tab_point = season_tab_point(s.rows, layout)
                 candidate = ("切换赛季赛事", None, tab_point)
-                if candidate == previous_action:
+                if previous_action and previous_action[0] == candidate[0] and max(abs(a-b) for a,b in zip(previous_action[2], tab_point)) <= 8:
                     s.save()
                     s.tap(*tab_point, "切换赛季赛事")
-                    switched_tab = True
+                    switches += 1
                     previous_action = None
                     s.read(1.5)
                 else:
@@ -286,7 +344,7 @@ def open_season_event(
                 previous_action = None
             continue
 
-        # 1. Check if the right hero banner already matches the target event.
+        unconfirmed = 0
         hero = observe_hero(s.rows, s.frame, s.vehicles, kind=kind, target_car=target_car)
         if hero is not None:
             candidate = ("进入赛季赛事", hero.car, hero.cta_point)
@@ -346,5 +404,7 @@ def open_season_event(
         else:
             s.swipe(upper, lower, 480)
 
+    if unconfirmed:
+        raise SeasonBoundary()
     label_cn = KIND_SUBTITLES.get(kind, (kind,))[0]
     raise RuntimeError(f"赛季赛事中未找到匹配的{label_cn}" + (f"（{target_car}）" if target_car else ""))
