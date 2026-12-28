@@ -9,7 +9,7 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact
-from ..screen_risk import CRITICAL, SPEND, spend_text
+from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_overlay
 from .evidence import Observation, Risk, RiskReport, purchase_visual
 from .page_rois import MODAL_GUARD_ROIS
@@ -94,14 +94,15 @@ _TITLE = re.compile(
 
 
 def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
-    """Only a system interruption, explicit dialog title or confirmed purchase geometry vetoes navigation."""
+    """Stop on real prices outside store grids, confirmed dialogs or critical interruptions."""
     obs = getattr(obs_or_seen, "obs", obs_or_seen)
     if CRITICAL.search(obs.text.upper()):
         return True
     layout = action_layout(obs.frame)
     if not layout:
         return False
-    if purchase_visual(obs.frame):
+    if (_MONEY.search(spend_text(obs.rows, frame=obs.frame)) and not store_grid(obs.rows, frame=obs.frame)
+            or purchase_visual(obs.frame)):
         return True
     bounds = layout.bounds_ltrb_to_canvas((210, 75, 1070, 606), "center", v_anchor="center")
     rows = [row for row in obs.rows
@@ -109,6 +110,9 @@ def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
             and bounds[0] <= pt[0] < bounds[2] and bounds[1] <= pt[1] < bounds[3]]
     lines = spend_text(rows, frame=obs.frame)
     if _DECISION.search(lines) or any(_TITLE.fullmatch(compact(r.get("text")).rstrip(":：")) for r in rows):
+        return True
+    decision = layout.bounds_ltrb_to_canvas((360, 190, 920, 580), "center", v_anchor="center")
+    if any(w.text.upper() in {"确认", "确定", "CONFIRM"} for w in obs.evidence.region(decision, .75)):
         return True
     if not _two_buttons(obs.frame, layout):
         return False
@@ -225,6 +229,11 @@ def navigation_risk(seen, target):
                 or button_risk(local, target.point, size=target.size, label=label)):
             return RiskReport(Risk.DIALOG, ("unsafe_control",))
         return seen.risk
+    if seen.page == "receipt":
+        from .receipt_trade import single_receipt_continue
+
+        if target != seen.read.controls.get("继续") or not single_receipt_continue(obs, target):
+            return RiskReport(Risk.DIALOG, ("unsafe_control",))
     close = label in _CLOSE_TARGETS
     shop = seen.page == "shop.pack_detail" or seen.facts.get("nav_node") == "shop.pack_detail"
     guide = seen.page == "daily_gallery" and seen.facts.get("guide") and target == seen.read.controls.get("关闭引导")

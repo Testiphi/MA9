@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 
+import cv2
+import numpy as np
+
 from ..screen_evidence import center, compact
 from ..viewport import layout_of_frame
 from .evidence import Control, Observation
@@ -30,8 +33,6 @@ def receipt_pixels(frame, patch):
     # A warm display can lower even pure white beneath the nominal blue threshold.
     # Require matching highlights on the earned cards, away from both the button
     # and the overlay. A coloured button cannot calibrate itself.
-    import numpy as np
-
     if patch.size and int(patch[:, :, 0].max()) < 205:
         h = frame.shape[0]
         cards = frame[h//4:2*h//3:3, ::3, :3]
@@ -64,6 +65,27 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     return float(white.mean()) >= 0.42 and float((white | dark_ink | neutral).mean()) >= 0.88
 
 
+def single_receipt_continue(obs: Observation, button: Control) -> bool:
+    """Require a single white exit and no second action in the bottom action strip."""
+    frame = obs.frame
+    if not _is_white_continue_button(frame, button):
+        return False
+    x, y = button.point
+    top = frame.shape[0] - 110
+    labels = [w for w in obs.evidence.words if w.y >= top]
+    if len(labels) != 1 or labels[0].text != "继续" or labels[0].point != button.point:
+        return False
+    # A second CTA may have no OCR at all. Use its solid face regardless of hue.
+    bright = (frame[top:].max(axis=2) >= 145).astype(np.uint8)
+    solid = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((11, 25), np.uint8))
+    faces = [(a, b, w, h) for a, b, w, h, n in cv2.connectedComponentsWithStats(solid)[2][1:].tolist()
+             if w >= 70 and h >= 23 and n >= .45*w*h]
+    if len(faces) != 1:
+        return False
+    a, b, w, h = faces[0]
+    return a <= x < a+w and b <= y-top < b+h
+
+
 def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None) -> tuple:
     """Match 1..N printed conversion pairs on passive receipts."""
     frame = obs.frame
@@ -77,6 +99,11 @@ def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control |
         if cap.score < 0.70 or not _TRADE_CAPTION_RE.fullmatch(cap.text):
             continue
         if not (36 <= cap.x <= layout.canvas_width - 36):
+            continue
+        # A currency-shaped OCR glyph alone does not prove a trade conversion.
+        l, t = max(0, round(cap.x-cap.width/2)), max(0, round(cap.y-cap.height/2))
+        patch = frame[t:t+round(cap.height), l:l+round(cap.width)]
+        if not patch.size or (cv2.inRange(patch, (0, 0, 155), (185, 115, 255)) > 0).mean() < .2:
             continue
         if any(
             w is not cap and abs(w.y - cap.y) <= 12 * scale and 32 * scale <= abs(w.x - cap.x) <= 155 * scale
@@ -113,8 +140,6 @@ def receipt_stats(obs, storage, read_line, button):
     if len(captions) != 1 or "表情符号" in obs.text:
         return (), {}, passive_trade_pairs(obs, is_passive=True, button=button)
     # A second active action makes passive wallet attribution uncertain.
-    import cv2
-    import numpy as np
     lower = obs.frame[obs.frame.shape[0]//2:]
     if cv2.erode(cv2.inRange(lower, (0, 190, 135), (110, 255, 255)), np.ones((17, 58), np.uint8)).any():
         return (), {}, ()

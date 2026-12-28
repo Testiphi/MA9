@@ -3,7 +3,7 @@ from dataclasses import replace
 from functools import partial
 import os
 from pathlib import Path
-from unittest import TestCase, skipUnless
+from unittest import SkipTest, TestCase, skipUnless
 from unittest.mock import Mock
 
 import cv2
@@ -103,6 +103,10 @@ class SyntheticVision(TestCase):
         self.assertEqual(review(seen), Verdict.SENT)
         for cue in ("¥6", "￥30", "$2", "€5", "35元", "付款", "50蓝币", "购买", "消耗", "35"):
             self.assertNotEqual(review(read(f, [*rows, word(cue, 1180, 636, 48)])), Verdict.SENT, cue)
+        for cash in ("¥9", "€30", "￥30", "99元", "$99"):
+            suspect = read(f, [*rows, word(cash, 125, 245, 65)])
+            self.assertTrue(positive_spend_modal(suspect))
+            self.assertNotEqual(review(suspect), Verdict.SENT)
         for cue in ("收银台", "补充票券", "加油", "掉落几率", "断网", "异地登录"):
             self.assertTrue(positive_spend_modal(read(f, [*rows, word(cue, 560, 170)])), cue)
         for bright in (20, 245):
@@ -115,7 +119,7 @@ class SyntheticVision(TestCase):
 
     def test_gallery_entry_states_and_neighbour_prices(self):
         f, rows, (x, y) = _fixture((1280, 720, 0), "selected")
-        rows += [word("领取", x+86, y-10, 44), word("¥9", x-150, y-10, 60)]
+        rows += [word("领取", x+86, y-10, 44), word("9票", x-150, y-10, 60)]
         def check(frame, expected, words=rows):
             seen = read(frame, words)
             self.assertTrue(seen.facts["loot_selected"])
@@ -123,6 +127,8 @@ class SyntheticVision(TestCase):
             self.assertEqual("战利品入口" in seen.read.controls, expected.endswith("_ready"))
             return seen
         ready = check(f, "enter_ready")
+        priced = read(f, [*rows, word("¥9", x-150, y-10, 60)])
+        self.assertNotEqual(review(priced, "战利品入口", Effect.OPEN), Verdict.SENT)
         self.assertEqual(review(ready, "战利品入口", Effect.OPEN), Verdict.SENT)
         check(f, "button_risk_vetoed", [*rows, word("5", x+56, y-10, 15)])
         check(bind_capture(f.copy(), overlay=(x+69, y-20, x+97, y+5)), "button_occluded_by_overlay")
@@ -130,7 +136,11 @@ class SyntheticVision(TestCase):
         f[y-22:y+22, x-85:x+85] = (5, 205, 250)
         check(f, "claim_not_matched")
         f[y-22:y+22, x-85:x+85] = 33
-        check(f, "no_green_button")
+        faded = check(f, "enter_ready")
+        self.assertEqual(faded.read.controls["战利品入口"].size, (62, 32))
+        check(f, "button_risk_vetoed", [*rows, word("付款", x-15, y-10, 30)])
+        check(bind_capture(f.copy(), overlay=(x+21, y, x+39, y+22)), "button_occluded_by_overlay")
+        check(f, "no_green_button", [r for r in rows if r["text"] != "进入"])
 
     def test_only_underlined_loot_claim_can_be_selected(self):
         for h, width, scale in ((720, 1280, 1.), (802, 1280, 802/720),
@@ -145,9 +155,11 @@ class SyntheticVision(TestCase):
                 f[y-220:y-30, 330:570] = 30
                 f[top:top+a, left:left+b] = art
                 f[y-17:y+17, 570:770] = (5, 205, 250)
-                rows = [*tile.rows, word("领取", 646, y-12, 48), word("¥35", 700, y-12, 60)]
+                rows = [*tile.rows, word("领取", 646, y-12, 48), word("35票", 700, y-12, 60)]
                 seen = read(f, rows)
                 self.assertEqual(seen.facts["entry_state"], "claim_ready")
+                priced = read(f, [*rows, word("¥35", 700, y-12, 60)])
+                self.assertNotEqual(review(priced, "战利品入口", Effect.OPEN), Verdict.SENT)
                 self.assertEqual(seen.read.controls["战利品入口"].point, (450, y))
                 self.assertEqual(review(seen, "战利品入口", Effect.OPEN), Verdict.SENT)
                 f[y-17:y+17, 570:770] = (33, 240, 166)
@@ -199,6 +211,10 @@ class SyntheticVision(TestCase):
 class RecordedVision(TestCase):
     @classmethod
     def setUpClass(cls):
+        try:
+            import onnxruntime
+        except ImportError as exc:
+            raise SkipTest("onnxruntime not installed") from exc
         from tools.replay_android_ocr import AndroidReplayOcr
 
         models = Path(os.environ.get("MA9_OCR_MODELS", ROOT / "assets/resource/model/ocr"))
@@ -277,5 +293,9 @@ class RecordedVision(TestCase):
                 self.assertNotEqual(review(read(covered, rows)), Verdict.SENT)
                 for cue in ("支付", "¥68", "蓝币", "50"):
                     self.assertNotEqual(review(read(f, [*rows, word(cue, x+42, y-12, 36)])), Verdict.SENT)
+                for color in ((255, 255, 255), (0, 160, 245), (26, 220, 125)):
+                    extra = f.copy()
+                    extra[y-28:y+28, 100:304] = color
+                    self.assertNotEqual(review(read(extra, rows)), Verdict.SENT)
                 f[y-12:y+13, x+50:x+75] = (243, 111, 16)
                 self.assertNotEqual(review(read(f, rows)), Verdict.SENT)

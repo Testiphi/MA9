@@ -439,7 +439,7 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
     """
     canvas, layout = try_to_height_720p(frame)
     suspects = [r for r in rows if compact(r.get("text")) in ("¥", "£", "$", "€")
-                and 0 <= confidence(r, 1) < .55]
+                and 0 <= confidence(r, 1) < .45]
     if len(suspects) != 1 or canvas is None:
         return rows
     mw, mh = canvas.shape[1], canvas.shape[0]

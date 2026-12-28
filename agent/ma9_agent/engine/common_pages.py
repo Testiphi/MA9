@@ -402,15 +402,15 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    if button.label == "继续" and not _is_white_continue_button(obs.frame, button):
-        return PageRead((button.label,))
+    titles = _token_titles(obs)
+    if not _is_white_continue_button(obs.frame, button):
+        return PageRead((button.label,), explained=titles)
     identity, facts, pairs = (), {}, ()
-    if button.label == "继续":
-        try:
-            identity, facts, pairs = receipt_stats(obs, _storage(root) if root else None, read_line, button)
-        except (OSError, ValueError, RuntimeError):
-            pass  # A missing optional asset cannot invalidate the observed receipt.
-    return PageRead((button.label, *identity), facts, {"继续": button}, (*_token_titles(obs), *pairs))
+    try:
+        identity, facts, pairs = receipt_stats(obs, _storage(root) if root else None, read_line, button)
+    except (OSError, ValueError, RuntimeError):
+        pass  # A missing optional asset cannot invalidate the observed receipt.
+    return PageRead((button.label, *identity), facts, {"继续": button}, (*titles, *pairs))
 
 
 def promotion(obs: Observation, root: Path | None = None):

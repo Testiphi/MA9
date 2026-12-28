@@ -90,7 +90,7 @@ def _covered_claim_guide(obs: Observation, directory: Path, layout) -> bool:
 
 
 def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> bool:
-    if obs.frame is None or obs.once(navigation_modal):
+    if obs.frame is None or obs.once(navigation_modal) or _gallery_prompt(obs):
         return False
     if "精选奖励" not in obs.text:
         return bool(images is not None and layout.is_ultrawide
@@ -231,6 +231,36 @@ def _art_preview(obs, images):
     return (cx, cy) if safe_card_body(obs, (cx, cy)) else None
 
 
+def _gallery_prompt(obs):
+    # Standalone dialog captions, never a substring of pass or event descriptions.
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((180, 180, 1100, 530), "stretch", v_anchor="center")
+    return any(w.text in {"购买", "充值", "确认", "确定", "价格"} for w in obs.evidence.region(area, .75))
+
+
+def _faded_entry(obs):
+    """A unique bottom caption can stand in for a faded face. Keep the tap inside its OCR box."""
+    h = obs.frame.shape[0]
+    labels = [word for word in obs.evidence.words if word.text == "进入" and h-100 <= word.y < h-12]
+    if not labels:
+        return None, "no_green_button"
+    if len(labels) != 1 or _gallery_prompt(obs):
+        return None, "title_without_action"
+    word = labels[0]
+    if not (word.score >= .90 and 20 <= word.width <= 150 and 14 <= word.height <= 60):
+        return None, "title_without_action"
+    control = Control("进入", word.point, (round(word.width), round(word.height)), navigates=True)
+    x, y, width, height = control.box
+    if _overlap(capture_overlay(obs.frame), (x, y, x+width, y+height)):
+        return None, "button_occluded_by_overlay"
+    # A split price or action immediately touching the caption makes the caption ambiguous.
+    if any(other is not word and abs(other.y-word.y) < height/2
+           and abs(other.x-word.x) <= (width+other.width+height)/2 for other in obs.evidence.words):
+        return None, "button_risk_vetoed"
+    if button_risk(obs, word.point, label="进入", button_rect=control.box):
+        return None, "button_risk_vetoed"
+    return control, "enter_ready"
+
+
 def _gallery_entry(obs, images, read_line):
     frame = obs.frame
     cover = capture_overlay(frame)
@@ -260,7 +290,7 @@ def _gallery_entry(obs, images, read_line):
                          _overlap(cover, (w.x-w.width/2, w.y-w.height/2, w.x+w.width/2, w.y+w.height/2))
                          for w in obs.evidence.words):
             return None, "button_occluded_by_overlay"
-        return None, "no_green_button"
+        return _faded_entry(obs)
     l, t, w, h = face
     if _overlap(cover, (l, t, l+w, t+h)):
         return None, "button_occluded_by_overlay"
@@ -332,7 +362,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         if tile_pt is not None and not button_risk(obs, tile_pt, size=(110, 90), label="战利品卡片", artwork=True):
             tile_diag["card_hit"] = 1
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
-        elif semantic and tile_pt is None:
+        elif semantic and tile_pt is None and not _gallery_prompt(obs):
             for i, point in enumerate(slots):
                 controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
 

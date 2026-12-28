@@ -150,11 +150,11 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
     if SPEND.search(spend_text(rows, frame=frame)) or "交易价格" in words.all_text:
         from .engine.common_pages import _token_titles
         from .engine.evidence import Control as EngControl, Observation
-        from .engine.receipt_trade import _is_white_continue_button, passive_trade_pairs
+        from .engine.receipt_trade import passive_trade_pairs, single_receipt_continue
 
         button = EngControl("继续", word.point, (140, 50))
         passive_obs = Observation(0, 0., frame, tuple(rows))
-        if re.search(r"[¥￥$€元円]|充值|支付", passive_obs.text) or not _is_white_continue_button(frame, button):
+        if re.search(r"[¥￥$€元円]|充值|支付", passive_obs.text) or not single_receipt_continue(passive_obs, button):
             return None
         # Verify trade captions and amounts separately from isolated token award titles.
         titles = _token_titles(passive_obs)

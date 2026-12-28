@@ -11,7 +11,7 @@ from ..vision import AmbiguousTemplate, match_template
 from .evidence import Control, PageRead
 from .rank_claim_hub import _clear
 from .menu_evidence import button_risk, positive_spend_modal
-from .receipt_trade import _is_white_continue_button
+from .receipt_trade import single_receipt_continue
 
 
 def _art(frame, directory, name, bounds, minimum, *, vertical="center"):
@@ -90,7 +90,7 @@ def rank_claim_receipt(obs, *, images, prize):
     _, button = marks
     explained = tuple(r for r, w in zip(obs.rows, obs.evidence.words) if w is cards[0])
     if (len(explained) != 1 or not _clear(obs, explained) or obs.once(positive_spend_modal)
-            or not _is_white_continue_button(obs.frame, button)
+            or not single_receipt_continue(obs, button)
             or button_risk(obs, button.point, size=button.size)):
         return None
     return PageRead((prize, button.point), controls={"rank_continue": button}, explained=explained)

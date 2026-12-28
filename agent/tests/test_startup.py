@@ -132,7 +132,10 @@ class StartupTests(TestCase):
         words = [ui.word("车辆选择",108,87), ui.word("为雄鹰之城“前往码头”赛道选择车辆",212,114),
                  ui.word("自动选择",1048,671)]
         home = navigation_template(ui.ROOT)
-        self.assertEqual(route(frame,words,"gauntlet",home), ("back_duel_selection",(38,30)))
+        # A verified narrow chevron takes precedence over the legacy duel fallback.
+        self.assertEqual(route(frame, words, "gauntlet", home), ("back_duel_selection", (40, 30)))
+        with patch("ma9_agent.navigation.back_arrow_point", return_value=None):
+            self.assertEqual(route(frame, words, "gauntlet", home), ("back_duel_selection", (38, 30)))
         self.assertNotEqual(route(frame,words[:2],"gauntlet",home)[0],"back_duel_selection")
         with self.assertRaises(Halt):
             route(frame,words+[ui.word("是否放弃挑战",512,353)],"gauntlet",home)
