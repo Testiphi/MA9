@@ -377,7 +377,7 @@ class DailyEventHost:
         return doc, "loading_ocr"
 
     def _gap(self, frame: np.ndarray) -> str | None:
-        seen = self.host.identify(frame)
+        seen = self.host.observer.identify_after_hud_gap(frame, fallback=self.host.identify)
         if seen.page in ("solo_result", "standings"):
             t = seen.facts.get("race_time")
             return f"receipt:time:{t}" if t else "receipt:solo"

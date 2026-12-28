@@ -21,7 +21,7 @@ from typing import Any
 import cv2
 
 from .milestone_archive import archive_star_or_unlock, record_session_event
-from .nav_index import NavEdge, NavExplorer, ScreenObservation
+from .nav_index import NavExplorer, ScreenObservation
 from .reward_controls import checked, free_pack, milestone, mission_claim, reward_control
 from .screen_evidence import compact, confidence, merged, only
 from .screen_risk import CRITICAL, spend_text
@@ -376,49 +376,9 @@ class FreeRewardsSession:
         self.explorer.navigate_to("home.*")
 
     def process_daily_goals(self) -> None:
-        self.explorer.emit_log("免费福利 · 检查每日目标")
-        obs = self.explorer.navigate_to("missions.daily_goals")
-        if not obs.node_id.startswith("missions."):
-            self.report.skipped_targets.append("daily_goals")
-            self.explorer.emit_log("每日目标 · 未进入任务面板，安全跳过")
-            return
-        if obs.node_id != "missions.daily_goals" and not self.explorer.last_nav_aborted:
-            obs = self.explorer.execute_edge(
-                NavEdge("missions_tab:daily_goals", "missions.*", "missions.daily_goals", "tap", (311, 110), "center", "center")
-            )
-        if obs.node_id != "missions.daily_goals":
-            self.report.skipped_targets.append("daily_goals")
-            self.explorer.emit_log(f"每日目标 · 无法切至目标页签（当前 {obs.node_id}），安全跳过")
-            self.explorer.navigate_to("home.*")
-            return
+        from .daily_goal_rewards import run_daily_goals
 
-        for _ in range(7):
-            frame2, rows2, obs2, stable = wait_missions_panel(self.explorer, "missions.daily_goals")
-            if obs2.node_id != "missions.daily_goals":
-                break
-            if not stable:
-                self.explorer.emit_log("每日目标 · 列表同步尚未稳定，安全跳过不误点")
-                break
-            claimable = obs2.discovered.get("claimable_missions", [])
-            if not claimable:
-                break
-            if not self.claiming:
-                self.report.inspected_available["daily_goals"] = [c["label"] for c in claimable]
-                break
-            target = claimable[0]
-            bx, by = target["center"]
-            self.explorer.emit_log("每日目标 · 点击领取")
-            self.explorer.tap_canvas(bx, by)
-            self.explorer.sleep(1.0)
-            # Check if claiming triggered the combo daily pack reveal
-            _fa, _ra, obsa = self.explorer.observe()
-            if obsa.node_id == "reward.reveal":
-                self._settle_pack_opening("missions.", source="每日目标礼包")
-            goal_label = target["label"] or "每日目标"
-            self.report.daily_goals_claimed.append(goal_label)
-            record_session_event(self.explorer.root, "daily_goal", "领取每日目标", goal=goal_label)
-
-        self.explorer.navigate_to("home.*")
+        run_daily_goals(self)
 
     def process_club_milestone(self) -> None:
         self.explorer.emit_log("免费福利 · 检查俱乐部里程碑")
@@ -481,6 +441,8 @@ class FreeRewardsSession:
         self.explorer.navigate_to("home.*")
 
     def _should_abort_session(self) -> bool:
+        if self.report.status != "completed":
+            return True
         if self.explorer.total_edges_executed >= self.explorer.max_total_edges:
             self.report.status = "step_limit_stopped"
             self.explorer.emit_log("免费福利 · 已达安全步数上限，自动结束防循环")

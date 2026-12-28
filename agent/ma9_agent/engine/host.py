@@ -259,7 +259,7 @@ class RaceHost:
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST
 
     def _gap(self, frame):
-        seen = self.host.identify(frame)
+        seen = self.host.observer.identify_after_hud_gap(frame, fallback=self.host.identify)
         if seen.page in ("standings", "solo_result") and seen.facts.get("race_time"):
             return "receipt:time:" + str(seen.facts["race_time"])
         if seen.page == "solo_result":

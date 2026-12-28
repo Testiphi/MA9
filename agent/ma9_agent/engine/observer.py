@@ -18,7 +18,8 @@ import math
 from typing import Any, Callable, Sequence
 
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
-from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list
+from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
+from .result_candidates import read_only_result, result_regions
 
 
 class Outdated(RuntimeError):
@@ -172,6 +173,37 @@ class Observer:
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
         del force_ocr  # Every look runs fresh OCR (L1 anchor ROI when hinted, L2 full-frame on fallback).
         return self.read(self.glance(), force_full=force_full)
+
+    def identify_after_hud_gap(
+        self, frame: Any, *, fallback: Callable[[Any], Sighting] | None = None,
+    ) -> Sighting:
+        """Try a read-only result candidate and fall back to unrestricted identification."""
+        identify = self.identify if fallback is None else fallback
+        self.check()
+        provider = self._roi_provider
+        if provider is not None and self._batch_roi is not None:
+            rects = result_regions(frame, provider)
+            if rects:
+                began = self.clock.monotonic()
+                try:
+                    rows = self._run_roi_ocr(frame, rects)
+                except Stopped:
+                    raise
+                except Exception:
+                    self.check()
+                    return identify(frame)
+                finished = self.clock.monotonic()
+                self.ocr_calls += 1
+                self.roi_ocr_calls += 1
+                self.check()
+                shot = Observation(0, began, frame, rows, done=began, complete=False, ocr_done=finished)
+                candidate = read_only_result(self.catalog.read(shot))
+                if candidate is not None:
+                    self.last_roi_mode = "result_candidate"
+                    self.last_pixel_ratio = roi_union_pixels(rects, frame.shape) / (frame.shape[0] * frame.shape[1])
+                    self.invalidate_cache()
+                    return candidate
+        return identify(frame)
 
     def identify(self, frame: Any) -> Sighting:
         began = self.clock.monotonic()
