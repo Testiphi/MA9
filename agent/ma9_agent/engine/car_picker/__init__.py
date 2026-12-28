@@ -17,6 +17,15 @@ from .policy import (
     canonical_car_key,
 )
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance, is_loot_left_origin
+from .slot_ranges import (
+    SlotIndexTracker,
+    SlotSpecParseResult,
+    decide_by_slot_order,
+    format_compact_slot_spec,
+    format_slot_summary_zh,
+    parse_car_slot_spec,
+    parse_car_slot_spec_detailed,
+)
 from .trial_vision import (
     TrialCardReader,
     TrialDivider,
@@ -48,6 +57,8 @@ __all__ = [
     "PickerStatus",
     "PolicyAction",
     "ScanSummary",
+    "SlotIndexTracker",
+    "SlotSpecParseResult",
     "TRIAL_TIER_ORDER",
     "TrialCarPolicy",
     "TrialCardReader",
@@ -57,8 +68,11 @@ __all__ = [
     "candidate_keys",
     "canonical_car_key",
     "carousel_distance",
+    "decide_by_slot_order",
     "detect_trial_cards",
     "detect_trial_dividers",
+    "format_compact_slot_spec",
+    "format_slot_summary_zh",
     "is_loot_left_origin",
     "is_regulated_ribbon",
     "is_trial_garage_frame",
@@ -66,6 +80,8 @@ __all__ = [
     "is_trial_right_tail",
     "load_picker_catalog",
     "match_in_columns",
+    "parse_car_slot_spec",
+    "parse_car_slot_spec_detailed",
     "read_trial_top_tabs",
     "trial_swipe_points",
 ]

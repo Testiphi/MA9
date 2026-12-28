@@ -13,6 +13,7 @@ import re
 from typing import Mapping, Protocol, Sequence
 import unicodedata
 
+from .slot_ranges import decide_by_slot_order
 from .types import CarCandidate, PolicyAction, ScanSummary
 
 DEFAULT_LOOT_PRIORITY: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
@@ -119,17 +120,13 @@ class LootCarPolicy:
         visible: Sequence[CarCandidate],
         summary: ScanSummary,
     ) -> tuple[PolicyAction, CarCandidate | None, str]:
-        by_slot = {c.slot: c for c in visible if c.slot is not None}
-        slots = [s for s in self.slot_order if s in by_slot]
-        for target_slot in sorted(slots, key=lambda s: not self.preferred(by_slot[s])):
-            cand = by_slot.get(target_slot)
-            if cand is not None and self.is_eligible(cand):
-                return PolicyAction.PICK, cand, f"slot_{target_slot}_ready"
-        if summary.swept_to_end or summary.at_right_edge:
-            return self._finish_without_pick(summary)
-        if summary.swipes >= summary.max_swipes:
-            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
-        return PolicyAction.SCROLL_NEXT, None, "seek_slot"
+        return decide_by_slot_order(
+            self.slot_order,
+            visible,
+            summary,
+            is_eligible=self.is_eligible,
+            prefer=self.preferred,
+        )
 
     def _ordered_targets(self, refuelled: set[str]) -> tuple[str, ...]:
         drained = {canonical_car_key(k) for k in self.drained_ids} - refuelled
@@ -352,6 +349,7 @@ class DailyEventCarPolicy:
     """
 
     priority_cars: tuple[str, ...] = ()
+    slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()
     allow_any_fallback: bool = True
     prefer_highest_score: bool = True
@@ -369,7 +367,7 @@ class DailyEventCarPolicy:
             return False
         if type(candidate.fuel) is not int or candidate.fuel <= 0:
             return False
-        if not self.allow_any_fallback and self.priority_cars:
+        if not self.slot_order and not self.allow_any_fallback and self.priority_cars:
             targets = {canonical_car_key(k) for k in self.priority_cars if canonical_car_key(k)}
             return bool(candidate_keys(candidate) & targets)
         return True
@@ -490,6 +488,13 @@ class DailyEventCarPolicy:
         visible: Sequence[CarCandidate],
         summary: ScanSummary,
     ) -> tuple[PolicyAction, CarCandidate | None, str]:
+        if self.slot_order:
+            return decide_by_slot_order(
+                self.slot_order,
+                visible,
+                summary,
+                is_eligible=self.is_eligible,
+            )
         eligible_visible = [c for c in visible if self.is_eligible(c)]
         targets = self._ordered_targets()
         if targets:

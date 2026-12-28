@@ -489,6 +489,10 @@ internal object OverlayConfigCodec {
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
+            if (id in setOf("daily_events", "season_events")) {
+                val spec = config.carSlotSpecFor(id)
+                if (spec.isNotEmpty()) race.put("car_slot_spec", spec)
+            }
             root.put(id, race)
         }
         root.put("queue", queue)
@@ -507,6 +511,7 @@ internal object OverlayConfigCodec {
         loot.put("budget_minutes", config.lootBudgetMinutes)
         loot.put("skip_cooldown", config.skipLootCooldown)
         loot.put("auto_navigate", config.dailyLootAutoNavigate)
+        if (config.lootCarSlotSpec.isNotEmpty()) loot.put("car_slot_spec", config.lootCarSlotSpec)
         root.put("daily_loot", loot)
 
         val host = JSONObject()
@@ -581,6 +586,13 @@ internal object OverlayConfigCodec {
             if (wantsRace && (changedEvent || changedStage)) diffs.add(slot.title + "目标已变更，先预演")
             if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
             config.selectRaceMode(id, mode)
+            if (id in setOf("daily_events", "season_events") && event?.has("car_slot_spec") == true) {
+                val nextSpec = event.optString("car_slot_spec", "").trim().take(160)
+                if (nextSpec != config.carSlotSpecFor(id)) {
+                    config.setCarSlotSpecFor(id, nextSpec)
+                    diffs.add("${slot.title}顺位：${nextSpec.ifEmpty { "自动" }}")
+                }
+            }
         }
         obj.optJSONObject("free_rewards")?.let { fr ->
             if (fr.has("mode")) {
@@ -623,6 +635,13 @@ internal object OverlayConfigCodec {
             }
             applyBool(diffs, "战利品·主页切入", config.dailyLootAutoNavigate, dl, "auto_navigate") {
                 config.dailyLootAutoNavigate = it
+            }
+            if (dl.has("car_slot_spec")) {
+                val nextSpec = dl.optString("car_slot_spec", "").trim().take(160)
+                if (nextSpec != config.lootCarSlotSpec) {
+                    config.lootCarSlotSpec = nextSpec
+                    diffs.add("战利品顺位：${nextSpec.ifEmpty { "自动" }}")
+                }
             }
         }
 

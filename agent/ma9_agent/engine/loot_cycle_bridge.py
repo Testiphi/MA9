@@ -368,6 +368,10 @@ def run_android_loot_task(
     if cycle is not None and live and getattr(cycle, "duration", 0):
         hours = min(hours, max(0.05, float(cycle.remaining()) / 3600.0))
     loot_opts: dict[str, Any] = {"track": str(opts.get("track", "自动识别") or "自动识别")}
+    if opts.get("car_order"):
+        loot_opts["car_order"] = opts["car_order"]
+    if opts.get("car_slot_spec"):
+        loot_opts["car_slot_spec"] = str(opts["car_slot_spec"])
     if live and opts.get("allow_free_fuel_fast_forward") is True:
         loot_opts["allow_free_fuel_fast_forward"] = True
     summary = execute_fn(

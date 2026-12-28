@@ -14,6 +14,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.widget.doAfterTextChanged
+import com.ma9.host.runtime.CarSlotRangeParser
 
 internal class MpCarListPanel(
     private val context: Context,
@@ -22,12 +23,14 @@ internal class MpCarListPanel(
 ) {
     private val clipboard = rawContext.getSystemService(ClipboardManager::class.java)
     private val store = MpCarListStore(rawContext)
+    private val slotStore = MpLeagueSlotStore(rawContext)
     private lateinit var lists: MpCarLists
     private var league = ""
     private var clipboardRequest = 0
 
     private val body = column()
     private val tabs = column()
+    private val leagueSlotBox = column()
     private val suggestions = column()
     private val order = column()
     private val preview = column()
@@ -77,6 +80,7 @@ internal class MpCarListPanel(
             doAfterTextChanged { renderSearch() }
         }
         body.addView(tabs)
+        body.addView(leagueSlotBox, OverlayWidgets.vMargin(context, topDp = 6f))
         body.addView(search, OverlayWidgets.vMargin(context, topDp = 6f))
         body.addView(suggestions)
         body.addView(order)
@@ -101,8 +105,57 @@ internal class MpCarListPanel(
             }
             tabs.addView(buttonRow(*buttons.toTypedArray()))
         }
+        renderLeagueSlots()
         renderOrder()
         renderSearch()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun renderLeagueSlots() {
+        leagueSlotBox.removeAllViews()
+        if (league.isEmpty()) return
+        val currentSpec = slotStore.readLeagueSpec(league)
+        val emptyHint = "留空=按本段优先车单"
+        val previewTv = note(CarSlotRangeParser.parse(currentSpec, maxSlot = 200, emptyHint = emptyHint).summaryZh)
+        val etSlots = EditText(context).apply {
+            isSingleLine = true
+            textSize = 11.5f
+            hint = "本段顺位快捷输入（如 1-12，留空按车名）"
+            filters = arrayOf(InputFilter.LengthFilter(120))
+            setText(currentSpec)
+            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+            setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_SUBTLE, 1f)
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP) setImeFocusable(true, view)
+                false
+            }
+            doAfterTextChanged { ed ->
+                val parsed = CarSlotRangeParser.parse(ed?.toString().orEmpty(), maxSlot = 200, emptyHint = emptyHint)
+                previewTv.text = parsed.summaryZh
+            }
+        }
+        val row = line().apply {
+            addView(etSlots, remainder())
+            addView(
+                button("保存顺位") {
+                    setImeFocusable(false, null)
+                    runCatching {
+                        val saved = slotStore.saveLeagueSpec(league, etSlots.text.toString())
+                        previewTv.text = saved.summaryZh
+                        showStatus(
+                            if (saved.slots.isEmpty()) "已清空「$league」顺位，恢复按车名选车"
+                            else "已保存「$league」顺位（${saved.slots.size} 个）",
+                        )
+                    }.onFailure { showStatus("保存本段顺位失败，请稍后重试", error = true) }
+                },
+                OverlayWidgets.hMargin(context, startDp = 6f),
+            )
+        }
+        leagueSlotBox.addView(note("本段顺位快捷输入（1-12 或 1-5,7）"))
+        leagueSlotBox.addView(row)
+        leagueSlotBox.addView(previewTv)
     }
 
     private fun renderOrder() {

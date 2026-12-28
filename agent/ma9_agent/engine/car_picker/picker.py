@@ -19,6 +19,7 @@ from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns
 from .policy import CarSelectionPolicy, LootCarPolicy, candidate_keys
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance
+from .slot_ranges import SlotIndexTracker
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
 
 
@@ -342,6 +343,7 @@ class CarPicker:
             return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)
 
         memory = ViewportMemory()
+        slot_tracker = SlotIndexTracker() if getattr(self.policy, "slot_order", ()) else None
         swipes = offset = stalled_right = 0
         at_left, at_right = saw_left, False
         saw_right = saw_locked = saw_tail = False
@@ -355,6 +357,8 @@ class CarPicker:
             visible = self.reader.read_visible(
                 seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line
             )
+            if slot_tracker is not None:
+                visible = slot_tracker.assign(visible, at_left=at_left)
             if self.fuel_skipped:
                 visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
                            if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]

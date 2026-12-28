@@ -12,6 +12,11 @@ import cv2
 from .viewport import layout_of_frame, template_scales
 
 
+def parse_car_slot_spec(text, *, max_per_range: int = 200, max_total: int = 500, max_slot: int | None = None):
+    from .engine.car_picker.slot_ranges import parse_car_slot_spec as _impl
+    return _impl(text, max_per_range=max_per_range, max_total=max_total, max_slot=max_slot)
+
+
 def _is_canonical_expand_canvas(frame) -> bool:
     if getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
         return False
@@ -49,11 +54,21 @@ def league_order(value):
 
 def slot_order(value):
     if isinstance(value, str):
-        text = unicodedata.normalize("NFKC", value).strip()
-        if not re.fullmatch(r"[1-9][0-9]{0,2}(?:(?:\s*[,、;]\s*|\s+)[1-9][0-9]{0,2})*", text):
-            raise ValueError("请按优先顺序填写顺位，多个编号用逗号分隔")
-        value = [int(v) for v in re.findall("[0-9]+", text)]
-    if not isinstance(value, (list,tuple)) or not 1 <= len(value) <= 200:
+        text = re.sub(r"\s*[-－–—~～]\s*", "-", unicodedata.normalize("NFKC", value).strip())
+        token = r"[1-9][0-9]{0,2}(?:-[1-9][0-9]{0,2})?"
+        if not re.fullmatch(rf"{token}(?:(?:\s*[,、;]\s*|\s+){token})*", text):
+            raise ValueError("请按优先顺序填写顺位，多个编号用逗号或短横线区间分隔")
+        expanded = []
+        for part in re.findall(token, text):
+            if "-" in part:
+                lo, hi = (int(x) for x in part.split("-", 1))
+                if lo > hi or hi > 200 or hi - lo + 1 > 200:
+                    raise ValueError("选车顺位区间无效")
+                expanded.extend(range(lo, hi + 1))
+            else:
+                expanded.append(int(part))
+        value = expanded
+    if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 200:
         raise ValueError("请至少填写一个选车顺位")
     order = SlotOrder(slot_number(n) for n in value)
     if len(set(order)) != len(order):

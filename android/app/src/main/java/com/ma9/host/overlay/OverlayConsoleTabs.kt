@@ -656,6 +656,19 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 }
+                if (slot.taskId in setOf("daily_events", "season_events")) {
+                    addCarSlotSpecInput(
+                        host = host,
+                        label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",
+                        initialSpec = config.carSlotSpecFor(slot.taskId),
+                        setImeFocusable = actions::onSetImeFocusable,
+                        onChanged = { spec ->
+                            config.setCarSlotSpecFor(slot.taskId, spec)
+                            actions.onConfigMutated()
+                        },
+                        maxSlot = if (slot.taskId == "season_events") 200 else 500,
+                    )
+                }
                 host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
                 host.addView(OverlayWidgets.makeSegmentedControl(context,
                     listOf("preview" to "预演（不发车）", "race" to live), mode) { key ->
@@ -799,6 +812,17 @@ internal class OverlayConsoleTabs(
                         actions.onConfigMutated()
                     },
                     OverlayWidgets.vMargin(context, topDp = 8f),
+                )
+
+                addCarSlotSpecInput(
+                    host = host,
+                    label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",
+                    initialSpec = config.lootCarSlotSpec,
+                    setImeFocusable = actions::onSetImeFocusable,
+                    onChanged = { spec ->
+                        config.lootCarSlotSpec = spec
+                        actions.onConfigMutated()
+                    },
                 )
 
                 if (config.dailyLootMode == "race") {

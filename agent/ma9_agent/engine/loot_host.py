@@ -34,6 +34,7 @@ from .car_picker import (
     LootCarPolicy,
     PickerResult,
     canonical_car_key,
+    parse_car_slot_spec,
 )
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
@@ -53,9 +54,11 @@ def _resolve_loot_policy_config(
     host: "Host",
     options: Mapping[str, Any],
 ) -> tuple[tuple[str, ...], tuple[int, ...]]:
-    explicit_order = options.get("car_order")
+    explicit_order = options.get("car_order") or options.get("car_slot_spec")
     if explicit_order:
-        return (), tuple(int(x) for x in explicit_order)
+        parsed_order = parse_car_slot_spec(explicit_order)
+        if parsed_order:
+            return (), parsed_order
     explicit_cars = options.get("cars")
     if explicit_cars:
         return tuple(canonical_car_key(str(c)) for c in explicit_cars), ()

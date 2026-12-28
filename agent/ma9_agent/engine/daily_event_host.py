@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import time
 from types import MappingProxyType
@@ -23,7 +23,7 @@ from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from ..viewport import layout_of_frame
 from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
-                         GarageScrollDriver, PickerResult, canonical_car_key)
+                         GarageScrollDriver, PickerResult, canonical_car_key, parse_car_slot_spec)
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
@@ -326,24 +326,26 @@ class DailyEventHost:
 
     def _build_picker_policy_and_reader(self, *args: Any, **kwargs: Any) -> tuple[DailyEventCarPolicy, CardReader]:
         drained = frozenset(self._drained)
+        slots = parse_car_slot_spec(self.options.get("car_order") or self.options.get("car_slot_spec"))
         if self.mode_key == "daily.cups":
             grade = str(args[0]) if args else (self.cup_grade or "D")
             pending_cars = tuple(args[1]) if len(args) > 1 else tuple(kwargs.get("pending_cars") or ())
-            policy = DailyEventCarPolicy(priority_cars=pending_cars, drained_ids=drained,
+            policy = DailyEventCarPolicy(priority_cars=pending_cars, slot_order=slots, drained_ids=drained,
                                          allow_any_fallback=False, prefer_highest_score=False, strict_priority_order=False)
             return policy, CardReader(self.host.root, grade_filter=grade if grade in _CUP_GRADES else None)
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
             has_general = bool(getattr(plan, "general_pending", False) or getattr(plan, "stunt_targets", ()))
-            policy = DailyEventCarPolicy(priority_cars=priority, drained_ids=drained,
+            policy = DailyEventCarPolicy(priority_cars=priority, slot_order=slots, drained_ids=drained,
                                          allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
             return policy, CardReader(self.host.root, event_grid=True)
         if self.hunt_session and self.hunt_session.plan:
-            return hunt_policy(self.hunt_session.plan, drained), CardReader(self.host.root)
+            hp = hunt_policy(self.hunt_session.plan, drained)
+            return (replace(hp, slot_order=slots) if slots else hp), CardReader(self.host.root)
         pref_raw = self.options.get("cars")
         pref = tuple(str(c) for c in pref_raw) if isinstance(pref_raw, (list, tuple)) else ()
-        policy = DailyEventCarPolicy(priority_cars=pref, drained_ids=drained,
+        policy = DailyEventCarPolicy(priority_cars=pref, slot_order=slots, drained_ids=drained,
                                      allow_any_fallback=True, prefer_highest_score=True, strict_priority_order=True)
         return policy, CardReader(self.host.root)
 
@@ -501,7 +503,7 @@ def run_android_daily_event_task(
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
     if ev_arg == "hunt_rank" and limit != 1:
         raise ValueError("寻车排名仅允许一局")
-    d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
+    d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword", "car_order", "car_slot_spec") if opts.get(k)}
     if live and opts.get("allow_free_fuel_fast_forward") is True:
         d_opts["allow_free_fuel_fast_forward"] = True
     refiller = None

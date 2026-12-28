@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Mapping
 
-from ..car_slots import LeagueOrders, interface_slots, read_slots
+from ..car_slots import LeagueOrders, SlotOrder, interface_slots, parse_car_slot_spec, read_slots
 from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
 from ..models import League
 from ..mp_car_exclusions import CarExclusions
@@ -56,6 +56,16 @@ def build_classic_strategy_and_ranks(host: Any, base_strategy: Mapping[str, Any]
         slots = {lg.label: cfg for lg in League if (cfg := read_slots(data_root, "classic." + lg.label))}
     elif slots and not isinstance(slots, LeagueOrders):
         slots = {"current": slots}
+    else:
+        slots = dict(slots)
+    if isinstance(options.get("league_slot_orders"), Mapping):
+        for lg_name, spec in options["league_slot_orders"].items():
+            if parsed := parse_car_slot_spec(spec, max_per_range=200, max_total=200, max_slot=200):
+                slots[str(lg_name)] = SlotOrder(parsed)
+    elif options.get("car_order") or options.get("car_slot_spec"):
+        if parsed := parse_car_slot_spec(options.get("car_order") or options.get("car_slot_spec"),
+                                         max_per_range=200, max_total=200, max_slot=200):
+            slots["current"] = SlotOrder(parsed)
     strategy.update(_car_slots=slots, _slot_layouts={}, _stock_ranks=stock_ranks(root), _observations={})
     return strategy, max_rank_catalog(root)
 

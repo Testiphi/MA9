@@ -223,10 +223,12 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
         "special": (_AndroidSpecial, "special_event", "特殊赛事"),
         "rampage": (_AndroidRampage, "weekend_rampage", "周末爆冲"),
     }[event]
+    from .car_slots import parse_car_slot_spec
+    car_order = parse_car_slot_spec(opts.get("car_order") or opts.get("car_slot_spec"), max_per_range=200, max_total=200, max_slot=200)
     args = SimpleNamespace(
         event="hunt", mode=mode, rounds=(limit or sys.maxsize) if live else 0, preview_car=not live,
         kind=event, refill=False, refill_limit=0, auto=False, backfill=False, wait_minutes=0,
-        stage=stage, car=None, event_keyword=None, stop_file=None, evidence=False,
+        stage=stage, car=None, car_order=car_order or None, event_keyword=None, stop_file=None, evidence=False,
     )
     ledger = StartLedger(Path(host.storage.data_root) / "debug/engine/starts.jsonl" if live else None, time.time)
     if live and ledger.in_flight:

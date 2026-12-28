@@ -59,6 +59,9 @@ class OverlayConfigStore internal constructor(
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
         const val DEFAULT_CONFLICT_POLICY = "30m"
         private const val KEY_ALLOW_FREE_FUEL = "allow_free_fuel_fast_forward"
+        private const val KEY_LOOT_CAR_SLOTS = "car_slots_daily_loot"
+        private const val KEY_DAILY_CAR_SLOTS = "car_slots_daily_events"
+        private const val KEY_SEASON_CAR_SLOTS = "car_slots_season_events"
 
         private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
         val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
@@ -211,6 +214,34 @@ class OverlayConfigStore internal constructor(
     var allowFreeFuelFastForward: Boolean
         get() = prefs.getBoolean(KEY_ALLOW_FREE_FUEL, false)
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_FREE_FUEL, value).apply()
+
+    /** Optional custom car slot range spec (`1-20` or `1-5, 7, 10-12`); blank = automatic. */
+    var lootCarSlotSpec: String
+        get() = prefs.getString(KEY_LOOT_CAR_SLOTS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_LOOT_CAR_SLOTS, value.trim().take(160)).apply()
+
+    var dailyEventCarSlotSpec: String
+        get() = prefs.getString(KEY_DAILY_CAR_SLOTS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_DAILY_CAR_SLOTS, value.trim().take(160)).apply()
+
+    var seasonEventCarSlotSpec: String
+        get() = prefs.getString(KEY_SEASON_CAR_SLOTS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SEASON_CAR_SLOTS, value.trim().take(160)).apply()
+
+    fun carSlotSpecFor(taskId: String): String = when (taskId) {
+        "daily_loot" -> lootCarSlotSpec
+        "daily_events" -> dailyEventCarSlotSpec
+        "season_events" -> seasonEventCarSlotSpec
+        else -> ""
+    }
+
+    fun setCarSlotSpecFor(taskId: String, spec: String) {
+        when (taskId) {
+            "daily_loot" -> lootCarSlotSpec = spec
+            "daily_events" -> dailyEventCarSlotSpec = spec
+            "season_events" -> seasonEventCarSlotSpec = spec
+        }
+    }
 
     var treasureHuntMode: String
         get() = prefs.getString(KEY_HUNT_MODE, "run") ?: "run"
@@ -523,6 +554,14 @@ class OverlayConfigStore internal constructor(
                 if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
                     put("stage", specialStage)
                 }
+                if (taskId in setOf("daily_events", "season_events") && opt("event") != "rank_rewards") {
+                    val maxS = if (taskId == "season_events") 200 else CarSlotRangeParser.DEFAULT_MAX_TOTAL
+                    val parsed = CarSlotRangeParser.parse(carSlotSpecFor(taskId), maxSlot = maxS)
+                    if (parsed.slots.isNotEmpty()) {
+                        put("car_slot_spec", CarSlotRangeParser.formatCompactSpec(parsed.slots))
+                        put("car_order", JSONArray(parsed.slots))
+                    }
+                }
                 if (opt("mode") == "race") {
                     if (taskId == "daily_events" && allowFreeFuelFastForward) {
                         put("allow_free_fuel_fast_forward", true)
@@ -544,6 +583,11 @@ class OverlayConfigStore internal constructor(
             .apply {
                 if (dailyLootMode == "race" && allowFreeFuelFastForward) {
                     put("allow_free_fuel_fast_forward", true)
+                }
+                val parsed = CarSlotRangeParser.parse(lootCarSlotSpec)
+                if (parsed.slots.isNotEmpty()) {
+                    put("car_slot_spec", CarSlotRangeParser.formatCompactSpec(parsed.slots))
+                    put("car_order", JSONArray(parsed.slots))
                 }
             }
         "latency_probe" -> JSONObject().put("samples", latencySamples)
