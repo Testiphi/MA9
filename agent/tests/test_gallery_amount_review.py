@@ -164,7 +164,6 @@ class DailyLootBgRiskRowsTests(unittest.TestCase):
         f=self._make_gallery_frame()
         base=self._make_gallery_rows()
         with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=False), \
                 patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=False):
             for text in ("进入", "领取", "确认", "价格", "是否"):
                 rows=base+[word(text,.15,(310,688,90,32))]
@@ -182,7 +181,6 @@ class DailyLootBgRiskRowsTests(unittest.TestCase):
         frame = self._make_gallery_frame()
         rows = self._make_gallery_rows()
         with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=False), \
                 patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=False):
             filtered = daily_loot_bg_risk_rows(rows, frame)
         self.assertEqual(filtered, rows[:-1])
@@ -193,7 +191,6 @@ class DailyLootBgRiskRowsTests(unittest.TestCase):
         frame = self._make_gallery_frame()
         base = self._make_gallery_rows()
         with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=False), \
                 patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=False):
             for bad_text in ("0元", "6元", "1元", "¥0", "0.00元", "30元", "0首付0元"):
                 rows = self._make_gallery_rows(word(bad_text, 0.25, (1192, 441, 37, 31)))
@@ -219,16 +216,10 @@ class DailyLootBgRiskRowsTests(unittest.TestCase):
             self.assertIs(daily_loot_bg_risk_rows(no_rules, frame), no_rules)
             one_clock = [r for r in base if r["text"] != "15天07小时"]
             self.assertIs(daily_loot_bg_risk_rows(one_clock, frame), one_clock)
-        # Missing back arrow or dimmed top bar or forbidden purchase visual rejected
+        # Missing back arrow or forbidden purchase visual rejected
         with patch("ma9_agent.mp_event_screen._back_arrow", return_value=False), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=False), \
                 patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=False):
             self.assertIs(daily_loot_bg_risk_rows(base, frame), base)
         with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=True), \
-                patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=False):
-            self.assertIs(daily_loot_bg_risk_rows(base, frame), base)
-        with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
-                patch("ma9_agent.popup_vision.is_modal_top_bar_dimmed", return_value=False), \
                 patch("ma9_agent.currency_guard.is_forbidden_purchase_visual", return_value=True):
             self.assertIs(daily_loot_bg_risk_rows(base, frame), base)

@@ -10,7 +10,6 @@ from ma9_agent.engine.evidence import Observation, PageCatalog, PageRead, PageSp
 from ma9_agent.engine.gateway import Gateway
 from ma9_agent.engine.mp_pages import _start
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER as provider
-from ma9_agent.engine.panel_layout import menu_panel_layout
 from ma9_agent.viewport import bind_capture, capture_canvas, layout_of_frame
 from test_loot_degraded_gallery import ROOT, _fixture
 from test_loot_fast_path import CATALOG, HUB, reader, word
@@ -34,29 +33,16 @@ class MenuSurfaceTests(unittest.TestCase):
             raw = cv2.resize(frame, (round(frame.shape[1]*1.25), 900))
             canvas, physical = capture_canvas(raw)
             original = layout_of_frame(canvas)
-            local = menu_panel_layout(canvas)
-            self.assertLessEqual(abs(local.active_left-left), 1)
-            self.assertLessEqual(abs(local.active_right-1560-left), 1)
             self.assertEqual(layout_of_frame(canvas), original)
             self.assertEqual(physical.canvas_point_to_raw((141, 35)), (176, 44))
             self.assertTrue(covered(provider.rois_for("detail", canvas), left+1150, 130, 113, 33))
-
-    def test_one_side_horizontal_art_or_dark_scene_is_not_a_panel(self):
-        for left, right in ((60, 0), (4, 40), (32, 60)):
-            frame = bordered(left, right)
-            self.assertEqual(menu_panel_layout(frame), layout_of_frame(frame))
-        f = bordered(60, 60)
-        f[95:] = 50
-        self.assertEqual(menu_panel_layout(f), layout_of_frame(f))
-        f[:] = 19
-        self.assertEqual(menu_panel_layout(f), layout_of_frame(f))
 
     def test_ticket_digit_stays_required_on_a_decorated_surface(self):
         images = image_folder(ROOT)
         for name in ("start_zero", "start_one", "start_two"):
             with self.subTest(badge=name):
                 frame = bordered(60, 60)
-                panel = menu_panel_layout(frame)
+                panel = layout_of_frame(frame)
                 local = bind_capture(frame.view(), layout=panel)
                 scale = panel.active_width / 1280
                 sub = "daily_loot" if name == "start_zero" else "daily_events"
@@ -82,7 +68,7 @@ class MenuSurfaceTests(unittest.TestCase):
             self.assertTrue(covered(regions, mid-347-83, 410, 166, 59), (width, regions))
             self.assertTrue(covered(regions, mid-58-35, 609, 70, 66), (width, regions))
             self.assertTrue(covered(regions, mid-562-50, 637, 100, 56), (width, regions))
-            self.assertLess(provider.pixel_ratio("hub", frame), .31)
+            self.assertEqual(regions, provider.rois_for("hub", np.zeros_like(frame)))
 
     def test_wide_button_complete_and_milestone_not_split_between_crops(self):
         frame = bordered(60, 60)

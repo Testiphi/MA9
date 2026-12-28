@@ -17,7 +17,6 @@ import numpy as np
 
 from ..currency_guard import is_forbidden_purchase_visual
 from ..viewport import Anchor, VAnchor, ViewportLayout, capture_overlay, layout_of_frame
-from .panel_layout import menu_panel_layout
 from .closeup import add_rows
 
 Rect = tuple[int, int, int, int]  # Half-open (left, top, right, bottom) on canvas.
@@ -120,12 +119,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "hub": PageRoiSet("hub", (
         WALLET_ROI,
-        _TABS_ROI,
-        AnchorRoi("hub_clocks", (140, 62, 920, 128), "center", "center",
-                  ultrawide_stretch=True, ultrawide_pad=(30, 8, 50, 12)),
-        AnchorRoi("hub_weekend_badge", (710, 175, 860, 275), "center", "center", ultrawide_stretch=True),
-        AnchorRoi("hub_cards", (140, 392, 1135, 502), "center", "center",
-                  ultrawide_stretch=True, ultrawide_pad=(40, 32, 60, 18)),
+        AnchorRoi("bottom_tabs", (0, 606, 1280, 708), "stretch", "bottom"),
+        AnchorRoi("hub_clocks", (0, 62, 1280, 142), "stretch", "center"),
+        AnchorRoi("hub_weekend_badge", (610, 175, 1040, 275), "stretch", "center"),
+        AnchorRoi("hub_cards", (0, 360, 1280, 520), "stretch", "center"),
     )),
     "lobby": PageRoiSet("lobby", (
         WALLET_ROI,
@@ -169,7 +166,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -24, 4), cutout_shift=1.15),
         AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
         AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
-        AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(16, 0, 0, 0)),
+        AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(76, 0, 0, 0)),
         AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(52, 0, -40, 8)),
         AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(4, 4, -20, -6)),
         AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(8, 24, -8, 8)),
@@ -272,74 +269,6 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("ev_garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
 }
-
-
-# Four-card phone layout. Crop text columns inside the expanded search bands,
-# leaving out artwork and the gaps between tabs, never the shared modal guard.
-# Each slot is (centre x, width, top, bottom) on a 1600-wide safe span.
-_HUB_SLOTS = {
-    "bottom_tabs": ((238, 128, 628, 700), (500, 80, 606, 708), (742, 80, 606, 708),
-                    (982, 88, 606, 708), (1202, 128, 628, 700)),
-    "hub_cards": ((280, 220, 360, 520), (626, 184, 360, 520),
-                  (974, 220, 360, 520), (1320, 112, 360, 470)),
-    "hub_clocks": ((280, 162, 80, 130), (626, 162, 80, 130), (974, 162, 80, 130)),
-    "hub_weekend_badge": ((976, 188, 184, 248),),
-}
-
-
-def _centered_hub(frame, layout):
-    """A three-card rotation has a clock centred 285px left of centre, between the four-card clocks."""
-    if frame.ndim != 3 or frame.shape[2] < 2:
-        return False
-    def edges(x):
-        band = frame[68:120, x-68:x+68, 1].astype(np.int16)
-        return np.count_nonzero(np.abs(np.diff(band, axis=1)) > 60)
-    center = round(layout.x_to_canvas(640, "center"))
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
-    first = round(left + (right-left)*280/1600)
-    return edges(center-285) > max(100, 2*edges(first)) and edges(center) > 100
-
-
-def _three_card_regions(frame, layout):
-    """Three centered cards can grow with the display. Locate clock strips, never tap their pixels."""
-    import cv2
-    band = frame[65:145, :, :3]
-    red = cv2.inRange(band, (0, 0, 180), (170, 95, 255))
-    stats = cv2.connectedComponentsWithStats(red)[2][1:]
-    xs = sorted(int(x + w//2) for x, y, w, h, area in stats if 85 <= w <= 180 and 15 <= h <= 40 and area > 600)
-    if len(xs) != 3 or abs(xs[1] - layout.canvas_width//2) > 90:
-        return {}
-    if not all(310 <= b-a <= 400 for a, b in zip(xs, xs[1:])):
-        return {}
-    return {
-        "bottom_tabs": [(xs[1]-800+x-w//2, t, xs[1]-800+x+w//2, b)
-                        for x, w, t, b in _HUB_SLOTS["bottom_tabs"]],
-        "hub_cards": [(x-115, 388, x+115, 512) for x in xs],
-        "hub_clocks": [(x-85, 72, x+85, 139) for x in xs],
-        "hub_weekend_badge": [(xs[2]-98, 180, xs[2]+98, 263)],
-    }
-
-
-def _hub_slots(frame, layout, name, bounds):
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
-    scale = (right - left) / 1600
-    l, t, r, b = bounds
-    for cx, width, top, bottom in _HUB_SLOTS[name]:
-        x0 = max(l, round(left + (cx - width/2)*scale))
-        x1 = min(r, round(left + (cx + width/2)*scale))
-        if x1 <= x0:
-            continue
-        if name == "hub_clocks" and frame.ndim == 3 and frame.shape[2] >= 2:
-            # Locate the high-contrast digit row throughout the padded clock band.
-            band = frame[t:b, x0:x1, 1].astype(np.int16)
-            ink = (np.abs(np.diff(band, axis=1)) > 60).sum(axis=1)
-            if ink.sum():
-                mid = round(np.average(np.arange(t, b), weights=ink))
-                top = max(t, min(b-50, mid-25))
-                bottom = top+50
-        yield x0, max(t, top), x1, min(b, bottom)
 
 
 def roi_union_pixels(rects: Sequence[Rect], shape: tuple[int, ...]) -> int:
@@ -473,21 +402,25 @@ def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: S
             raise UnmappedRegion()
         bx, by, bw, bh = box
         cx, cy = bx + bw / 2.0, by + bh / 2.0
-        for slot_idx, ((l, t, r, b), (sx, sy)) in enumerate(mapping):
-            rw, rh = r - l, b - t
-            if sx <= cx < sx + rw and sy <= cy < sy + rh:
-                ox = max(l, min(r - 1, l + int(round(bx - sx))))
-                oy = max(t, min(b - 1, t + int(round(by - sy))))
-                ow = max(1, min(r - ox, int(round(bw))))
-                oh = max(1, min(b - oy, int(round(bh))))
-                clipped = (ox - l <= 4) or (r - (ox + ow) <= 4) or (oy - t <= 4) or (b - (oy + oh) <= 4)
-                prev_len = len(mapped)
-                mapped = add_rows(mapped, [dict(row, box=[ox, oy, ow, oh])])
-                if len(mapped) > prev_len:
-                    meta.append((slot_idx, clipped))
-                break
-        else:
+        def distance(slot):
+            (l, t, r, b), (sx, sy) = slot
+            dx = max(sx-cx, cx-(sx+r-l), 0)
+            dy = max(sy-cy, cy-(sy+b-t), 0)
+            return dx*dx + dy*dy
+
+        slot_idx = min(range(len(mapping)), key=lambda i: distance(mapping[i]))
+        if distance(mapping[slot_idx]) > ATLAS_PAD**2:
             raise UnmappedRegion()
+        (l, t, r, b), (sx, sy) = mapping[slot_idx]
+        ox = max(l, min(r-1, l + round(bx-sx)))
+        oy = max(t, min(b-1, t + round(by-sy)))
+        ow = max(1, min(r, l + round(bx+bw-sx)) - ox)
+        oh = max(1, min(b, t + round(by+bh-sy)) - oy)
+        clipped = min(ox-l, oy-t, r-ox-ow, b-oy-oh) <= 4
+        prev_len = len(mapped)
+        mapped = add_rows(mapped, [dict(row, box=[ox, oy, ow, oh])])
+        if len(mapped) > prev_len:
+            meta.append((slot_idx, clipped))
     if len(mapped) <= 1 or len(mapped) != len(meta):
         return mapped
     keep: list[dict] = []
@@ -537,10 +470,8 @@ class DefaultRoiProvider:
         spec = self._table.get(page)
         if spec is None or frame is None or not hasattr(frame, "shape") or getattr(frame, "ndim", 0) < 2:
             return ()
-        layout = menu_panel_layout(frame) if page == "detail" else layout_of_frame(frame)
+        layout = layout_of_frame(frame)
         items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
-        centered = page == "hub" and layout.is_ultrawide and _centered_hub(frame, layout)
-        three = _three_card_regions(frame, layout) if centered else {}
         projected: list[Rect] = []
         for item in items:
             if item is WALLET_ROI and layout.is_ultrawide:
@@ -549,13 +480,7 @@ class DefaultRoiProvider:
                         projected.append(slot)
                 continue
             rect = item.project(layout, frame.shape)
-            if item.name in three:
-                projected.extend(three[item.name])
-            elif centered and item.name in _HUB_SLOTS:
-                projected.append(layout.bounds_ltrb_to_canvas(item.bounds, item.anchor, v_anchor=item.v_anchor))
-            elif rect and page == "hub" and layout.is_ultrawide and item.name in _HUB_SLOTS:
-                projected.extend(_hub_slots(frame, layout, item.name, rect))
-            elif rect is not None and rect not in projected:
+            if rect is not None and rect not in projected:
                 projected.append(rect)
         return tuple(
             rect for i, rect in enumerate(projected)

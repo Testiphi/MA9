@@ -23,7 +23,8 @@ from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
 from .evidence import Control, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
-from .menu_evidence import navigation_risk
+from .menu_evidence import navigation_risk, positive_spend_modal
+from .solo_finish import CheckedResult
 from .observer import Observer, Outdated, Stopped
 from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
@@ -170,6 +171,7 @@ class Gateway:
         del _legacy  # Legacy keyword compatibility only.
         self.observer, self._tap, self.ledger = observer, tap, ledger
         self.tracker, self.purse = Tracker(), Purse()
+        self._checked_result = None
         self._changed = _frame_differs if changed is None else changed
         self._journal = journal
         self._diagnostics = diagnostics
@@ -264,6 +266,8 @@ class Gateway:
         if not starting and _START_LABEL.fullmatch(label) and not target.navigates:
             return veto("start_label")
         risk = now.raw if starting else now.risk
+        if starting and now.obs.once(positive_spend_modal):
+            return hold("risk:purchase_panel")
         if not starting:
             risk = navigation_risk(now, target)
         if now.spec.hazard:
@@ -328,7 +332,11 @@ class Gateway:
         self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
                       seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
         if sent.dispatched:
-            return Dispatch(sent.verdict, sent.reason, proof.seen.facts)
+            facts = proof.seen.facts
+            if sent.verdict is Verdict.SENT:
+                self._checked_result, facts = CheckedResult.delivered(
+                    self._checked_result, getattr(self.ledger, "current", None), proof.seen, proof.target)
+            return Dispatch(sent.verdict, sent.reason, facts)
         return sent
 
     def _prove(self, request: Request) -> Proof | Dispatch:

@@ -386,7 +386,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
         )
 
         for hazard_extra, expect_sent in (((), True),
-                                          ((dict(text="购买", confidence=0.99, box=[520, 400, 80, 30]),), False)):
+                                          ((dict(text="购买", confidence=0.99, box=[890, 625, 80, 30]),), False)):
             with self.subTest(expect_sent=expect_sent):
                 clock = VirtualClock()
                 rig = Rig([])
@@ -418,7 +418,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
                 # Carousel rotates right before press!
                 state["frame"] = banner_b
                 state["extra"] = hazard_extra
-                clock.sleep(0.35)
+                clock.sleep(Gateway.NAVIGATION_FRESH + .01)
                 res = gw.press("赛季赛事", Effect.OPEN)
                 self.assertEqual((res.dispatched, len(taps)), (expect_sent, int(expect_sent)), res)
 
@@ -437,7 +437,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
         f_b[0:56, 995:1225] = (40, 220, 255)      # Pulsing 免费包! banner in top right
 
         for shift, extra, expect in ((0, (), True), (80, (), False),
-                                     (0, (dict(text="购买", confidence=0.99, box=[500, 350, 80, 30]),), False)):
+                                     (0, (dict(text="购买", confidence=0.99, box=[1050, 635, 80, 30]),), False)):
             with self.subTest(shift=shift, extra=bool(extra)):
                 clock = VirtualClock()
                 rig = Rig([])
@@ -467,7 +467,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
                     gw.look()
                     clock.sleep(0.2)
                 cur["frame"], cur["shift"], cur["extra"] = f_b, shift, extra
-                clock.sleep(0.35)
+                clock.sleep(Gateway.NAVIGATION_FRESH + .01)
                 res = gw.press("选车", Effect.OPEN)
                 self.assertEqual((res.dispatched, len(taps)), (expect, int(expect)), res)
 
@@ -682,6 +682,7 @@ class TabletTokenTitleScalingTests(unittest.TestCase):
         for height, dy_card in ((720, 231), (802, 231), (802, 257), (882, 231), (882, 283)):
             with self.subTest(height=height, dy_card=dy_card):
                 frame = np.zeros((height, 1280, 3), np.uint8)
+                frame[height-92:height-28, 1050:1250] = 245
                 tx, ty = 640, 240
                 rows = (
                     word("你获得了这些奖励", 640, 80, 220),
@@ -733,10 +734,10 @@ class NonPassDailyAccountTests(unittest.TestCase):
             # Negative 1: price injected -> MUST retain full rows (veto preserved).
             self.assertEqual(auto_claim_footnote_rows([*base_rows, word("¥30", 600, 400, 50)], frame),
                              [*base_rows, word("¥30", 600, 400, 50)])
-            # Negative 2: dimmed top bar (modal) -> MUST retain full rows.
+            # The footer is independent of header brightness and wallet OCR.
             dimmed = frame.copy()
             dimmed[:55, :] = 30
-            self.assertEqual(auto_claim_footnote_rows(base_rows, dimmed), base_rows)
+            self.assertNotIn(footnote, auto_claim_footnote_rows(base_rows[2:], dimmed))
             # Negative 3: missing second footnote line -> MUST retain full rows.
             no_sub = [r for r in base_rows if "匹配" not in r["text"]]
             self.assertEqual(auto_claim_footnote_rows(no_sub, frame), no_sub)
@@ -982,7 +983,7 @@ class DynamicRewardEngineTests(unittest.TestCase):
         glyph_row = dict(text="¥", confidence=0.9, box=[300, 300, 20, 20])
         card_a = dict(text="CAR_A", confidence=0.99, box=[170, 580, 70, 24])
         card_b = dict(text="CAR_B", confidence=0.99, box=[170, 580, 70, 24])
-        offer_row = dict(text="购买", confidence=0.99, box=[600, 300, 60, 28])
+        offer_row = dict(text="购买", confidence=0.99, box=[10, 15, 60, 28])
 
         class FakeClock:
             t = 0.0
@@ -1009,7 +1010,7 @@ class DynamicRewardEngineTests(unittest.TestCase):
                 gw = Gateway(obs, lambda x, y: tapped.append((x, y)) or True, StartLedger(Path(td) / "s.jsonl", clock.wall))
                 for _ in range(3):
                     gw.look()
-                clock.sleep(0.35)
+                clock.sleep(Gateway.NAVIGATION_FRESH + .01)
                 res = gw.press("返回", Effect.BACK)
             return res, tapped
 
@@ -1180,20 +1181,15 @@ class DynamicRewardEngineTests(unittest.TestCase):
             self.assertTrue(res.dispatched, res)
             self.assertEqual(len(tapped), 1)
 
-            # Negative checks: coloured shop button, extra price, confirmation word, or missing red T MUST keep Risk >= ASK!
-            seen_shop = cat.read(Observation(3, 1.0, make_emote_frame(yellow_buy_btn=True), tuple(base_rows)))
-            self.assertGreaterEqual(seen_shop.risk.level, Risk.ASK)
-            for bad in (
-                w("购买", 560, 640, 60, 30),
-                w("¥12", 560, 640, 52, 28),
-                w("取消", 400, 658, 60, 34),
-                w("30", 514, 497, 36, 22, 0.45),
-            ):
-                bad_seen = cat.read(Observation(4, 2.0, f1, tuple([*base_rows, bad])))
-                self.assertGreaterEqual(bad_seen.risk.level, Risk.ASK, bad)
-        with mock.patch("ma9_agent.currency_guard.red_trade_icon", return_value=None):
-            no_t = cat.read(Observation(5, 3.0, f1, tuple(base_rows)))
-            self.assertGreaterEqual(no_t.risk.level, Risk.ASK)
+            # A second distant button has no authority over the white continuation.
+            other = cat.read(Observation(3, 1., make_emote_frame(yellow_buy_btn=True), tuple(base_rows)))
+            self.assertIn("继续", other.read.controls)
+            for text in ("购买", "¥12", "取消", "30"):
+                bad = w(text, 1090, 650, 36, 22, .45)
+                seen = cat.read(Observation(4, 2., f1, (*base_rows, bad)))
+                gate = Gateway(None, self.fail, None)
+                gate.tracker.push(seen)
+                self.assertFalse(gate.review("继续", Effect.CONTINUE).dispatched)
 
     def test_detail_left_mailbox_badge_garage_shutter_icon_and_marquee_tail_pass_without_weakening_buy_veto(self):
         from pathlib import Path

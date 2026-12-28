@@ -8,8 +8,7 @@ import cv2
 import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
-from ..popup_vision import is_modal_top_bar_dimmed
-from ..screen_evidence import back_arrow_point, center, compact
+from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_overlay
 from .evidence import Observation, Risk, RiskReport, purchase_visual
@@ -33,7 +32,7 @@ def menu_pixels(frame):
     sample = view[::4, ::4]
     b, g, r = peak = tuple(int(x) for x in sample.max(axis=(0, 1)))
     if (not 110 <= b <= g+3 or not g <= r+3 or b < .63*r or g < .78*r or r >= 250
-            or int(sample.min(axis=(0, 1)).max()) > 14 or is_modal_top_bar_dimmed(frame, bgr=True)):
+            or int(sample.min(axis=(0, 1)).max()) > 14):
         return frame
     ceiling = cv2.inRange(view, (0, 0, 0), peak)
     if cv2.countNonZero(ceiling) != ceiling.size:
@@ -63,7 +62,8 @@ _PROMPT = re.compile(
     r"观看广告|看广告|广告|兑换|售价|订阅|付费|授权|验证码|重试|登录|"
     r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
 )
-_MONEY = re.compile(r"[¥￥$€]\s*\d|\d\s*[元円]|(?:支付|付款)(?:密码|方式|订单|成功|失败)|收银台")
+_MONEY = re.compile(r"[¥￥$€]\s*\d|\d\s*[元円]")
+_CHECKOUT = re.compile(r"(?:支付|付款)(?:密码|方式|订单|成功|失败)|收银台")
 _DECISION = re.compile(r"确认购买|确定购买|是否购买|确认支付|确认付款|确认充值|是否充值|请输入验证码|支付密码|收银台|(?:支付|付款)(?:密码|方式|订单)")
 _CLOSE_TARGETS = frozenset({"X", "×", "✕", "关闭", "取消", "暂不", "不用了"})
 _ART_TARGETS = frozenset({"预览赛事卡", "每日车辆战利品", "战利品卡片", "卡片预览"})
@@ -88,93 +88,161 @@ def _two_buttons(frame, layout):
                for a, cy, bw, bh in blocks(lime))
 
 
-def navigation_modal(obs, *, exit_only=False):
-    """Foreground vetoes only. Bright poster copy and car badges do not define a dialog."""
-    if (layout := action_layout(obs.frame)) is None:
+_TITLE = re.compile(
+    r"购买商品包|收银台|补充(?:活动)?(?:门票|票券|油量|燃料|燃油|汽油)|补满票券|购买(?:票券|燃料)|票数不足|燃料不足|"
+    r"补票|补油|加油|支付|付款|此包内可能包含的物品|掉落几率"
+)
+
+
+def _gallery_poster(obs):
+    """Require a carousel or a measured entry face before treating prices as poster copy."""
+    from .gallery_semantics import carousel_slots, footer_faces, loot_heading
+
+    if "可领取" in obs.text:
+        return False
+    if "进入" in obs.text:
+        if not loot_heading(obs):
+            return False
+        faces = footer_faces(obs.frame)
+        if len(faces) != 1:
+            return False
+        x, y, w, h = faces[0]
+        return obs.evidence.unique((x, y, x+w, y+h), {"进入"}, .85) is not None
+    return ("每日赛事" in obs.text or "精选奖励" in obs.text) and len(obs.once(carousel_slots)) >= 2
+
+
+def _decision_area(layout):
+    return layout.bounds_ltrb_to_canvas((360, 190, 920, 580), "center", v_anchor="center")
+
+
+def _foreground(obs: Observation) -> bool | None:
+    """Cache only frame evidence. None means a standalone price still needs page context."""
+    if CRITICAL.search(obs.text.upper()):
         return True
-    lines = spend_text(obs.rows, frame=obs.frame)
-    text = obs.text.upper() + "|" + lines
-    if CRITICAL.search(text) or _DECISION.search(lines) or "此包内可能包含的物品" in text or "掉落几率" in text:
+    layout = action_layout(obs.frame)
+    if not layout:
+        return False
+    raw = spend_text(obs.rows, frame=obs.frame)
+    if purchase_visual(obs.frame) or _CHECKOUT.search(raw):
         return True
-    dim = is_modal_top_bar_dimmed(obs.frame, bgr=True)
-    grid = not dim and store_grid(obs.rows, frame=obs.frame)
-    if _MONEY.search(lines) and not grid and not (exit_only and not dim):
+    bounds = layout.bounds_ltrb_to_canvas((210, 75, 1070, 606), "center", v_anchor="center")
+    rows = [row for row in obs.rows
+            if (pt := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
+            and bounds[0] <= pt[0] < bounds[2] and bounds[1] <= pt[1] < bounds[3]]
+    lines = spend_text(rows, frame=obs.frame)
+    if _DECISION.search(lines) or any(_TITLE.fullmatch(compact(r.get("text")).rstrip(":：")) for r in rows):
         return True
-    # Distinguish a centered pack preview or system cashier from priced cards in a flat grid.
+    decision = _decision_area(layout)
+    confirm = any(w.text.upper() in {"确认", "确定", "CONFIRM"} for w in obs.evidence.region(decision, .75))
+    money = _MONEY.search(raw)
+    if confirm and (money or SPEND.search(lines) or re.search("兑换|订阅|付费|售价|USD|CNY|EUR", lines)):
+        return True
+    priced = money and not store_grid(obs.rows, frame=obs.frame)
+    if _two_buttons(obs.frame, layout):
+        lines = spend_text([row for row in rows if row["box"][1] >= bounds[1]+60], frame=obs.frame)
+        price = layout.roi_xywh_to_canvas((660, 370, 420, 235), "center", v_anchor="center")
+        return bool(confirm or priced or _PROMPT.search(lines) or _MONEY.search(lines) or _TOKEN_PRICE.search(lines)
+                    or re.search("购买|蓝币|充值|补充|买入", lines) or has_blue_token_pixels(obs.frame, price)[0])
+    return None if priced else False
+
+
+def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
+    """Scope only standalone amounts. Keep the original rows intact for the contact check."""
+    obs = getattr(obs_or_seen, "obs", obs_or_seen)
+    foreground = obs.once(_foreground)
+    if foreground is not None:
+        return foreground
+
+    page = getattr(obs_or_seen, "page", None)
+    if page in {"receipt", "rank_receipt"}:
+        return True
+    layout = action_layout(obs.frame)
+    l, t, r, b = _decision_area(layout)
+    poster = page in (None, "daily_gallery") and obs.once(_gallery_poster)
+    description_end = layout.y_to_canvas(455, "bottom")
+    rows = []
     for row in obs.rows:
-        value = compact(row.get("text"))
-        if value not in {"购买商品包", "支付", "付款"}:
-            continue
         pt = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
-        if not pt or dim or abs(pt[0] - layout.canvas_width/2) < .24*layout.active_width:
-            return True
-    return dim and bool(_two_buttons(obs.frame, layout) or purchase_visual(obs.frame)
-                        or _PROMPT.search(text) or modal_token_price(obs)
-                        or any(compact(row.get("text")) in {"购买", "充值", "补充", "解锁", "升星", "刷新", "价格"}
-                               for row in obs.rows))
+        core = pt and l <= pt[0] < r and t <= pt[1] < b
+        if pt and exit_only and not core:
+            continue
+        if pt and 140 <= pt[1] < description_end and (poster or page == "rewards"):
+            continue
+        # A faint unit on a vehicle card must not turn a neighbouring score into a price.
+        text = compact(row.get("text"))
+        if confidence(row) < .75 and (text in {"元", "円"} or not core and re.fullmatch(r"\d+[元円]", text)):
+            continue
+        rows.append(row)
+    return bool(_MONEY.search(spend_text(rows, frame=obs.frame)))
+
+
+navigation_modal = positive_spend_modal
 
 
 def navigation_blocked(seen):
     """Only an actual modal, a critical conflict or an unknown view prevents menu navigation."""
-    return bool(seen.spec and (seen.spec.hazard or seen.spec.modal)) or seen.obs.once(navigation_modal)
+    return bool(seen.spec and (seen.spec.hazard or seen.spec.modal)) or navigation_modal(seen)
 
 
-def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=False):
-    """Inspect only the proposed contact, without reclassifying the entire screen."""
+def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=False, button_rect=None) -> bool:
+    """Check one canvas XYWH face, or a compact contact box when no face is measurable."""
     frame = obs.frame
     layout = action_layout(frame)
-    if not layout:
-        return True
     x, y = point
-    if not layout.active_left <= x < layout.active_right or not 0 <= y < layout.canvas_height:
+    if not layout or not layout.active_left <= x < layout.active_right or not 0 <= y < layout.canvas_height:
         return True
-    compact_icon = compact_icon or label in _ICON_TARGETS
-    scale = max(layout.canvas_height/720, layout.active_width/1280)
-    w, h = size or (120, 44)
-    if compact_icon:
-        dx, dy = min(40, w//2+4), min(34, h//2+4)
-    else:
-        dx, dy = max(round(80*scale), w//2+8), max(round(34*scale), h//2+4)
-    if (box := capture_overlay(frame)) and box[0] < x+dx and box[2] > x-dx and box[1] < y+dy and box[3] > y-dy:
+    icon = compact_icon or label in _ICON_TARGETS
+    w, h = size or (132, 48)
+    w, h = min(w, 64 if icon else 160), min(h, 52 if icon else 90)
+    if button_rect is None and not (icon or artwork):
+        button_rect = _button_face(frame, x, y)
+    l, t, w, h = button_rect or (x-w//2, y-h//2, w, h)
+    r, b = l+w, t+h
+    if not (l <= x < r and t <= y < b):
         return True
-    # A blue painted tile is not a token. Its own artwork/garage recognizer is
-    # responsible for the positive identity; price or action text still vetoes.
-    roi = (x-dx, y-dy, 2*dx, 2*dy) if artwork or compact_icon else _button_face(frame, x, y, dx, dy)
-    l, t, rw, rh = roi
+    if (box := capture_overlay(frame)) and box[0] < r and box[2] > l and box[1] < b and box[3] > t:
+        return True
+    local = []
     for word in obs.evidence.words:
-        if (word.x-word.width/2 >= l+rw or word.x+word.width/2 <= l
-                or word.y-word.height/2 >= t+rh or word.y+word.height/2 <= t):
+        if not word.inside((l, t, r, b)):
             continue
         text = compact(word.text).upper()
-        if text == label and label in _CLOSE_TARGETS | {"领取", "领取奖励", "自动领取", "领奖", "重试", "重新连接"}:
+        if text == label and label in _CLOSE_TARGETS | {"领取", "稍后领取", "领取奖励", "自动领取", "领奖", "重试", "重新连接"}:
             continue
-        if SPEND.search(text) or _PROMPT.search(text) or re.search(r"元|円|领取|解锁|升星|价格|订阅|费用|付费|补充|刷新|[+＋]", text):
-            return True
-        if re.search(r"\d", text) and not artwork:
-            return True
-    if artwork:
-        return False
-    if has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]:
+        local.append((word.x, text))
+    text = "".join(value for _, value in sorted(local))
+    if (SPEND.search(text) or _PROMPT.search(text)
+            or re.search(r"元|円|领取|解锁|升星|价格|订阅|费用|付费|补充|刷新|[+＋]", text)
+            or not artwork and re.search(r"\d", text)):
         return True
-    patch = frame[max(0,t):t+rh, max(0,l):l+rw]
+    roi = (l, t, w, h)
+    # A blue illustration can share token chroma. Only on a card preview require
+    # a solid vivid patch as well. Buttons and guide dismissals use the full fuse.
+    preview = artwork and label in _ART_TARGETS and button_rect is None
+    vivid = has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]
+    if vivid and not preview:
+        return True
+    patch = frame[max(0, t):b, max(0, l):r]
     blue, green, red = np.moveaxis(patch.astype(np.int16), 2, 0)
-    token = (blue >= 105) & (blue-red >= 80) & (blue-green >= 28) & (red < 63)
-    return bool(cv2.erode(token.astype(np.uint8), np.ones((6, 6), np.uint8)).any())
+    token = (blue >= (225 if preview else 105)) & (blue-red >= 80) & (blue-green >= 28) & (red < 63)
+    return bool(cv2.erode(token.astype(np.uint8), np.ones((6, 6), np.uint8), borderValue=0).any())
 
 
-def _button_face(frame, x, y, dx, dy):
-    l, t = max(0, x-dx), max(0, y-dy)
-    patch = frame[t:y+dy, l:x+dx]
+def _button_face(frame, x, y):
+    """Segment a flat button at the contact. Search margins never participate in the vote."""
+    l, t = max(0, x-230), max(0, y-78)
+    patch = frame[t:y+78, l:x+230]
     b, g, r = np.moveaxis(patch.astype(np.int16), 2, 0)
     lime = (g >= 110) & (r >= 90) & (g+10 >= r) & (g-b > 69)
     white = (b >= 110) & (g >= 135) & (r >= 140) & (b >= .62*r) & (g >= .78*r)
-    for face in (lime, white):
+    gold = (r > 220) & (g > 165) & (b < 145) & (r > g)
+    for face in (lime, white, gold):
         mask = cv2.morphologyEx(face.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 9), np.uint8))
         for a, c, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:].tolist():
-            if (w > dx and h >= .75*dy and area > w*h*.55 and
-                    a+w*.2 < x-l < a+w*.8 and c+h*.25 < y-t < c+h*.75):
-                return l+a+1, t+c+1, w-2, h-2
-    return l, t, patch.shape[1], patch.shape[0]
+            if (w >= 70 and 23 <= h <= 135 and area > w*h*.50 and
+                    a < x-l < a+w and c < y-t < c+h):
+                return l+a, t+c, w, h
+    return None
 
 
 _TOKEN_PRICE = re.compile(r"\d(?:蓝币|代币|TOKENS?)|(?:蓝币|代币|TOKENS?)[:：]?\d")
@@ -217,21 +285,15 @@ def navigation_risk(seen, target):
         return seen.risk
     close = label in _CLOSE_TARGETS
     shop = seen.page == "shop.pack_detail" or seen.facts.get("nav_node") == "shop.pack_detail"
-    decline = (seen.page in {"offer", "triple_offer"} and target == seen.read.controls.get("错失机会")
-               and label in {"放弃", "错失机会"})
-    if not close and not decline and (shop or obs.once(navigation_modal)):
-        from .overlay_pages import clipped_trade_continue
-
-        if (shop or seen.page != "receipt" or label != "继续" or target != seen.read.controls.get(label)
-                or target != obs.once(clipped_trade_continue)):
-            return RiskReport(Risk.DIALOG, ("purchase_panel",))
-    if not close and not decline and (seen.spec.hazard or seen.spec.modal):
-        return seen.risk
+    guide = seen.page == "daily_gallery" and seen.facts.get("guide") and target == seen.read.controls.get("关闭引导")
+    if (not close or guide) and (shop or navigation_modal(seen)):
+        return RiskReport(Risk.DIALOG, ("purchase_panel",))
     tile = (seen.page in {"home", "hub"} and target.point[1] >= obs.frame.shape[0]-120)
-    artwork = label in _ART_TARGETS or tile or seen.page == "hub"
-    if button_risk(obs, target.point, size=target.size, label=label, artwork=artwork, compact_icon=tile):
+    artwork = guide or label in _ART_TARGETS or tile or seen.page == "hub"
+    face = target.box if seen.page == "daily_gallery" and target == seen.read.controls.get("战利品入口") else None
+    if button_risk(obs, target.point, size=target.size, label=label, artwork=artwork, compact_icon=tile, button_rect=face):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
-    if decline:
+    if not close and (seen.spec.hazard or seen.spec.modal):
         return seen.risk
     return RiskReport(Risk.CLEAR, ())
 

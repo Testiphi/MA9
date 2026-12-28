@@ -10,7 +10,7 @@ import numpy as np
 
 from .currency_guard import REFILL_MODAL_ROIS_720P, is_forbidden_purchase_visual
 from .track_recognizer import mp_navigation_blocked
-from .screen_evidence import bright_nav_pair, center as _box_center, min_top_safe_y
+from .screen_evidence import center as _box_center, min_top_safe_y
 from .viewport import (
     Anchor,
     VAnchor,
@@ -79,20 +79,18 @@ def _find_word_center(
 
 
 def is_modal_top_bar_dimmed(frame: np.ndarray, *, bgr: bool = True) -> bool:
-    """Return True when the top navigation bar is dimmed by a foreground modal overlay."""
+    """Legacy brightness hint for callers outside engine navigation."""
     rgb, layout = to_canvas_rgb(frame, bgr=bgr)
     points = ((38, "left"), (144, "left"), (624, "center"), (1249, "right"))
     samples = (layout.point_to_canvas((x, 29), anchor, v_anchor="top") for x, anchor in points)
     cover = capture_overlay(frame)
-    # A covered sample carries no brightness information. Inspect the closest
-    # exposed pixels of the same strip rather than counting the overlay as dim.
-    def dark(x, y):
-        if cover and cover[0] <= x < cover[2] and cover[1] <= y < cover[3]:
-            return all(int(rgb[y, px].max()) <= 105 for px in (cover[0]-6, cover[2]+6)
-                       if layout.active_left <= px < layout.active_right)
-        return int(rgb[y, x].max()) <= 105
-    dim_cnt = sum(dark(x, y) for x, y in samples)
-    return dim_cnt >= 3 and not bright_nav_pair(frame, rgb, layout, cover)
+    if sum(int(rgb[y, x].max()) <= 105 for x, y in samples) < 3:
+        return False
+    # Legacy callers may have a shifted navigation bar on both sides of a cutout.
+    top = rgb[:55, layout.active_left:layout.active_right]
+    if cover and cover[1] < 55:
+        return True
+    return any((side.min(axis=2) > 185).mean() < .06 for side in (top[:, :240], top[:, -240:]))
 
 
 class CloseEvidence(NamedTuple):

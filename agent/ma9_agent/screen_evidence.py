@@ -133,66 +133,6 @@ def back_arrow_point(frame, *, with_kind: bool = False):
     return None
 
 
-def bright_nav_pair(frame, rgb, layout, cover):
-    """Prove the undimmed car/gear or back/house pair when fixed points fall on dark pixels."""
-    import cv2
-    import numpy as np
-
-    if cover is not None and frame.shape[:2] != rgb.shape[:2]:
-        return False
-    if layout.is_ultrawide:
-        bright = rgb[10:49].max(axis=2) >= 175
-        if cover:
-            l, t, r, b = cover
-            bright[max(0, t-10):max(0, b-10), max(0, l):r] = False
-        left = max(layout.active_left, layout.safe_inset_left) + 140
-        right = round(layout.x_to_canvas(680, "right"))
-        if (np.count_nonzero(bright[:, layout.active_left:left]) >= 40
-                and np.count_nonzero(bright[:, right:layout.active_right]) >= 40):
-            return True
-
-    def icons(start, end):
-        band = rgb[6:67, start:end]
-        if not band.size:
-            return
-        white = cv2.inRange(band, (160, 160, 160), (255, 255, 255))
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
-        for i, (x, y, w, h, area) in enumerate(stats[1:], 1):
-            if not (32 <= w <= 68 and 26 <= h <= 51 and 26 <= y + 6 + h / 2 <= 42):
-                continue
-            if cover is not None:
-                l, t, r, b = cover
-                if l < start+x+w and r > start+x and t < y+6+h and b > y+6:
-                    continue
-            mask = labels[y:y+h, x:x+w] == i
-            bright = band[y:y+h, x:x+w].min(axis=2) >= 220
-            if np.count_nonzero(bright & mask) < .12 * area:
-                continue
-            yield w / h, area / (w*h), cv2.resize(mask.astype(np.float32), (16, 16), interpolation=cv2.INTER_AREA)
-
-    # Neither a bright square nor a strip of text has the four teeth and empty axle,
-    # or the roof, solid walls and open doorway of the house.
-    right = layout.active_right
-    for aspect, fill, g in icons(max(0, right - 195), right):
-        if not .88 <= aspect <= 1.14:
-            continue
-        if (.66 <= fill <= .86 and g[:3, :4].mean() < .1 and g[:3, 12:].mean() < .1
-                and g[:3, 7:9].mean() > .60 and g[5:11].mean() > .9
-                and g[12:, 6:10].mean() < .13 and min(g[12:, :5].mean(), g[12:, 11:].mean()) > .85):
-            return back_arrow_point(frame) is not None
-        if (.31 <= fill <= .49 and g[6:10, 6:10].mean() < .08
-                and min(g[7:9, :2].mean(), g[7:9, -2:].mean(), g[:2, 7:9].mean(), g[-2:, 7:9].mean()) > .6
-                and min(g[3:5, 5:11].mean(), g[11:13, 5:11].mean()) > .65):
-            left = layout.active_left
-            for ratio, mass, car in icons(left, left + 260):
-                # Dark windshield and open space between two white tyres.
-                if (1.45 <= ratio <= 1.92 and .46 <= mass <= .68 and car[:4, 5:11].mean() < .25
-                        and car[5:14, 4:12].mean() > .82 and car[11:14].mean() > .82
-                        and car[-1, 3:13].mean() < .16 and min(car[-1, :2].mean(), car[-1, -2:].mean()) > .45):
-                    return True
-    return False
-
-
 def back_arrow(frame):
     """The dark chevron on the white top-left corner. Never sufficient to authorize a tap."""
     return back_arrow_point(frame) is not None

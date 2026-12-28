@@ -90,7 +90,17 @@ def _uw_left_rect(layout, rect: tuple[int, int, int, int], *, v_anchor: str = "t
 def _non_footnote_pass_locked(obs: Observation) -> tuple[bool, list[dict]]:
     clean = auto_claim_footnote_rows(list(obs.rows), obs.frame)
     clean_text = "".join(screen.compact(str(r.get("text", ""))) for r in clean)
-    return bool(_PASS_LOCK_RE.search(clean_text)), clean
+    if _PASS_LOCK_RE.search(clean_text):
+        from .menu_evidence import button_risk, positive_spend_modal
+
+        play = _play_button(obs)
+        if not play or obs.once(positive_spend_modal) or button_risk(obs, play.point, size=play.size):
+            return True, clean
+        x, y = play.point
+        b, g, r = obs.frame[y-14:y+14, x-52:x+52].transpose(2, 0, 1)
+        if ((b < 110) & (g > 170) & (r > 110) & (g > r)).mean() < .4:
+            return True, clean
+    return False, clean
 
 
 def _condition_blue_reward_rows(obs: Observation) -> list[dict]:

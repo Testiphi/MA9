@@ -1,16 +1,12 @@
-"""Passive post-race trade-coin conversion pair matcher for ``receipt`` pages.
-
-Handles 1..N overflow blueprint / style-part / collectible cards across 16:9,
-20:9, 16:10, and 3:2 viewports where Asphalt 9 converts maxed duplicates into
-red-T trade coins (`交易价格:` + `[T] 29`, often OCR'd as `£29`), while strictly
-blocking any active purchase/confirmation screen, real currency (`¥/￥/$/€/元`),
-colored action buttons, or orphan `£` numbers lacking a verified pink trade pill.
-"""
+"""Optional trade statistics and the local white receipt control."""
 from __future__ import annotations
 
 import re
 
-from ..screen_evidence import center, compact, only
+import cv2
+import numpy as np
+
+from ..screen_evidence import center, compact
 from ..viewport import layout_of_frame
 from .evidence import Control, Observation
 
@@ -37,8 +33,6 @@ def receipt_pixels(frame, patch):
     # A warm display can lower even pure white beneath the nominal blue threshold.
     # Require matching highlights on the earned cards, away from both the button
     # and the overlay. A coloured button cannot calibrate itself.
-    import numpy as np
-
     if patch.size and int(patch[:, :, 0].max()) < 205:
         h = frame.shape[0]
         cards = frame[h//4:2*h//3:3, ::3, :3]
@@ -71,87 +65,36 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     return float(white.mean()) >= 0.42 and float((white | dark_ink | neutral).mean()) >= 0.88
 
 
-def _has_pink_trade_pill(frame, cx: float, cy: float, scale: float) -> bool:
-    h, w_img = frame.shape[:2]
-    x0, x1 = max(0, round(cx - 38 * scale)), min(w_img, round(cx + 38 * scale))
-    y0, y1 = max(0, round(cy - 10 * scale)), min(h, round(cy + 10 * scale))
-    pink = frame[y0:y1, x0:x1]
-    if pink.size == 0:
+def single_receipt_continue(obs: Observation, button: Control) -> bool:
+    """Require a single white exit and no second action in the bottom action strip."""
+    frame = obs.frame
+    if not _is_white_continue_button(frame, button):
         return False
-    pb, pg, pr = pink[:, :, 0].astype(int), pink[:, :, 1].astype(int), pink[:, :, 2].astype(int)
-    hit = (pb < 168) & (pr > 150) & (pg < 120) & ((pr - pg) > 75)
-    return float(hit.mean()) >= 0.35
-
-
-def _has_red_trade_badge_below(frame, cx: float, cy: float, scale: float) -> bool:
-    h, w_img = frame.shape[:2]
-    x0, x1 = max(0, round(cx - 42 * scale)), min(w_img, round(cx + 16 * scale))
-    y0, y1 = max(0, round(cy + 14 * scale)), min(h, round(cy + 52 * scale))
-    sub = frame[y0:y1, x0:x1]
-    if sub.size == 0:
+    x, y = button.point
+    top = frame.shape[0] - 110
+    labels = [w for w in obs.evidence.words if w.y >= top]
+    # The season preview prints a passive league reminder beside the exit.
+    if len(labels) == 2 and obs.word("赛季完赛奖励", (202, 97, 460, 149)):
+        reminder = "保持该联赛级别以在赛季结束时获得超凡奖励"
+        note = obs.word({reminder, reminder+"!"}, (50, 622, 478, 720), v_anchor="bottom")
+        labels = [w for w in labels if w is not note]
+    if len(labels) != 1 or labels[0].text != "继续" or labels[0].point != button.point:
         return False
-    sb, sg, sr = sub[:, :, 0].astype(int), sub[:, :, 1].astype(int), sub[:, :, 2].astype(int)
-    red_t = (sr > 155) & (sg < 95) & (sb < 165) & ((sr - sg) > 80)
-    return int(red_t.sum()) >= max(16, round(16 * scale)) and int(red_t.any(axis=1).sum()) >= max(4, round(4 * scale))
-
-
-def style_part_trade_strip(frame, rows, caption) -> bool:
-    """Passive body-kit / style-part card: pink brand tab + white model banner + pink caption + red T + amount."""
-    import numpy as np
-    from ..currency_guard import red_trade_icon
-    from ..viewport import action_layout, template_scales
-
-    layout = action_layout(frame)
-    if not layout or caption.score < .90:
+    # A second CTA may have no OCR at all. Use its solid face regardless of hue.
+    bright = (frame[top:].max(axis=2) >= 145).astype(np.uint8)
+    solid = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((11, 25), np.uint8))
+    faces = [(a, b, w, h) for a, b, w, h, n in cv2.connectedComponentsWithStats(solid)[2][1:].tolist()
+             if w >= 70 and h >= 23 and n >= .45*w*h]
+    if len(faces) != 1:
         return False
-    scales = template_scales(layout.canvas_height)
-    x, y = caption.point
-    if not 48 <= x <= layout.canvas_width - 48:
-        return False
-    cy = layout.y_to_canvas(360, "center")
-    scale = min(scales, key=lambda s: abs(y - cy - 144 * s))
-    if abs(y - cy - 144 * scale) > 8:
-        return False
-    value = only(w for w in rows.words if w.score >= .85 and re.fullmatch(r"[TfF↑]?[1-9][0-9]{0,3}", w.text)
-                 and abs(w.x - x) <= 16 * scale and abs(w.y - (cy + 168 * scale)) <= 8 * scale)
-    icon = red_trade_icon(frame, x, round(y + 24 * scale) - 11, scales) if value else None
-    if icon is None or (not value.text.isdigit() and abs(value.x - value.width / 2 + 10 - icon) > 9):
-        return False
-    left_edge = x - 95 * scale
-    brand = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&.-]{2,18}", w.text)
-                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
-                 and abs(w.y - (cy + 78 * scale)) <= 12 * scale)
-    model = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&./-]{2,24}", w.text)
-                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
-                 and abs(w.y - (cy + 106 * scale)) <= 12 * scale)
-    if not brand or not model:
-        return False
-    h, w_img = frame.shape[:2]
-    pink = frame[max(0, round(y - 8 * scale)):min(h, round(y + 8 * scale)),
-                 max(0, round(x - 36 * scale)):min(w_img, round(x + 36 * scale))]
-    bp = frame[max(0, round(brand.y - 8 * scale)):min(h, round(brand.y + 8 * scale)),
-               max(0, round(brand.x - brand.width / 2)):min(w_img, round(brand.x + brand.width / 2))]
-    mp = frame[max(0, round(model.y - 10 * scale)):min(h, round(model.y + 10 * scale)),
-               max(0, round(model.x - model.width / 2)):min(w_img, round(model.x + model.width / 2))]
-    if not (pink.size and bp.size and mp.size):
-        return False
-    pb, pg, pr = pink[:, :, 0].astype(np.int16), pink[:, :, 1].astype(np.int16), pink[:, :, 2].astype(np.int16)
-    bb, bg, br = bp[:, :, 0].astype(np.int16), bp[:, :, 1].astype(np.int16), bp[:, :, 2].astype(np.int16)
-    return (float(((pb < 160) & (pr > 150) & (pg < 120) & (pr - pg > 78)).mean()) >= .45
-            and float(((bb < 150) & (br > 170) & (bg < 110)).mean()) >= .30
-            and float((mp.min(axis=2) > 205).mean()) >= .35)
+    a, b, w, h = faces[0]
+    return a <= x < a+w and b <= y-top < b+h
 
 
 def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None) -> tuple:
-    """Match 1..N verified `(pink '交易价格:' pill + paired red-T value)` pairs on passive receipts."""
+    """Match 1..N printed conversion pairs on passive receipts."""
     frame = obs.frame
-    if frame is None or not is_passive or not _is_white_continue_button(frame, button):
-        return ()
-    if "蓝币" in obs.text:
-        from .receipt_mixed import blueprint_row
-        if not obs.once(blueprint_row):
-            return ()
-    if _FORBID_REAL_MONEY_RE.search(obs.text.upper()):
+    if not is_passive or not _is_white_continue_button(frame, button) or _FORBID_REAL_MONEY_RE.search(obs.text.upper()):
         return ()
     layout = layout_of_frame(frame)
     scale = layout.canvas_height / 720.0
@@ -162,9 +105,10 @@ def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control |
             continue
         if not (36 <= cap.x <= layout.canvas_width - 36):
             continue
-        if not _has_pink_trade_pill(frame, cap.x, cap.y, scale):
-            continue
-        if not _has_red_trade_badge_below(frame, cap.x, cap.y, scale):
+        # A currency-shaped OCR glyph alone does not prove a trade conversion.
+        l, t = max(0, round(cap.x-cap.width/2)), max(0, round(cap.y-cap.height/2))
+        patch = frame[t:t+round(cap.height), l:l+round(cap.width)]
+        if not patch.size or (cv2.inRange(patch, (0, 0, 155), (185, 115, 255)) > 0).mean() < .2:
             continue
         if any(
             w is not cap and abs(w.y - cap.y) <= 12 * scale and 32 * scale <= abs(w.x - cap.x) <= 155 * scale
@@ -188,3 +132,33 @@ def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control |
         elif len(icons) == 1 and len(digits) == 1 and icons[0].x < digits[0].x:
             matched_words.extend((cap, icons[0], digits[0]))
     return _rows_matching_words(obs, matched_words)
+
+
+def receipt_stats(obs, storage, read_line, button):
+    """Retain existing optional accounting evidence. Never select, withhold or alter a control."""
+    from functools import partial
+    from ..mp_event_rewards import _receipt_marks, _trade_strip, trade_with_currencies
+
+    if "交易价格" not in obs.text:
+        return (), {}, ()
+    captions = [w for w in obs.evidence.words if _TRADE_CAPTION_RE.fullmatch(w.text)]
+    if len(captions) != 1 or "表情符号" in obs.text:
+        return (), {}, passive_trade_pairs(obs, is_passive=True, button=button)
+    # A second active action makes passive wallet attribution uncertain.
+    lower = obs.frame[obs.frame.shape[0]//2:]
+    if cv2.erode(cv2.inRange(lower, (0, 190, 135), (110, 255, 255)), np.ones((17, 58), np.uint8)).any():
+        return (), {}, ()
+    caption = captions[0]
+    if "蓝币" in obs.text and ("金币" in obs.text or re.search(r"\d,\d{3}", obs.text)):
+        if (not storage or not obs.has("恭喜", "你获得了这些奖励") or not _receipt_marks(obs.frame, storage)):
+            return (), {}, ()
+        bundle = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
+                                       read_line=partial(read_line, obs.frame) if read_line else None)
+        if not bundle or not bundle.trade:
+            return (), {}, ()
+        _, _, trade = bundle.trade
+        coins, tokens = bundle.currencies.coins, bundle.currencies.tokens
+        return (trade, coins, tokens), dict(passive_coins=coins, passive_blue=sum(tokens)), _rows_matching_words(obs, (caption,))
+    if _trade_strip(obs.frame, obs.evidence, caption, min_x=48):
+        return (), {}, _rows_matching_words(obs, (caption,))
+    return (), {}, ()

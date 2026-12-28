@@ -12,7 +12,6 @@ import numpy as np
 
 from .. import ocr_regions
 from ..button_frames import play_pulse
-from ..common_popups import is_modal_top_bar_dimmed
 from ..detail_fuel_italic import detail_fuel_or_italic_rows
 from ..models import League
 from ..mp_card_screen import _norm_car_key, is_blueprint_modal_open
@@ -26,7 +25,7 @@ from ..mp_classic_screen import (
 from ..mp_detail_match import detail_identity, detail_score_field, performance_gate, position_title
 from ..popup_recognition import classify_common_popup
 from ..viewport import full_frame_roi, layout_of_frame
-from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+from .page_rois import DEFAULT_ROI_PROVIDER, UnmappedRegion
 
 
 def ultrawide_td_rois(
@@ -113,17 +112,13 @@ def is_same_list_semantic(
     frame: np.ndarray,
     expected_league: League | None,
     *,
-    is_dimmed_fn: Callable[[np.ndarray], bool] = is_modal_top_bar_dimmed,
+    is_dimmed_fn: Callable[[np.ndarray], bool] | None = None,
 ) -> bool:
     """Lightweight semantic list confirmation immune to 3D card animation jitter."""
     if expected_league is not None and selected_league(frame) != expected_league:
         return False
     if is_blueprint_modal_open(frame, bgr=True):
         return False
-    if frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[0] >= 50 and frame.shape[1] >= 260:
-        strip = frame[:50, -260:-130]
-        if int((strip.max(axis=(0, 1)) - strip.min(axis=(0, 1))).max()) > 15 and is_dimmed_fn(frame):
-            return False
     return True
 
 
@@ -180,7 +175,10 @@ def read_detail_roi_words(
     if read_batch is not None:
         rects = DEFAULT_ROI_PROVIDER.rois_for("detail", frame)
         if rects:
-            return list(read_batch(frame, rects) or ())
+            try:
+                return list(read_batch(frame, rects) or ())
+            except UnmappedRegion:
+                pass
     return list(ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.DETAIL)) or ())
 
 

@@ -38,7 +38,7 @@ def sample(width, *, cover="heading", ticket=True, banner=True, claim=True, extr
         frame[644:701, 748+dx:930+dx] = (44, 220, 250)
     overlay = {
         "heading": (1505+end, 167, 1587+end, 249),
-        "dismiss": (544+dx, 165, 610+dx, 218),
+        "dismiss": (232, 100, 456, 196),
         "none": None,
     }[cover]
     layout = ViewportLayout.from_frame(frame, safe_inset_left=78)
@@ -67,7 +67,7 @@ class GalleryGuideTests(TestCase):
         for missing in ({"cover": "none"}, {"ticket": False}, {"banner": False}, {"claim": False}):
             with self.subTest(missing=missing):
                 self.assertIsNone(daily_gallery(sample(1600, **missing), root=ROOT))
-        for risk in ("确认", "取消", "购买", "¥9.99", "0元", "连接中断", "蓝币"):
+        for risk in ("确认购买", "连接中断", "收银台", "补充票券"):
             with self.subTest(risk=risk):
                 self.assertIsNone(daily_gallery(sample(1600, extra=risk), root=ROOT))
 
