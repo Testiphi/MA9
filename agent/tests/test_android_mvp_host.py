@@ -1683,7 +1683,9 @@ class AndroidMvpHostTests(unittest.TestCase):
         ):
             self.assertIn(f'const val {scope_const} = "{scope}"', cycle_helper_kt)
             self.assertIn(f'"{scope}"', service_kt)
-        self.assertIn("OverlayCycleHelper.appendMultiplayerCycleSection(", tabs_kt)
+        mp_detail_kt = (android_java / "overlay/MpSeriesDetailControls.kt").read_text(encoding="utf-8")
+        self.assertIn("MpSeriesDetailControls.append(", tabs_kt)
+        self.assertIn("OverlayCycleHelper.appendMultiplayerCycleSection(", mp_detail_kt)
         self.assertIn('put("scope", spec.scope)', cycle_helper_kt)
         self.assertIn('!scopeValid', service_kt)
         self.assertIn('cycleRequest.getString("scope")', service_kt)
