@@ -43,7 +43,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_trade import _is_white_continue_button, receipt_stats
+from .receipt_trade import receipt_stats, single_receipt_continue
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -403,7 +403,7 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if not button:
         return None
     titles = _token_titles(obs)
-    if not _is_white_continue_button(obs.frame, button):
+    if not single_receipt_continue(obs, button):
         return PageRead((button.label,), explained=titles)
     identity, facts, pairs = (), {}, ()
     try:

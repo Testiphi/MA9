@@ -283,11 +283,6 @@ def navigation_risk(seen, target):
                 or button_risk(local, target.point, size=target.size, label=label)):
             return RiskReport(Risk.DIALOG, ("unsafe_control",))
         return seen.risk
-    if seen.page == "receipt":
-        from .receipt_trade import single_receipt_continue
-
-        if target != seen.read.controls.get("继续") or not single_receipt_continue(obs, target):
-            return RiskReport(Risk.DIALOG, ("unsafe_control",))
     close = label in _CLOSE_TARGETS
     shop = seen.page == "shop.pack_detail" or seen.facts.get("nav_node") == "shop.pack_detail"
     guide = seen.page == "daily_gallery" and seen.facts.get("guide") and target == seen.read.controls.get("关闭引导")
