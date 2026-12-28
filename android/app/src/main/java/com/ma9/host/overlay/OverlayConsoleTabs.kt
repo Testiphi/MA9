@@ -293,6 +293,7 @@ internal class OverlayConsoleTabs(
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
             "season_events", "daily_events" -> when (config.raceEvent(slot.taskId)) {
+                "cups_all" -> "自动巡检大厅全部开放的 D/C/B/A/S 杯赛并依次连刷，目标已满/油尽/未开放自动切换下一杯，0蓝币补油。"
                 "hunt" -> "建议从目标赛事详情页或奖励页启动。优先拿图纸，再刷无限包。需通行证时跳过。"
                 "hunt_rank" -> "建议从目标赛事详情页或奖励页启动。已有成绩或需通行证时跳过，否则只跑 1 局保底。"
                 else -> "只用现有燃油，各赛事单独设置补票"
@@ -448,7 +449,16 @@ internal class OverlayConsoleTabs(
                         "gauntlet" -> "已进组 · 每张券一轮"
                         else -> "选择赛事 · 切换后先预演"
                     }))
-                for (row in events.toList().chunked(5).filter { events.size > 1 }) {
+                val eventRows = if (slot.taskId == "daily_events" && "cups_all" in events) {
+                    listOf(
+                        listOf("cups_all" to events.getValue("cups_all")),
+                        listOf("D", "C", "B", "A", "S").mapNotNull { k -> events[k]?.let { k to it } },
+                        events.entries.filter { it.key !in setOf("cups_all", "D", "C", "B", "A", "S") }.map { it.key to it.value },
+                    ).filter { it.isNotEmpty() }
+                } else {
+                    events.toList().chunked(5).filter { events.size > 1 }
+                }
+                for (row in eventRows) {
                     host.addView(OverlayWidgets.makeSegmentedControl(context, row, selected) { key ->
                         config.selectRaceEvent(slot.taskId, key)
                         refreshTasksUi()

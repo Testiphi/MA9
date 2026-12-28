@@ -102,8 +102,11 @@ class OverlayConfigStore internal constructor(
         val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
 
         val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
-        val DAILY_EVENTS = linkedMapOf("D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯",
-            "S" to "S杯", "hunt" to "寻车条件", "hunt_rank" to "寻车排名", "condition" to "条件赛")
+        val DAILY_EVENTS = linkedMapOf(
+            "cups_all" to "全部杯赛连刷（D~S杯）",
+            "D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯", "S" to "S杯",
+            "hunt" to "寻车条件", "hunt_rank" to "寻车排名", "condition" to "条件赛",
+        )
         private val HUNT_RANK_OPTIONS = mapOf("1" to "保底 1 局")
         val CONDITION_TARGETS = linkedMapOf("" to "全部", "试驾赛事" to "试驾赛事", "惊艳亮相" to "惊艳亮相")
 
@@ -113,7 +116,7 @@ class OverlayConfigStore internal constructor(
 
         // Never infer refill eligibility from the existence of a RaceOptions entry.
         internal fun supportsTicketRefill(taskId: String, event: String): Boolean = when (taskId) {
-            "daily_events" -> event in DAILY_EVENTS && event != "condition"
+            "daily_events" -> event in DAILY_EVENTS && event != "condition" && event != "cups_all"
             "season_events" -> event in SEASON_EVENTS
             else -> false
         }

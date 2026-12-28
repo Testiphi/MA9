@@ -1,0 +1,94 @@
+"""Hands-free D/C/B/A/S open-cup rotation helper for ``daily.cups`` (``cups_all``)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+
+from .chart import Finish, Outcome
+
+ALL_CUP_GRADES: tuple[str, ...] = ("D", "C", "B", "A", "S")
+_GLOBAL_STOP_REASONS = frozenset({"insufficient_tickets", "refill_unavailable"})
+
+
+@dataclass
+class CupsRotation:
+    """Tracks completed/exhausted cup grades across one ``cups_all`` sweep.
+
+    Retires a cup grade only on an observed cup-level completion/exhaustion
+    (all goals done, pass-locked, all pending cars skipped, or class garage
+    out of fuel). Never retries other cups on a global ticket shortage.
+    """
+
+    completed: set[str] = field(default_factory=set)
+    exhausted: set[str] = field(default_factory=set)
+    played: set[str] = field(default_factory=set)
+    report: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def retired(self) -> frozenset[str]:
+        return frozenset(self.completed | self.exhausted)
+
+    def accepts(self, grade: str | None) -> bool:
+        return bool(grade and grade in ALL_CUP_GRADES and grade not in self.retired)
+
+    def _sync_report(self) -> None:
+        self.report.update(
+            completed_cup_grades=sorted(self.completed),
+            exhausted_cup_grades=sorted(self.exhausted),
+            played_cup_grades=sorted(self.played),
+        )
+
+    def record(self, memo: Any, outcome: Outcome) -> bool:
+        if outcome.kind != "finished":
+            return False
+        facts = outcome.facts if isinstance(outcome.facts, Mapping) else {}
+        grade = str(getattr(memo, "grade", None) or facts.get("grade") or "").strip().upper()
+        reason = facts.get("reason")
+        if outcome.result == "round":
+            if grade in ALL_CUP_GRADES:
+                self.played.add(grade)
+            return False
+        if outcome.result not in ("goal", "empty", "closed") or reason in _GLOBAL_STOP_REASONS:
+            return False
+        if reason in ("all_open_cups_finished", "no_open_cups"):
+            return False
+        if grade in ALL_CUP_GRADES:
+            (self.completed if outcome.result == "goal" else self.exhausted).add(grade)
+            return len(self.retired) < len(ALL_CUP_GRADES)
+        return False
+
+    def advance(self, memo: Any, outcome: Outcome, journal: Callable[..., Any]) -> bool:
+        more = self.record(memo, outcome)
+        self._sync_report()
+        facts = outcome.facts if isinstance(outcome.facts, Mapping) else {}
+        grade = getattr(memo, "grade", None) or facts.get("grade")
+        if grade:
+            journal(
+                "cups_chain",
+                grade=grade,
+                result=outcome.result,
+                reason=facts.get("reason"),
+                more=more,
+            )
+        if more:
+            memo.port._inspected_tiles.clear()
+            memo.port._sweep.edges = 0
+        return more
+
+    def exhausted_search(self) -> Finish:
+        self._sync_report()
+        if self.completed or self.exhausted or self.played:
+            result = "goal" if (self.completed or self.played) else "empty"
+            return Finish(
+                result,
+                {
+                    "reason": "all_open_cups_finished",
+                    "completed_cup_grades": sorted(self.completed),
+                    "exhausted_cup_grades": sorted(self.exhausted),
+                    "played_cup_grades": sorted(self.played),
+                },
+            )
+        return Finish("closed", {"reason": "no_open_cups"})
+
+
+__all__ = ["ALL_CUP_GRADES", "CupsRotation"]

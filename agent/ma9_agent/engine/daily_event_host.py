@@ -28,6 +28,7 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
+from .cups_rotation import CupsRotation
 from .live_events import load_live_events
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
@@ -150,8 +151,8 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
         return "daily.hunt", "寻车赛事", "hunt"
     if low == "hunt_rank":
         return "daily.hunt", "寻车排名", "hunt_rank"
-    if low == "cups":
-        return "daily.cups", "杯赛蓝币", "cups"
+    if low in ("cups", "cups_all"):
+        return "daily.cups", ("全部杯赛连刷（D~S杯）" if low == "cups_all" else "杯赛蓝币"), "cups"
     up = raw.upper()
     if up in _CUP_GRADES:
         return "daily.cups", f"{up}级杯", up
@@ -193,6 +194,8 @@ class DailyEventHost:
                                                      screen.compact(self.condition_keyword or "").upper(),
                                                      rules=load_live_events(self.host.root, self.host.data_root))
                                    if self.mode_key == "daily.condition" else None)
+        self.cups_rotation = (CupsRotation(self.completed_cup_grades)
+                              if self.mode_key == "daily.cups" and self.cup_grade == "cups" else None)
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
         if self.options.get("refill"):
@@ -255,8 +258,9 @@ class DailyEventHost:
 
     def _match_gallery_entry(self, obs: Any) -> Control | None:
         if self.mode_key == "daily.cups":
+            excluded = self.cups_rotation.retired if self.cups_rotation else frozenset(self.completed_cup_grades)
             return match_gallery_daily_entry(obs, cup_grade=self.cup_grade or "cups",
-                                             exclude_grades=frozenset(self.completed_cup_grades), vehicles=self._vehicles)
+                                             exclude_grades=excluded, vehicles=self._vehicles)
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
             target = self.hunt_session.title or self.hunt_car
             return match_gallery_daily_entry(obs, car_name=target, hunt_any=target is None,
@@ -354,7 +358,8 @@ class DailyEventHost:
             ident = getattr(getattr(run, "memo", None), "event_identity", "") or ""
             return f"daily.condition:{ident}" if ident else ""
         if self.mode_key == "daily.cups":
-            return f"daily.cups:{self.cup_grade or 'cups'}"
+            grade = getattr(getattr(run, "memo", None), "grade", None) or self.cup_grade or "cups"
+            return f"daily.cups:{grade}"
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
             return f"{self.mode_key}:{self.hunt_car or self.event_arg or 'hunt'}"
         return self.mode_key
@@ -486,6 +491,8 @@ def build_bridged_daily_event_job(
     meta = {"mode": mode_key, "reconciliations": port.reconciliations}
     if port.condition_rotation:
         meta["condition_rotation"] = port.condition_rotation.report
+    if port.cups_rotation:
+        meta["cups_rotation"] = port.cups_rotation.report
     if port.hunt_session:
         meta["hunt"] = port.hunt_session.report
     return port, job, meta
@@ -535,10 +542,9 @@ def run_android_daily_event_task(
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
     }
-    if ev_arg in ("hunt", "hunt_rank"):
-        payload.update(summary.loot_meta.get("hunt") or {})
-    if ev_arg == "condition":
-        payload.update(summary.loot_meta.get("condition_rotation") or {})
+    meta_key = {"hunt": "hunt", "hunt_rank": "hunt", "condition": "condition_rotation", "cups": "cups_rotation"}.get(ev_arg)
+    if meta_key:
+        payload.update(summary.loot_meta.get(meta_key) or {})
     if refiller is not None:
         payload["ticket_refill"] = refiller.report()
     if summary.report.status == "stopped":
@@ -548,7 +554,8 @@ def run_android_daily_event_task(
     if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
                    "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",
-                   "hunt_stop_loss": "寻车已止损"}.get(summary.facts.get("reason"))
+                   "hunt_stop_loss": "寻车已止损", "no_open_cups": "当前暂无开放的级别杯赛",
+                   "all_open_cups_finished": "当前开放杯赛均已完成或可用车油尽"}.get(summary.facts.get("reason"))
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
                   else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
                   else "没有可用车辆或燃油"))
