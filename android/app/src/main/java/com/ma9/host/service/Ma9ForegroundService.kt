@@ -31,6 +31,7 @@ import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
+import com.ma9.host.runtime.QueueHotSync
 import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.runtime.TicketRefillPolicy
@@ -191,6 +192,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             "overlay_stop_button" -> "悬浮窗停止键"
             "main_activity_stop" -> "主界面停止键"
             "notification_stop" -> "通知栏停止键"
+            "queue_current_removed" -> "当前任务已从队列移除"
             "accessibility_interrupted" -> "无障碍中断"
             InputChannelSuspendController.REASON_TIMEOUT -> InputChannelSuspendController.TIMEOUT_STOP_ZH
             "service_shutdown", "service_destroyed" -> "服务关闭"
@@ -290,6 +292,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     @Volatile
     private var activeQueueTotal: Int = 0
+
+    @Volatile
+    private var activeHotQueue: QueueHotSync? = null
 
     @Volatile
     private var lastQueue: List<OverlayConfigStore.QueuedTask> = emptyList()
@@ -574,6 +579,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
                 override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) =
                     exportDiagnostic(false, callback)
+
+                override fun onQueueConfigChanged() {
+                    syncRunningQueueFromConfig()
+                }
             },
         )
         EmergencyStopBus.addStateListener(stateBusListener)
@@ -885,6 +894,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+        val hotSyncEligible = fromTaskPicker && defense == null && cycleRequest == null &&
+            !qualifier && !rankClaim && !recoverInterrupted && grants.isEmpty()
+        val hotQueue = if (cycleRequest == null) QueueHotSync(queueCopy, hotSyncEligible) else null
+        activeHotQueue = hotQueue
         isTaskRunning = true
         lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim &&
             !recoverInterrupted && grants.isEmpty()) queueCopy else emptyList()
@@ -927,7 +940,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
-                val tasks = if (cycleRequest == null) queueCopy.asSequence() else {
+                val tasks = if (cycleRequest == null) {
+                    val hq = checkNotNull(hotQueue)
+                    sequence {
+                        while (true) {
+                            val next = hq.takeNext() ?: break
+                            yield(next.second)
+                        }
+                    }
+                } else {
                     val targetRaces: Int? = if (cycleRequest.has("target_races") && !cycleRequest.isNull("target_races")) {
                         cycleRequest.optInt("target_races", 0).takeIf { it > 0 }
                     } else null
@@ -974,14 +995,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         break
                     }
                     activeQueueIndex = idx + 1
+                    activeQueueTotal = hotQueue?.totalCount() ?: activeQueueTotal
                     activeTaskId = item.taskId
                     activeParams = item.params
                     val stepLabel = currentActiveLabel()
                     if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
                         publishState(HostRunState.RUNNING, "运行中：$stepLabel")
                     }
-                    if (queueCopy.size > 1) {
-                        broadcastLog("[队列 ${idx + 1}/${queueCopy.size}] 开始「${taskLabelOf(item.taskId, item.params)}」")
+                    if (activeQueueTotal > 1) {
+                        broadcastLog("[队列 ${idx + 1}/$activeQueueTotal] 开始「${taskLabelOf(item.taskId, item.params)}」")
                     }
 
                     val engine = if (item.taskId == "webhook_test") {
@@ -1130,8 +1152,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val outcome = if (status == "skipped") "跳过" else "完成"
                     broadcastLog("[$outcome] $stepLabel · $summary")
                     lastStopReason = ""
-                    finalDetail = if (queueCopy.size > 1) {
-                        "队列完成（${completedSummaries.size}/${queueCopy.size}）：$summary"
+                    val totalNow = hotQueue?.totalCount() ?: queueCopy.size
+                    activeQueueTotal = totalNow
+                    finalDetail = if (totalNow > 1) {
+                        "队列完成（${completedSummaries.size}/$totalNow）：$summary"
                     } else {
                         "已完成：$summary"
                     }
@@ -1163,6 +1187,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 runCatching { overlayController.setCaptureStealth(false) }
                 runCatching { inputBackend.releaseAll() }
                 cycleFinish = null
+                activeHotQueue = null
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
@@ -1179,6 +1204,27 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         if (!runningFlag.get() && !refillConfirmation.showing && !defenseConfirmation.showing) huntAdvice.show(message)
                     }
                 }
+            }
+        }
+    }
+
+    private fun syncRunningQueueFromConfig() {
+        if (!runningFlag.get() || EmergencyStopBus.isStopping()) return
+        val hot = activeHotQueue ?: return
+        if (!hot.hotSyncEnabled) return
+        val checked = OverlayConfigStore(this).buildCheckedQueue()
+        val outcome = hot.syncFromCheckedQueue(checked)
+        if (outcome.stopCurrent) {
+            broadcastLog("[队列热同步] 当前任务已从队列移除，正在安全停止")
+            EmergencyStopBus.triggerStop("queue_current_removed")
+            return
+        }
+        if (outcome.changed) {
+            activeQueueTotal = hot.totalCount()
+            val note = if (outcome.skippedPaid > 0) "（已忽略 ${outcome.skippedPaid} 项需蓝币确认的任务）" else ""
+            broadcastLog("[队列热同步] 已更新后续 ${outcome.remainingCount} 项任务$note")
+            if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
+                publishState(HostRunState.RUNNING, "运行中：${currentActiveLabel()}")
             }
         }
     }

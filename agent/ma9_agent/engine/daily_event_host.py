@@ -22,8 +22,8 @@ from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from ..viewport import layout_of_frame
-from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, GarageScrollDriver,
-                         PickerResult, canonical_car_key)
+from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
+                         GarageScrollDriver, PickerResult, canonical_car_key)
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
@@ -181,6 +181,7 @@ class DailyEventHost:
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
+    _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
     _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
@@ -346,6 +347,16 @@ class DailyEventHost:
                                      allow_any_fallback=True, prefer_highest_score=True, strict_priority_order=True)
         return policy, CardReader(self.host.root)
 
+    def _event_memory_key(self, run: Run) -> str:
+        if self.mode_key == "daily.condition":
+            ident = getattr(getattr(run, "memo", None), "event_identity", "") or ""
+            return f"daily.condition:{ident}" if ident else ""
+        if self.mode_key == "daily.cups":
+            return f"daily.cups:{self.cup_grade or 'cups'}"
+        if self.mode_key in ("daily.hunt", "daily.hunt_native"):
+            return f"{self.mode_key}:{self.hunt_car or self.event_arg or 'hunt'}"
+        return self.mode_key
+
     def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
         """Select an eligible daily event car via ``CarPicker`` without ever pressing Start."""
         self.last_error_facts = {}
@@ -365,6 +376,7 @@ class DailyEventHost:
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
+            column_memory=self._column_memory, event_key=self._event_memory_key(run),
         )
         self.host.observer.invalidate_cache()
         picked = picker.pick(run)

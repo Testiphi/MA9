@@ -29,6 +29,7 @@ from .car_picker import (
     DEFAULT_LOOT_PRIORITY,
     CarPicker,
     CardReader,
+    EventColumnMemory,
     GarageScrollDriver,
     LootCarPolicy,
     PickerResult,
@@ -82,6 +83,7 @@ class LootHost:
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
+    _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _trial_previews: list = field(default_factory=list, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
@@ -168,6 +170,8 @@ class LootHost:
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
+            column_memory=self._column_memory,
+            event_key="daily.loot",
         )
         self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)

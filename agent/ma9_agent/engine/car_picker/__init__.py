@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .card_reader import CardReader, is_regulated_ribbon, load_picker_catalog
+from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns
 from .picker import CarPicker
 from .policy import (
     DEFAULT_LOOT_FULL_STAR,
@@ -35,10 +36,12 @@ __all__ = [
     "CarPicker",
     "CarSelectionPolicy",
     "CardReader",
+    "ColumnBookmark",
     "DEFAULT_LOOT_FULL_STAR",
     "DEFAULT_LOOT_PRIORITY",
     "DEFAULT_LOOT_TITLES",
     "DailyEventCarPolicy",
+    "EventColumnMemory",
     "GarageScrollDriver",
     "LootCarPolicy",
     "PickerResult",
@@ -62,6 +65,7 @@ __all__ = [
     "is_trial_left_origin",
     "is_trial_right_tail",
     "load_picker_catalog",
+    "match_in_columns",
     "read_trial_top_tabs",
     "trial_swipe_points",
 ]

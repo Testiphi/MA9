@@ -66,6 +66,7 @@ class FloatingOverlayController(
         fun isProjectionReady(): Boolean
         fun buildDiagnosticSummary(): String
         fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {}
+        fun onQueueConfigChanged() {}
     }
 
     private enum class OverlayMode { BALL, PILL, EXPANDED }
@@ -887,6 +888,7 @@ class FloatingOverlayController(
             override fun onConfigMutated() {
                 applyWindowBrightness()
                 renderAllStates()
+                callbacks.onQueueConfigChanged()
             }
 
             override fun onAlphaChanged(alpha: Float) {

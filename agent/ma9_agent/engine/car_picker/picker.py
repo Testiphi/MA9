@@ -16,6 +16,7 @@ from ..gateway import Effect, Gateway
 from ..menu_evidence import button_risk, navigation_blocked
 from ..recovery import Fault, FaultError
 from .card_reader import CardReader
+from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns
 from .policy import CarSelectionPolicy, LootCarPolicy, candidate_keys
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
@@ -40,6 +41,8 @@ class CarPicker:
         fuel_skipped: set[str] | None = None,
         max_swipes: int = 8,
         on_page: Callable[[tuple[CarCandidate, ...]], None] | None = None,
+        column_memory: EventColumnMemory | None = None,
+        event_key: str = "",
     ):
         self.gateway = gateway
         self.clock = clock
@@ -54,6 +57,8 @@ class CarPicker:
         self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
         self.max_swipes = max_swipes
         self.on_page = on_page
+        self.column_memory = column_memory
+        self.event_key = event_key
 
     def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate) -> bool:
         """Re-observe one fresh stationary garage frame before tapping the card body."""
@@ -194,6 +199,8 @@ class CarPicker:
             if found.reason != "fuel_temporarily_skipped" or found.candidate is None:
                 return found
             keys = candidate_keys(found.candidate)
+            if self.column_memory is not None and self.event_key:
+                self.column_memory.invalidate_car(keys, event_key=self.event_key)
             if not keys or self.fuel_skipped.intersection(keys):
                 return PickerResult(PickerStatus.UNSURE, "fuel_skip_identity", fault=Fault.HOST)
             self.fuel_skipped.update(keys)
@@ -231,19 +238,107 @@ class CarPicker:
                     uncertain=count, swept=False)
         return self._confirm_detail_landing(target, snapshot)
 
+    def _probe_bookmark_view(self, seen: Sighting, bm: ColumnBookmark, swipes: int, *,
+                             allow_adjacent_viewport: bool = False) -> tuple[CarCandidate | None, str, ScanSummary]:
+        visible = self.reader.read_visible(
+            seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line,
+        )
+        if self.fuel_skipped:
+            visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
+                       if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
+        mem = ViewportMemory()
+        uncertain = mem.observe(swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None))
+        snap = ScanSummary(swipes, self.scroller.at_origin(seen), False, False, uncertain,
+                           tuple(mem.resolved), tuple(mem.fuelled), candidates_seen=mem.resolved_candidates())
+        cand, zone = match_in_columns(visible, bm, allow_adjacent_viewport=allow_adjacent_viewport)
+        if cand is None:
+            return None, "", snap
+        eligible_fn = getattr(self.policy, "is_eligible", None)
+        if callable(eligible_fn) and not eligible_fn(cand):
+            return None, "", snap
+        action, picked, _ = self.policy.decide(visible, snap)
+        if action is PolicyAction.PICK and picked is not None and bm.car_keys.intersection(candidate_keys(picked)):
+            return picked, zone, snap
+        return None, "", snap
+
+    def _try_column_memory(self, run: Run | None, arrival: Sighting | None = None) -> PickerResult | None:
+        """Probe remembered column and adjacent ±1 column for the same event; fall back on mismatch."""
+        if self.column_memory is None or not self.event_key or getattr(self.policy, "slot_order", ()):
+            return None
+        bm = self.column_memory.get(self.event_key)
+        if bm is None:
+            return None
+        drained = set(getattr(self.policy, "drained_ids", ()) or ()) | self.fuel_skipped
+        if bm.car_keys.intersection(drained):
+            self.column_memory.invalidate(self.event_key)
+            return None
+        seen = arrival or getattr(getattr(self.gateway, "tracker", None), "last", None)
+        if (seen is None or seen.page not in self.scroller.garage_pages or navigation_blocked(seen)
+                or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
+                or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):
+            seen = self.scroller.wait_settled_garage()
+        # 1) Check current settled viewport (this column + adjacent ±1 column).
+        match, zone, snap = self._probe_bookmark_view(seen, bm, 0)
+        landed_swipes = 0
+        # 2) If not visible here and bookmark was deeper, step to remembered swipe offset.
+        if match is None and bm.swipes_from_origin > 0:
+            seen, _ = self.scroller.ensure_origin(arrival=seen)
+            for step_idx in range(1, min(bm.swipes_from_origin, self.max_swipes) + 1):
+                moved, _, at_right = self.scroller.step("next", before=seen)
+                seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
+                landed_swipes = step_idx
+                if not moved or at_right:
+                    break
+            match, zone, snap = self._probe_bookmark_view(seen, bm, landed_swipes)
+            # 3) If still missing at landed offset, peek at most 1 adjacent column viewport.
+            if match is None:
+                mid_x = seen.obs.frame.shape[1] // 2
+                peek_dir = "next" if bm.col_x >= mid_x else "prev"
+                if not (peek_dir == "prev" and self.scroller.at_origin(seen)):
+                    moved, _, _ = self.scroller.step(peek_dir, before=seen)
+                    if moved:
+                        seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
+                        landed_swipes = max(0, landed_swipes + (1 if peek_dir == "next" else -1))
+                        match, zone, snap = self._probe_bookmark_view(
+                            seen, bm, landed_swipes, allow_adjacent_viewport=True,
+                        )
+        if match is None or not self._reconfirm_and_tap_card(seen, match):
+            self.column_memory.invalidate(self.event_key)
+            if run is not None:
+                run.log("picker_step", action="memory_miss", reason="fallback_full_scan",
+                        swipes=landed_swipes, visible=0, uncertain=0, swept=False)
+            return None
+        if run is not None:
+            run.log("picker_step", action="memory_hit", reason=zone, swipes=landed_swipes,
+                    visible=len(snap.candidates_seen), uncertain=snap.uncertain_count, swept=False)
+        res = self._confirm_detail_landing(match, snap)
+        if res.status is PickerStatus.READY and res.candidate is not None:
+            self.column_memory.remember(self.event_key, res.candidate, landed_swipes)
+            return res
+        self.column_memory.invalidate(self.event_key)
+        return res
+
+    def _fast_pick(self, run: Run | None, arrival: Sighting | None) -> PickerResult | None:
+        if remembered := self._try_column_memory(run, arrival):
+            return remembered
+        if early := self._visible_priority(run, arrival):
+            if early.status is PickerStatus.READY and early.candidate and self.column_memory and self.event_key:
+                self.column_memory.remember(self.event_key, early.candidate, 0)
+            return early
+        return None
+
     def _scan(self, run: Run | None, arrival: Sighting | None = None) -> PickerResult:
         try:
-            if early := self._visible_priority(run, arrival):
-                return early
+            if fast := self._fast_pick(run, arrival):
+                return fast
             seen, saw_left = self.scroller.ensure_origin(arrival=arrival)
         except FaultError as exc:
             return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)
 
         memory = ViewportMemory()
-        swipes = 0
+        swipes = offset = stalled_right = 0
         at_left, at_right = saw_left, False
         saw_right = saw_locked = saw_tail = False
-        stalled_right = 0
         for _ in range(self.max_swipes + 3):
             if seen is None:
                 try:
@@ -259,31 +354,18 @@ class CarPicker:
                            if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
             if self.on_page is not None:
                 self.on_page(tuple(visible))
-            uncertain_cnt = memory.observe(
-                swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None)
-            )
+            uncertain_cnt = memory.observe(swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None))
             locked_now = bool(getattr(self.reader, "last_locked_tier_reached", False))
             tail_now = bool(getattr(self.reader, "last_at_tail", False))
-            saw_locked = saw_locked or locked_now
-            saw_tail = saw_tail or tail_now
-            saw_right = saw_right or at_right
-            swept_to_end = bool(
-                saw_left and (
-                    saw_right or saw_locked or saw_tail
-                    or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)
-                )
-            )
+            saw_locked, saw_tail, saw_right = saw_locked or locked_now, saw_tail or tail_now, saw_right or at_right
+            swept_to_end = bool(saw_left and (
+                saw_right or saw_locked or saw_tail or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)
+            ))
             summary = ScanSummary(
-                swipes=swipes,
-                at_left_edge=at_left,
-                at_right_edge=at_right or tail_now,
-                swept_to_end=swept_to_end,
-                uncertain_count=uncertain_cnt,
-                seen_ids=tuple(memory.resolved),
-                fuelled_seen_ids=tuple(sorted(memory.fuelled)),
-                max_swipes=self.max_swipes,
-                candidates_seen=memory.resolved_candidates(),
-                locked_tier_reached=saw_locked,
+                swipes=swipes, at_left_edge=at_left, at_right_edge=at_right or tail_now, swept_to_end=swept_to_end,
+                uncertain_count=uncertain_cnt, seen_ids=tuple(memory.resolved),
+                fuelled_seen_ids=tuple(sorted(memory.fuelled)), max_swipes=self.max_swipes,
+                candidates_seen=memory.resolved_candidates(), locked_tier_reached=saw_locked,
                 active_tier=getattr(self.reader, "last_active_tier", None),
             )
             action, target, reason = self.policy.decide(visible, summary)
@@ -295,13 +377,15 @@ class CarPicker:
                 if not self._reconfirm_and_tap_card(seen, target):
                     seen = None
                     continue
-                return self._confirm_detail_landing(target, summary)
+                res = self._confirm_detail_landing(target, summary)
+                if res.status is PickerStatus.READY and res.candidate and self.column_memory and self.event_key:
+                    self.column_memory.remember(self.event_key, res.candidate, 0 if at_left else offset)
+                return res
 
             if action is PolicyAction.EMPTY:
                 if not (summary.swept_to_end or summary.at_right_edge or summary.locked_tier_reached):
                     return PickerResult(PickerStatus.UNSURE, "empty_invariant_unmet", summary=summary)
                 return PickerResult(PickerStatus.EMPTY, reason, summary=summary)
-
             if action is PolicyAction.UNSURE:
                 return PickerResult(PickerStatus.UNSURE, reason, summary=summary)
 
@@ -314,6 +398,7 @@ class CarPicker:
             swipes += 1
             at_left = now_left
             saw_left = saw_left or at_left
+            offset = 0 if at_left else (offset + 1 if direction == "next" and moved else max(0, offset - (1 if moved else 0)))
             if direction == "next" and not moved:
                 stalled_right += 1
                 at_right = True
