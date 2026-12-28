@@ -13,7 +13,6 @@ from .nav_index import NavEdge
 from .popup_vision import find_modal_pink_close_x
 from .reward_controls import Control, checked, reward_control
 from .screen_evidence import Evidence, only
-from .screen_risk import SPEND
 from .viewport import action_layout
 
 
@@ -23,6 +22,7 @@ _PROGRESS = re.compile(r"(\d{1,4})/(\d{1,4})")
 _REMAINING = re.compile(r"还需完成(\d{1,2})个目标")
 _LABEL = re.compile(r"[\u4e00-\u9fff]")
 _NOT_OBJECTIVE = re.compile(r"^(?:完成每日目标$|还需完成|领取$|已领取$|前往$|跳过|观看广告$|重置还需|确认$)")
+_OBJECTIVE_HARD_VETO = re.compile(r"[¥￥$€£]|付款|扣款|充值|确认购买|解锁通行证")
 _CLIPBOARD_BODY = np.array([[pixel == "#" for pixel in line] for line in (
     ".#.........#.", "##.........##", "#############", "#############", "#############",
     "#############", "#########..##", "########..###", "###.####.####", "###..##..####",
@@ -111,7 +111,8 @@ def _completion_row(words, button, column):
     left = tuple(w for w in words if x-22 <= w.x-w.width/2 <= x+36 and abs(w.y-button.y) < 53)
     progress = only(w for w in left if _PROGRESS.fullmatch(w.text))
     title = only(w for w in left if w.score >= .86 and len(_LABEL.findall(w.text)) >= 4
-                 and w.y <= button.y+5 and not _NOT_OBJECTIVE.search(w.text) and not SPEND.search(w.text))
+                 and w.y <= button.y+5 and not _NOT_OBJECTIVE.search(w.text)
+                 and not _OBJECTIVE_HARD_VETO.search(w.text))
     if progress is None or title is None or progress.score < .86 or not 8 <= progress.y-title.y <= 71:
         return None
     fraction = tuple(map(int, _PROGRESS.fullmatch(progress.text).groups()))
@@ -166,15 +167,18 @@ def read_daily_goals(frame, rows, obs):
 
 
 def confirmed_claim(before, after, goal, *, reward_seen=False, balance_rose=False):
-    """A vanished action alone is also consistent with scrolling or account sync."""
+    """Panel self-proof: either explicit '已领取' on the row or remaining counter decremented by 1.
+
+    Top-bar balances are optional telemetry only and never gate or stall a proven claim.
+    """
+    del reward_seen, balance_rose
     if (not after or not after.close.stable_with(before.close) or after.bad_claim
             or any(candidate.title == goal.title for candidate in after.goals)):
         return False
     if goal.title in after.claimed_titles:
         return True
-    advanced = (before.remaining is not None and after.remaining is not None
-                and before.remaining == after.remaining+1)
-    return advanced and (reward_seen or balance_rose)
+    return (before.remaining is not None and after.remaining is not None
+            and before.remaining == after.remaining + 1)
 
 
 def _enter(explorer):
@@ -235,13 +239,11 @@ def _receipt(session, before, before_wallet, goal):
             session._settle_pack_opening("missions.", source="每日目标礼包")
             continue
         panel = read_daily_goals(frame, rows, obs)
-        balance_rose = (before_wallet is not None and obs.balances is not None
-                        and all(after >= prior for prior, after in zip(before_wallet, obs.balances))
-                        and obs.balances != before_wallet)
-        if not confirmed_claim(before, panel, goal, reward_seen=reward_seen, balance_rose=balance_rose):
+        if not confirmed_claim(before, panel, goal):
             previous = None
             continue
-        marker = goal.title in panel.claimed_titles, balance_rose
+        marker = (goal.title in panel.claimed_titles,
+                  before.remaining is not None and panel.remaining == before.remaining - 1)
         if previous is not None and panel.stable_with(previous[0]) and marker == previous[1]:
             return True
         previous = panel, marker
@@ -297,9 +299,9 @@ def run_daily_goals(session):
         explorer.emit_log(f"每日目标 · 领取「{goal.title}」")
         explorer.tap_canvas(*goal.control.point)
         if not _receipt(session, panel, before_wallet, goal):
-            report.status = "nav_stalled"
-            explorer.emit_log("每日目标 · 未确认领取结果，已保留当前画面")
-            return
+            report.skipped_targets.append("daily_goals")
+            explorer.emit_log("每日目标 · 未确认领取结果，安全关闭后跳过剩余目标")
+            break
         report.daily_goals_claimed.append(goal.title)
         record_session_event(explorer.root, "daily_goal", "领取每日目标", goal=goal.title)
     if not _close(explorer, panel):

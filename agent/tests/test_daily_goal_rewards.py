@@ -89,46 +89,71 @@ class DailyGoalRewardsTests(unittest.TestCase):
         self.assertEqual(control.point, (604, 40))
         self.assertIsNone(daily_goals_entry(frame, [word("购买", 605, 42, .2)], home))
 
-    def test_claim_requires_a_readback_of_the_same_task_or_counter_with_reward(self):
+    def test_claim_requires_panel_self_proof_without_depending_on_top_bar_balance(self):
         old = read_daily_goals(*goals_view(1600, 720))
         goal = old.goals[0]
         disappeared = read_daily_goals(*goals_view(1600, 720, label=""))
         advanced = read_daily_goals(*goals_view(1600, 720, label="", count=4))
         marked = read_daily_goals(*goals_view(1600, 720, label="已领取"))
+        # Vanishing without '已领取' and without counter decrement is still rejected.
         self.assertFalse(confirmed_claim(old, disappeared, goal, reward_seen=True))
-        self.assertFalse(confirmed_claim(old, advanced, goal))
-        self.assertTrue(confirmed_claim(old, advanced, goal, balance_rose=True))
+        # Counter decrement proves claim even when top-bar balances are unreadable (balance_rose=False).
+        self.assertTrue(confirmed_claim(old, advanced, goal, reward_seen=False, balance_rose=False))
         self.assertTrue(confirmed_claim(old, marked, goal))
         self.assertFalse(confirmed_claim(old, old, goal, reward_seen=True, balance_rose=True))
 
-    def test_task_title_can_contain_claim_verb_without_becoming_a_control(self):
-        frame, rows, obs = goals_view(1280, 720)
-        for row in rows:
-            if row["text"] == "为俱乐部赢得经验":
-                row["text"] = "从商店中领取卡牌包"
-        panel = read_daily_goals(frame, rows, obs)
-        self.assertEqual([goal.title for goal in panel.goals], ["从商店中领取卡牌包"])
+    def test_task_title_can_contain_claim_or_shop_purchase_without_becoming_a_control(self):
+        for title in ("从商店中领取卡牌包", "在传奇商店购买物品", "在商店购买1件物品"):
+            with self.subTest(title=title):
+                frame, rows, obs = goals_view(1280, 720)
+                for row in rows:
+                    if row["text"] == "为俱乐部赢得经验":
+                        row["text"] = title
+                panel = read_daily_goals(frame, rows, obs)
+                self.assertFalse(panel.bad_claim)
+                self.assertEqual([goal.title for goal in panel.goals], [title])
+                # Right-button spend cue still strictly vetoes claiming.
+                x, y = panel.goals[0].control.point
+                vetoed = read_daily_goals(frame, rows + [word("购买", x - 38, y, .10, width=32)], obs)
+                self.assertTrue(vetoed is None or not vetoed.goals)
 
-    def test_runtime_only_closes_after_verified_claim_and_never_retries_uncertain_claim(self):
-        for verified in (True, False):
-            with self.subTest(readback=verified), TemporaryDirectory() as folder:
+    def test_runtime_handles_balance_free_decrement_and_safely_closes_on_uncertain_claim(self):
+        for case in ("marked", "advanced_no_balance", "uncertain_closes", "uncertain_close_stuck"):
+            with self.subTest(case=case), TemporaryDirectory() as folder:
                 before = goals_view(1600, 720)
                 panel = read_daily_goals(*before)
-                after = goals_view(1600, 720, label="已领取" if verified else "")
+                if case == "marked":
+                    after = goals_view(1600, 720, label="已领取")
+                elif case == "advanced_no_balance":
+                    after = goals_view(1600, 720, label="", count=4)
+                else:
+                    after = goals_view(1600, 720, label="")
                 home = np.full((720, 1600, 3), 30, np.uint8), [], ScreenObservation("home.daily")
                 stage = {"view": before}
                 taps = []
 
                 def click(x, y):
                     taps.append((x, y))
-                    stage["view"] = after if (x, y) == panel.goals[0].control.point else home
+                    if (x, y) == panel.goals[0].control.point:
+                        stage["view"] = after
+                    elif case != "uncertain_close_stuck":
+                        stage["view"] = home
 
                 explorer = SimpleNamespace(root=Path(folder), observe=lambda **_: stage["view"],
                                            sleep=lambda _: None, stop_check=lambda: False,
-                                           floor_balances=(100, 200), emit_log=lambda _: None, tap_canvas=click)
+                                           floor_balances=None, emit_log=lambda _: None, tap_canvas=click)
                 report = FreeRewardsReport(mode="claim")
                 run_daily_goals(SimpleNamespace(explorer=explorer, report=report, claiming=True))
                 first = panel.goals[0].control.point
-                self.assertEqual(taps, [first, panel.close.point] if verified else [first])
-                self.assertEqual(report.daily_goals_claimed, ["为俱乐部赢得经验"] if verified else [])
-                self.assertEqual(report.status, "completed" if verified else "nav_stalled")
+                self.assertEqual(taps, [first, panel.close.point])
+                if case in ("marked", "advanced_no_balance"):
+                    self.assertEqual(report.daily_goals_claimed, ["为俱乐部赢得经验"])
+                    self.assertEqual(report.skipped_targets, [])
+                    self.assertEqual(report.status, "completed")
+                elif case == "uncertain_closes":
+                    self.assertEqual(report.daily_goals_claimed, [])
+                    self.assertEqual(report.skipped_targets, ["daily_goals"])
+                    self.assertEqual(report.status, "completed")
+                else:
+                    self.assertEqual(report.daily_goals_claimed, [])
+                    self.assertEqual(report.status, "nav_stalled")
