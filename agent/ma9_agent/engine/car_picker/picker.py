@@ -115,7 +115,7 @@ class CarPicker:
             if (np.array_equal(shot.frame, before.obs.frame)
                     and carousel_distance(shot.frame, before.obs.frame) < 2.8):
                 return before, True
-        return self.gateway.look(force_full=True, force_ocr=True), False
+        return self.gateway.look(force_ocr=True), False
 
     def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate, *, discovery=False) -> bool:
         """A discovery frame alone can never authorize a tap, even if its pixels are unchanged."""
