@@ -30,6 +30,7 @@ from .overlay_pages import (
     _labelled,
     _pass_unlock_identity,
     _popup,
+    _reveal_skip,
     build_overlay_page_pack,
     conflict,
     connection_error,
@@ -552,7 +553,10 @@ def dynamic_reward(obs: Observation, root: Path | None = None):
 
 
 def reveal(obs: Observation):
-    return PageRead() if "点击任意位置跳过" in obs.text else None
+    if not ("点击任意位置跳过" in obs.text or "点击任意位置继续" in obs.text):
+        return None
+    btn = _reveal_skip(obs)
+    return PageRead((bool(btn),), {}, {"跳过": btn} if btn else {})
 
 
 COMMON_BASE_PAGES: tuple[PageSpec, ...] = (

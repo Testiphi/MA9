@@ -369,9 +369,26 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
                     facts, controls, tuple(explained), prefer_full_ocr=bool(title and "战利品入口" not in controls))
 
 
+def _is_gold_cta_patch(frame, point: tuple[int, int]) -> bool:
+    if frame is None or not hasattr(frame, "shape"):
+        return False
+    layout = layout_of_frame(frame)
+    fh, fw = frame.shape[:2]
+    scale = layout.canvas_height / 720.0
+    dx, dy = max(24, round(72 * scale)), max(12, round(20 * scale))
+    cx, cy = round(point[0]), round(point[1])
+    patch = frame[max(0, cy - dy):min(fh, cy + dy), max(0, cx - dx):min(fw, cx + dx)]
+    if patch.size == 0:
+        return False
+    b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
+    return float(((b < 95) & (g > 155) & (r > 195)).mean()) >= 0.25
+
+
 def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control | None:
     """Verify bottom-right yellow ``自动领取`` CTA has zero digits/spend cues and zero blue-token pixels."""
-    if obs.frame is None:
+    from ..currency_guard import has_blue_token_pixels, is_forbidden_purchase_visual
+
+    if obs.frame is None or is_forbidden_purchase_visual(obs.frame, bgr=True) or store_grid(rest_rows, frame=obs.frame):
         return None
     rest_text = "".join(compact(r.get("text")) for r in rest_rows).upper()
     if PRICE_OR_CONFIRMATION.search(rest_text) or SPEND.search(rest_text):
@@ -381,6 +398,8 @@ def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control 
         return None
     layout = layout_of_frame(obs.frame)
     area = layout.bounds_ltrb_to_canvas((955, 615, 1240, 708), "right", v_anchor="bottom")
+    if _overlap(capture_overlay(obs.frame), area):
+        return None
     for w in obs.evidence.region(area, 0.0):
         txt = str(w.text or "")
         if re.search(r"\d|[¥￥$€£]", txt) or PRICE_OR_CONFIRMATION.search(txt) or SPEND.search(txt):
@@ -389,13 +408,13 @@ def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control 
     scale = layout.canvas_height / 720.0
     dx, dy = max(24, round(72 * scale)), max(12, round(20 * scale))
     cx, cy = round(btn.point[0]), round(btn.point[1])
-    patch = obs.frame[max(0, cy - dy):min(fh, cy + dy), max(0, cx - dx):min(fw, cx + dx)]
-    if patch.size == 0:
+    y0, y1, x0, x1 = max(0, cy - dy), min(fh, cy + dy), max(0, cx - dx), min(fw, cx + dx)
+    patch = obs.frame[y0:y1, x0:x1]
+    if patch.size == 0 or has_blue_token_pixels(obs.frame, (x0, y0, x1 - x0, y1 - y0), min_hits=5)[0]:
         return None
     b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
     blue_ratio = float(((b > 130) & (b - r > 40) & (b - g > 20)).mean())
-    gold_ratio = float(((b < 95) & (g > 155) & (r > 195)).mean())
-    if blue_ratio > 0.03 or gold_ratio < 0.25:
+    if blue_ratio > 0.03 or not _is_gold_cta_patch(obs.frame, btn.point):
         return None
     return Control("自动领取", btn.point, btn.size)
 
@@ -439,6 +458,8 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     layout = layout_of_frame(obs.frame)
     images = _loot_images(root, data_root)
     play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
+    if play is not None and _is_gold_cta_patch(obs.frame, play.point):
+        play = None
     heading = obs.word("每日车辆战利品", (20, 55, 680, 212), anchor="stretch")
     tab = any(obs.word(name, (520, 122, 1275, 282), anchor="right") for name in ("单人奖励", "俱乐部奖励"))
     semantic = bool(play and heading and tab)

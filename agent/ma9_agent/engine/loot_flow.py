@@ -67,6 +67,10 @@ class LootRound:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     garage_arrival: Sighting | None = None  # Discovery only. The picker must recheck before tapping.
+    auto_claim_dispatched: bool = False
+    auto_claim_at: float = float("-inf")
+    auto_claim_reward_seen: bool = False
+    auto_claim_done: bool = False
     gallery_sweeps: int = 0
     gallery_since: float | None = None
     preview_requested: bool = False
@@ -158,6 +162,7 @@ def at_loot_hub(run: Run, now) -> Any:
     # A slow recognizer may finish long after a pre-transition capture.
     captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
     if "选车" in controls:
+        run.memo.auto_claim_done = True
         # A HOLD leaves inputs unchanged. SENT and UNSURE can both open the garage
         # while OCR is still reading the old hub, so only retry on a later stable hub.
         previous = run.memo.garage_request_input
@@ -169,14 +174,60 @@ def at_loot_hub(run: Run, now) -> Any:
             run.memo.garage_request_input = run.inputs
         return Press("选车", Effect.OPEN)
     if "自动领取" in controls:
+        memo = run.memo
+        if memo.auto_claim_dispatched:
+            if memo.auto_claim_reward_seen:
+                if (captured_at - run.last_input_at) < 3.0 or run.streak < 3:
+                    return Wait("waiting_loot_play_after_claim")
+                return Fail(Fault.HOST, "loot_auto_claim_not_cleared")
+            if (captured_at - memo.auto_claim_at) < 8.0 or run.streak < 3:
+                return Wait("waiting_loot_auto_claim")
+            return Fail(Fault.HOST, "loot_auto_claim_no_progress")
         if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
             return Wait("waiting_loot_auto_claim")
-        return Press("自动领取", Effect.CONTINUE)
+
+        def _claimed(_facts, _sent):
+            memo.auto_claim_dispatched = True
+            memo.auto_claim_at = run.clock.monotonic()
+
+        return Press("自动领取", Effect.CONTINUE, on_dispatch=_claimed)
     return Wait("loot_hub_button_unready")
 
 
+def at_hub_reveal(run: Run, now) -> Any:
+    """Advance reward card-flip animation after yellow ``自动领取`` without blind taps."""
+    memo = run.memo
+    if not memo.auto_claim_dispatched:
+        return Wait("reveal")
+    memo.auto_claim_reward_seen = True
+    captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
+    controls = now.read.controls if now.read else {}
+    if "跳过" in controls and run.watched >= 2.5 and run.streak >= 2 and (captured_at - run.last_input_at) >= 1.8:
+        return Press("跳过", Effect.CONTINUE)
+    return Wait("loot_auto_claim_reveal")
+
+
+def at_hub_receipt(run: Run, now) -> Any:
+    """Acknowledge one or more sequential reward summary cards opened by ``自动领取``."""
+    memo = run.memo
+    if memo.auto_claim_dispatched:
+        memo.auto_claim_reward_seen = True
+    captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
+    if run.inputs > 0 and (captured_at - run.last_input_at) < 1.2:
+        return Wait("waiting_receipt_next")
+    return Press("继续", Effect.CONTINUE)
+
+
 def at_hub_menu(run: Run, now) -> Any:
-    return Wait("entering_loot_garage") if run.memo.garage_request_input is not None else Press("返回", Effect.BACK)
+    if run.memo.garage_request_input is not None:
+        return Wait("entering_loot_garage")
+    if run.memo.auto_claim_dispatched and not run.memo.auto_claim_done:
+        captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
+        obs_text = getattr(getattr(now, "obs", None), "text", "")
+        same_or_toast = any(k in obs_text for k in ("每日车辆战利品", "红币", "额外图纸"))
+        if (captured_at - run.last_input_at) < 10.0 or (same_or_toast and run.watched < 12.0):
+            return Wait("returning_to_loot_hub")
+    return Press("返回", Effect.BACK)
 
 
 def _await_loot_hub(run: Run, now) -> Any:
@@ -350,14 +401,14 @@ LOOT_STATES = {
             on=dict(
                 loot_hub=at_loot_hub,
                 loot_garage=arrived_at_garage,
-                receipt=press("继续", Effect.CONTINUE),
+                reveal=at_hub_reveal,
+                receipt=at_hub_receipt,
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,
             ),
-            waits=F({"reveal"}),
             exits=F({"choose"}),
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
-            budget=Budget(60, inputs=8),
+            budget=Budget(90, inputs=12),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),

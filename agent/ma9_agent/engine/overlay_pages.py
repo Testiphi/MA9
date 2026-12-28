@@ -33,6 +33,10 @@ _CONTINUE_FORBID = re.compile(
     r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
     r"广告|观看|花费|消耗|刷新|开包|抽奖|售价|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
 )
+_REVEAL_FORBID = re.compile(
+    r"选择|挑选|任选|开包|解锁|消耗|付费|升级|升星|限时|前往|购买|充值|支付|蓝币|点券|门票|补油|补票|广告|观看|"
+    r"确认|确定|取消|是否|[¥￥$€£]|BUY|PURCHASE|PAY|CONFIRM|CANCEL|WATCHAD"
+)
 _PURCHASE = {Kind.FORBIDDEN_PURCHASE, Kind.REFILL_MODAL, Kind.SYNDICATE_HAZARD_FULL, Kind.YELLOW_PROMO_POPUP,
              Kind.STAR_UP_OR_UNLOCK_CAR}
 _ONLY_WORDS = {"unverified_spend", "reward_spend_overlay", "unverified_interruption",
@@ -151,6 +155,22 @@ def server_error(obs: Observation):
     dismissible = bool(code and ctrl is not None)
     return PageRead((code,), dict(code=code, dismissible=dismissible),
                     {"X": ctrl} if dismissible else {}, wait_rows)
+
+
+def _reveal_skip(obs: Observation) -> Control | None:
+    """Verified safe skip/continue prompt on a reward card-flip reveal screen."""
+    if (obs.frame is None or purchase_visual(obs.frame) or store_grid(obs.rows, frame=obs.frame)
+            or _ELSEWHERE.search(obs.text) or _REVEAL_FORBID.search(obs.text.upper())
+            or SPEND.search(spend_text(obs.rows, frame=obs.frame))):
+        return None
+    popup = obs.once(_popup)
+    if popup is not None and popup.kind != Kind.SETTLEMENT_CONTINUE:
+        return None
+    btn = obs.button({"点击任意位置跳过", "点击任意位置继续"}, (420, 600, 860, 712),
+                     anchor="center", v_anchor="bottom", threshold=0.84)
+    if btn is None or not _safe_close_point(obs.frame, btn.point, radius=40):
+        return None
+    return Control(btn.label, btn.point, btn.size)
 
 
 def pause(obs: Observation):
