@@ -496,7 +496,7 @@ internal class OverlayToolsHelper(
 
     fun rebuildSamples() {
         val holder = latencySamplesHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context, listOf("12" to "12 帧", "20" to "20 帧"), config.latencySamples.toString(),
@@ -517,7 +517,7 @@ internal class OverlayToolsHelper(
                     Toast.makeText(context, "暂时无法更新设置，请稍后再试", Toast.LENGTH_SHORT).show()
                     return@post
                 }
-                holder.removeAllViews()
+                holder.safeRemoveAllViews()
                 holder.addView(OverlayWidgets.makeSegmentedControl(
                     context, OverlayConfigStore.EXPERIENCE_MODES, selected,
                 ) { refreshExperience(it) })

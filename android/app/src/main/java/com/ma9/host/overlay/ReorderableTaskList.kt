@@ -72,9 +72,15 @@ internal class ReorderableTaskList(
 ) {
     private var drawerExpanded = false
     private var editingTaskId: String? = null
+    private var rendering = false
 
     fun render(listHost: LinearLayout) {
-        listHost.removeAllViews()
+        rendering = true
+        try {
+            listHost.safeRemoveAllViews()
+        } finally {
+            rendering = false
+        }
         val visibleIds = config.visibleOrderedBusinessTaskIds()
         val hiddenIds = config.hiddenOrderedBusinessTaskIds()
         val selectedId = config.selectedTaskId
@@ -226,8 +232,13 @@ internal class ReorderableTaskList(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setOnClickListener {
-                    config.selectedTaskId = taskId
-                    editingTaskId = taskId
+                    if (config.selectedTaskId == taskId) {
+                        editingTaskId = taskId
+                    } else {
+                        config.selectedTaskId = taskId
+                        editingTaskId = null
+                        actions.onSetImeFocusable(false, null)
+                    }
                     onSelectionOrListChanged()
                 }
             }
@@ -345,8 +356,10 @@ internal class ReorderableTaskList(
             }
         }
         edit.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus && editingTaskId == taskId) {
-                commit()
+            if (!hasFocus && editingTaskId == taskId && !rendering) {
+                edit.post {
+                    if (editingTaskId == taskId) commit()
+                }
             }
         }
         edit.post {

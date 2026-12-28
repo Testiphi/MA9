@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -507,4 +508,24 @@ internal object OverlayWidgets {
             topMargin = OverlayTheme.dp(context, topDp)
             bottomMargin = OverlayTheme.dp(context, bottomDp)
         }
+}
+
+/**
+ * Prevents Android 11/12 AOSP ViewGroup.removeAllViewsInLayout() NullPointerException:
+ * if a child EditText holds focus during removeAllViews(), clearChildFocus() synchronously
+ * fires OnFocusChangeListener and rootViewRequestFocus() -> ScrollView.addFocusables()
+ * mid-loop while mChildren already contains null entries.
+ */
+internal fun ViewGroup.safeRemoveAllViews() {
+    val prev = descendantFocusability
+    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    try {
+        findFocus()?.let { focused ->
+            focused.onFocusChangeListener = null
+            focused.clearFocus()
+        }
+        removeAllViews()
+    } finally {
+        descendantFocusability = prev
+    }
 }

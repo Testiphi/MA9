@@ -47,7 +47,7 @@ internal class MpCarListPanel(
     private fun toggle(panel: View) {
         if (panel.visibility == View.VISIBLE) {
             panel.visibility = View.GONE
-            preview.removeAllViews()
+            preview.safeRemoveAllViews()
             clipboardRequest++
             setImeFocusable(false, null)
             return
@@ -92,14 +92,14 @@ internal class MpCarListPanel(
     }
 
     private fun renderLeague() {
-        tabs.removeAllViews()
+        tabs.safeRemoveAllViews()
         for (chunk in store.catalog.leagueNames.chunked(3)) {
             val buttons = chunk.map { key ->
                 button(if (key == "白金") "白金（铂金）" else key, selected = key == league) {
                     league = key
                     clipboardRequest++
                     setImeFocusable(false, null)
-                    preview.removeAllViews()
+                    preview.safeRemoveAllViews()
                     renderLeague()
                 }
             }
@@ -112,7 +112,7 @@ internal class MpCarListPanel(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun renderLeagueSlots() {
-        leagueSlotBox.removeAllViews()
+        leagueSlotBox.safeRemoveAllViews()
         if (league.isEmpty()) return
         val currentSpec = slotStore.readLeagueSpec(league)
         val emptyHint = "留空=按本段优先车单"
@@ -159,7 +159,7 @@ internal class MpCarListPanel(
     }
 
     private fun renderOrder() {
-        order.removeAllViews()
+        order.safeRemoveAllViews()
         val preferred = lists.preferred(league)
         order.addView(note("优先顺序 · ${preferred.size} 辆"))
         if (preferred.isEmpty()) order.addView(note("本段暂无优先车辆"))
@@ -197,7 +197,7 @@ internal class MpCarListPanel(
 
     private fun renderSearch() {
         if (league.isEmpty()) return
-        suggestions.removeAllViews()
+        suggestions.safeRemoveAllViews()
         val query = search.text.toString().trim()
         if (query.isEmpty()) return
         val listed = (lists.preferred(league) + lists.excluded(league)).mapTo(hashSetOf()) {
@@ -221,7 +221,7 @@ internal class MpCarListPanel(
         runCatching {
             store.save(lists, next)
             lists = next
-            preview.removeAllViews()
+            preview.safeRemoveAllViews()
             renderOrder()
             renderSearch()
             showStatus("车单已保存")
@@ -229,7 +229,7 @@ internal class MpCarListPanel(
     }
 
     private fun showClipboardPreview() {
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         setImeFocusable(true, null)
         val request = ++clipboardRequest
         preview.postDelayed({
@@ -246,18 +246,18 @@ internal class MpCarListPanel(
             runCatching {
                 if (text.startsWith("RP1:")) showRacePickImport(text) else showMa9Import(store.readShare(text))
             }.onFailure {
-                preview.removeAllViews()
+                preview.safeRemoveAllViews()
                 preview.addView(note("车单格式无法读取，请检查来源和版本"))
             }
         }, 150L)
     }
 
     private fun showMa9Import(imported: MpCarLists) {
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         preview.addView(note("导入后替换九个段位的优先与禁用名单"))
         showLists(imported)
         preview.addView(buttonRow(
-            button("取消") { preview.removeAllViews() },
+            button("取消") { preview.safeRemoveAllViews() },
             button("确认替换", selected = true) { save(imported) },
         ))
     }
@@ -269,7 +269,7 @@ internal class MpCarListPanel(
             store.catalog.identity(it, target)
         }
         val available = received.cars.filterNot { it.id in existing }
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         preview.addView(note("选中要加入「$target」优先名单的车辆"))
         if (received.unmapped > 0) preview.addView(note("${received.unmapped} 条昵称无法映射"))
         if (received.cars.size > available.size) preview.addView(note("已在名单或已禁用的车辆已略过"))
@@ -289,22 +289,22 @@ internal class MpCarListPanel(
                 }
             })
         }
-        preview.addView(buttonRow(button("取消") { preview.removeAllViews() }, confirm))
+        preview.addView(buttonRow(button("取消") { preview.safeRemoveAllViews() }, confirm))
     }
 
     private fun showShareOptions() {
         clipboardRequest++
         setImeFocusable(false, null)
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         preview.addView(buttonRow(
             button("MA9 全部段位") { showMa9Export() },
             button("RacePick 本段车名") { showRacePickExport() },
         ))
-        preview.addView(button("取消") { preview.removeAllViews() })
+        preview.addView(button("取消") { preview.safeRemoveAllViews() })
     }
 
     private fun showMa9Export() {
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         val (text, omitted) = store.share(lists)
         if (omitted > 0) preview.addView(note("$omitted 辆未收录的车辆未列入分享"))
         // Preview exactly what will be copied, after the public-catalog filter.
@@ -313,7 +313,7 @@ internal class MpCarListPanel(
     }
 
     private fun showRacePickExport() {
-        preview.removeAllViews()
+        preview.safeRemoveAllViews()
         val result = store.racePick.export(lists.preferred(league), league, store.catalog)
         preview.addView(note("$league · ${result.count} 辆可映射，${result.unmapped} 辆无法映射"))
         if (result.count > 0) {
@@ -321,7 +321,7 @@ internal class MpCarListPanel(
             preview.addView(note(result.text.removePrefix(MpRacePickNames.PREFIX), strong = true))
             copyControls("RacePick 车辆名单", result.text)
         } else {
-            preview.addView(button("取消") { preview.removeAllViews() })
+            preview.addView(button("取消") { preview.safeRemoveAllViews() })
         }
     }
 
@@ -341,12 +341,12 @@ internal class MpCarListPanel(
 
     private fun copyControls(label: String, text: String) {
         preview.addView(buttonRow(
-            button("取消") { preview.removeAllViews() },
+            button("取消") { preview.safeRemoveAllViews() },
             button("确认复制", selected = true) {
                 val copied = runCatching {
                     checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
                 }.isSuccess
-                if (copied) preview.removeAllViews()
+                if (copied) preview.safeRemoveAllViews()
                 showStatus(if (copied) "已复制车单" else "暂时无法复制车单", error = !copied)
             },
         ))

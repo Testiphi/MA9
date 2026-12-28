@@ -284,7 +284,7 @@ internal class OverlayConsoleTabs(
 
     private fun renderSelectedTaskDetail() {
         val host = taskDetailContainer ?: return
-        host.removeAllViews()
+        host.safeRemoveAllViews()
 
         val slot = OverlayConfigStore.ALL_TASK_SLOTS.firstOrNull { it.taskId == config.selectedTaskId }
             ?: OverlayConfigStore.ALL_TASK_SLOTS.first()
@@ -671,7 +671,7 @@ internal class OverlayConsoleTabs(
 
     fun refreshStatsUi() {
         val body = statsBodyContainer ?: return
-        body.removeAllViews()
+        body.safeRemoveAllViews()
 
         val snap = stats.snapshot()
         val bat = hangupGuard.readBatteryStatus()
@@ -1016,7 +1016,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildLogFilterBar() {
         val holder = logFilterHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
@@ -1138,7 +1138,7 @@ internal class OverlayConsoleTabs(
     }
 
     private fun buildSettingsContent(inner: LinearLayout) {
-        inner.removeAllViews()
+        inner.safeRemoveAllViews()
 
         // Card 1: Permissions & Input Channels
         val permCard = makeCardContainer()
@@ -1359,7 +1359,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildBatterySegment() {
         val holder = batterySegmentHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
@@ -1375,7 +1375,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildConflictSegment() {
         val holder = conflictSegmentHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
@@ -1397,7 +1397,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildThemeSegment() {
         val holder = themeSegmentHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
@@ -1416,7 +1416,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildDockSegment() {
         val holder = dockSegmentHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         holder.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
@@ -1435,7 +1435,7 @@ internal class OverlayConsoleTabs(
 
     private fun rebuildAlphaSegment() {
         val holder = alphaSegmentHolder ?: return
-        holder.removeAllViews()
+        holder.safeRemoveAllViews()
         val curKey = when {
             config.panelAlpha < 0.84f -> "0.78"
             config.panelAlpha < 0.94f -> "0.90"

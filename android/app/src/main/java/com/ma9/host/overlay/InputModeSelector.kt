@@ -21,7 +21,7 @@ internal class InputModeSelector(context: Context, private val changed: () -> Un
         val key = current to OverlayTheme.isLight
         if (displayed == key) return
         displayed = key
-        removeAllViews()
+        safeRemoveAllViews()
         addView(OverlayWidgets.makeSegmentedControl(context, InputMode.entries.map { it.key to it.title }, current.key) {
             val next = InputMode.parse(it)
             if (next == Ma9Application.inputRouter.mode) return@makeSegmentedControl

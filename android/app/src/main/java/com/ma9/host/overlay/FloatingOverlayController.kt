@@ -1346,8 +1346,8 @@ class FloatingOverlayController(
         val secSlot = footerSecondarySlot ?: return
         val priSlot = footerPrimarySlot ?: return
         val btnH = if (builtForCompactChrome) 30f else 34f
-        secSlot.removeAllViews()
-        priSlot.removeAllViews()
+        secSlot.safeRemoveAllViews()
+        priSlot.safeRemoveAllViews()
 
         when (currentState) {
             HostRunState.IDLE, HostRunState.STOPPED -> {

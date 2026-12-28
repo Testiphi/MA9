@@ -124,7 +124,7 @@ internal class RewardSelector(
         val pageSize = 5
 
         fun draw() {
-            host.removeAllViews()
+            host.safeRemoveAllViews()
             val fields = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             host.addView(fields)
             for (type in RewardType.values()) {
