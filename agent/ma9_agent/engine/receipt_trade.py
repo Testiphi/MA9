@@ -73,6 +73,11 @@ def single_receipt_continue(obs: Observation, button: Control) -> bool:
     x, y = button.point
     top = frame.shape[0] - 110
     labels = [w for w in obs.evidence.words if w.y >= top]
+    # The season preview prints a passive league reminder beside the exit.
+    if len(labels) == 2 and obs.word("赛季完赛奖励", (202, 97, 460, 149)):
+        reminder = "保持该联赛级别以在赛季结束时获得超凡奖励"
+        note = obs.word({reminder, reminder+"!"}, (50, 622, 478, 720), v_anchor="bottom")
+        labels = [w for w in labels if w is not note]
     if len(labels) != 1 or labels[0].text != "继续" or labels[0].point != button.point:
         return False
     # A second CTA may have no OCR at all. Use its solid face regardless of hue.
