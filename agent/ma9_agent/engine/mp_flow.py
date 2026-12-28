@@ -1,18 +1,6 @@
-"""One round of a multiplayer series, as a chart. Classic, trial and weekend share it.
+"""Shared multiplayer chart. Reconcile observes uncertain starts after a restart.
 
-    approach -> lobby -> choose -> launch -> matching -> drive -> settle
-                                      |          |         |        |
-                                      |       refused      +--------+-> reconcile
-                                      +-> reconcile
-
-``reconcile`` is where a round ends up when nobody knows whether a race is
-running, including the first moment of a new process. It only watches.
-
-Coming back to the menus ends a race. It counts as a round only when its result
-pages were read and exactly this start's income arrived in the balance.
-
-The series differ in their hub card, their introduction and in how a car is
-chosen. The first two are pages, the last one is the port of the job.
+A witnessed finish can close at the first clean menu. Unknown income stays unknown.
 """
 from __future__ import annotations
 
@@ -28,9 +16,10 @@ from .evidence import Car, Risk, Vote
 from .gateway import Effect, Gateway, Stopped
 from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
-from .nav import make_navigate_state
+from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
 from .recovery import DAY, Fault, FaultError, next_game_day
+from .result_candidates import complete_result_probe
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
 
 F = frozenset
@@ -191,7 +180,8 @@ def at_lobby(run, now):
 
 
 def at_lobby_menu(run, now):
-    return Wait("entering_garage") if run.memo.lobby else Press("返回", Effect.BACK)
+    hold = Wait("entering_garage") if run.memo.lobby else menu_exit_wait(run, now, multiplayer=True)
+    return hold or Press("返回", Effect.BACK)
 
 
 def at_lobby_detail(run, now):
@@ -354,6 +344,8 @@ def result(control: str, effect: Effect, *, overwrite_coins: bool = True):
     an older race, and what it says must not become the receipt of the next."""
     def handle(run, now):
         if run.race:
+            if run.race.phase != L.FINISHED and run.streak < 2 and not complete_result_probe(now):
+                return Wait("confirm_result")
             if native_solo(run):
                 run.saw(L.FINISHED, witness=now.page)
                 return Press(control, effect, on_dispatch=record_result(run.memo.result, now.page))
@@ -370,11 +362,11 @@ def busy(run, now):
     return Wait("race_running")
 
 
-PAYOUT = 15.0     # Seconds the balance may lag behind the menus, and that a missing result is waited for.
+PAYOUT = 15.0     # Recovery of races with no finish witness or inconsistent legacy receipts.
 
 
-def _loot_return_balance(run, now, balance):
-    """A generic menu behind the reward banner cannot count toward the three returned hub captures."""
+def _log_loot_return(run, now):
+    """Record the observed counters without extending the lifetime of the race."""
     obs = now.obs
     end = obs.at if obs.done is None else obs.done
     recognized = end if obs.ocr_done is None else obs.ocr_done
@@ -385,15 +377,10 @@ def _loot_return_balance(run, now, balance):
             reused=obs.ocr_reused, rechecked=bool(now.facts.get("wallet_rechecked")),
             capture_ms=round(1000*(end-obs.at)), ocr_ms=round(1000*(recognized-end)),
             watched_ms=round(1000*run.watched))
-    return balance if samples >= run.purse.STEADY else None
 
 
 def returned(run, now):
-    """Back in the menus, so the race is over. That says nothing yet about its receipt.
-
-    Without a receipt every frame of the whole wait has to show a menu. One that cannot be read, a popup, a gap or
-    anything of a race begins the wait again.
-    """
+    """Close a witnessed finish on the first clean menu. Unwitnessed races require uninterrupted recovery."""
     memo, entry = run.memo, run.race
     if entry is None:
         return Finish("uncredited", dict(reason="no_open_start"))
@@ -405,29 +392,30 @@ def returned(run, now):
             return Wait("no_evidence_of_a_race")
         run.saw(L.FINISHED, witness="menus")
         return settled(run, None, run.purse.monitor(now.facts), now.facts)
-    native = native_solo(run) or entry.facts.get("mp_start_sent")
-    balance = run.purse.monitor(now.facts) if native else run.purse.read(now.facts)
-    if native and (run.streak < 2 or not now.obs.complete or now.obs.ocr_reused or now.obs.reused_from is not None):
+    if (run.streak < 1 or now.page not in RETURN_MENUS or not now.obs.complete or now.obs.ocr_reused
+            or (now.obs.done is not None and now.obs.done - now.obs.at > Engine.GAP)
+            or now.obs.reused_from is not None or now.read.provisional or not now.spec or now.spec.modal or now.spec.hazard):
         return Wait("confirming_return")
-    if run.job == "daily.loot":
-        checked = _loot_return_balance(run, now, balance)
-        if not native:
-            balance = checked
+    risk = now.risk
+    if run.job == "daily.loot" and now.page == "loot_hub" and (button := now.read.controls.get("选车")):
+        risk = navigation_risk(now, button)
+    if risk.level >= Risk.DIALOG:
+        return Wait("return_dialog")
+    # Acceptance and track entry alone do not prove completion. A menu misread during a race
+    # must not free its start. Normal settlement reaches FINISHED on the result itself.
+    if entry.phase != L.FINISHED and run.watched < PAYOUT:
+        return Wait("no_finish_witness")
+    balance = run.purse.monitor(now.facts)
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
-    solo = None
-    if native_solo(run):
-        risk = now.risk
-        if run.job == "daily.loot" and now.page == "loot_hub" and (button := now.read.controls.get("选车")):
-            risk = navigation_risk(now, button)
-        safe = bool(now.spec and not now.spec.hazard and not now.spec.modal and risk.level < Risk.DIALOG)
-        solo = SoloFinish.at_return(run, now, safe)
-        arrived = solo.safe and (entry.phase == L.FINISHED or entry.phase == L.ENTERED and run.streak >= 3)
-    elif native:
-        arrived = now.page in RETURN_MENUS and (entry.phase == L.FINISHED or run.streak >= 3)
-    else:
-        arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
-    if not arrived and run.watched < PAYOUT:
-        return Wait("receipt_incomplete")
+    if not (native_solo(run) or entry.facts.get("mp_start_sent")):
+        if None in balance:
+            balance = None
+        elif (before and before[1] is not None and coins is not None
+              and balance[1] - before[1] < coins and run.watched < PAYOUT):
+            return Wait("pending_legacy_payout")
+    if run.job == "daily.loot":
+        _log_loot_return(run, now)
+    solo = SoloFinish.at_return(run, now, True) if native_solo(run) else None
     if (getattr(memo, "guard", None) and getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")
             and (now.facts.get("rating") is None or not now.facts.get("league")) and run.watched < PAYOUT):
         return Wait("post_rating_unreadable")
@@ -491,6 +479,8 @@ def decline_triple_offer(run, now):
     from .weekend_pages import triple_offer_decision
 
     if run.race and not native_solo(run):
+        if run.race.phase != L.FINISHED and run.streak < 2 and not complete_result_probe(now):
+            return Wait("confirm_result")
         for k, v in now.facts.items():
             if k in ("coins_earned", "finish_rank", "race_time") and v is not None:
                 if k != "coins_earned" or "coins_earned" not in run.memo.result:
@@ -516,6 +506,7 @@ RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继�
 BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS, Effect.BACK})
+_POST_RACE = ("standings", "rewards", "triple_offer", "offer")
 
 STATES = {s.name: s for s in (
     make_navigate_state(
@@ -529,7 +520,8 @@ STATES = {s.name: s for s in (
         extra_effects=SETTLE_EFFECTS,
         budget=Budget(150, inputs=20),
     ),
-    State("lobby", on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
+    State("lobby", frames=1, poll=.20, single_frame_transition=True,
+          on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
                            detail=at_lobby_detail, menu=at_lobby_menu),
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
@@ -546,6 +538,8 @@ STATES = {s.name: s for s in (
     State("drive", run=drive, exits=F({"settle", "reconcile"})),
     State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in (*MENUS, "menu")}), waits=F({"reveal"}),
           exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+          frames=1, poll=.20, single_frame_transition=True, probe_pages=_POST_RACE,
+          next_probes={"standings": _POST_RACE[1:], "rewards": _POST_RACE[2:], "triple_offer": (), "offer": ()},
           budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
     State("reconcile", on=dict(matching=accepted("matching"), loading=loaded("drive"), race=loaded("drive"),
                                reveal=go("settle"),
@@ -559,10 +553,17 @@ def dismiss_purchase(run, now):
     return Wait("pass_toast") if now.facts.get("toast") else Press("X", Effect.DISMISS)
 
 
+def dismiss_league_change(run, now):
+    """A paid confirmation can replace the rank dialog as the lobby arrives during OCR."""
+    if run.last_press and now.obs.at - run.last_press[1] < 1.5:
+        return Wait("league_transition")
+    return Press("确定", Effect.DISMISS)
+
+
 INTERRUPTS = dict(
     notice=Interrupt(handle_notice, limit=6),
     purchase=Interrupt(dismiss_purchase, limit=6),
-    league_change=Interrupt(press("确定", Effect.DISMISS)),
+    league_change=Interrupt(dismiss_league_change, frames=3),
     connection_error=Interrupt(press("重试", Effect.DISMISS), limit=6),
     server_error=Interrupt(refused, exits=F({"refused"}), frames=3),
     pause=Interrupt(press("继续比赛", Effect.DISMISS)),

@@ -41,7 +41,13 @@ class ControlGeometryTests(TestCase):
                 self.assertTrue(navigation._home_icon(warm, icon), (w,h,scale))
                 np.testing.assert_array_equal(warm, raw)
                 self.assertFalse(navigation._home_icon(warm//2, icon))
-                self.assertFalse(navigation._home_icon(np.roll(warm, -10, axis=1), icon))
+                shifted = np.roll(warm, -10, axis=1)
+                if w == 1600:
+                    # Ultrawide uses the detected house center, including a cutout offset.
+                    self.assertEqual(navigation.home_icon_point(shifted, icon), (w-40, 30))
+                    self.assertEqual(navigation._home_point(shifted, icon), (w-40, 30))
+                else:
+                    self.assertFalse(navigation._home_icon(shifted, icon))
                 if w == 1280 and h == 720:
                     boxed = cv2.copyMakeBorder(warm, 0, 0, 160, 160, cv2.BORDER_CONSTANT)
                     self.assertEqual(navigation._home_point(boxed), (1410, 30))

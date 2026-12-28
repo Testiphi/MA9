@@ -142,7 +142,7 @@ class NavigationScopeTests(TestCase):
         for label in ("6", "¥", "蓝币", "立即购买", "支付"):
             self.assertTrue(button_risk(replace(grid, rows=(*rows, word(label, 733, 440))), (706, 453)))
 
-    def test_bright_gallery_swipe_ignores_background_offers_but_not_an_overlay_on_the_lane(self):
+    def test_bright_gallery_allows_background_offers_and_leaves_rerouting_to_the_drag(self):
         from ma9_agent.engine.gallery_navigation import can_scroll_gallery
         from ma9_agent.engine.evidence import PageRead, Sighting, assess_risk
         for label in ("礼包", "商城", "解锁", "代币", "购买", "广告", "兑换", "登录", "重试"):
@@ -153,9 +153,11 @@ class NavigationScopeTests(TestCase):
                             risk=assess_risk(obs.rows, frame))
             self.assertTrue(can_scroll_gallery(seen, None), label)
             covered = bind_capture(frame.copy(), overlay=(650, 556, 820, 612))
-            self.assertFalse(can_scroll_gallery(replace(seen, obs=replace(obs, frame=covered)), None))
+            self.assertTrue(can_scroll_gallery(replace(seen, obs=replace(obs, frame=covered)), None))
             frame[477:555, 341:665] = 246
             frame[477:555, 886:1210] = (20, 239, 188)
+            self.assertTrue(can_scroll_gallery(seen, None))
+            frame[:60] = 30
             self.assertFalse(can_scroll_gallery(seen, None))
 
     def test_garage_and_trial_scope_offers_to_the_target_and_refuse_modals(self):
@@ -187,6 +189,7 @@ class NavigationScopeTests(TestCase):
             self.assertEqual(_open_trial_garage(host).reason, "trial_lobby_spend_risk")
             host.tap.assert_not_called()
         modal = frame.copy()
+        modal[:60] = 30
         modal[476:535, 199:479] = 249
         modal[476:535, 782:1062] = (14, 233, 173)
         with self.assertRaises(FaultError):
@@ -206,7 +209,7 @@ class NavigationScopeTests(TestCase):
         for price in (dict(unit, box=[671, 475, 13, 20]), dict(unit, box=[]), dict(unit, text="2元")):
             self.assertTrue(navigation_modal(replace(obs, rows=(score, price))))
 
-    def test_ticket_regen_hud_bare_refill_label_allowed_only_on_bright_top_right_hud(self):
+    def test_ticket_regen_and_other_bright_labels_are_local(self):
         from ma9_agent.engine.menu_evidence import navigation_modal
         from ma9_agent.viewport import ViewportLayout, bind_capture
 
@@ -249,28 +252,19 @@ class NavigationScopeTests(TestCase):
             word("补充", 1007, 187, 42, 23), word("4/10+", 1190, 182, 104, 30),
         ))))
 
-        # 4) Negative cases: ANY real refill modal / dimmed top bar / center button / unlocated row MUST stay blocked
+        # A dimmed prompt still blocks, but isolated labels cannot veto unrelated bright controls.
+        from ma9_agent.engine.menu_evidence import button_risk
         dim_y700 = y700.copy()
         dim_y700[:58] = 65
         self.assertTrue(navigation_modal(Observation(7, 0., dim_y700, s0055_rows)))
-        # Centered refill button even on bright frame (no HUD band)
-        self.assertTrue(navigation_modal(Observation(8, 0., y700, (
-            word("补充", 610, 460, 80, 34), word("37秒", 720, 460, 87, 34),
-        ))))
-        # Top-right '补充' without any timer or ticket ratio on the same row
-        self.assertTrue(navigation_modal(Observation(9, 0., y700, (word("补充", 847, 187, 42, 23),))))
-        # Unlocated '补充' (empty box) stays blocked
-        self.assertTrue(navigation_modal(Observation(10, 0., y700, (
-            dict(word("补充", 847, 187, 42, 23), box=[]), word("37秒", 918, 178, 87, 38),
-        ))))
-        # Ultrawide center-left '补充' outside right HUD band stays blocked even with timer text
-        self.assertTrue(navigation_modal(Observation(11, 0., uw, (
-            word("补充", 640, 187, 42, 23), word("28秒", 710, 178, 87, 38),
-        ))))
-        # Other bare spending verbs in the top-right HUD band still stay blocked
-        self.assertTrue(navigation_modal(Observation(12, 0., y700, (
-            word("购买", 847, 187, 42, 23), word("37秒", 918, 178, 87, 38),
-        ))))
+        for frame, x, y in ((y700, 610, 460), (y700, 847, 187), (uw, 640, 187)):
+            for value in ("补充", "购买", "解锁", "升星", "刷新"):
+                obs = Observation(8, 0., frame, (word(value, x, y, 80, 34),))
+                self.assertFalse(navigation_modal(obs))
+                self.assertTrue(button_risk(obs, (x+40, y+17)))
+                self.assertFalse(button_risk(obs, (1100, 650)))
+        unlocated = dict(word("补充", 847, 187, 42, 23), box=[])
+        self.assertFalse(navigation_modal(Observation(9, 0., y700, (unlocated,))))
 
     def test_pack_advertisement_needs_an_isolated_real_cross_and_only_allows_dismiss(self):
         from ma9_agent.engine.overlay_pages import _offer_cross

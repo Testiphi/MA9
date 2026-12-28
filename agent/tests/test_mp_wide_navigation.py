@@ -46,14 +46,19 @@ class WideNavigationTests(TestCase):
 
     def test_sparse_frame_does_not_back_out_of_opening_series(self):
         state = make_navigate_state("approach", ("lobby", "series"), on_target=Wait("arrived"))
-        run = SimpleNamespace(streak=1, inputs=1)
+        run = SimpleNamespace(streak=1, inputs=1, watched=1.6, last_input_at=0.,
+                              clock=SimpleNamespace(monotonic=lambda: 2.2))
         back = {"返回": Control("返回", (110, 30))}
 
         def step(node):
             read = PageRead(facts={"subpage": node}, controls=back)
-            return state.on["menu"](run, Sighting(Observation(1, .1), "menu", read))
+            return state.on["menu"](run, Sighting(Observation(run.streak, 1.8 + .35*(run.streak-1)), "menu", read))
 
         self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
         self.assertEqual(step("shop.packs"), Press("返回", Effect.BACK))
         run.streak = 2
+        self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
+        run.streak = 3
+        self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
+        run.streak = 4
         self.assertEqual(step("menu.subpage"), Press("返回", Effect.BACK))

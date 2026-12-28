@@ -18,7 +18,6 @@ from ..daily_event_screen import (
     loot_zero_review,
     match as match_art,
     read_loot_zero,
-    region as screen_region,
     selected_claim_tile,
     selected_loot,
     template_peak,
@@ -38,7 +37,6 @@ from ..screen_risk import (
     dialog_conflict,
     event_menu_warning,
     garage_logo_rows,
-    price_near,
     risk_words,
     spend_text,
     store_grid,
@@ -49,19 +47,10 @@ from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_ris
 from .loot_wallet import page_wallet
 from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading, passive_reward_row, safe_card_body
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
-from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation
+from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
-
-_PROMO_COPY = re.compile(
-    r"限时充值奖励|(?:充值赛事)?赛事期间进行购买(?:[,，]?领取稀有奖励)?[。.]?|"
-    r"充值赛事|领取稀有奖励[。.]?|累计充值|充值期间|充值活动"
-)
-_PROMO_DANGER = re.compile(
-    r"确认|确定|取消|是否|价格|售价|兑换|元|円|[￥¥$€£]|蓝币|点券|网络|异常|断开|登录|CONFIRM|CANCEL|PRICE"
-)
-
 
 def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict, ...]) -> list[dict]:
     kept_ids = {id(r) for r in filtered}
@@ -74,42 +63,6 @@ def _uw_left_bounds(layout, rect: tuple[int, int, int, int], *, v_anchor: str = 
     if layout.is_ultrawide:
         l = min(max(0, layout.active_left + rect[0]), l)
     return l, t, r, b
-
-
-def _promo_banner_explained(obs: Observation, images: Path | None) -> list[dict]:
-    """Explain non-interactive left recharge-promo banner on validated daily_gallery so seek_gallery can swipe."""
-    if "限时充值奖励" not in obs.text or obs.frame is None:
-        return []
-    layout = layout_of_frame(obs.frame)
-    left_x = round(layout.x_to_canvas(40, "left"))
-    if layout.is_ultrawide:
-        left_x = min(max(0, layout.active_left + 40), left_x)
-    banner_rect = (
-        left_x,
-        round(layout.y_to_canvas(145, "top")),
-        round(layout.x_to_canvas(760, "left")),
-        round(layout.y_to_canvas(415, "center")),
-    )
-    title_rect = (
-        banner_rect[0],
-        banner_rect[1],
-        round(layout.x_to_canvas(460, "left")),
-        round(layout.y_to_canvas(330, "center")),
-    )
-    has_title = bool(images is not None and match_art(obs.frame, images / "daily_events", "promo_title", title_rect, .88))
-    explained: list[dict] = []
-    rest: list[dict] = []
-    for row in obs.rows:
-        txt = compact(row.get("text", ""))
-        if screen_region([row], banner_rect, .75) and txt and not _PROMO_DANGER.search(txt) and _PROMO_COPY.fullmatch(txt):
-            if txt == "限时充值奖励":
-                has_title = True
-            explained.append(row)
-        else:
-            rest.append(row)
-    if not has_title or not explained:
-        return []
-    return explained if assess_risk(rest, obs.frame).level <= Risk.GLYPH else []
 
 
 def _overlap(a, b) -> bool:
@@ -283,19 +236,6 @@ def _art_preview(obs, images):
     return (cx, cy) if safe_card_body(obs, (cx, cy)) else None
 
 
-def _preview_descriptions(obs, layout):
-    """Only the separate artwork preview may ignore unpriced copy above the carousel."""
-    if (is_modal_top_bar_dimmed(obs.frame) or CRITICAL.search(obs.text)
-            or re.search(r"[¥￥$€£元円]|充值|支付|立即购买|购买商品包|蓝币不足|\d蓝币|蓝币[:：]?\d", obs.text)):
-        return ()
-    return tuple(row for row in obs.rows
-                 if (pt := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
-                 and pt[1] < layout.y_to_canvas(455, "bottom")
-                 and confidence(row) >= .85
-                 and compact(row.get("text")) in ("奖励蓝币", "购买通行证")
-                 and not price_near(obs.rows, row, frame=obs.frame))
-
-
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
                   read_line=None) -> PageRead | None:
     """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
@@ -341,32 +281,27 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         if cap is not None:
             explained.append(cap)
 
-    if not title:
-        explained.extend(_promo_banner_explained(obs, images))
     tile_pt = _art_preview(obs, images) if images and not title else None
     pictogram = ticket_pictogram(obs, images / "daily_events", tile_pt) if tile_pt and "$0" in obs.text else None
     if pictogram:
         explained.append(pictogram)
-    clear = not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame)
-    if clear and tile_pt is not None:
-        explained.extend(_preview_descriptions(obs, layout))
-    safe = clear and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH
+    # Selecting artwork is navigation. Keep raw evidence for price-sensitive decisions.
+    clear = not obs.once(navigation_modal)
     tile_diag: dict = {}
-    if title:
+    if title and clear:
         if (enter_btn := enter_control(obs, read_line)) and not button_risk(obs, enter_btn.point, size=enter_btn.size):
             controls["战利品入口"] = enter_btn
-        elif safe and images is not None and "领取" in obs.text:
+        elif images is not None and "领取" in obs.text:
             claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
             badge = selected_loot(obs.frame, obs.text, images, minimum=.95)
-            if claim_btn and badge and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
-                                                          claim_btn.point, badge):
+            if (claim_btn and badge and not button_risk(obs, claim_btn.point, size=claim_btn.size, label="领取")
+                    and selected_claim_tile(obs.frame, obs.rows, images / "daily_events", claim_btn.point, badge)):
                 controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
-    elif (safe and images is not None and not CRITICAL.search(obs.text)
-          and not any(re.search(r"[¥￥$€元円]", compact(row.get("text"))) for row in obs.rows if row is not pictogram)):
-        if tile_pt is not None:
+    elif clear and images is not None:
+        if tile_pt is not None and not button_risk(obs, tile_pt, size=(110, 90), artwork=True):
             tile_diag["card_hit"] = 1
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
-        elif semantic:
+        elif semantic and tile_pt is None:
             for i, point in enumerate(slots):
                 controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
 
@@ -479,7 +414,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     heading = obs.word("每日车辆战利品", (20, 55, 680, 212), anchor="stretch")
     tab = any(obs.word(name, (520, 122, 1275, 282), anchor="right") for name in ("单人奖励", "俱乐部奖励"))
     semantic = bool(play and heading and tab)
-    unsafe = hub_ticket_conflict(obs, images) or (play and button_risk(obs, play.point))
+    unsafe = obs.once(navigation_modal) or hub_ticket_conflict(obs, images) or (play and button_risk(obs, play.point))
     if unsafe:
         return PageRead(("unconfirmed_cost",), dict(nav_node="daily.loot_hub", cost_unconfirmed=True),
                         prefer_full_ocr=True)
@@ -516,6 +451,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
              nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
         controls,
         explained,
+        prefer_full_ocr=play is None and auto_claim is None,
     )
 
 
@@ -547,7 +483,7 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
     obs = obs.once(menu_observation)
     if raw is not obs and (selected_league(obs.frame) is not None or _has_trial_shields(obs.frame)):
         return None
-    if event_menu_warning(obs.frame, obs.rows) or dialog_conflict(obs.rows, obs.frame):
+    if obs.once(navigation_modal):
         return None
     title = obs.word("车辆选择", (20, 45, 570, 208), anchor="stretch")
     subtitle = obs.word({"选择参与此赛事的车辆", "选择参与此赛事的车辆。", "选择参与此赛事的车辆."},

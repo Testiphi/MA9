@@ -209,61 +209,60 @@ def _separate_shop_price(frame, row, point):
     return cv2.countNonZero(lime) >= .80 * lime.size
 
 
-def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False, close_modal: bool = False):
-    """Inspect the whole frame for warnings and all rows touching a live target for costs."""
+def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False,
+                    close_modal=False, bottom_tab=False):
+    """Only live exits and home tabs may ignore prices belonging to other controls."""
     layout = action_layout(frame)
     if layout is None or not point:
         return False
     x, y = point
-    if not (layout.x_to_canvas(0, "left") <= x < layout.x_to_canvas(1280, "right")
-            and 0 <= y < layout.canvas_height):
+    left, right = layout.x_to_canvas(0, "left"), layout.x_to_canvas(1280, "right")
+    if not (left <= x < right and 0 <= y < layout.canvas_height):
         return False
-    overlay = capture_overlay(frame)
-    if overlay and overlay[0] <= x < overlay[2] and overlay[1] <= y < overlay[3]:
+    if (box := capture_overlay(frame)) and box[0] <= x < box[2] and box[1] <= y < box[3]:
         return False
-    raw = spend_text(rows, frame=frame)
-    text = merged(rows)
-    if CRITICAL.search(raw) or CRITICAL.search(text):
+    raw, text = spend_text(rows, frame=frame), merged(rows)
+    if CRITICAL.search(raw+"|"+text) or is_forbidden_purchase_visual(frame):
         return False
-    if close_modal:  # Only the matched pink cross, never a pack button.
-        return True
-    if is_forbidden_purchase_visual(frame):
+    if shop_exit or close_modal:
+        pad_x, pad_y = 40, 26
+    local = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or (
+        abs(pt[0]-x) <= pad_x+r["box"][2]/2 and abs(pt[1]-y) <= pad_y+r["box"][3]/2)]
+    local_text = spend_text(local, frame=frame)
+    if SPEND.search(local_text) or PRICE_OR_CONFIRMATION.search(local_text):
         return False
-    if shop_grid or shop_exit:
+    money = r"[¥￥$€£]|\d(?:元|円)"
+    if shop_grid or shop_exit or close_modal or bottom_tab:
         from .engine.evidence import Observation
         from .engine.menu_evidence import button_risk, navigation_modal
         obs = Observation(0, 0., frame, tuple(rows))
-        if (button_risk(obs, point) if shop_grid else navigation_modal(obs)):
+        if button_risk(obs, point, compact_icon=shop_exit or close_modal):
             return False
-    elif PRICE_OR_CONFIRMATION.search(raw) or PRICE_OR_CONFIRMATION.search(text):
+        if re.search(r"(^|\|)(确认|确定|取消|CONFIRM|CANCEL)(\||$)", raw) or (shop_grid and "售价" in raw):
+            return False
+        if close_modal:  # Caller supplies only the measured pink X on a recognized preview.
+            return (layout.x_to_canvas(806, "center") <= x < right-20 and 73 <= y < layout.y_to_canvas(334, "center")
+                    and not re.search("(?:确认|确定|是否)(?:购买|充值|消费)|支付|付款|收银台|验证码|蓝币不足|点券不足", raw+"|"+text))
+        if navigation_modal(obs, exit_only=shop_exit):
+            return False
+        if bottom_tab:
+            return y >= layout.canvas_height - 116
+        if shop_exit:
+            if y > 58 or left+160 < x < right-160:
+                return False
+            # Veto a paid control directly below this corner, never the opposite end of the bar.
+            return not any(re.search(money, compact(r.get("text"))) and (
+                (pt := _box_center(r.get("box"), frame)) is None
+                or abs(pt[0]-x) <= 40+r["box"][2]/2 and abs(pt[1]-y) < 180) for r in rows)
+    elif PRICE_OR_CONFIRMATION.search(raw+"|"+text):
         return False
-    # On a store grid the free reward and the paid offer are separate controls.
-    # Every price vetoes the page unless its own, distant paid tile is fully verified.
-    money = r"[¥￥$€£]|\d(?:元|円)"
-    if re.search(money, text) or re.search(money, raw):
-        if not (shop_grid or shop_exit) or not store_grid(rows, frame=frame):
-            return False
-        if (shop_exit and y <= 58
-                and (x <= layout.x_to_canvas(160, "left") or x >= layout.x_to_canvas(1120, "right"))):
-            upper = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or pt[1] <= 64
-                     or (abs(pt[0]-x) <= 160 and abs(pt[1]-y) <= 50)
-                     or (pt[1] < y+180 and re.search(money, compact(r.get("text"))))]
-            if re.search(money, merged(upper)) or re.search(money, spend_text(upper, frame=frame)) or SPEND.search(spend_text(upper, frame=frame)):
-                return False
-        elif not shop_grid:
-            return False
-        else:
-            marked = [row for row in rows if re.search(money, compact(row.get("text")))]
-            if (not marked or len(marked) != len(re.findall(money, text))
-                    or not all(_separate_shop_price(frame, row, point) for row in marked)):
-                return False
-    local = []
-    for row in rows:
-        box = row.get("box")
-        pt = _box_center(box, frame)
-        if pt is None or (abs(pt[0]-x) <= pad_x + box[2]/2 and abs(pt[1]-y) <= pad_y + box[3]/2):
-            local.append(row)
-    return not SPEND.search(spend_text(local, frame=frame))
+    if not re.search(money, raw+"|"+text):
+        return True
+    if not shop_grid or not store_grid(rows, frame=frame):
+        return False
+    marked = [row for row in rows if re.search(money, compact(row.get("text")))]
+    return bool(marked and len(marked) == len(re.findall(money, text))
+                and all(_separate_shop_price(frame, row, point) for row in marked))
 
 
 def _bottom_tab_anchors(rows: list[dict], canvas_height: int = 720, canvas_width: int = 1280, *, layout=None) -> dict[str, list[int]]:
@@ -1882,9 +1881,10 @@ class NavExplorer:
                 return None
             x, y, anchor, v_anchor = target
             pt = (x, y) if anchor is None else obs.layout.point_to_canvas((x, y), anchor, v_anchor=v_anchor)
-            shop_exit = obs.node_id == "shop.packs" and live_edge.kind in ("home_icon", "back_arrow")
+            top_exit = live_edge.kind in ("home_icon", "back_arrow")
             close = live_edge.kind == "close_modal" and obs.node_id in ("shop.pack_detail", "modal.promo")
-            return target if control_allowed(frame, rows, pt, shop_exit=shop_exit, close_modal=close) else None
+            return target if control_allowed(frame, rows, pt, shop_exit=top_exit, close_modal=close,
+                                              bottom_tab=live_edge.edge_id.startswith("switch_tab:")) else None
 
         frame1, rows1, obs1 = self.observe(reuse_if_unchanged=True)
         first = candidate(frame1, rows1, obs1)

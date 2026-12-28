@@ -462,7 +462,7 @@ def _build_daily_event_chart(
         State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State(
-            "hub",
+            "hub", frames=1, poll=.20, single_frame_transition=True,
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),
                 "detail": detail, "menu": _at_hub_menu},
             exits=hub_exits,
@@ -482,6 +482,10 @@ def _build_daily_event_chart(
         State(
             "settle", on=dict(_EVENT_RESULTS, **BUSY, **{p: return_handler for p in _EVENT_ALL_MENUS}),
             waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+            frames=1, poll=.20, single_frame_transition=True,
+            probe_pages=("solo_result", "rewards", "triple_offer", "offer"),
+            next_probes={"solo_result": ("rewards", "triple_offer", "offer"),
+                         "rewards": ("triple_offer", "offer"), "triple_offer": (), "offer": ()},
             budget=Budget(240, inputs=16), exhausted=Go("reconcile"),
         ),
         State(

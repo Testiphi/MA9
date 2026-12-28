@@ -214,7 +214,10 @@ class Observer:
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
         if seen.read.prefer_full_ocr or seen.read.incomplete_fields():
             self._full_only = seen.page
-        self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
+        # A full scan may see a passive offer outside the probe. Clearing a latched
+        # same-page fallback here would alternate partial/full identities forever.
+        keep_full = self._full_only == seen.page
+        self.hint_page(seen.page if keep_full or seen.raw.level < Risk.NOUN else None)
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:

@@ -186,8 +186,9 @@ class PureLootCarPolicyTests(unittest.TestCase):
         car = _cand("ds", fuel=2)
         self.assertFalse(policy.matches_recheck(car, replace(car, fuel=1)))
         self.assertTrue(policy.matches_recheck(car, replace(car, fuel=3)))
-        self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 6, 1)))
-        self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 7, 2)))
+        self.assertIsNotNone(policy.detail_facts(car, Car(None, car.score, 6, 1)))
+        self.assertIsNotNone(policy.detail_facts(car, Car(None, None, 7, 2)))
+        self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 7, 0)))
         self.assertIsNotNone(policy.detail_facts(car, Car(None, car.score, 6, 3)))
 
     def test_complete_scan_skips_irrelevant_uncertain_cards(self):
@@ -271,8 +272,8 @@ class ScrollDriverAndPickerSafetyTests(unittest.TestCase):
         third_after = gateway.look(force_ocr=True)
         self.assertEqual(gateway.purse.read(third_after.facts), (1000, 50000))
 
-        # Inject a spend word on the garage -> step() must veto with Fault.SPENDING and 0 new swipes!
-        state["rows"].append({"text": "购买", "confidence": 0.96, "box": [600, 360, 60, 28]})
+        # Inject a purchase confirmation on the garage -> step() must veto with Fault.SPENDING and 0 new swipes!
+        state["rows"].append({"text": "确认购买", "confidence": 0.96, "box": [600, 360, 60, 28]})
         with self.assertRaises(FaultError) as ctx:
             driver.step("next")
         self.assertEqual(ctx.exception.fault, Fault.SPENDING)

@@ -55,6 +55,33 @@ def _tracker_for(run, state_name: str) -> _NavTracker:
     return existing
 
 
+def menu_exit_wait(run, now: Sighting, *, multiplayer=False, daily=False, node=None) -> Wait | None:
+    """A weak menu label never warrants leaving a page still sliding into view."""
+    if node != "menu.subpage" and now.page != "menu":
+        return None
+    sub = node or DEFAULT_NAV_GRAPH.resolve_node(now)
+    obs = now.obs
+    text = obs.text
+    # The free-pack header and the rightmost arena card can survive an incomplete hub read.
+    header_only = (sub == "shop.packs" and "免费包" in text and "卡包" not in text
+                   and "传奇商店" not in text and not any("免费包" in w.text and w.y >= 80 for w in obs.evidence.words))
+    toward_mp = multiplayer and (any(s in text for s in (
+        "世界系列赛", "经典系列赛", "大师系列赛", "试驾挑战", "周末系列赛", "周末对决",
+        "系列赛分数", "我的评级分", "从这个联赛", "多人游戏",
+    )) or ("排行榜" in text and "里程碑" in text))
+    toward_daily = daily and any(s in text for s in ("车辆战利品", "精选奖励", "活动规则", "选择参与此赛事"))
+    forward = toward_mp or toward_daily
+    if sub != "menu.subpage" and not header_only and not forward:
+        return None
+    # State entry resets last_input_at; last_press also includes cross-state and interrupt taps.
+    previous = getattr(run, "last_press", None)
+    last_input = max(run.last_input_at, previous[1]) if previous else run.last_input_at
+    if (run.streak < 4 or run.watched < 1.6 or run.clock.monotonic() - last_input < 2.2
+            or not obs.complete or obs.ocr_reused or obs.reused_from is not None):
+        return Wait("confirm_generic_menu")
+    return None
+
+
 def _dismiss_purchase(run, now: Sighting) -> Decision:
     return Wait("pass_toast") if now.facts.get("toast") else Press("X", Effect.DISMISS)
 
@@ -109,6 +136,10 @@ def make_navigate_state(
     """Build a declarative ``State`` routing any recognized ``NavGraph`` page toward ``target``."""
     target_fn: Handler = on_target if callable(on_target) else (lambda _run, _now: on_target)
     allowed_effects = NAV_SAFE_EFFECTS | F(extra_effects)
+    target = target if isinstance(target, str) else tuple(target)
+    goals = graph.expand_targets(target)
+    multiplayer = any(goal.startswith("mp.") for goal in goals)
+    daily = any(goal.startswith("daily.") for goal in goals)
 
     def step(run, now: Sighting) -> Decision:
         if "blue_tokens" in now.facts or "coins" in now.facts:
@@ -128,9 +159,9 @@ def make_navigate_state(
         if not route:
             return Wait("nav_control_unavailable")
         first = route[0]
-        # A sparse transition from the multiplayer hub can briefly show only Back.
-        if node_id == "menu.subpage" and first.effect is Effect.BACK and run.streak < 2:
-            return Wait("confirm_generic_menu")
+        if first.effect is Effect.BACK:
+            if hold := menu_exit_wait(run, now, multiplayer=multiplayer, daily=daily, node=node_id):
+                return hold
         if breaker := tracker.check_next(node_id, first.control, max_stalls=max_same_hop_stalls):
             return Fail(Fault.STUCK, breaker)
         tracker.pending = (node_id, first.control, cur_inputs)

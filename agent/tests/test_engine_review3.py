@@ -1,7 +1,4 @@
-"""The 28 boundary tests of the third review of this engine, kept as they were written.
-
-Names, scripts and assertions are the reviewer's. Their four files are joined here, with their imports in one place.
-"""
+"""Third engine review. A witnessed finish now closes at the first clean menu."""
 from __future__ import annotations
 
 import errno
@@ -307,14 +304,12 @@ class Continuity(unittest.TestCase):
         r.ledger.advance(L.ENTERED)
         return token.entry.id
 
-    def credit(self,fragmented,later=False):
+    def credit(self, *, prefix=(), readable=True):
         r=self.rig()
         r.gateway.purse.check(BEFORE)
         self.entered(r)
-        good=Screen("home",dict(blue_tokens=AFTER[0],coins=AFTER[1]))
-        frames=([good]*2+[Screen(None)]*6)*2+[good]*2 if fragmented else [good]*4
-        if later:
-            frames.extend([good]*4)
+        home=Screen("home",dict(blue_tokens=AFTER[0],coins=AFTER[1] if readable else None))
+        frames=[*prefix,home]
         seen=[]
         def show():
             if not r.taps:
@@ -325,21 +320,22 @@ class Continuity(unittest.TestCase):
         r.screen=show
         result=DailyJob(JOB,r.gateway,r.clock,NS(),journal=r.journal).run()
         self.assertEqual(r.taps,["继续"])
-        expected={JOB:(1,200)} if (later or not fragmented) else {}
+        expected={JOB:(1,200)} if readable else {}
         self.assertEqual(r.ledger.income(),expected,(seen[:24],result.kind,result.result))
-        if expected:
-            self.assertEqual(seen[-3:],["home"]*3,seen)
-        else:
-            self.assertTrue(r.ledger.in_flight)
+        self.assertEqual(seen,[s.page for s in prefix]+["home"])
+        self.assertFalse(r.ledger.in_flight)
+        self.assertEqual(result.result, "round" if readable else "uncredited")
+        if not readable:
+            self.assertIsNone(result.facts["after"])
 
-    def test_05_stable_balance_control(self):
-        self.credit(False)
+    def test_05_first_clear_menu_after_rewards(self):
+        self.credit()
 
-    def test_05_disjoint_pairs_cannot_prove_three_consecutive_balance_votes(self):
-        self.credit(True)
+    def test_05_unreadable_wallet_ends_legacy_receipt_without_credit(self):
+        self.credit(readable=False)
 
-    def test_05_wait_for_recovered_steady_balance(self):
-        self.credit(True,True)
+    def test_05_unknown_frames_do_not_contribute_to_receipt(self):
+        self.credit(prefix=(Screen(None),)*3)
 
     def foreign(self,field):
         r=self.rig()

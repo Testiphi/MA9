@@ -23,8 +23,6 @@ def _covered(frame, x, y, dx, dy):
 
 def loot_heading(obs):
     """Require an actual heading, not a mention in the event description."""
-    if "限时充值奖励" in obs.text or "精选奖励" in obs.text:
-        return False
     layout = action_layout(obs.frame)
     if not layout:
         return False
@@ -35,8 +33,13 @@ def loot_heading(obs):
             continue
         line = sorted((w for w in words if abs(w.y-start.y) <= start.height*.4 and w.x >= start.x),
                       key=lambda w: w.x)
-        if "".join(w.text for w in line) == "每日车辆战利品":
-            return True
+        title = ""
+        for part in line:
+            title += part.text
+            if title == "每日车辆战利品":
+                return True
+            if not "每日车辆战利品".startswith(title):
+                break
     return False
 
 

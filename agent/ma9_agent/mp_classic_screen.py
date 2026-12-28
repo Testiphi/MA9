@@ -723,22 +723,14 @@ def read_mp_detail_status(
         blocked = True
         blocked_reason = "car_unavailable_in_league"
 
-    # 2. Hard blue-token / price guard on the PLAY button slot:
-    #    - Never fire raw blue-pixel detection on a confirmed "开始"/"PLAY" button (without digits)
-    #      or a lit lime-green PLAY button (the 3D garage & card cross-fade behind the button are blue).
-    #    - If the button text is a bare price without PLAY text, or a non-PLAY non-lime button shows
-    #      a dense blue-token icon (>=8 strided hits inside inner button box), hard-block it.
+    # Check the interior even if OCR still reads PLAY. Outside the button,
+    # the moving blue showroom has no bearing on the cost.
     has_explicit_play_text = any(tok in btn_upper for tok in _DETAIL_PLAY_TOKENS) and not re.search(r"\d", btn_upper)
-    if not blocked and not has_explicit_play_text:
-        if btn_upper and re.search(r"\d+", btn_upper):
-            blocked = True
-            blocked_reason = "currency_guard:price_on_play_button"
-        elif not play_lit:
-            inner_btn_roi = layout.roi_xywh_to_canvas((1000, 622, 210, 56), "right", v_anchor="bottom")
-            blue_hit, _ = has_blue_token_pixels(f, inner_btn_roi, bgr=True, min_hits=8)
-            if blue_hit:
-                blocked = True
-                blocked_reason = "currency_guard:blue_token_on_play_button"
+    inner_btn_roi = layout.roi_xywh_to_canvas((1000, 622, 210, 56), "right", v_anchor="bottom")
+    if not blocked and re.search(r"\d", btn_upper):
+        blocked, blocked_reason = True, "currency_guard:price_on_play_button"
+    if not blocked and has_blue_token_pixels(f, inner_btn_roi, step_x=2, step_y=2, min_hits=5)[0]:
+        blocked, blocked_reason = True, "currency_guard:blue_token_on_play_button"
 
     fuel_ok = (
         (fuel_cur is not None and fuel_cur > 0)

@@ -26,10 +26,10 @@ class SemanticNavigationTests(unittest.TestCase):
             read = daily_gallery(Observation(1, 0., frame, rows), root=ROOT)
             self.assertEqual(set(read.controls), {"战利品入口"})
             self.assertEqual(read.controls["战利品入口"].point, (363, h-57))
-            for suspect in ("限时充值奖励", "确认", "购买", "¥19", "价格"):
+            for suspect in ("确认充值", "确认", "购买", "¥19", "价格"):
                 bad = daily_gallery(Observation(2, .3, frame, rows+(_row(350, 260, 120, 28, suspect),)), root=ROOT)
                 self.assertFalse(bad and "战利品入口" in bad.controls)
-            for caption in ("蓝币", "活动期间购买通行证", "交易价格："):
+            for caption in ("蓝币", "活动期间购买通行证", "交易价格：", "限时充值奖励"):
                 view = daily_gallery(Observation(2, .3, frame, rows+(_row(350, 260, 120, 28, caption),)), root=ROOT)
                 self.assertIn("战利品入口", view.controls)
                 bad = daily_gallery(Observation(2, .3, frame, rows+(_row(400, h-71, 88, 28, caption),)), root=ROOT)
@@ -128,11 +128,12 @@ class GalleryCaptionTests(unittest.TestCase):
             self.assertIs(gateway.review("预览赛事卡0", Effect.OPEN).verdict, Verdict.SENT)
             self.assertIsNot(gateway.review("预览赛事卡0", Effect.START_RACE).verdict, Verdict.SENT)
 
-    def test_caption_never_explains_another_spend_or_a_failed_reread(self):
+    def test_distant_caption_cannot_hide_previews_but_payment_and_relogin_do(self):
         frame, rows = _hunt_gallery(11)
         for cue in ("¥10", "确认", "蓝币", "广告", "继续购买", "取消", "付费", "充值", "售 价", "重新登录", ""):
             with self.subTest(cue=cue):
                 extra = [label(cue, (663, 330, 85, 28), .01)] if cue else []
                 seen = self.read(frame, rows + extra, text=REWARD if cue else REWARD+"50")
                 self.assertEqual(can_scroll_gallery(seen, None), cue != "重新登录")
-                self.assertFalse(seen.read and any(k.startswith("预览赛事卡") for k in seen.read.controls))
+                offered = bool(seen.read and any(k.startswith("预览赛事卡") for k in seen.read.controls))
+                self.assertEqual(offered, cue not in {"¥10", "重新登录"})

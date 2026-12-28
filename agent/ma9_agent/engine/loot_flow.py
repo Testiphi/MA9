@@ -14,7 +14,7 @@ from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
-    entered, go, loaded, press, reselect, result, returned,
+    entered, go, loaded, press, result, returned,
 )
 from .nav import make_navigate_state
 from .recovery import Fault, FaultError
@@ -61,8 +61,6 @@ class LootRound:
     preview_uncertain: bool = False
     preview_retries: int = 0
     preview_uncertain_at: float | None = None
-    figure_review: int = 0
-    optional_reads: int = 0
     selection: PickerResult | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
@@ -158,7 +156,10 @@ def seek_gallery(run: Run) -> Any:
     if memo.gallery_sweeps > 10:
         return Finish("missing", dict(reason="daily_loot_unavailable"))
     if not memo.port.seek_gallery():
-        blocked = (getattr(memo.port, "last_error_facts", None) or {}).get("phase")
+        error = getattr(memo.port, "last_error_facts", None) or {}
+        blocked = error.get("phase")
+        if blocked == "gallery_uncertain" and (error.get("consecutive", 0) >= 3 or memo.gallery_sweeps >= 10):
+            return Fail(Fault.HOST, blocked)
         if blocked in ("gallery_left", "gallery_uncertain"):
             return Go("approach")
         if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
@@ -317,12 +318,10 @@ def choose_loot(run: Run) -> Any:
 
 
 def at_loot_detail(run: Run, now) -> Any:
-    """Verify free Start, TouchDrive and fuel. Compare only observed vehicle and wallet fields."""
+    """Treat vehicle statistics as telemetry. A free launch still needs fresh control evidence."""
     memo: LootRound = run.memo
     facts = now.facts
     picked = memo.selection
-    if picked is None and getattr(memo, "reselected", False):
-        return Wait("returning_to_garage")
     balance = run.purse.monitor(facts)
     if isinstance(run, Run):
         run.log("loot_start_check", zero_ticket=facts.get("zero_ticket_verified") is True,
@@ -335,43 +334,22 @@ def at_loot_detail(run: Run, now) -> Any:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if facts.get("zero_ticket_verified") is not True:
         return Wait("zero_ticket_unconfirmed")
-    if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
+    if (type(facts.get("fuel")) is not int or facts["fuel"] < 1
+            or (not memo.preview and facts.get("touchdrive") is not True)):
         return Fail(Fault.HOST, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
     if chosen is None:
         return Fail(Fault.HOST, "chosen_car_not_identified")
-    doubt = car.doubt(chosen)
-    if doubt == "another_car":
-        mismatch = next((key for key in ("figures", "score", "tank")
-                         if None not in (getattr(chosen, key), getattr(car, key))
-                         and getattr(chosen, key) != getattr(car, key)), "fuel")
-        run.log("loot_car_mismatch", field=mismatch)
-        if (mismatch == "figures" and isinstance(memo, LootRound) and memo.figure_review == 0
-                and _possible_decimal_misread(car, chosen) and not run.race):
-            memo.figure_review = 1
-            run.purse.interrupt()
-            return Wait("reread_detail_figures")
-        return reselect(run)
-    if isinstance(memo, LootRound) and memo.figure_review:
-        if memo.figure_review < 3:
-            memo.figure_review += 1
-            return Wait("reread_detail_figures")
-    if (isinstance(memo, LootRound) and chosen.score is not None and car.score is None
-            and (car.figures is None or car.figures != chosen.figures)
-            and memo.optional_reads < 2):
-        memo.optional_reads += 1
-        return Wait("reread_detail_score")
-    if not facts.get("playable"):
+    if facts.get("playable") is not True:
         return Wait("start_not_lit")
-    if doubt:
-        return Wait(doubt)
+    score = car.score or chosen.score or picked.facts.get("score")
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
         return Finish(
             "preview",
-            dict(facts, selection=sel_facts, balance=balance, car_score=car.score),
+            dict(facts, selection=sel_facts, balance=balance, car_score=score),
         )
     check_routes = getattr(memo.port, "preflight_routes", None)
     if check_routes is not None and not check_routes():
@@ -386,22 +364,12 @@ def at_loot_detail(run: Run, now) -> Any:
         facts=dict(
             before=balance,
             car=car.or_else(chosen),
-            score=car.score,
+            score=score,
             price=0,
             zero_ticket_verified=True,
             vehicle_title=sel_facts.get("vehicle_title"),
         ),
     )
-
-
-def _possible_decimal_misread(car, chosen):
-    if (not car.figures or not chosen.figures or len(car.figures) != 4 or len(chosen.figures) != 4
-            or car.score is None or car.score != chosen.score or car.tank != chosen.tank
-            or car.fuel != chosen.fuel):
-        return False
-    diffs = [(str(a), str(b)) for a, b in zip(car.figures, chosen.figures) if a != b]
-    return (len(diffs) == 1 and all("." in v for v in diffs[0])
-            and diffs[0][0].split(".")[0] == diffs[0][1].split(".")[0])
 
 
 def drive_loot(run: Run) -> Any:
@@ -453,12 +421,13 @@ LOOT_STATES = {
         _loot_approach(),
         State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
         State(
-            "entry_wait", on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal),
+            "entry_wait", frames=1, poll=.20, single_frame_transition=True, probe_pages=("loot_hub",),
+            on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal),
             waits=F({"menu"}), exits=F({"hub", "approach"}), effects=F({Effect.CONTINUE}),
             budget=Budget(45), exhausted=Fail(Fault.HOST, "loot_entry_unconfirmed"),
         ),
         State(
-            "hub",
+            "hub", frames=1, poll=.20, single_frame_transition=True,
             on=dict(
                 loot_hub=at_loot_hub,
                 loot_garage=arrived_at_garage,
@@ -489,7 +458,7 @@ LOOT_STATES = {
             on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
             exits=F({"reconcile"}),
             effects=SETTLE_EFFECTS,
-            budget=Budget(240, inputs=16),
+            frames=1, poll=.20, single_frame_transition=True, budget=Budget(240, inputs=16),
             exhausted=Go("reconcile"),
             probe_pages=("solo_result", "rewards", "triple_offer", "offer", "loot_hub"),
             next_probes={

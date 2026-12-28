@@ -73,9 +73,10 @@ class State:
     budget: Budget = Budget(30)
     exhausted: Decision = Fail(Fault.STUCK, "budget")
     poll: float = .35
-    frames: int = 2      # Identical sightings before a handler is asked. One frame never has consequences.
+    frames: int = 2      # Only recognized non-launch transitions can opt into a single sighting.
     probe_pages: tuple[str, ...] = ()
     next_probes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    single_frame_transition: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,8 @@ class Chart:
             where = f"{self.name}.{key}"
             if key != state.name:
                 out.append(f"{where}: registered under another name")
-            if state.frames < 2:
+            if state.frames < 2 and not (state.frames == 1 and state.single_frame_transition and state.run is None
+                                         and Effect.START_RACE not in state.effects):
                 out.append(f"{where}: one frame is never enough")
             if bool(state.on) == bool(state.run):
                 out.append(f"{where}: needs either page handlers or one activity")

@@ -9,6 +9,7 @@ from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, Sighting
 from .menu_evidence import modal_token_price
 from .page_rois import PageRoiProvider, Rect, roi_union_pixels
+from .result_candidates import RESULT_PAGES, complete_result_probe
 
 MAX_PROBE_PIXEL_RATIO = 0.48
 _DIMMED_PROBE_PAGES = frozenset({"triple_offer", "offer"})
@@ -23,7 +24,9 @@ def retry_full_on_miss(page: str, frame: Any) -> bool:
 
 
 def probe_has_prompt(seen: Sighting) -> bool:
-    """A confirmation or token amount can grade below OFFER even on a paid dialog."""
+    """Reject incomplete settlement evidence and prompts that may grade below OFFER."""
+    if seen.page in RESULT_PAGES and not complete_result_probe(seen):
+        return True
     if seen.raw.level < Risk.ASK:
         return False
     if any(PRICE_OR_CONFIRMATION.search(word) for word in seen.raw.words):
@@ -43,12 +46,22 @@ def _outer_rects(groups: tuple[tuple[Rect, ...], ...]) -> tuple[Rect, ...]:
 def visible_probe_pages(pages: tuple[str, ...], frame: Any, provider: PageRoiProvider) -> tuple[str, ...]:
     """Check the current pixels again even when the preceding probe gave us a page hint."""
     # action_layout also verifies a three-channel uint8 capture and its actual canvas size.
-    if (action_layout(frame) is None or capture_overlay(frame) is not None
-            or provider.needs_full_scan(frame) or modal_close_evidence(frame, bgr=True).point is not None):
+    layout = action_layout(frame)
+    if layout is None or provider.needs_full_scan(frame):
+        return ()
+    close = modal_close_evidence(frame, bgr=True)
+    if close.point is not None or (close.candidate and close.artwork_center is None):
         return ()
     dimmed = is_modal_top_bar_dimmed(frame, bgr=True)
-    return tuple(p for p in dict.fromkeys(pages)
-                 if (not dimmed or p in _DIMMED_PROBE_PAGES) and provider.has_page(p))
+    allowed = tuple(p for p in dict.fromkeys(pages)
+                    if (not dimmed or p in _DIMMED_PROBE_PAGES) and provider.has_page(p))
+    # read_roi_batch masks the overlap only. The recognizer still has to find its
+    # exact control and the gateway rejects a covered tap on this same capture.
+    if cover := capture_overlay(frame):
+        l, t, r, b = cover
+        if not (0 <= l < r <= layout.canvas_width and 0 <= t < b <= layout.canvas_height):
+            return ()
+    return allowed
 
 
 def probe_plan_for(

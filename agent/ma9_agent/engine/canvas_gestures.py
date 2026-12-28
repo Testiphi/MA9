@@ -1,9 +1,81 @@
 """One canvas swipe contract for accessibility and multi-touch controllers."""
+import re
+
 import cv2
 
 from ..car_slots import matched_shift
 from ..mp_control import touch_swipe
-from ..viewport import canvas_point_to_controller, capture_overlay
+from ..popup_vision import is_modal_top_bar_dimmed, modal_close_evidence
+from ..screen_risk import CRITICAL, spend_text
+from ..viewport import action_layout, canvas_point_to_controller, capture_overlay
+from .evidence import purchase_visual
+from .menu_evidence import _DECISION, _two_buttons
+
+
+_PAYMENT = re.compile(
+    r"订单金额|支付金额|立即支付|立即付款|应付金额|微信支付|支付宝支付|"
+    r"PAYNOW|CONFIRMPURCHASE|PAYMENTMETHOD"
+)
+
+
+def swipe_veto(seen):
+    """Inspect the foreground of an identified carousel. This gives no permission to tap."""
+    spec = getattr(seen, "spec", None)
+    if spec and (spec.hazard or spec.modal):
+        return "overlay"
+    frame = seen.obs.frame
+    layout = action_layout(frame)
+    if not layout:
+        return "layout"
+    text = getattr(seen.obs, "text", "").upper()
+    if CRITICAL.search(text) or "顶号" in text or "并行存取" in text:
+        return "session"
+    # Do not join a distant confirmation caption to an unrelated purchase badge.
+    lines = spend_text(getattr(seen.obs, "rows", ()), frame=frame) or text
+    if _DECISION.search(lines) or _PAYMENT.search(lines):
+        return "payment"
+    # Bright artwork can contain both colours. A real modal dims the surroundings.
+    if is_modal_top_bar_dimmed(frame) and (
+            _two_buttons(frame, layout) or purchase_visual(frame) or modal_close_evidence(frame).point is not None
+            or ("取消" in text and ("确认" in text or "确定" in text))
+            or ("CANCEL" in text and "CONFIRM" in text)):
+        return "overlay"
+    return None
+
+
+def horizontal_drag(frame, start, end, duration_ms, *, gallery=False):
+    """Prefer a whole lane in the same row or another card row, then trim around the overlay."""
+    layout = action_layout(frame)
+    x0, x1 = sorted((start[0], end[0]))
+    if (not layout or start[1] != end[1] or x1-x0 < 180 or duration_ms < 200
+            or x0 < max(layout.active_left, layout.safe_inset_left)
+            or x1 >= min(layout.active_right, layout.canvas_width-layout.safe_inset_right)):
+        return None
+    if gallery:
+        # Between the timer ribbon and the entry buttons on the bottom row.
+        rows = [round(layout.y_to_canvas(y, "stretch")) for y in (539, 617)]
+    else:
+        rows = [round(layout.y_to_canvas(y, "center")) for y in (289, 545, 586)]
+    y = start[1]
+    if not 0 < y < layout.canvas_height:
+        return None
+    cover = capture_overlay(frame)
+    if not cover:
+        return start, end, duration_ms
+    left, top, right, bottom = cover
+    if right < x0-26 or left > x1+26:
+        return start, end, duration_ms
+    low, high = round(.18*layout.canvas_height), round(.86*layout.canvas_height)
+    for row in (y, *rows, y-140, y+100, round(.42*layout.canvas_height), low, high):
+        if low <= row <= high and (row <= top-18 or row >= bottom+18):
+            return (start[0], row), (end[0], row), duration_ms
+    a, b = max(((x0, left-48), (right+48, x1)), key=lambda pair: pair[1]-pair[0])
+    if b-a < 180:
+        return None
+    duration = max(280, round(duration_ms * (b-a)/(x1-x0)))
+    if start[0] > end[0]:
+        a, b = b, a
+    return (a, y), (b, y), duration
 
 
 def settled_frame(observer, clock, sample, *, limit=2.2, polls=24, interval=.16, threshold=2.8):
@@ -58,9 +130,11 @@ def correction(frame, start, end, actual):
     if actual is None or actual * expected <= 0 or abs(actual) < abs(expected) * .32:
         return None
     error = expected - actual
-    if abs(error) < max(80, abs(expected) * .18):
+    if abs(error) < max(120, abs(expected) * .18):
         return None
     distance = min(abs(error), int(abs(expected) * .45))
+    if distance < 120:
+        return None
     a, y = (start[0] + end[0] - distance) // 2, start[1]
     b = a + distance
     cover = capture_overlay(frame)

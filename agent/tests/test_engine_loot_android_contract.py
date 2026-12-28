@@ -18,21 +18,23 @@ from ma9_agent.engine.daily_event_host import DailyEventHost
 
 
 class LootContractTests(unittest.TestCase):
-    def test_changed_fingerprint_never_relaunches_the_game_or_starts_a_race(self):
+    def test_zero_ticket_changes_to_optional_vehicle_numbers_never_navigate_back(self):
         from unittest.mock import Mock
         from ma9_agent.engine.evidence import Car
         from ma9_agent.engine.loot_flow import at_loot_detail
-        from ma9_agent.engine.recovery import Fault
+        from ma9_agent.engine.loot_flow import LootRound
 
         chosen = Car(("270.1", "76.07", "81.27", "72.30"), 1976, 6, 6)
         for field, new_value in (("figures", ("70.1", "76.07", "81.27", "72.30")),
                                  ("score", 1970), ("tank", 7), ("fuel", 5)):
             facts = dict(chosen._replace(**{field: new_value})._asdict(), playable=True,
                          zero_ticket_verified=True, touchdrive=True)
-            run = NS(memo=NS(selection=NS(car=chosen), preview=False), purse=Mock(), log=Mock())
+            picked = NS(car=chosen, facts={})
+            run = NS(memo=LootRound(NS(), selection=picked), purse=Mock(), log=Mock())
             decision = at_loot_detail(run, NS(facts=facts))
-            self.assertEqual((decision.control, decision.effect.value), ("返回", "back"))
-            run.log.assert_called_once_with("loot_car_mismatch", field=field)
+            self.assertEqual((decision.control, decision.effect.value), ("发车", "start_race"))
+            self.assertEqual(decision.facts["price"], 0)
+            self.assertEqual(decision.facts["score"], facts["score"])
 
     def result(self, meta, n, coins, *, sent=None, status="finished", terminal=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,13 +70,16 @@ class LootContractTests(unittest.TestCase):
 
         row = dict(text="$19", confidence=.923, box=[354, 380, 80, 24])
         seen = NS(page="daily_gallery", facts={"nav_node": "daily.gallery"},
-                  risk=RiskReport(Risk.OFFER, ("$",)), obs=NS(frame=None, rows=[row]))
+                  risk=RiskReport(Risk.OFFER, ("$",)), obs=Observation(
+                      1, .1, np.full((720, 1280, 3), 166, np.uint8),
+                      (row, dict(text="确认支付", confidence=.99, box=[535, 380, 114, 33]))))
         host = NS(journal=Mock())
         sweep = GallerySweep()
         self.assertFalse(sweep.scroll(host, seen, 480))
         self.assertEqual(sweep.blocked, "gallery_risk")
         self.assertNotIn("$19", str(host.journal.call_args))
         from ma9_agent.engine.gallery_navigation import _risk_band
+        seen.obs = NS(frame=None, rows=[row])
         self.assertEqual(_risk_band(seen), "unlocated")
         for h, w in ((720, 1280), (720, 1600), (802, 1280)):
             seen.obs.frame = np.zeros((h, w, 3), np.uint8)
@@ -132,23 +137,18 @@ class LootContractTests(unittest.TestCase):
                     self.assertEqual(calls, [expected])
                     self.assertTrue(0 < calls[0][0] < calls[0][2] < w and 0 < calls[0][1] < h)
 
-    def test_clipped_timer_is_scroll_only_and_fails_closed_on_new_price(self):
+    def test_gallery_drag_needs_no_timer_proof_but_stops_for_payment(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         clipped = dict(text="04元", confidence=.88, box=[1224, 482, 56, 29])
         seen = NS(page="daily_gallery", facts={"nav_node": "daily.gallery"},
                   risk=RiskReport(Risk.OFFER, ("4元",)), obs=Observation(1, 0., frame, (clipped,)))
-        read = lambda *args: []
-        self.assertFalse(can_scroll_gallery(seen, read))
-        with patch("ma9_agent.engine.gallery_navigation.clipped_day_strip",
-                   return_value=(clipped, (1220, 481, 60, 29), "12天06小时")):
-            self.assertTrue(can_scroll_gallery(seen, read))
+        for label in ("04元", "30元", "¥19", "购买商品包", "支付方式", "确认购买"):
+            seen.obs = Observation(2, .1, frame, (clipped, dict(text=label, box=[330, 380, 100, 32])))
+            self.assertEqual(can_scroll_gallery(seen, self.fail), label not in ("支付方式", "确认购买"))
             self.assertEqual(seen.risk.level, Risk.OFFER)
-            for warning in ("确认购买", "30元", "¥19"):
-                seen.obs = Observation(2, .1, frame, (clipped, dict(text=warning, box=[330, 380, 100, 32])))
-                self.assertFalse(can_scroll_gallery(seen, read))
-            seen.obs = Observation(3, .2, frame, (clipped,))
-            seen.page = "detail"
-            self.assertFalse(can_scroll_gallery(seen, read))
+        seen.obs = Observation(3, .2, frame, (clipped,))
+        seen.page = "detail"
+        self.assertFalse(can_scroll_gallery(seen, self.fail))
 
     def test_subscriber_needs_no_caption_or_extra_ocr(self):
         from ma9_agent.engine.loot_pages import _hub_footnote

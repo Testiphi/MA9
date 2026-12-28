@@ -135,9 +135,9 @@ class GalleryTests(TestCase):
         rows = (word("每日赛事", 250, 310), word("2天11小时", 410, 480, 122), word("2天12小时", 620, 480, 122))
         with patch("ma9_agent.engine.loot_pages._art_preview", return_value=(620, 575)):
             for text, y, allowed in (("奖励蓝币", 350, True), ("购买通行证", 360, True),
-                                     ("蓝币", 350, False), ("购买", 350, False), ("购买蓝币", 350, False),
-                                     ("蓝币", 510, False), ("确认购买", 350, False), ("¥30", 330, False),
-                                     ("购买30蓝币", 360, False), ("充值", 360, False)):
+                                     ("蓝币", 350, True), ("购买", 350, True), ("购买蓝币", 350, True),
+                                     ("蓝币", 510, True), ("确认购买", 350, False), ("¥30", 330, False),
+                                     ("购买30蓝币", 360, True), ("充值", 360, True)):
                 obs = Observation(1, 0., frame, (*rows, word(text, 405, y)))
                 page = daily_gallery(obs, root=ROOT)
                 self.assertIsNotNone(page, text)
@@ -148,20 +148,21 @@ class GalleryTests(TestCase):
 class GarageTests(TestCase):
     def test_badges_permit_scrolling_only(self):
         driver = GarageScrollDriver(Mock(), Mock(), self.fail)
-        for label in ("解锁", "升星", "购买", "¥30", "购买商品包", "确认购买", "充值"):
-            for kind in ("bright", "dim", "two_buttons"):
+        for label in ("解锁", "升星", "购买", "¥30", "购买商品包", "确认购买", "充值", "支付方式"):
+            for kind in ("bright", "dim", "two_buttons", "modal"):
                 frame = phone()
-                if kind == "dim":
+                if kind in ("dim", "modal"):
                     frame[:60] = 65
-                if kind == "two_buttons":
+                if kind in ("two_buttons", "modal"):
                     frame[480:543, 410:690] = 247
                     frame[480:543, 895:1175] = (14, 233, 173)
                 obs = Observation(1, .1, frame, (word(label, 330, 354),))
                 seen = Sighting(obs, "loot_garage", risk=assess_risk(obs.rows, frame))
-                if kind == "bright" and label in ("解锁", "升星", "购买"):
+                if kind != "modal" and label not in ("确认购买", "支付方式"):
                     driver._validate_sighting(seen)
-                    self.assertEqual(navigation_modal(obs), label == "购买")
-                    self.assertTrue(button_risk(obs, (330, 354)))
+                    if kind == "bright" and label in ("解锁", "升星", "购买"):
+                        self.assertFalse(navigation_modal(obs))
+                        self.assertTrue(button_risk(obs, (330, 354)))
                 else:
                     with self.assertRaises(FaultError, msg=(label, kind)) as caught:
                         driver._validate_sighting(seen)

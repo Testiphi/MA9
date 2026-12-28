@@ -408,13 +408,13 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
         self.assertEqual(taps_ok, 1)
         self.assertLessEqual(calls_ok, 4)
 
-        # Negative: Sudden price/spend or dialog word ('$99', '购买', '¥99') on post-OCR glance frame is 100% blocked!
-        for spend_word in ("$99", "购买", "¥99"):
+        # Real prices and confirmations veto the tap. An unrelated bright badge does not.
+        for spend_word in ("$99", "确认购买", "¥99", "购买"):
             res_spend, taps_spend, _ = run_slow_back(
                 shimmer_frame, ({"text": spend_word, "confidence": 0.96, "box": [540, 320, 68, 28]},)
             )
-            self.assertFalse(res_spend.dispatched, (spend_word, res_spend))
-            self.assertEqual(taps_spend, 0, spend_word)
+            self.assertEqual(res_spend.dispatched, spend_word == "购买", (spend_word, res_spend))
+            self.assertEqual(taps_spend, int(spend_word == "购买"), spend_word)
 
     def test_android_open_beta_strings_continuous_mp_labels_and_guide(self):
         strings_xml = (ROOT / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")

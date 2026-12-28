@@ -17,6 +17,7 @@ import numpy as np
 
 from ..currency_guard import is_forbidden_purchase_visual
 from ..viewport import Anchor, VAnchor, ViewportLayout, capture_overlay, layout_of_frame
+from .panel_layout import menu_panel_layout
 from .closeup import add_rows
 
 Rect = tuple[int, int, int, int]  # Half-open (left, top, right, bottom) on canvas.
@@ -138,7 +139,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         WALLET_ROI,
         AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 12, 32, 60)),
         AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 42, 70)),
-        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 40, 28)),
+        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 40, 0)),
         AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(32, 24, 48, 24)),
         replace(_START_ROI, ultrawide_pad=(88, 8, 48, 20)),
     )),
@@ -231,9 +232,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "loot_hub": PageRoiSet("loot_hub", (
         WALLET_ROI,
-        AnchorRoi("loot_hub_header", (48, 96, 380, 232), "left", "top", ultrawide_stretch=True, ultrawide_pad=(16, 0, 0, 0)),
-        AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top", ultrawide_stretch=True),
-        AnchorRoi("loot_hub_play", (955, 614, 1240, 708), "right", "bottom"),
+        # Include the entire left-anchored veto region used by hub_ticket_conflict, including its bottom edge.
+        AnchorRoi("loot_hub_header", (48, 96, 482, 260), "left", "top", ultrawide_pad=(44, 0, 0, 0)),
+        AnchorRoi("loot_hub_tabs", (780, 173, 1130, 244), "right", "top", ultrawide_stretch=True),
+        AnchorRoi("loot_hub_play", (955, 614, 1240, 708), "right", "bottom", ultrawide_stretch=True),
     )),
     "condition_event_hub": PageRoiSet("condition_event_hub", (
         WALLET_ROI,
@@ -297,6 +299,26 @@ def _centered_hub(frame, layout):
     right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
     first = round(left + (right-left)*280/1600)
     return edges(center-285) > max(100, 2*edges(first)) and edges(center) > 100
+
+
+def _three_card_regions(frame, layout):
+    """Three centered cards can grow with the display. Locate clock strips, never tap their pixels."""
+    import cv2
+    band = frame[65:145, :, :3]
+    red = cv2.inRange(band, (0, 0, 180), (170, 95, 255))
+    stats = cv2.connectedComponentsWithStats(red)[2][1:]
+    xs = sorted(int(x + w//2) for x, y, w, h, area in stats if 85 <= w <= 180 and 15 <= h <= 40 and area > 600)
+    if len(xs) != 3 or abs(xs[1] - layout.canvas_width//2) > 90:
+        return {}
+    if not all(310 <= b-a <= 400 for a, b in zip(xs, xs[1:])):
+        return {}
+    return {
+        "bottom_tabs": [(xs[1]-800+x-w//2, t, xs[1]-800+x+w//2, b)
+                        for x, w, t, b in _HUB_SLOTS["bottom_tabs"]],
+        "hub_cards": [(x-115, 388, x+115, 512) for x in xs],
+        "hub_clocks": [(x-85, 72, x+85, 139) for x in xs],
+        "hub_weekend_badge": [(xs[2]-98, 180, xs[2]+98, 263)],
+    }
 
 
 def _hub_slots(frame, layout, name, bounds):
@@ -515,9 +537,10 @@ class DefaultRoiProvider:
         spec = self._table.get(page)
         if spec is None or frame is None or not hasattr(frame, "shape") or getattr(frame, "ndim", 0) < 2:
             return ()
-        layout = layout_of_frame(frame)
+        layout = menu_panel_layout(frame) if page == "detail" else layout_of_frame(frame)
         items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
         centered = page == "hub" and layout.is_ultrawide and _centered_hub(frame, layout)
+        three = _three_card_regions(frame, layout) if centered else {}
         projected: list[Rect] = []
         for item in items:
             if item is WALLET_ROI and layout.is_ultrawide:
@@ -526,7 +549,9 @@ class DefaultRoiProvider:
                         projected.append(slot)
                 continue
             rect = item.project(layout, frame.shape)
-            if centered and item.name in _HUB_SLOTS:
+            if item.name in three:
+                projected.extend(three[item.name])
+            elif centered and item.name in _HUB_SLOTS:
                 projected.append(layout.bounds_ltrb_to_canvas(item.bounds, item.anchor, v_anchor=item.v_anchor))
             elif rect and page == "hub" and layout.is_ultrawide and item.name in _HUB_SLOTS:
                 projected.extend(_hub_slots(frame, layout, item.name, rect))

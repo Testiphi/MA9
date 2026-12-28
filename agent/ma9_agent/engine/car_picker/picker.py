@@ -86,18 +86,19 @@ class CarPicker:
         )
         if same is None or max(abs(same.point[0] - candidate.point[0]), abs(same.point[1] - candidate.point[1])) > 14:
             return False
-        if fresh.risk.level > Risk.GLYPH and button_risk(fresh.obs, same.point):
+        if button_risk(fresh.obs, same.point, size=(90, 56), artwork=True):
             return False
         ok = bool(self.tap_fn(*same.point))
         self.gateway.foreign_input()
         return ok
 
-    def _can_hand_off(self, seen: Sighting, candidate: CarCandidate, car: Car) -> bool:
-        """A verified match can proceed to the launch chart, which obtains independent start evidence."""
+    def _can_hand_off(self, seen: Sighting, car: Car) -> bool:
+        """Only a clean, playable zero-ticket detail can seed the next launch check."""
         return (isinstance(self.policy, LootCarPolicy) and seen.complete and not seen.obs.ocr_reused
                 and not seen.read.provisional and seen.raw.level == Risk.CLEAR
                 and seen.facts.get("zero_ticket_verified") is True and seen.facts.get("playable") is True
-                and "发车" in seen.read.controls and car.score is not None and car.score == candidate.score)
+                and not seen.facts.get("price") and seen.facts.get("touchdrive") is True
+                and "发车" in seen.read.controls and type(car.fuel) is int and car.fuel > 0)
 
     def _confirm_detail_landing(self, candidate: CarCandidate, summary: ScanSummary) -> PickerResult:
         """Wait for ``detail``, switch TouchDrive ON if OFF, and verify ``Car`` identity."""
@@ -148,11 +149,12 @@ class CarPicker:
                 "has_figures": car.figures is not None,
                 "risk": seen.risk.level.name,
             }
-            if (seen.facts.get("touchdrive") is True and (car.figures is not None or seen.facts.get("playable") is True)
-                    and type(car.fuel) is int and car.fuel > 0):
+            if (seen.facts.get("touchdrive") is True and type(car.fuel) is int and car.fuel > 0
+                    and (isinstance(self.policy, LootCarPolicy) or car.figures is not None
+                         or seen.facts.get("playable") is True)):
                 detail_facts = getattr(self.policy, "detail_facts", None)
                 extra = detail_facts(candidate, car) if detail_facts is not None else {}
-                handoff = self._can_hand_off(seen, candidate, car)
+                handoff = self._can_hand_off(seen, car)
                 if self.gateway.tracker.streak < 2 and (extra is None or not handoff):
                     continue
                 if extra is None:
@@ -191,7 +193,8 @@ class CarPicker:
         reselected = False
         for attempt in range(self.max_swipes + 1):
             found = self._scan(run, arrival if not attempt else None)
-            if (found.reason == "detail_identity_mismatch" and run is not None and not reselected
+            if (found.reason == "detail_identity_mismatch" and not isinstance(self.policy, LootCarPolicy)
+                    and run is not None and not reselected
                     and not getattr(run.memo, "reselected", False)):
                 if not self.gateway.press("返回", Effect.BACK).dispatched:
                     return found

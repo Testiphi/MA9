@@ -1,7 +1,7 @@
 """Horizontal garage scroll driver with risk veto and ``Gateway`` / ``Purse`` isolation.
 
 Responsibilities:
-- Verify clean risk and modal-free garage sightings before every swipe;
+- Verify the current garage, foreground and swipe lane before every gesture;
 - Swipe left/right in viewport-mapped coordinates and **always** invoke
   ``gateway.foreign_input()`` (which resets ``Tracker`` and calls ``Purse.interrupt()``);
 - Wait for 2-frame stationary carousel settle before returning observations;
@@ -9,20 +9,15 @@ Responsibilities:
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Sequence
 
 import cv2
 import numpy as np
 
-from ...popup_vision import is_modal_top_bar_dimmed
-from ...screen_evidence import compact
-from ...screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, spend_text
-from ...viewport import action_layout, layout_of_frame, template_scales, try_to_height_720p
-from ..canvas_gestures import correction, horizontal_shift, settled_frame
-from ..evidence import Observation, Risk, Sighting, purchase_visual
-from ..menu_evidence import _two_buttons, navigation_blocked, navigation_modal
+from ...viewport import capture_overlay, layout_of_frame, template_scales, try_to_height_720p
+from ..canvas_gestures import correction, horizontal_drag, horizontal_shift, settled_frame, swipe_veto
+from ..evidence import Sighting
 from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
@@ -91,7 +86,8 @@ def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
 
 
 def carousel_distance(a: np.ndarray, b: np.ndarray) -> float:
-    if a is None or b is None or a.shape != b.shape or layout_of_frame(a) != layout_of_frame(b):
+    if (a is None or b is None or a.shape != b.shape or layout_of_frame(a) != layout_of_frame(b)
+            or capture_overlay(a) != capture_overlay(b)):
         return 999.0
     ta, tb = _carousel_thumbnail(a), _carousel_thumbnail(b)
     if ta is None or tb is None:
@@ -148,22 +144,6 @@ class ViewportMemory:
         return len(self.unresolved_slots)
 
 
-def _only_car_badges(seen: Sighting) -> bool:
-    """A bright card badge can permit scrolling only. Recheck all other modal cues."""
-    obs = seen.obs
-    layout = action_layout(obs.frame)
-    if (seen.page not in ("loot_garage", "garage") or seen.risk.level > Risk.OFFER or not layout
-            or purchase_visual(obs.frame) or _two_buttons(obs.frame, layout) or is_modal_top_bar_dimmed(obs.frame)):
-        return False
-    text = obs.text.upper() + "|" + spend_text(obs.rows, frame=obs.frame)
-    if (CRITICAL.search(text) or PRICE_OR_CONFIRMATION.search(text)
-            or re.search(r"[¥￥$€£]|\d[元円]|购买商品包|充值|支付", text)):
-        return False
-    rest = tuple(row for row in obs.rows if compact(row.get("text")) not in ("购买", "解锁", "升星"))
-    return len(rest) < len(obs.rows) and not navigation_modal(Observation(obs.seq, obs.at, obs.frame, rest))
-
-
-
 class GarageScrollDriver:
     """Safe horizontal scroll driver over ``Gateway`` with 2-frame stationary checks."""
 
@@ -193,10 +173,11 @@ class GarageScrollDriver:
                 Fault.SPENDING if seen.spec.hazard else Fault.TRANSIENT
             )
             raise FaultError(fault, f"garage_overlay:{seen.page}")
+        if veto := swipe_veto(seen):
+            fault = {"layout": Fault.TRANSIENT, "session": Fault.SESSION}.get(veto, Fault.SPENDING)
+            raise FaultError(fault, f"garage_overlay:{veto}")
         if seen.page not in self.garage_pages:
             raise FaultError(Fault.TRANSIENT, f"garage_unexpected_page:{seen.page}")
-        if navigation_blocked(seen) and not _only_car_badges(seen):
-            raise FaultError(Fault.SPENDING, f"garage_spend_risk:{','.join(seen.risk.words)}")
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
 
@@ -271,10 +252,16 @@ class GarageScrollDriver:
                 p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
             start = layout.point_to_canvas(p1, "center", v_anchor="center")
             end = layout.point_to_canvas(p2, "center", v_anchor="center")
+        drag = horizontal_drag(before_frame, start, end, dur)
+        if not drag:
+            raise FaultError(Fault.TRANSIENT, "garage_swipe_obstructed")
+        start, end, dur = drag
         after = self._drag(start, end, dur)
         actual = horizontal_shift(_car_rows(before_frame), _car_rows(after.obs.frame), start[0]-end[0])
         trim = correction(after.obs.frame, start, end, actual)
         if (trim and before.page == after.page and after.complete and not after.obs.ocr_reused
+                and layout_of_frame(before_frame) == layout_of_frame(after.obs.frame)
+                and capture_overlay(before_frame) == capture_overlay(after.obs.frame)
                 and not after.read.provisional and not (direction == "prev" and self.at_origin(after))):
             fresh = self.gateway.observer.glance().frame
             if carousel_distance(after.obs.frame, fresh) >= 2.8:
@@ -288,9 +275,11 @@ class GarageScrollDriver:
         return moved, at_left, direction == "next" and not moved
 
     def _drag(self, start, end, dur):
-        ok = bool(self.swipe_fn(start, end, dur))
-        self.last_settled = None
-        self.gateway.foreign_input()
+        try:
+            ok = bool(self.swipe_fn(start, end, dur))
+        finally:
+            self.last_settled = None
+            self.gateway.foreign_input()
         if not ok:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
         return self.wait_settled_garage()

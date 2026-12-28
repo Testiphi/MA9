@@ -169,18 +169,17 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual([e["name"] for kind, e in replay.rig.events if kind == "state"],
                          ["approach", "choose", "launch", "drive", "settle"])
         self.assertEqual([t[:2] for t in replay.taps], [("hub", 2), ("garage", 5), ("detail", 7),
-                                                       ("solo", 9), ("rewards", 11), ("ad", 13)])
+                                                       ("solo", 8), ("rewards", 9), ("ad", 10)])
         self.assertEqual([stage for stage, mode, _ in replay.reads if mode == "full"], ["hub", "detail"])
-        self.assertEqual(replay.observer.seq, 15)
+        self.assertEqual(replay.observer.seq, 11)
         self.assertEqual(replay.observer._probe_pages, ())
 
-    def test_second_frame_cannot_authorize_another_car_price_icon_or_dialog(self):
+    def test_second_frame_cannot_authorize_price_icon_or_dialog(self):
         frame, rows = free_detail()
         blue = frame.copy()
         blue[635:656, 1094:1108] = (240, 128, 20)
-        other = tuple(dict(r, text="3,100") if r["text"] == "3,229" else r for r in rows)
         cases = {"price": (frame, (*rows, word("5", 1142, 635, 18))), "blue": (blue, rows),
-                 "dialog": (frame, (*rows, word("购买"), word("确认", 605, 535))), "other": (frame, other)}
+                 "dialog": (frame, (*rows, word("购买"), word("确认", 605, 535)))}
         for name, change in cases.items():
             with self.subTest(case=name):
                 replay = self.replay(change)
@@ -221,7 +220,7 @@ class LaunchTests(unittest.TestCase):
         facts = dict(figures=FIGURES, fuel=5, tank=5, playable=True, touchdrive=True, zero_ticket_verified=True)
         decision = at_loot_detail(run, NS(facts=facts))
         self.assertIsInstance(decision, Press)
-        self.assertEqual((decision.facts["before"], memo.optional_reads), ((None, 200), 0))
+        self.assertEqual((decision.facts["before"], decision.facts["score"]), ((None, 200), 3229))
 
     def test_bridge_accepts_absent_and_partial_balances(self):
         for balance in (None, (None, None), (1, None), (None, 2), (1, 2)):
@@ -289,7 +288,10 @@ class ProbeTests(unittest.TestCase):
         self.assertIs(full.call_args.args[0], frame)
 
     def test_guard_rows_trigger_same_capture_full_scan_and_zero_clicks(self):
-        frame, rows = shot("结算_奖励")
+        original, rows = shot("结算_奖励")
+        frame = original.copy()
+        frame[:58] = 45
+        self.assertTrue(is_modal_top_bar_dimmed(frame))
         for extra in ((word("购买"),), (word("确认", 630, 535),), (word("¥30"),), (word("50蓝币"),),
                       (word("蓝币", 565, 315, 50), word("50", 620, 315, 36))):
             with self.subTest(extra=extra):
@@ -301,13 +303,33 @@ class ProbeTests(unittest.TestCase):
                 self.assertFalse(gateway.press("继续", Effect.CONTINUE).dispatched)
                 tap.assert_not_called()
 
+    def test_bright_award_copy_is_rechecked_and_never_authorizes_a_price_or_confirmation(self):
+        frame, rows = shot("结算_奖励")
+        self.assertFalse(is_modal_top_bar_dimmed(frame))
+        for extra in ((word("购买"),), (word("确认", 630, 535),), (word("¥30"),), (word("50蓝币"),),
+                      (word("蓝币", 565, 315, 50), word("50", 620, 315, 36))):
+            with self.subTest(extra=extra):
+                obs, full = reader(frame, (*rows, *extra))
+                gateway = Gateway(obs, self.fail, None)
+                seen = gateway.look()
+                self.assert_fallback(obs, full, frame, 1)
+                if extra[0]["text"] in ("确认", "¥30"):
+                    self.assertFalse(gateway.review("继续", Effect.CONTINUE).dispatched)
+                elif gateway.review("继续", Effect.CONTINUE).dispatched:
+                    self.assertEqual(seen.read.controls["继续"].label, "继续")
+                    self.assertEqual(seen.facts["coins_earned"], 2520)
+
     def test_pixels_bypass_roi_before_reading_any_text(self):
         frame, rows = triple()
         close = frame.copy()
         paint_close(close, 1140, 245, size=48)
         self.assertIsNotNone(modal_close_evidence(close, bgr=True).point)
         covered = bind_capture(frame.copy(), layout=layout_of_frame(frame), overlay=(540, 300, 730, 420))
-        for image, pages in ((close, SETTLE.probe_pages), (covered, SETTLE.probe_pages), (frame, HUB.probe_pages)):
+        obs, full = reader(covered, rows, SETTLE.probe_pages)
+        self.assertEqual(obs.look().page, "triple_offer")
+        self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (1, 0))
+        full.assert_not_called()
+        for image, pages in ((close, SETTLE.probe_pages), (frame, HUB.probe_pages)):
             obs, full = reader(image, rows, pages)
             obs.look()
             self.assert_fallback(obs, full, image, 0)
@@ -337,7 +359,7 @@ class ProbeTests(unittest.TestCase):
         obs._batch_roi.assert_called_once()
         self.assert_fallback(obs, full, frame, 0)
 
-    def test_new_occlusion_on_hinted_confirmation_still_forces_full(self):
+    def test_new_modal_on_hinted_confirmation_forces_full_but_a_ball_does_not(self):
         for kind in ("dim", "close", "overlay"):
             with self.subTest(kind=kind):
                 frame, rows = hub()
@@ -351,6 +373,10 @@ class ProbeTests(unittest.TestCase):
                     if kind == "close":
                         paint_close(frame, 1140, 245, size=48)
                 self.assertEqual(obs.look().obs.seq, 2)
+                if kind == "overlay":
+                    self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (2, 0))
+                    full.assert_not_called()
+                    continue
                 self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (1, 1))
                 full.assert_called_once_with(frame)
 

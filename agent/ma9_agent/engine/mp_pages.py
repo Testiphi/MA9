@@ -23,7 +23,8 @@ from ..mp_stats import parse_top_bar_currencies
 from ..popup_recognition import classify_common_popup
 from ..screen_evidence import compact, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
-from ..viewport import layout_of_frame
+from ..viewport import bind_capture, capture_overlay, layout_of_frame
+from .panel_layout import menu_panel_layout
 from .closeup import add_rows
 from .menu_evidence import menu_observation
 from .common_pages import (
@@ -317,11 +318,10 @@ def _zero_fields(frame, peak, read_line):
 
 def _zero_safe(obs, peak):
     from ..currency_guard import has_blue_token_pixels
-    from ..screen_risk import dialog_conflict
     from ..viewport import capture_overlay
-    from .evidence import Risk, assess_risk
+    from .menu_evidence import navigation_modal
 
-    if assess_risk(obs.rows, obs.frame).level != Risk.CLEAR or dialog_conflict(obs.rows, obs.frame):
+    if obs.once(navigation_modal):
         return False
     x, y, w, h = peak.box
     left, top = x-round(1.8*w), y-round(.25*h)
@@ -429,6 +429,11 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     obs = obs.once(menu_observation)
     if original is not obs and images and ticket_cost(original.frame, images / "daily_events", True):
         obs = original
+    panel = menu_panel_layout(obs.frame)
+    if panel != layout_of_frame(obs.frame) and not (images and ticket_cost(original.frame, images / "daily_events", True)):
+        # Bind only a view. A price on the original surface always wins.
+        view = bind_capture(obs.frame.view(), layout=panel, overlay=capture_overlay(obs.frame))
+        obs = replace(obs, frame=view)
     start, price, rows, zero_verified = _start(obs, images, read_line)
     if start is None and read_part and (more_start := _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom")):
         start, price, rows, zero_verified = _start(

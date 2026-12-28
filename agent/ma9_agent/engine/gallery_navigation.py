@@ -4,42 +4,14 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from ..screen_risk import CRITICAL, dialog_conflict, event_menu_warning
-from ..viewport import layout_of_frame
-from .canvas_gestures import correction, horizontal_shift, settled_frame, swipe_canvas
-from ..daily_event_screen import clipped_day_strip
-from .evidence import Risk, assess_risk
-from .gallery_ticket import reviewed_scroll
+from ..viewport import action_layout, capture_overlay, layout_of_frame
+from .canvas_gestures import correction, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto
 
 
-def can_scroll_gallery(seen, read_line) -> bool:
-    if seen.page != "daily_gallery" or seen.facts.get("guide"):
-        return False
-    from ..popup_vision import is_modal_top_bar_dimmed
-    from ..viewport import action_layout, capture_overlay
-    from .evidence import purchase_visual
-    from .menu_evidence import _two_buttons
-
-    frame = seen.obs.frame
-    layout = action_layout(frame) if frame is not None else None
-    if (not layout or purchase_visual(frame) or _two_buttons(frame, layout) or CRITICAL.search(seen.obs.text)
-            or getattr(getattr(seen, "spec", None), "modal", False) or getattr(getattr(seen, "spec", None), "hazard", False)):
-        return False
-    cover = capture_overlay(frame)
-    x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
-    x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
-    if cover and cover[0] < x1+26 and cover[2] > x0-26 and cover[1] < y+26 and cover[3] > y-26:
-        return False
-    if seen.risk.level <= Risk.OFFER and not is_modal_top_bar_dimmed(frame, bgr=True):
-        return True
-    if event_menu_warning(frame, seen.obs.rows) or dialog_conflict(seen.obs.rows, frame):
-        return False
-    if (seen.risk.level != Risk.OFFER or seen.facts.get("nav_node") != "daily.gallery"
-            or not callable(read_line) or seen.obs.frame is None):
-        return False
-    frame, rows = seen.obs.frame, seen.obs.rows
-    proof = clipped_day_strip(frame, rows, read_line, scroll_only=True)
-    return bool(proof and assess_risk(rows, frame, explained=(proof[0],)).level <= Risk.GLYPH)
+def can_scroll_gallery(seen, read_line=None) -> bool:
+    """A long drag on a known gallery does not select or buy a card."""
+    return (seen.page == "daily_gallery" and not seen.facts.get("guide")
+            and swipe_veto(seen) is None)
 
 
 def _gallery_strip(frame: np.ndarray) -> np.ndarray | None:
@@ -49,18 +21,6 @@ def _gallery_strip(frame: np.ndarray) -> np.ndarray | None:
     x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
     patch = frame[max(0, y0):min(frame.shape[0], y1), max(0, x0):min(frame.shape[1], x1)]
     return patch.copy() if patch.size else None
-
-
-def _price_regions(seen) -> list[dict]:
-    """Locate the reason for a blocked swipe without writing OCR text, an amount or pixels."""
-    regions = []
-    for row in getattr(seen.obs, "rows", ()):
-        value = str(row.get("text", ""))
-        box = row.get("box", ())
-        if len(box) == 4 and any(s in value for s in ("¥", "￥", "$", "£", "€", "元", "円")):
-            regions.append(dict(box=list(map(int, box)), digits=sum(c.isdigit() for c in value),
-                                length=len(value), score=round(float(row.get("confidence", 0)), 3)))
-    return regions[:6]
 
 
 def _risk_band(seen) -> str:
@@ -92,15 +52,19 @@ class GallerySweep:
     edges: int = 0
     blocked: str = ""
 
-    def scroll(self, host, seen, duration_ms: int) -> bool:
+    def scroll(self, host, seen, duration_ms: int, *, stop_at=None) -> bool:
         self.blocked = ""
         for attempt in range(3):
-            spec = getattr(seen, "spec", None)
-            if (seen.risk.level >= Risk.DIALOG or (spec and (spec.hazard or spec.modal))
-                    or (seen.obs.frame is not None and CRITICAL.search(seen.obs.text))):
+            veto = swipe_veto(seen)
+            if veto in ("session", "payment", "overlay"):
                 self.blocked = "gallery_risk"
+                host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
+                             risk_band=_risk_band(seen), reason=self.blocked)
                 return False
             if seen.page == "daily_gallery":
+                if veto == "layout":
+                    self.blocked = "gallery_left"
+                    return False
                 break
             if attempt == 2 or seen.page not in (None, "menu"):
                 self.blocked = "gallery_left"
@@ -109,39 +73,47 @@ class GallerySweep:
             seen = host.gateway.look(force_full=True)
             if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
                 host.gateway.purse.read(seen.facts)
-        clear = can_scroll_gallery(seen, getattr(host, "read_line", None))
-        reviewed = None if clear else reviewed_scroll(host, seen)
-        if not clear and reviewed is None:
-            self.blocked = "gallery_risk" if seen.risk.level > Risk.GLYPH else "gallery_uncertain"
-            host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
-                         regions=_price_regions(seen), risk_band=_risk_band(seen), reason=self.blocked)
-            return False
-        if reviewed is not None:
-            seen = reviewed
-            host.journal("gallery_intro_review" if "购买" in seen.risk.words else "gallery_ticket_review", confirmed=True)
-        before = _gallery_strip(seen.obs.frame)
-        layout = layout_of_frame(seen.obs.frame)
+        if seen.facts.get("guide") or (stop_at and stop_at(seen)):
+            return True  # Hand the control back to the chart for independent confirmation.
+        frame = seen.obs.frame
+        layout = action_layout(frame)
         left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
         right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
-        p1, p2 = (right, left) if self.direction > 0 else (left, right)
+        start, end = (right, left) if self.direction > 0 else (left, right)
+        drag = horizontal_drag(frame, start, end, duration_ms, gallery=True)
+        if not drag:
+            # Only an actual obstruction can exhaust the usable swipe lanes.
+            self.blocked = "gallery_uncertain"
+            host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
+                         risk_band=_risk_band(seen), reason=self.blocked)
+            return False
+        before = _gallery_strip(frame)
+        p1, p2, duration_ms = drag
         for turn in range(2):
-            ok = swipe_canvas(host, p1, p2, duration_ms)
-            host.journal("gallery_swipe", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
-            host.gateway.foreign_input()
+            try:
+                ok = swipe_canvas(host, p1, p2, duration_ms)
+            finally:
+                host.gateway.foreign_input()
+            host.journal("gallery_swipe", start=p1, end=p2, sent=ok)
             if not ok:
                 self.blocked = "gallery_input_unconfirmed"
                 return False
             frame = settled_frame(host.observer, host.clock, _gallery_strip, threshold=2.2)
-            if frame is None:
-                return True  # No settled screen to authorize a correction or declare an edge.
+            if frame is None or action_layout(frame) != layout:
+                return True
             after = _gallery_strip(frame)
+            if turn or capture_overlay(frame) != capture_overlay(seen.obs.frame):
+                break
             shift = horizontal_shift(before, after, p1[0] - p2[0])
             trim = correction(frame, p1, p2, shift)
-            if turn or not trim:
+            if not trim:
                 break
             check = host.gateway.look(force_full=True)
-            if (not check.complete or check.obs.ocr_reused or check.read.provisional
-                    or not can_scroll_gallery(check, getattr(host, "read_line", None))):
+            # Found the card during correction? Stop moving. The next chart visit rechecks it.
+            if ((stop_at and stop_at(check)) or not check.complete or check.obs.ocr_reused
+                    or check.obs.reused_from is not None or check.read.provisional
+                    or not can_scroll_gallery(check) or action_layout(check.obs.frame) != layout
+                    or capture_overlay(check.obs.frame) != capture_overlay(frame)):
                 return True
             current = _gallery_strip(check.obs.frame)
             if current is None or current.shape != after.shape or cv2.absdiff(current, after).mean() >= 2.2:

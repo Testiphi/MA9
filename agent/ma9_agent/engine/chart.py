@@ -63,6 +63,7 @@ class Run:
         self.entered = 0.0
         self.inputs = 0       # Dispatched non-interrupt inputs within the current state visit.
         self.last_input_at: float = float("-inf")
+        self.last_press: tuple | None = None
         self.state_visits = 0
         self.watched = 0.0    # Seconds in which every single frame led to the handler that is asked now, without a gap.
         self.idle_until = float("-inf")   # Until when this run knows that its start had not become a race yet.
@@ -141,7 +142,8 @@ def _state_handler(state: State, now: Sighting):
 
 class Engine:
     STRAY_FRAMES = 3
-    COOLDOWN = 1.2       # A pressed page needs time to react before it is judged again.
+    COOLDOWN = .42       # Short transition pause. A repeated action still needs new evidence.
+    REPEAT_GAP = 1.25
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
     GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.
 
@@ -288,15 +290,17 @@ class Engine:
             return "another_session"
         if facts.get("touchdrive") is not True:
             return "touchdrive_not_on"
+        free = run.permit.facts.get("zero_ticket_verified") is True
         if (type(car.fuel) is not int or car.fuel <= 0 or
-                (car.tank is not None and (type(car.tank) is not int or car.fuel > car.tank))):
+                (not free and car.tank is not None and (type(car.tank) is not int or car.fuel > car.tank))):
             return "fuel_not_confirmed"
-        if doubt := car.doubt(run.car or car):
+        if not free and (doubt := car.doubt(run.car or car)):
             return doubt
         price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
-        if (facts.get("price") or 0) != price:
+        if (type(price) is not int or price not in (0, 1, 2) or (facts.get("price") or 0) != price
+                or (facts.get("price") is not None and type(facts["price"]) is not int)):
             return "another_price"
-        if run.permit.facts.get("zero_ticket_verified") is True and facts.get("zero_ticket_verified") is not True:
+        if free and (price or facts.get("zero_ticket_verified") is not True):
             return "zero_ticket_unconfirmed"
         if price and run.permit.facts.get("ticket_button_verified") is True:
             if type(facts.get("price")) is not int:
@@ -400,6 +404,10 @@ class Engine:
     def _dispatch_press(self, run: Run, state: State, now: Sighting, decision: Press, allowed: frozenset[Effect],
                         interrupt: Interrupt | None, inputs: int, held: int, dismissed_hazard):
         """Deliver one verified ``Press`` through ``Gateway`` (or ``_start``) and update counters."""
+        key = now.key, decision.control, decision.effect
+        if (run.last_press and run.last_press[0] == key
+                and now.obs.at - run.last_press[1] < self.REPEAT_GAP):
+            return None, inputs, held, dismissed_hazard
         if decision.effect is Effect.START_RACE:
             result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
                 decision.control, Effect.START_RACE, permit))
@@ -414,6 +422,7 @@ class Engine:
             if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                 self.journal("hold", state=state.name, page=now.page, reason=result.reason)
             return None, inputs, held, dismissed_hazard
+        run.last_press = key, self.clock.monotonic()
         if result.verdict is Verdict.UNSURE and run.race is not None:
             run.input_unconfirmed = True
         if decision.on_dispatch is not None and result.checked_facts is not None:
@@ -435,7 +444,7 @@ class Engine:
             return Go(decision.then), inputs, held, dismissed_hazard
         if interrupt is None:
             self._set_probes(state.next_probes.get(now.page, state.probe_pages))
-        self.clock.sleep(self.COOLDOWN)
+        self.clock.sleep(self.COOLDOWN if decision.effect in (Effect.OPEN, Effect.CONTINUE, Effect.DISMISS) else 1.2)
         return None, inputs, held, dismissed_hazard
 
     def _wait_midnight_refresh(self, run: Run, state: State) -> Decision | None:

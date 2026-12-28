@@ -56,38 +56,55 @@ def _narrow_arrow(patch):
                                    for x, y in ((32, 28), (42, 16), (42, 40)))
 
 
-def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
+def _ultrawide_back_centroid(canvas, layout) -> tuple[int, int] | None:
+    """Find one complete left chevron, including when a decorative strip precedes the plate."""
+    import cv2
     import numpy as np
     from .vision import control_pixels
 
-    if canvas.shape[0] < 60 or base_x < 0 or canvas.shape[1] < base_x + 152:
-        return None
-    wide = control_pixels(canvas, canvas[:60, base_x + 21:base_x + 152])
-    ink = _arrow_ink(wide, .88)
-    if ink is None:
-        return None
-    dark = ink[14:54, 65:105]
-    ys, xs = np.where(dark)
-    if not (30 <= len(xs) <= 450):
-        return None
-    tx = int(xs.min())
-    mid_y = int(round(float(ys.mean())))
-    has_tip = bool(dark[max(0, mid_y - 4):min(40, mid_y + 5), tx:min(40, tx + 6)].any())
-    arm_x0, arm_x1 = min(39, tx + 8), min(40, tx + 20)
-    has_upper = bool(dark[max(0, mid_y - 18):max(0, mid_y - 6), arm_x0:arm_x1].any())
-    has_lower = bool(dark[min(40, mid_y + 7):min(40, mid_y + 19), arm_x0:arm_x1].any())
-    if not (has_tip and has_upper and has_lower):
-        return None
-    safe_y = max(min_top_safe_y(canvas.shape[0]), 14 + mid_y)
-    return base_x + 21 + 65 + int(round(float(xs.mean()))), min(canvas.shape[0] - 1, safe_y)
+    left = layout.active_left
+    limit = max(left, layout.safe_inset_left) - left + 164
+    band = control_pixels(canvas, canvas[:60, left:left + limit + 54])
+    dark = cv2.inRange(band, (0, 0, 0), (105, 105, 105))
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(dark)
+    matches = []
+    for i, (x, y, w, h, area) in enumerate(stats[1:], 1):
+        if not (13 <= w <= 24 and 24 <= h <= 39 and .42 <= w / h <= .78
+                and .12 <= area / (w * h) <= .42):
+            continue
+        cx, cy = map(round, centers[i])
+        if not (78 <= cx <= limit and 27 <= cy <= 42):
+            continue
+        # Both arms must meet on the left. A dark X, digit, rectangular hole or
+        # three disconnected specks on a bright banner are not a back control.
+        ys, xs = np.where(labels[y:y+h, x:x+w] == i)
+        expected = np.abs(2 * ys / (h - 1) - 1) * (w - 1)
+        if (np.abs(xs - expected) <= 3.5).mean() < .91:
+            continue
+        plate = band[:, cx-78:cx+53]
+        if np.median(plate) >= 185 and _arrow_ink(plate, .88) is not None:
+            matches.append((left + cx, max(min_top_safe_y(canvas.shape[0]), cy)))
+    return matches[0] if len(matches) == 1 else None
 
 
 def back_arrow_point(frame, *, with_kind: bool = False):
     """Return the verified canvas center of the top-left white `<` back button, or None."""
-    from .viewport import try_to_height_720p
+    from .viewport import capture_overlay, try_to_height_720p
     from .vision import control_pixels
 
+    if frame is None:
+        return None
     canvas, layout = try_to_height_720p(frame)
+    cover = capture_overlay(frame)
+
+    def result(kind, pt):
+        if cover is not None:
+            l, t, r, b = cover
+            x, y = pt
+            if canvas is None or canvas.shape != frame.shape or (l < x+20 and r > x-20 and t < y+22 and b > y-22):
+                return None
+        return (kind, pt) if with_kind else pt
+
     if canvas is not None:
         x0 = max(0, min(canvas.shape[1] - 58, round(layout.x_to_canvas(0, "left"))))
         corner_xs = [x0]
@@ -101,23 +118,79 @@ def back_arrow_point(frame, *, with_kind: bool = False):
                 continue
             c = control_pixels(canvas, corner)
             if _narrow_arrow(c):
-                pt = (cx0 + 40, 30)
-                return ("narrow", pt) if with_kind else pt
+                return result("narrow", (cx0 + 40, 30))
         if layout.is_ultrawide and canvas.shape[0] >= 60:
-            al = max(0, layout.active_left)
-            bases = dict.fromkeys((al, x0, *range(al + 8, x0, 8), *range(x0 + 8, x0 + 25, 8)))
-            for bx in bases:
-                pt = _ultrawide_back_centroid(canvas, bx)
-                if pt is not None:
-                    return ("wide", pt) if with_kind else pt
+            pt = _ultrawide_back_centroid(canvas, layout)
+            if pt is not None:
+                return result("wide", pt)
         return None
     corner = frame[:48, :58]
     if corner.shape[0] < 48 or corner.shape[1] < 58:
         return None
     c = control_pixels(None, corner)
     if _narrow_arrow(c):
-        return ("narrow", (40, 30)) if with_kind else (40, 30)
+        return result("narrow", (40, 30))
     return None
+
+
+def bright_nav_pair(frame, rgb, layout, cover):
+    """Prove the undimmed car/gear or back/house pair when fixed points fall on dark pixels."""
+    import cv2
+    import numpy as np
+
+    if cover is not None and frame.shape[:2] != rgb.shape[:2]:
+        return False
+    if layout.is_ultrawide:
+        bright = rgb[10:49].max(axis=2) >= 175
+        if cover:
+            l, t, r, b = cover
+            bright[max(0, t-10):max(0, b-10), max(0, l):r] = False
+        left = max(layout.active_left, layout.safe_inset_left) + 140
+        right = round(layout.x_to_canvas(680, "right"))
+        if (np.count_nonzero(bright[:, layout.active_left:left]) >= 40
+                and np.count_nonzero(bright[:, right:layout.active_right]) >= 40):
+            return True
+
+    def icons(start, end):
+        band = rgb[6:67, start:end]
+        if not band.size:
+            return
+        white = cv2.inRange(band, (160, 160, 160), (255, 255, 255))
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
+        for i, (x, y, w, h, area) in enumerate(stats[1:], 1):
+            if not (32 <= w <= 68 and 26 <= h <= 51 and 26 <= y + 6 + h / 2 <= 42):
+                continue
+            if cover is not None:
+                l, t, r, b = cover
+                if l < start+x+w and r > start+x and t < y+6+h and b > y+6:
+                    continue
+            mask = labels[y:y+h, x:x+w] == i
+            bright = band[y:y+h, x:x+w].min(axis=2) >= 220
+            if np.count_nonzero(bright & mask) < .12 * area:
+                continue
+            yield w / h, area / (w*h), cv2.resize(mask.astype(np.float32), (16, 16), interpolation=cv2.INTER_AREA)
+
+    # Neither a bright square nor a strip of text has the four teeth and empty axle,
+    # or the roof, solid walls and open doorway of the house.
+    right = layout.active_right
+    for aspect, fill, g in icons(max(0, right - 195), right):
+        if not .88 <= aspect <= 1.14:
+            continue
+        if (.66 <= fill <= .86 and g[:3, :4].mean() < .1 and g[:3, 12:].mean() < .1
+                and g[:3, 7:9].mean() > .60 and g[5:11].mean() > .9
+                and g[12:, 6:10].mean() < .13 and min(g[12:, :5].mean(), g[12:, 11:].mean()) > .85):
+            return back_arrow_point(frame) is not None
+        if (.31 <= fill <= .49 and g[6:10, 6:10].mean() < .08
+                and min(g[7:9, :2].mean(), g[7:9, -2:].mean(), g[:2, 7:9].mean(), g[-2:, 7:9].mean()) > .6
+                and min(g[3:5, 5:11].mean(), g[11:13, 5:11].mean()) > .65):
+            left = layout.active_left
+            for ratio, mass, car in icons(left, left + 260):
+                # Dark windshield and open space between two white tyres.
+                if (1.45 <= ratio <= 1.92 and .46 <= mass <= .68 and car[:4, 5:11].mean() < .25
+                        and car[5:14, 4:12].mean() > .82 and car[11:14].mean() > .82
+                        and car[-1, 3:13].mean() < .16 and min(car[-1, :2].mean(), car[-1, -2:].mean()) > .45):
+                    return True
+    return False
 
 
 def back_arrow(frame):

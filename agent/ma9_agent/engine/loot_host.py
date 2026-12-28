@@ -17,9 +17,6 @@ from ..device_port import ReceiptOverlay
 from ..loot_replay import load_loot_rules
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
-from .gallery_preview import preview_loot_from_trial
-from .gallery_ticket import _clear_lane
-from ..viewport import action_layout
 from .fuel_fast_forward import handle_fuel_fast_forward
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
@@ -48,6 +45,12 @@ if TYPE_CHECKING:
     from .host import Host
 
 _DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflict"})
+
+
+def _loot_visible(seen) -> bool:
+    """Stop moving on a candidate. Only the chart may confirm and press it."""
+    return seen.page == "daily_gallery" and bool(seen.facts.get("loot_selected") or
+        {"战利品卡片", "战利品入口", "关闭引导"}.intersection(seen.read.controls))
 
 
 def _resolve_loot_policy_config(
@@ -88,7 +91,6 @@ class LootHost:
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
     _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
-    _trial_previews: list = field(default_factory=list, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
@@ -126,19 +128,15 @@ class LootHost:
 
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
+        previous, self.last_error_facts = self.last_error_facts, {}
         seen = self.host.gateway.look(force_ocr=True, force_full=True)
         if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
             self.host.gateway.purse.read(seen.facts)
-        if (seen.page == "daily_gallery" and sorted(seen.risk.words) == ["蓝币", "购买"]
-                and (layout := action_layout(seen.obs.frame)) and not _clear_lane(seen.obs, layout)):
-            if preview_loot_from_trial(self.host, seen, self._trial_previews):
-                self.host.journal("gallery_intro_review", confirmed=True)
-                return True
-            # An unavailable preview is not a purchase. The sweep still checks
-            # the actual modal and drag lane before issuing a horizontal swipe.
-        moved = self._sweep.scroll(self.host, seen, 480)
+        moved = self._sweep.scroll(self.host, seen, 480, stop_at=_loot_visible)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)
+            if self._sweep.blocked == "gallery_uncertain":
+                self.last_error_facts["consecutive"] = previous.get("consecutive", 0) + 1
         return moved
 
     def choose(self, run: Run) -> PickerResult:

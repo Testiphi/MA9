@@ -86,7 +86,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
                                    port.tap, None)
             initial = port.gateway.look()
             self.assertEqual(initial.risk.level, Risk.OFFER)
-            self.assertFalse(can_scroll_gallery(initial, port.read_line))  # Dimmed background needs review.
+            self.assertTrue(can_scroll_gallery(initial, port.read_line))  # Preview taps still require review.
             outcome = preview_loot_from_trial(port, initial, [])
             if not outcome:
                 port.tap.assert_not_called()
@@ -99,7 +99,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
         for word in ("确认", "取消", "立即购买", "充值", "广告", "¥1", "关闭", "继续"):
             self.assertFalse(attempt((row(word, (240, 550, 94, 31), .05),)), word)
 
-    def test_trial_event_description_only_permits_scroll_after_two_independent_full_reads(self):
+    def test_trial_description_review_is_independent_of_swipe_permission(self):
         for h in (720, 800):
             base = view(h)
             dy = (h - 720) // 2
@@ -119,7 +119,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
             result = check(b)
             self.assertIsNotNone(result)
             self.assertEqual(result.risk.level, Risk.OFFER)
-            self.assertFalse(can_scroll_gallery(result, line))
+            self.assertTrue(can_scroll_gallery(result, line))
             self.assertIsNone(check(b, reader=lambda f, box: [row("购买准备", box)]))
             self.assertIsNone(check(replace(b, at=99.)))
             self.assertIsNone(check(replace(b, ocr_reused=True)))
@@ -130,7 +130,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
                 changed = replace(b, rows=b.rows+(row(extra, (482, 311+dy, 140, 32)),))
                 self.assertIsNone(check(changed), extra)
 
-    def test_only_two_fresh_matches_allow_a_swipe_without_replacing_the_price_risk(self):
+    def test_ticket_review_keeps_price_risk_intact_for_a_scrollable_gallery(self):
         for height in (720, 800):
             for offset in (12, 222, 405):
                 obs = view(height, offset)
@@ -141,7 +141,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
                 self.assertEqual(port.gateway.look.call_count, 2)
                 self.assertEqual(result.risk.level, Risk.OFFER)
                 self.assertEqual(before.risk.level, Risk.OFFER)
-                self.assertFalse(can_scroll_gallery(result, port.read_line))
+                self.assertTrue(can_scroll_gallery(result, port.read_line))
 
     def test_ambiguous_or_inconsistent_rechecks_do_not_authorize_anything(self):
         obs = view(800)

@@ -115,6 +115,7 @@ DAILY = Chart("daily", "ready", {s.name: s for s in (
           exits=F({"collect"}), budget=Budget(240), exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"),
           poll=1.0, frames=4),
     State("collect", on=dict(_RESULTS, **BUSY, **_BACK), waits=F({"reveal"}),
+          frames=1, poll=.20, single_frame_transition=True,
           exits=F({"reconcile"}), effects=SETTLE_EFFECTS, budget=Budget(180, inputs=14), exhausted=Go("reconcile")),
 )}, dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3)), reconcile="reconcile", taken="conflict")
 

@@ -81,12 +81,24 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual({e.value for e in Effect}, {"open", "back", "dismiss", "continue", "start_race"})
         self.assertEqual(set(POLICIES), set(Effect))
 
-    def test_needs_repeated_frames_and_a_named_control(self):
+    def test_new_navigation_read_stays_fresh_without_a_second_ocr(self):
+        for label, effect in (("进入", Effect.OPEN), ("继续", Effect.CONTINUE),
+                              ("返回", Effect.BACK), ("取消", Effect.DISMISS)):
+            with self.subTest(effect=effect):
+                rig = self.rig("page", label)
+                rig.reading = 1.0
+                rig.gateway.look()
+                before = rig.gateway.observer.seq
+                rig.clock.sleep(1.75)
+                self.assertEqual(rig.gateway.press(label, effect).verdict, Verdict.SENT)
+                self.assertEqual((rig.gateway.observer.seq, rig.taps), (before, [label]))
+
+    def test_stale_navigation_proof_requires_a_new_named_control(self):
         rig = self.rig("page", "进入")
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "no_page")
         rig.settle(1)
         self.assertEqual(rig.gateway.press("缺失", Effect.OPEN).verdict, Verdict.HOLD)
-        rig.clock.sleep(0.35)
+        rig.clock.sleep(rig.gateway.NAVIGATION_FRESH + .05)
         before = rig.gateway.observer.seq
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.SENT)
         self.assertEqual(rig.gateway.observer.seq, before + 1)   # Aged sighting triggers one fresh semantic reading.
@@ -108,7 +120,7 @@ class GatewayTests(unittest.TestCase):
                        Screen("page", buttons=("进入",), words=("购买", "确定")), Screen("page")):
             rig = self.rig("page", "进入")
             rig.settle(1)
-            rig.clock.sleep(0.35)
+            rig.clock.sleep(rig.gateway.NAVIGATION_FRESH + .05)
             self.shown = change
             self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.HOLD, change)
             self.assertEqual(rig.taps, [])
@@ -179,7 +191,7 @@ class GatewayTests(unittest.TestCase):
         rig = self.rig("page", "进入")
         rig.settle(1)
         rig.reading = 1.0
-        rig.clock.sleep(0.35)
+        rig.clock.sleep(rig.gateway.NAVIGATION_FRESH + .05)
         real, count = rig.screen, []
         rig.screen = lambda: count.append(1) or (covered if len(count) == 1 else real())
         rig.catalog.visual = lambda frame: frame.page == "shop"
@@ -416,7 +428,7 @@ class GatewayTests(unittest.TestCase):
             for word, sent in (("金币", True), ("购买", False), ("€", effect is Effect.OPEN), ("确定", False)):
                 rig = self.rig("page", button)
                 rig.settle(1)
-                rig.clock.sleep(0.35)
+                rig.clock.sleep(rig.gateway.NAVIGATION_FRESH + .05)
                 self.shown = replace(self.shown, words=(word,))
                 permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
                 res = rig.gateway.press(button, effect, permit)
@@ -427,7 +439,7 @@ class GatewayTests(unittest.TestCase):
         for words, expect_sent in ((("left",), True), (("BUY",), False), (("购买", "确认"), False)):
             rig = self.rig("page", "进入", facts=dict())
             rig.settle(1)
-            rig.clock.sleep(0.35)
+            rig.clock.sleep(rig.gateway.NAVIGATION_FRESH + .05)
             self.shown = replace(self.shown, words=words)
             res = rig.gateway.press("进入", Effect.OPEN)
             self.assertEqual((res.dispatched, len(rig.taps)), (expect_sent, int(expect_sent)), words)

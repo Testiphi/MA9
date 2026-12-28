@@ -560,7 +560,12 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         self.assertNotIn("战利品入口", read.controls)
         self.assertNotIn("战利品卡片", read.controls)
         kept = [r for r in base_rows if r not in read.explained]
-        self.assertLessEqual(assess_risk(kept, frame).level, Risk.GLYPH)
+        from ma9_agent.engine.gallery_navigation import can_scroll_gallery
+        from ma9_agent.engine.evidence import Sighting
+        raw = assess_risk(kept, frame)
+        self.assertEqual(raw.level, Risk.OFFER)
+        self.assertTrue(can_scroll_gallery(Sighting(Observation(1, 0., frame, base_rows),
+                                                   "daily_gallery", read=read, risk=raw)))
 
         # Any price / confirmation danger word inside the page must NOT be exempted.
         danger_rows = (*base_rows, {"text": "确认购买¥30", "confidence": 0.99, "box": [520, 340, 160, 32]})
@@ -818,7 +823,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         )
 
         # 2) Both Y700 16:10 disputed labels ("40江" & "40正") beside the promo banner pass via
-        #    promo-deducted rest_rows -> loot_zero_review -> read_loot_zero(english_v4).
+        #    original rest_rows -> loot_zero_review -> read_loot_zero(english_v4).
         for cost_text, expect_split in (("40江", True), ("40正", False)):
             with self.subTest(cost_text=cost_text):
                 review_calls: list[tuple] = []
@@ -831,8 +836,8 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
 
                 def fake_review(_f, rest_rows, _d, cost):
                     review_calls.append((list(rest_rows), cost))
-                    # Promo rows must already be stripped before loot_zero_review runs.
-                    self.assertFalse(any("购买" in str(r.get("text", "")) or "充值" in str(r.get("text", ""))
+                    # The offline ticket probe receives the original rows, with all risk evidence.
+                    self.assertTrue(any("购买" in str(r.get("text", "")) or "充值" in str(r.get("text", ""))
                                          for r in rest_rows))
                     return (420, 660), (470, 540, 54, 28)
 
@@ -887,6 +892,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                 self.assertNotIn("战利品卡片", read.controls)
 
     def test_rewards_trims_yellow_coin_icon_bleed_and_offer_preserves_rewards_coins(self):
+        from ma9_agent.engine import ledger
         from ma9_agent.engine.evidence import Observation
         from ma9_agent.engine.mp_flow import RESULTS
         from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
@@ -924,7 +930,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
 
         # 3) Declining triple-offer must not overwrite coins_earned already captured on rewards.
         memo = SimpleNamespace(result={"coins_earned": 4200})
-        run = SimpleNamespace(race=object(), memo=memo, saw=lambda *_: None)
+        run = SimpleNamespace(race=SimpleNamespace(phase=ledger.FINISHED), memo=memo, saw=lambda *_: None)
         RESULTS["offer"](run, SimpleNamespace(facts={"coins_earned": 12600, "finish_rank": 1}))
         self.assertEqual(memo.result["coins_earned"], 4200)
         self.assertEqual(memo.result["finish_rank"], 1)

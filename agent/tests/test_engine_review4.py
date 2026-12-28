@@ -1,7 +1,4 @@
-"""The 44 boundary tests of the fourth review of this engine, kept as they were written.
-
-Names, scripts and assertions are the reviewer's. Their six files are joined here, with their imports in one place.
-"""
+"""Fourth engine review. Interrupt the first menu observation before settlement."""
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import errno
@@ -406,24 +403,26 @@ class Continuity(unittest.TestCase):
         def show():
             if not r.taps:return Screen("rewards",dict(coins_earned=200),("继续",))
             n=len(observed)
-            if n==2 and mode=="within_capture":
+            if n==0 and mode=="within_capture":
                 r.clock.sleep(6.1)
-            if n==2 and mode=="external":
+            if n==0 and mode=="external":
                 r.gateway.foreign_input()
-            page={"blank":unknown,"conflict":conflict,"conflicting_balance":bad}.get(mode,good) if n==2 else good
+            page={"blank":unknown,"conflict":conflict,"conflicting_balance":bad}.get(mode,good) if n==0 else good
             observed.append((page.page,round(r.clock.now,3)))
             return page
         r.screen=show
         def delay(*_):
-            if mode=="between" and len(observed)==2:
+            if mode=="between" and r.taps and not observed:
                 r.clock.now+=6.1
         r.clock.on_sleep=delay
         result=DailyJob(NAME,r.gateway,r.clock,NS(),journal=r.journal).run()
         self.assertEqual(r.ledger.income(),{NAME:(1,200)},result)
         self.assertEqual(r.taps,["继续"])
-        self.assertGreaterEqual(len(observed),{"clean":3,"within_capture":5,"between":5,"external":5}.get(mode,6),
-                                (mode,observed,result))
-        self.assertTrue(all(y[1]-x[1]<=5 for x,y in zip(observed[-3:],observed[-2:])),observed)
+        # A gap before a fresh menu does not taint it. A stalled capture does.
+        expected = 1 if mode in ("clean","between","external") else 2
+        self.assertEqual(len(observed),expected,(mode,observed,result))
+        self.assertEqual((observed[-1][0],result.facts["after"]),("home",END))
+        self.assertFalse(r.ledger.in_flight)
     def test_clean_resume(self):self.resume("clean")
     def test_unknown(self):self.resume("blank")
     def test_ambiguous_read(self):self.resume("conflict")

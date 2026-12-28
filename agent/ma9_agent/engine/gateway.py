@@ -153,6 +153,7 @@ class _LastCheck(SettlementWindow):
 
 class Gateway:
     DANGER_FRAMES, FRESH, STALE, CONFIRM_TRIES, LOOKS = 3, .30, 2.0, 8, 12
+    NAVIGATION_FRESH = 1.8  # Relative to OCR completion, never the capture start.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
 
     def __init__(
@@ -263,9 +264,11 @@ class Gateway:
         if not starting and _START_LABEL.fullmatch(label) and not target.navigates:
             return veto("start_label")
         risk = now.raw if starting else now.risk
-        if effect in (Effect.OPEN, Effect.CONTINUE):
+        if not starting:
             risk = navigation_risk(now, target)
         if now.spec.hazard:
+            if "unsafe_control" in risk.words:
+                return hold("risk:unsafe_control")
             if effect is not Effect.DISMISS or not _HAZARD_LABEL.fullmatch(label):
                 return veto("hazard_page")
         else:
@@ -286,14 +289,18 @@ class Gateway:
         proof = self._prove(request)
         if isinstance(proof, Dispatch):
             return proof
+        queued_at = self.observer.clock.monotonic()
         self._journal("press", page=proof.seen.page, control=request.name, label=proof.target.label,
                       effect=request.effect.value)
         if request.permit is None:
             def ask() -> None:
-                nonlocal proof
+                nonlocal proof, queued_at
                 self.observer.check()
                 try:
-                    fresh = self._current(proof, request)
+                    # A blocked transport can outlive the view. OCR time is not queue time.
+                    stalled = self.observer.clock.monotonic() - queued_at > self.FRESH
+                    fresh = self._current(proof, request, stalled=stalled)
+                    queued_at = self.observer.clock.monotonic()
                 except Exception as exc:
                     if _no_picture(exc):
                         raise Outdated from exc
@@ -351,7 +358,7 @@ class Gateway:
         ocr_time = max(0.0, (obs.ocr_done or cap_done) - cap_done)
         return obs.at, ocr_time
 
-    def _current(self, proof: Proof, request: Request) -> Proof | Dispatch:
+    def _current(self, proof: Proof, request: Request, *, stalled=False) -> Proof | Dispatch:
         """0-blocking semantic freshness check: accept fresh proof directly or run 1 semantic re-read."""
         clock = self.observer.clock
         now = clock.monotonic()
@@ -364,7 +371,8 @@ class Gateway:
                           seconds=round(max(cap_end - obs.at, span - ocr_time, span), 1))
             self.tracker.reset()
             return Dispatch(Verdict.HOLD, "gap")
-        if now - proof.at <= self.FRESH and cap_end - obs.at <= self.STALE:
+        freshness = self.FRESH if request.permit is not None else self.NAVIGATION_FRESH
+        if not stalled and now - proof.at <= freshness and cap_end - obs.at <= self.STALE:
             return proof
         for _ in range(2):
             self.look(force_ocr=True)

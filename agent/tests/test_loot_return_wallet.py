@@ -1,4 +1,4 @@
-"""A crop may confirm a field, but only three separate captures can prove a wallet."""
+"""Wallet voting remains strict for spending. A completed race can close on one fresh return."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -14,7 +14,7 @@ from ma9_agent.engine.chart import Run, Wait
 from ma9_agent.engine.evidence import Observation, PageRead, Sighting
 from ma9_agent.engine.loot_pages import loot_hub
 from ma9_agent.engine.loot_wallet import hub_wallet
-from ma9_agent.engine.mp_flow import PAYOUT, returned
+from ma9_agent.engine.mp_flow import returned
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 from ma9_agent.engine.purse import Purse, balance_of
 from ma9_agent.engine.recovery import Fault, FaultError
@@ -208,29 +208,33 @@ class ReturnLedgerTests(unittest.TestCase):
                                on_settled=callbacks.append)
         return rig, Run(rig, "daily.loot", memo), callbacks
 
-    def test_three_fresh_menu_frames_after_banner_and_only_race_coins_booked(self):
+    def test_first_fresh_hub_after_banner_books_only_race_coins_once(self):
         rig, run, callbacks = self.setup_round()
         facts = dict(blue_tokens=630, coins=13800)
         rig.screen = lambda: Screen("menu", facts)
         rig.settle(3)
         rig.screen = lambda: Screen("loot_hub", facts)
-        for _ in range(2):
-            self.assertIsInstance(returned(run, rig.gateway.look()), Wait)
-        self.assertEqual(callbacks, [])
         self.assertEqual(returned(run, rig.gateway.look()).result, "round")
+        self.assertEqual(returned(run, rig.gateway.look()).result, "uncredited")
         self.assertEqual(len(callbacks), 1)
         self.assertEqual(rig.ledger.income(), {"daily.loot": (1, 2800)})
         self.assertEqual(rig.ledger.last("daily.loot").facts["net"], 3800)
         entries = [data for event, data in rig.events if event == "loot_return_wallet"]
-        self.assertEqual([data["samples"] for data in entries], [1, 2, 3])
+        self.assertEqual([data["samples"] for data in entries], [1])
         self.assertFalse(any("13800" in str(data) or "630" in str(data) for data in entries))
 
-    def test_unreadable_payout_times_out_without_credit_or_callback(self):
+    def test_partial_or_reused_return_never_closes_a_race(self):
+        rig, run, callbacks = self.setup_round()
+        rig.screen = lambda: Screen("loot_hub", dict(blue_tokens=630, coins=13800))
+        for flags in (dict(complete=False), dict(ocr_reused=True), dict(reused_from=3)):
+            initial = rig.gateway.look()
+            self.assertIsInstance(returned(run, replace(initial, obs=replace(initial.obs, **flags))), Wait)
+        self.assertTrue(rig.ledger.in_flight)
+        self.assertEqual(callbacks, [])
+
+    def test_unreadable_legacy_payout_closes_without_credit_or_callback(self):
         rig, run, callbacks = self.setup_round()
         rig.screen = lambda: Screen("loot_hub", dict(blue_tokens=None, coins=13800))
-        for _ in range(4):
-            self.assertIsInstance(returned(run, rig.gateway.look()), Wait)
-        run.watched = PAYOUT
         decision = returned(run, rig.gateway.look())
         self.assertEqual(decision.result, "uncredited")
         self.assertIsNone(decision.facts["after"])

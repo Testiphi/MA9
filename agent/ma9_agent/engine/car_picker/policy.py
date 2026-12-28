@@ -103,9 +103,9 @@ class LootCarPolicy:
                 and (None in (fresh.score, target.score) or fresh.score == target.score))
 
     def detail_facts(self, candidate, car):
-        if (not self.is_eligible(candidate) or (None not in (car.score, candidate.score) and car.score != candidate.score)
-                or type(car.fuel) is not int or car.fuel < candidate.fuel
-                or candidate.capacity is not None and car.tank != candidate.capacity):
+        # Card and showroom OCR have different scales. Only live fuel matters here;
+        # the launch permit separately verifies a free race on the detail page.
+        if type(getattr(car, "fuel", None)) is not int or car.fuel < 1:
             return None
         return {"preferred": self.preferred(candidate), "max_score": candidate.max_score}
 

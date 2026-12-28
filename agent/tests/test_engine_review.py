@@ -185,16 +185,32 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(pictures.read("结算_返回后").facts["rating"], 1128)
         self.assertTrue(halt or campaign._due(movie.clock.wall())[0] is None)
 
+    def test_rank_dialog_cannot_authorize_a_second_confirmation_or_price(self):
+        frame, rows = pictures.shot("段位_降级_到白银")
+        for text in ("确定", "确认购买", "充值", "50蓝币", "¥30", "30"):
+            with self.subTest(text=text):
+                # A bare amount printed over the button also makes that control unsafe.
+                box = [632, 518, 38, 23] if text == "30" else [451, 379, 64, 30]
+                extra = dict(text=text, box=box, confidence=.999)
+                clock = VirtualClock()
+                observer = Observer(lambda: frame.copy(), lambda _: (*rows, extra), pictures.CATALOG,
+                                    clock, lambda: False)
+                gate = Gateway(observer, self.fail, None)
+                for _ in range(3):
+                    self.assertEqual(gate.look().page, "league_change")
+                    clock.sleep(.2)
+                self.assertFalse(gate.press("确定", Effect.DISMISS).dispatched)
+
     def test_11_no_new_launch_after_deadline_while_navigating(self):
         movie = pictures.Film(self)
         campaign = Campaign([Plan(movie.job)], movie.ledger, movie.clock,
                             movie.temp.folder / "board.json", restart=lambda: False)
         campaign.run(seconds=1)
         self.assertNotIn((pictures.J50, "发车"), movie.pressed)
-    def press(self, name, action, effect, alter):
+    def press(self, name, action, effect, alter, *, fresh=False):
         frame, rows = pictures.shot(name)
         readings, taps, clock = [], [], VirtualClock()
-        count = 3 if effect is Effect.START_RACE else 2
+        count = 3 if effect is Effect.START_RACE else 1 if fresh else 2
         images = [alter(i, count, frame.copy(), list(rows)) for i in range(count + 1)]
 
         def capture():
@@ -209,7 +225,8 @@ class ReviewTests(unittest.TestCase):
             gate = Gateway(observer, lambda x, y: taps.append((x, y)) or True, ledger)
             for _ in range(count):
                 gate.look()
-            clock.sleep(0.35)
+            if not fresh:
+                clock.sleep((Gateway.FRESH if effect is Effect.START_RACE else Gateway.NAVIGATION_FRESH) + .05)
             gate.press(action, effect, ledger.reserve("classic") if count == 3 else None)
         return taps
 
@@ -233,11 +250,15 @@ class ReviewTests(unittest.TestCase):
                 r.append(dict(text="购买￥99确认", confidence=.99, box=[520, 260, 120, 30]))
             return f, r
         self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE, hazard), [])
+        self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE,
+                                    lambda i, n, f, r: hazard(n, n, f, r), fresh=True), [])
 
     def test_14_missing_button_is_not_a_positive_observation(self):
         def missing(i, n, f, r):
             return f, [w for w in r if w["text"] != "继续"] if i == n else r
         self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE, missing), [])
+        self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE,
+                                    lambda i, n, f, r: missing(n, n, f, r), fresh=True), [])
 
     def test_15_the_trade_caption_cannot_explain_a_separate_purchase_word(self):
         from ma9_agent.engine.mp_pages import receipt
