@@ -571,15 +571,15 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
     if task_id == "multiplayer":
         from ..basic_cycle import selection_evidence
 
-        ev = str(opts.get("event", "classic"))
-        live = opts.get("mode", "preview") == "race"
+        ev, live = str(opts.get("event", "classic")), opts.get("mode", "preview") == "race"
         mode_key = "classic" if ev == "classic" else f"series.{ev}"
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
-        cycle = getattr(session.context, "basic_cycle", None)
-        pilot = getattr(session.context, "mp_single_trial", None)
+        cycle, pilot = getattr(session.context, "basic_cycle", None), getattr(session.context, "mp_single_trial", None)
         over_cap = opts.get("continue_after_milestone") is True or opts.get("stop_rule") == "none"
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap)
-        sel_opts = {"allow_lower_league_fallback": False, "allow_rank_fallback": False, "auto_enable_td": live}
+        sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
+                    "allow_rank_fallback": False, "auto_enable_td": live,
+                    **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders") if opts.get(k)}}
         max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,

@@ -82,4 +82,29 @@ class CarSlotRangeParserTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun classicLowerLeagueFallbackDefaultsOnPersistsAndEmitsOnlyForClassic() {
+        val prefs = OverlayConfigStorePolicyTest.InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        assertTrue(store.mpAllowLowerLeagueFallback)
+
+        store.selectRaceEvent("multiplayer", "classic")
+        assertTrue(store.buildParamsFor("multiplayer").getBoolean("allow_lower_league_fallback"))
+
+        store.mpAllowLowerLeagueFallback = false
+        assertFalse(store.buildParamsFor("multiplayer").getBoolean("allow_lower_league_fallback"))
+
+        store.selectRaceEvent("multiplayer", "trial")
+        assertFalse(store.buildParamsFor("multiplayer").has("allow_lower_league_fallback"))
+
+        // Daily+MP preset expands all 3 series: only classic carries allow_lower_league_fallback.
+        store.mpAllowLowerLeagueFallback = true
+        store.applyPreset("daily_multiplayer")
+        val mpTasks = store.buildCheckedQueue().filter { it.taskId == "multiplayer" }
+        assertEquals(3, mpTasks.size)
+        assertTrue(mpTasks.first { it.params.getString("event") == "classic" }.params.getBoolean("allow_lower_league_fallback"))
+        assertFalse(mpTasks.first { it.params.getString("event") == "trial" }.params.has("allow_lower_league_fallback"))
+        assertFalse(mpTasks.first { it.params.getString("event") == "weekend" }.params.has("allow_lower_league_fallback"))
+    }
 }

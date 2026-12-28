@@ -1080,6 +1080,9 @@ def select_mp_car_smart(
                 chosen = numbered_search(target_league, prio_list)
             if isinstance(chosen, dict):
                 return {**chosen, "ordered_search": search_log, **position}
+            if chosen == "ordered_anchor_unconfirmed" and allow_lower_fallback and int(target_league) > min_rank:
+                if selected_league(capture_fn(context)) is not None:
+                    continue
             if chosen is not None:
                 return dict(status=chosen, starts_race=False, league=target_league.label,
                             star_up_skips=star_up_skips, attempts=attempts, ordered_search=search_log)

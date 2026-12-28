@@ -47,6 +47,7 @@ class OverlayConfigStore internal constructor(
         private const val KEY_LOOT_ROUNDS = "daily_loot_rounds"
         private const val KEY_LOOT_AUTONAV = "daily_loot_auto_navigate"
         private const val KEY_MP_CONTINUE_AFTER_MILESTONE = "mp_continue_after_milestone"
+        private const val KEY_MP_ALLOW_LOWER_LEAGUE = "mp_allow_lower_league_fallback"
 
         private const val KEY_LATENCY_ENABLED = "queue_latency_probe_enabled"
         private const val KEY_LATENCY_SAMPLES = "latency_probe_samples"
@@ -404,6 +405,11 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, false)
         set(value) = prefs.edit().putBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, value).apply()
 
+    /** Allow Classic MP to step down to lower leagues when current tier has no fuelled car (default ON). */
+    var mpAllowLowerLeagueFallback: Boolean
+        get() = prefs.getBoolean(KEY_MP_ALLOW_LOWER_LEAGUE, true)
+        set(value) = prefs.edit().putBoolean(KEY_MP_ALLOW_LOWER_LEAGUE, value).apply()
+
     var latencySamples: Int
         get() = prefs.getInt(KEY_LATENCY_SAMPLES, 12)
         set(value) = prefs.edit().putInt(KEY_LATENCY_SAMPLES, value.coerceIn(6, 40)).apply()
@@ -542,6 +548,9 @@ class OverlayConfigStore internal constructor(
                 if (taskId == "gauntlet" && raceMode(taskId) == "race") {
                     put("run_limit", raceRounds(taskId).toString())
                 }
+                if (taskId == "multiplayer" && raceEvent(taskId) == "classic") {
+                    put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
+                }
                 if (taskId == "multiplayer" && raceMode(taskId) == "race") {
                     if (mpContinueAfterMilestone) {
                         put("continue_after_milestone", true)
@@ -603,7 +612,12 @@ class OverlayConfigStore internal constructor(
                 if (slot.taskId == "multiplayer" && multiplayerAllSeries) {
                     for (event in RACE_OPTIONS.getValue("multiplayer").events.keys) {
                         val params = buildParamsFor("multiplayer").put("event", event)
-                        if (event != "classic") params.remove("reward_choices")
+                        if (event == "classic") {
+                            params.put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
+                        } else {
+                            params.remove("reward_choices")
+                            params.remove("allow_lower_league_fallback")
+                        }
                         out.add(QueuedTask("multiplayer", params))
                     }
                 } else {

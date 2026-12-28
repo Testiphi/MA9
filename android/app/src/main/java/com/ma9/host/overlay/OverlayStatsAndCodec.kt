@@ -489,6 +489,7 @@ internal object OverlayConfigCodec {
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
+            if (id == "multiplayer") race.put("allow_lower_league_fallback", config.mpAllowLowerLeagueFallback)
             if (id in setOf("daily_events", "season_events")) {
                 val spec = config.carSlotSpecFor(id)
                 if (spec.isNotEmpty()) race.put("car_slot_spec", spec)
@@ -586,6 +587,11 @@ internal object OverlayConfigCodec {
             if (wantsRace && (changedEvent || changedStage)) diffs.add(slot.title + "目标已变更，先预演")
             if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
             config.selectRaceMode(id, mode)
+            if (id == "multiplayer" && event?.has("allow_lower_league_fallback") == true) {
+                applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, event, "allow_lower_league_fallback") {
+                    config.mpAllowLowerLeagueFallback = it
+                }
+            }
             if (id in setOf("daily_events", "season_events") && event?.has("car_slot_spec") == true) {
                 val nextSpec = event.optString("car_slot_spec", "").trim().take(160)
                 if (nextSpec != config.carSlotSpecFor(id)) {

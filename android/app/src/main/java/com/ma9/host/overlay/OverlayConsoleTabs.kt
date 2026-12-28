@@ -689,6 +689,21 @@ internal class OverlayConsoleTabs(
                         if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
                     }
                 }
+                if (slot.taskId == "multiplayer" && (selected == "classic" || config.multiplayerAllSeries)) {
+                    host.addView(
+                        OverlayWidgets.makeSwitchRow(
+                            context,
+                            title = "本段位无可用车时允许降段选车",
+                            subtitle = "当前段位无车或油尽时，自动依次切向下一级可用段位",
+                            checked = config.mpAllowLowerLeagueFallback,
+                        ) {
+                            config.mpAllowLowerLeagueFallback = it
+                            refreshTasksUi()
+                            actions.onConfigMutated()
+                        },
+                        OverlayWidgets.vMargin(context, topDp = 8f),
+                    )
+                }
                 if (slot.taskId == "multiplayer" && mode == "race") {
                     host.addView(
                         OverlayWidgets.makeSwitchRow(
