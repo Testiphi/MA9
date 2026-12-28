@@ -45,18 +45,21 @@ internal class OverlayStartGuard(
     private fun isLaunchable(state: HostRunState): Boolean =
         state == HostRunState.IDLE || state == HostRunState.STOPPED
 
-    fun onStateChanged(nextState: HostRunState) {
+    @Synchronized fun onStateChanged(nextState: HostRunState) {
         if (isActiveOrStopping(lastState) && isLaunchable(nextState)) {
             blockedUntilMs = max(blockedUntilMs, nowMs() + cooldownMs)
         }
         lastState = nextState
     }
 
-    fun onStopRequested() {
+    @Synchronized fun onStopRequested() {
         blockedUntilMs = max(blockedUntilMs, nowMs() + cooldownMs)
     }
 
-    fun allowLaunch(): Boolean = nowMs() >= blockedUntilMs
+    @Synchronized fun allowLaunch(): Boolean = nowMs() >= blockedUntilMs
 
-    fun remainingCooldownMs(): Long = (blockedUntilMs - nowMs()).coerceAtLeast(0L)
+    @Synchronized fun remainingCooldownMs(): Long {
+        val now = nowMs()
+        return if (now >= blockedUntilMs) 0L else blockedUntilMs - now
+    }
 }

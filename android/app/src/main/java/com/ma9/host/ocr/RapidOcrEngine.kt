@@ -261,7 +261,11 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
         }
     }
 
+    // All session access, including lazy English initialization and destruction, owns scratch.
+    private var closed = false
+
     private fun checkStop() {
+        check(!closed) { "OCR already closed" }
         check(!EmergencyStopBus.isStopping()) { "stopped" }
     }
 
@@ -310,10 +314,12 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
 
     override fun close() {
         synchronized(scratch) {
+            if (closed) return
+            closed = true
             scratch.release()
+            runCatching { detSession.close() }
+            runCatching { primary.close() }
+            if (english.isInitialized()) runCatching { english.value.close() }
         }
-        runCatching { detSession.close() }
-        runCatching { primary.close() }
-        if (english.isInitialized()) runCatching { english.value.close() }
     }
 }

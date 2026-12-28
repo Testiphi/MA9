@@ -14,6 +14,22 @@ import javax.net.ssl.HttpsURLConnection
 
 internal class AppUpdateClient(context: Context) {
     companion object {
+        @Suppress("DEPRECATION")
+        internal fun signatureFlags(api: Int): Int = when {
+            api < 28 -> PackageManager.GET_SIGNATURES
+            api <= 32 -> PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+            else -> PackageManager.GET_SIGNING_CERTIFICATES
+        }
+
+        // An empty modern result fails closed. Never combine historical and current keys.
+        internal fun effectiveSigners(api: Int, current: Set<String>?, legacy: Set<String>): Set<String> =
+            when {
+                api < 28 -> legacy
+                current != null -> current
+                api <= 32 -> legacy
+                else -> emptySet()
+            }
+
         private val manifestUri = URI("https://racepick.cn/ma9-rules/app_latest.json")
         private const val maxManifestBytes = 16 * 1024L
         private const val maxApkBytes = 250 * 1024 * 1024L
@@ -97,10 +113,7 @@ internal class AppUpdateClient(context: Context) {
     private val app = context.applicationContext
     private val packages = app.packageManager
 
-    @Suppress("DEPRECATION")
-    private val signatureFlag = if (Build.VERSION.SDK_INT >= 28) {
-        PackageManager.GET_SIGNING_CERTIFICATES
-    } else PackageManager.GET_SIGNATURES
+    private val signatureFlag = signatureFlags(Build.VERSION.SDK_INT)
 
     private val installed: PackageInfo
         get() = packages.getPackageInfo(app.packageName, signatureFlag)
@@ -213,11 +226,14 @@ internal class AppUpdateClient(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun signers(info: PackageInfo): Set<String> {
-        val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners
-        } else info.signatures
+        val api = Build.VERSION.SDK_INT
         val digest = MessageDigest.getInstance("SHA-256")
-        return signatures.orEmpty().mapTo(mutableSetOf()) { hex(digest.digest(it.toByteArray())) }
+        fun fingerprints(signatures: Array<out android.content.pm.Signature>?) =
+            signatures.orEmpty().mapTo(mutableSetOf()) { hex(digest.digest(it.toByteArray())) }
+
+        val current = if (api >= 28) info.signingInfo?.let { fingerprints(it.apkContentsSigners) } else null
+        val legacy = if (api <= 32 && current == null) fingerprints(info.signatures) else emptySet()
+        return effectiveSigners(api, current, legacy)
     }
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }

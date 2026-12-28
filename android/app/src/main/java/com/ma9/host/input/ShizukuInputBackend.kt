@@ -36,11 +36,57 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     override val name: String = "shizuku_multitouch"
     override val supportsMultitouch: Boolean = true
 
-    @Volatile
-    private var service: ITouchInjectorService? = null
+    private class Session(val remote: ITouchInjectorService, val uid: Int)
+    private val session = java.util.concurrent.atomic.AtomicReference<Session?>()
+    private val remoteUidValue get() = session.get()?.uid ?: -1
+    internal var onDisconnected: () -> Unit = {}
 
-    @Volatile
-    private var remoteUidValue: Int = -1
+    private fun clearSession(expected: Session? = session.get()): Boolean {
+        if (expected == null || !session.compareAndSet(expected, null)) return false
+        onDisconnected()
+        BinderDeadline.cleanup { expected.remote.releaseAll() }
+        return true
+    }
+
+    private val recheck = Runnable {
+        if (enabled && session.get() == null) {
+            runCatching { Shizuku.unbindUserService(userServiceArgs, connection, true) }
+            binding.set(false)
+            refreshOnForeground()
+        }
+    }
+
+    private fun scheduleRecheck() {
+        mainHandler.removeCallbacks(recheck)
+        mainHandler.postDelayed(recheck, 800L)
+    }
+
+    private fun <T> ipc(
+        bound: Session, fallback: T, timeoutMs: Long = 450L, action: (ITouchInjectorService) -> T,
+    ): T {
+        return try {
+            BinderDeadline.call(timeoutMs) {
+                if (session.get() !== bound) return@call fallback
+                val result = action(bound.remote)
+                if (session.get() === bound) result else {
+                    // An abandoned Binder transaction can finish after releaseAll.
+                    runCatching { bound.remote.releaseAll() }
+                    fallback
+                }
+            }
+        } catch (failure: Exception) {
+            if (clearSession(bound)) {
+                lastBindError = (failure.cause ?: failure).javaClass.simpleName
+                binding.set(false)
+                mainHandler.post {
+                    emitDiag("[Shizuku] 触控调用中断，正在重新检查连接")
+                    notifyStatusChanged()
+                    scheduleRecheck()
+                }
+            }
+            fallback
+        }
+    }
 
     @Volatile
     private var binderAttached: Boolean = false
@@ -83,39 +129,33 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             binding.set(false)
             if (!enabled) return
-            if (binder != null && binder.pingBinder()) {
-                val svc = ITouchInjectorService.Stub.asInterface(binder)
-                val alive = runCatching { svc.ping() }
-                    .onFailure { lastBindError = "ping异常:${it.javaClass.simpleName}:${it.message}" }
-                    .getOrDefault(false)
-                if (alive) {
-                    service = svc
-                    remoteUidValue = runCatching { svc.uid }.getOrDefault(-1)
-                    grantedByCallback = true
-                    lastBindError = ""
-                    lastCheckError = ""
-                    emitDiag("[Shizuku] 多指 UserService 已连接（uid=$remoteUidValue）")
-                } else {
-                    service = null
-                    remoteUidValue = -1
-                    if (lastBindError.isEmpty()) {
-                        lastBindError = "InputManager反射初始化失败(ping=false)"
-                    }
-                    emitDiag("[Shizuku] UserService 连接但 ping=false（$lastBindError）")
+            clearSession()
+            val bound = runCatching {
+                BinderDeadline.call(500L) {
+                    check(binder != null && binder.pingBinder())
+                    val svc = ITouchInjectorService.Stub.asInterface(binder)
+                    check(svc.ping())
+                    svc.releaseAll()
+                    Session(svc, svc.uid)
                 }
+            }.onFailure { lastBindError = "ping:" + (it.cause ?: it).javaClass.simpleName }.getOrNull()
+            if (bound != null && enabled) {
+                session.set(bound)
+                grantedByCallback = true
+                lastBindError = ""
+                lastCheckError = ""
+                emitDiag("[Shizuku] 多指 UserService 已连接（uid=$remoteUidValue）")
             } else {
-                service = null
-                remoteUidValue = -1
-                lastBindError = "binder为空或已断开"
-                emitDiag("[Shizuku] UserService 回调 binder 无效")
+                emitDiag("[Shizuku] UserService 未就绪（$lastBindError）")
+                scheduleRecheck()
             }
             notifyStatusChanged()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             binding.set(false)
-            service = null
-            remoteUidValue = -1
+            clearSession()
+            scheduleRecheck()
             emitDiag("[Shizuku] 多指 UserService 已断开")
             notifyStatusChanged()
         }
@@ -138,8 +178,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         if (!enabled) return@OnBinderDeadListener
         binding.set(false)
-        service = null
-        remoteUidValue = -1
+        clearSession()
         val rec = Ma9ShizukuProvider.reconcileActiveBinder(appContext.packageName)
         if (rec.switched && runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             binderAttached = true
@@ -397,9 +436,9 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     fun unbind() {
         releaseAll()
         binding.set(false)
-        val hadSvc = service != null
-        service = null
-        remoteUidValue = -1
+        mainHandler.removeCallbacks(recheck)
+        val hadSvc = session.get() != null
+        clearSession()
         if (hadSvc) {
             runCatching { Shizuku.unbindUserService(userServiceArgs, connection, true) }
         }
@@ -457,65 +496,47 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     override fun isReady(): Boolean {
         if (!enabled) return false
-        val svc = service ?: return false
-        val ok = runCatching { svc.asBinder().pingBinder() && svc.ping() }.getOrDefault(false)
-        if (!ok) {
-            service = null
-            remoteUidValue = -1
+        val bound = session.get() ?: return false
+        return ipc(bound, false, 250L) {
+            check(it.asBinder().pingBinder() && it.ping())
+            true
         }
-        return ok
     }
 
-    private fun <T> withGameService(denied: T, action: (ITouchInjectorService) -> T): T {
+    override fun inspectCurrentGame(): String {
+        val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
-        if (epoch < 0L || remoteUidValue != 2000 || !isReady()) return denied
-        return runCatching {
+        if (epoch < 0L || bound.uid != 2000 || !enabled) return ""
+        return ipc(bound, "") {
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) denied
-            else service?.let(action) ?: denied
-        }.getOrDefault(denied)
+                Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) ""
+            else it.inspectCurrentGame().orEmpty()
+        }
     }
 
-    override fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
-
-    override fun tap(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.captureEpoch() < 0L) return false
-        val svc = service ?: return false
-        return runCatching { svc.tap(x, y, contact) }.getOrDefault(false)
+    private fun send(timeoutMs: Long = 450L, action: (ITouchInjectorService) -> Boolean): Boolean {
+        val epoch = EmergencyStopBus.captureEpoch()
+        val bound = session.get() ?: return false
+        if (!enabled || epoch < 0L) return false
+        return ipc(bound, false, timeoutMs) { EmergencyStopBus.inputStillCurrent(epoch) && action(it) }
     }
 
-    override fun swipe(
-        x1: Int,
-        y1: Int,
-        x2: Int,
-        y2: Int,
-        durationMs: Int,
-        contact: Int,
-    ): Boolean {
-        if (EmergencyStopBus.captureEpoch() < 0L) return false
-        val svc = service ?: return false
-        return runCatching { svc.swipe(x1, y1, x2, y2, durationMs, contact) }.getOrDefault(false)
-    }
+    override fun tap(x: Int, y: Int, contact: Int) = send { it.tap(x, y, contact) }
 
-    override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.captureEpoch() < 0L) return false
-        val svc = service ?: return false
-        return runCatching { svc.touchDown(x, y, contact) }.getOrDefault(false)
-    }
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) =
+        send(durationMs.coerceIn(30, 3000) + 550L) { it.swipe(x1, y1, x2, y2, durationMs, contact) }
 
-    override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.captureEpoch() < 0L) return false
-        val svc = service ?: return false
-        return runCatching { svc.touchMove(x, y, contact) }.getOrDefault(false)
-    }
+    override fun touchDown(x: Int, y: Int, contact: Int) = send { it.touchDown(x, y, contact) }
+
+    override fun touchMove(x: Int, y: Int, contact: Int) = send { it.touchMove(x, y, contact) }
 
     override fun touchUp(contact: Int): Boolean {
-        val svc = service ?: return false
-        return runCatching { svc.touchUp(contact) }.getOrDefault(false)
+        val bound = session.get() ?: return false
+        return ipc(bound, false) { it.touchUp(contact) }
     }
 
     override fun releaseAll() {
-        val svc = service ?: return
-        runCatching { svc.releaseAll() }
+        val bound = session.get() ?: return
+        ipc(bound, Unit) { it.releaseAll() }
     }
 }

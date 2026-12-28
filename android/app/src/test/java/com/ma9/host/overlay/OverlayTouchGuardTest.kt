@@ -69,4 +69,72 @@ class OverlayTouchGuardTest {
         clock += 1_500L
         assertTrue(guard.allowLaunch())
     }
+
+    @Test fun everyActiveToTerminalTransitionLocksAllLaunchesFor1500Ms() {
+        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT, HostRunState.STOPPING)) {
+            for (end in listOf(HostRunState.IDLE, HostRunState.STOPPED)) {
+                var time = 100L
+                val guard = OverlayStartGuard({ time })
+                assertEquals(0L, guard.remainingCooldownMs())
+                guard.onStateChanged(state)
+                guard.onStateChanged(end)
+                time += 1499L
+                guard.onStateChanged(end)
+                assertFalse(guard.allowLaunch())
+                time++
+                assertTrue(guard.allowLaunch())
+            }
+        }
+    }
+
+    @Test fun openingDuringPlayNeverShowsTheFullPanel() {
+        assertEquals(OverlayInteraction.CONSOLE, OverlayInteraction.forOpen(HostRunState.STOPPED, false))
+        assertEquals(OverlayInteraction.CONSOLE, OverlayInteraction.forOpen(HostRunState.PAUSED, false))
+        assertEquals(OverlayInteraction.INSPECT_HOLD, OverlayInteraction.forOpen(HostRunState.RUNNING, false))
+        assertEquals(15_000L, OverlayInteraction.INSPECT_HOLD.timeoutMs)
+        assertEquals(4_500L, OverlayInteraction.RACE_PEEK.timeoutMs)
+        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+            assertEquals(OverlayInteraction.RACE_PEEK, OverlayInteraction.forOpen(state, true))
+        }
+        for (display in listOf(
+            OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440, safeLeft = 180, safeRight = 130),
+            OverlayDisplayGeometry.DisplayBounds(2800, 1260, 560, safeRight = 210),
+            OverlayDisplayGeometry.DisplayBounds(840, 980, 340, safeRight = 55),
+        )) {
+            val peek = checkNotNull(OverlayDisplayGeometry.racePeek(display))
+            assertTrue(peek.x >= display.widthPx / 2 && peek.x >= display.safeLeft)
+            assertTrue(peek.x + peek.width <= display.widthPx - display.safeRight)
+            assertTrue(peek.y + peek.height < display.heightPx / 2)
+        }
+    }
+
+    @Test fun chronologicalFilterAndCopiesShareTheBundleRedactor() {
+        val lines = listOf(
+            "最早 玩家ID12345678 账号u-abcdef 通行证ID9876543",
+            "调试",
+            "最新 玩家UID10293847 玩家ID：778899 UID10203040 推送webhook_secret=key42 /sdcard/private/log",
+        )
+        val selected = OverlayLogStream.filter(lines) { it != "调试" }
+        assertEquals(listOf(lines.first(), lines.last()), selected)
+        val copied = OverlayLogStream.copy(selected)
+        assertEquals(DiagnosticBundlePackager.sanitizeLogsForBundle(selected).joinToString("\n"), copied)
+        assertTrue(copied.startsWith("最早"))
+        assertTrue(copied.contains("\n最新"))
+        for (token in listOf("12345678", "u-abcdef", "9876543", "10293847", "778899", "10203040", "key42", "private")) {
+            assertFalse(copied.contains(token))
+        }
+    }
+
+    @Test fun runningPreferenceIsIndependentAndCanRelocateBelowTheProgressCounter() {
+        val prefs = com.ma9.host.runtime.OverlayConfigStorePolicyTest.InMemorySharedPreferences()
+        val ui = OverlayPrefs(prefs)
+        ui.dockMode = OverlayPrefs.DOCK_BALL
+        assertEquals("ball", ui.runCollapseMode)
+        ui.runCollapseMode = OverlayPrefs.DOCK_PILL
+        assertEquals("pill", OverlayPrefs(prefs).runCollapseMode)
+        assertEquals("ball", OverlayPrefs(prefs).dockMode)
+        val display = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440)
+        val point = checkNotNull(OverlayDisplayGeometry.preferredPill(display, HostRunState.RUNNING, 538, 156, 454, 84))
+        assertTrue(point.second >= 1904 * .18f && point.second + 84 < 952)
+    }
 }

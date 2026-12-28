@@ -68,9 +68,9 @@ internal object OverlayDiagnosticSummary {
     private const val REF_ASPECT = 16.0 / 9.0
 
     private val URL_RE = Regex("""https?://[^\s"')>\]]+""", RegexOption.IGNORE_CASE)
-    private val BEARER_RE = Regex("""(?i)\bbearer\s+[^\s,;，；"'）)】}]+""")
+    private val BEARER_RE = Regex("""(?i)(?<![A-Za-z0-9])bearer\s+[^\s,;，；"'）)】}]+""")
     private val SECRET_KV_RE = Regex(
-        """(?i)(?:\b(?:secret|password|passwd|token|access_token|api_?key|authorization|webhook|sign)\b|密钥|加签|口令|令牌|推送地址)\s*[:=：]\s*[^\s,;，；"'）)】}]+""",
+        """(?i)(?:(?<![A-Za-z0-9])(?:secret|password|passwd|token|access_token|api_?key|authorization|webhook(?:_?(?:secret|key|url))?|sign)|密钥|加签|口令|令牌|推送地址)["']?\s*[:=：]\s*["']?[^\s,;，；"'）)】}]+""",
     )
     private val CN_BALANCE_AFTER_RE = Regex(
         """(?:蓝币|金币|代币|余额)\s*[:=：]?\s*[+-]?\d[\d,]*(?:\.\d+)?""",
@@ -82,15 +82,14 @@ internal object OverlayDiagnosticSummary {
         """(?i)\b(?:blue_tokens|coins(?:_start|_latest|_earned)?|balance|before|after)\s*[:=]\s*(?:\[[^\]]*]|\([^)]*\)|[+-]?\d[\d,]*)""",
     )
     private val UID_SERIAL_KV_RE = Regex(
-        """(?i)(?:\b(?:uid|userid|user_id|player_?id|open_?id|account|serial|imei|oaid|android_id)\b|账号|昵称|序列号)\s*[:=：]\s*[^\s,;，；"'）)】}]+""",
+        """(?i)(?:(?<![A-Za-z0-9])(?:uid|user_?id|player[ _]?id|open_?id|account|serial|imei|oaid|android_id)|(?:玩家|通行证)\s*id|账号|昵称|序列号)(?:["']?\s*[:=：]\s*["']?|\s*(?=[a-z0-9_-]))[^\s,;，；"'）)】}]+""",
     )
-    private val WIN_USER_RE = Regex("""[A-Za-z]:\\Users\\[^\\\s"']+\\?""", RegexOption.IGNORE_CASE)
-    private val POSIX_USER_RE = Regex("""/(?:Users|home)/[^/\s"']+/""")
-    private val WIN_PATH_RE = Regex("""[A-Za-z]:\\(?:[^\\\s"':]+\\)+[^\\\s"':]*""")
-    private val ANDROID_DATA_PATH_RE = Regex("""/data/(?:user/\d+|data)/[^\s,;，；"']+""")
-    private val ANDROID_STORAGE_PATH_RE = Regex("""/storage/emulated/\d+/[^\s,;，；"']+""")
+    private val POSIX_USER_RE = Regex("""/(?:Users|home)/[^\s,;，；"']+""")
+    private val WIN_PATH_RE = Regex("""[A-Za-z]:[\\/][^\s,;，；"']+""")
+    private val ANDROID_DATA_PATH_RE = Regex("""/data/(?:user(?:_de)?/\d+|data|local/tmp)/[^\s,;，；"']+""")
+    private val ANDROID_STORAGE_PATH_RE = Regex("""/(?:storage/emulated/\d+|sdcard)/[^\s,;，；"']+""")
     private val IPV4_PORT_RE = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{2,5})?\b""")
-    private val SERIAL_TOKEN_RE = Regex("""\b[A-Z0-9]{8,20}\b""")
+    private val SERIAL_TOKEN_RE = Regex("""(?<![A-Za-z0-9])[A-Z0-9]{8,20}(?![A-Za-z0-9])""")
 
     private val SAFE_UPPER_TOKENS = setOf(
         "CLEAR", "GLYPH", "PRICE", "CONFIRM", "TOUCHDRIVE", "START_RACE",
@@ -213,9 +212,8 @@ internal object OverlayDiagnosticSummary {
         out = CN_BALANCE_AFTER_RE.replace(out, "[已隐藏余额]")
         out = CN_BALANCE_BEFORE_RE.replace(out, "[已隐藏余额]")
         out = UID_SERIAL_KV_RE.replace(out, "[已隐藏编号]")
-        out = WIN_USER_RE.replace(out, "[本地路径]/")
-        out = POSIX_USER_RE.replace(out, "[本地路径]/")
         out = WIN_PATH_RE.replace(out, "[本地路径]")
+        out = POSIX_USER_RE.replace(out, "[本地路径]/")
         out = ANDROID_DATA_PATH_RE.replace(out, "[应用目录]")
         out = ANDROID_STORAGE_PATH_RE.replace(out, "[存储路径]")
         out = IPV4_PORT_RE.replace(out) { m ->

@@ -31,7 +31,7 @@ internal object DiagnosticEngineJournal {
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
         "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "gallery_intro_review", "exception", "picker_step", "choice",
         "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward", "loot_car_mismatch",
-        "condition_card", "condition_gallery",
+        "condition_card", "condition_gallery", "daily_gallery",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
@@ -44,7 +44,25 @@ internal object DiagnosticEngineJournal {
         "multiplayer", "gauntlet", "preview", "race", "daily.loot", "daily.hunt_native",
         "series.trial", "series.weekend",
     )
-    private val statuses = setOf(
+    private val failureCodes = setOf(
+        "detail_back_failed", "garage_unexpected_page", "gallery_search_unconfirmed", "season_tab_unconfirmed",
+        "season_event_ended", "stop_unranked", "swipe_opened_detail_recovered", "d_grade_bound_reached",
+    )
+    private val pickerReasons = setOf(
+        "garage_cards_unreadable", "no_car_with_fuel", "uncertain_cards_seen", "scan_not_at_end",
+        "max_swipes_exceeded", "selected_ready", "fuel_skip_budget", "fuel_return_unconfirmed",
+        "detail_back_failed", "garage_unexpected_page", "swipe_opened_detail_recovered", "d_grade_bound_reached",
+        "short_list_origin", "car_not_ready", "score_below_threshold", "touchdrive_switch_failed",
+    )
+    private val pickerCounters = listOf(
+        "visible", "ready_count", "no_fuel_count", "locked_count", "higher_league_count", "uncertain",
+        "swipes", "rewinds", "ready_cards", "no_fuel", "locked", "higher_league",
+    )
+    private val entryStates = setOf(
+        "enter_ready", "claim_ready", "no_green_button", "button_occluded_by_overlay", "button_risk_vetoed",
+        "claim_not_matched", "title_without_action", "micro_swipe_recovery",
+    )
+    private val statuses = failureCodes + setOf(
         "completed", "finished", "finished_race", "verified", "booked", "uncredited",
         "unresolved", "pending", "failed", "stopped", "skipped", "fault", "lost",
         "timed_out", "timeout", "start_timeout", "max_duration", "unconfirmed", "interrupt", "interrupted", "partial", "safe_stop",
@@ -85,7 +103,7 @@ internal object DiagnosticEngineJournal {
             "lost", "stuck", "refused", "session", "wallet", "start_unknown", "host", "bug"),
         "stage" to setOf("run", "account_recheck", "start_recheck", "capture", "viewport", "page",
             "control", "business", "input", "transition"),
-        "cause" to setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
+        "cause" to failureCodes + setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
             "ocr_unavailable", "capture_unbound", "unclassified", "trial_context", "trial_surface",
             "timer_anchors", "trial_rows", "trial_copy", "trial_geometry", "trial_heading", "trial_alignment",
             "trial_reread", "trial_changed", "trial_no_body", "wallet_unreadable", "map_conflict",
@@ -148,8 +166,19 @@ internal object DiagnosticEngineJournal {
                 fields += "\"utc_second\":${at.toLong() % 86400}"
             }
         }
-        if (kind == "picker_step") {
-            for (key in listOf("visible", "uncertain", "swipes")) addCounter(fields, key, field(key), 0..1000)
+        if (kind in setOf("daily_gallery", "gallery_blocked", "stage_result", "page")) {
+            val entry = field("entry_state") as? String
+            if (entry in entryStates) fields += "\"entry_state\":\"$entry\""
+        }
+        val picker = kind == "choice" || kind == "picker_step"
+        val pages = knownValues.getValue("page")
+        val explicitPage = (field("unexpected_page") as? String)?.takeIf { it in pages }
+        val pickerReason = if (picker) field("reason") as? String else null
+        val inferredPage = pickerReason?.takeIf { it.substringBefore(':') in pickerReasons }
+            ?.substringAfter(':', "")?.takeIf { it in pages }
+        (explicitPage ?: inferredPage)?.let { fields += "\"unexpected_page\":\"$it\"" }
+        if (picker) {
+            for (key in pickerCounters) addCounter(fields, key, field(key), 0..1000)
         }
         if (kind == "exhausted") {
             for (key in listOf("polls", "inputs", "held")) addCounter(fields, key, field(key), 0..2000)
@@ -168,14 +197,14 @@ internal object DiagnosticEngineJournal {
             }
         }
         if (kind in setOf("race", "route_unavailable", "route_quality", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
-            val reason = field("reason") as? String
+            val raw = field("reason") as? String
+            val reason = if (picker) raw?.substringBefore(':') else raw
             val choices = when (kind) {
                 "race" -> raceReasons
                 "uncredited" -> receiptReasons
-                "choice", "picker_step" -> setOf("garage_cards_unreadable", "no_car_with_fuel", "uncertain_cards_seen",
-                    "scan_not_at_end", "max_swipes_exceeded", "selected_ready", "fuel_skip_budget", "fuel_return_unconfirmed")
+                "choice", "picker_step" -> pickerReasons
                 "client_restart" -> setOf("input_disconnected", "restart_unavailable")
-                "gallery_blocked" -> setOf("gallery_risk", "gallery_uncertain")
+                "gallery_blocked" -> failureCodes + setOf("gallery_risk", "gallery_uncertain")
                 else -> routeReasons
             }
             if (reason != null && reason in choices) fields += "\"reason\":\"$reason\""

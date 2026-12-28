@@ -54,7 +54,6 @@ class OverlayConfigStore internal constructor(
 
         private const val KEY_PROBE_ENABLED = "queue_screen_probe_enabled"
 
-        private const val KEY_AUTO_COLLAPSE = "overlay_auto_collapse_on_run"
         private const val KEY_PANEL_ALPHA = "overlay_panel_alpha"
         private const val KEY_SELECTED_TASK = "overlay_selected_task"
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
@@ -581,10 +580,6 @@ class OverlayConfigStore internal constructor(
     var latencySamples: Int
         get() = prefs.getInt(KEY_LATENCY_SAMPLES, 12)
         set(value) = prefs.edit().putInt(KEY_LATENCY_SAMPLES, value.coerceIn(6, 40)).apply()
-
-    var autoCollapseOnRun: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_COLLAPSE, true)
-        set(value) = prefs.edit().putBoolean(KEY_AUTO_COLLAPSE, value).apply()
 
     var panelAlpha: Float
         get() = prefs.getFloat(KEY_PANEL_ALPHA, 0.94f).coerceIn(0.70f, 1.0f)

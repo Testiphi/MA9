@@ -11,6 +11,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
 import com.ma9.host.overlay.OverlayDiagnosticSummary
+import com.ma9.host.runtime.EmergencyStopBus
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -29,6 +30,7 @@ import kotlin.math.roundToInt
 class ScreenCaptureManager(
     private val context: Context,
     private val onPokeDisplay: (() -> Unit)? = null,
+    private val onGeometryChanged: () -> Unit = {},
     private val onProjectionRevoked: (() -> Unit)? = null,
 ) {
 
@@ -169,37 +171,41 @@ class ScreenCaptureManager(
         val reader = ImageReader.newInstance(cw, ch, PixelFormat.RGBA_8888, 2)
         var previousTimestamp = Long.MIN_VALUE
         reader.setOnImageAvailableListener({ r ->
-            // Always drain, including updates arriving while the worker is running OCR.
-            val request = frames.waiting(r)
-            val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            try {
-                if (r === imageReader) lastUpdateMs = android.os.SystemClock.elapsedRealtime()
-                if (request == null || r !== imageReader) return@setOnImageAvailableListener
-                if (img.width != cw || img.height != ch) {
-                    request.dropped = "capture_size"
-                    return@setOnImageAvailableListener
+            // Never close an ImageReader while an acquired plane is still being copied.
+            synchronized(this@ScreenCaptureManager) {
+                if (r !== imageReader) return@setOnImageAvailableListener
+                // Always drain, including updates arriving while the worker is running OCR.
+                val request = frames.waiting(r)
+                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                try {
+                    lastUpdateMs = android.os.SystemClock.elapsedRealtime()
+                    if (request == null) return@setOnImageAvailableListener
+                    if (img.width != cw || img.height != ch) {
+                        request.dropped = "capture_size"
+                        return@setOnImageAvailableListener
+                    }
+                    if (img.format != PixelFormat.RGBA_8888 || img.planes.size != 1) {
+                        request.dropped = "capture_format"
+                        return@setOnImageAvailableListener
+                    }
+                    val stamp = img.timestamp
+                    if (!EmergencyStopBus.acceptsFrame(stamp) || (stamp > 0L && stamp <= previousTimestamp)) {
+                        request.dropped = "capture_stale"
+                        return@setOnImageAvailableListener
+                    }
+                    val plane = img.planes[0]
+                    val buffer = plane.buffer
+                    CaptureGeometry.planeError(cw, ch, plane.pixelStride, plane.rowStride, buffer.remaining())?.let {
+                        request.dropped = it
+                        return@setOnImageAvailableListener
+                    }
+                    val bytes = ByteArray(buffer.remaining())
+                    buffer.get(bytes)
+                    val frame = RgbaFrame(cw, ch, plane.rowStride, bytes, stamp)
+                    if (frames.complete(request, frame) && stamp > 0L) previousTimestamp = stamp
+                } finally {
+                    img.close()
                 }
-                if (img.format != PixelFormat.RGBA_8888 || img.planes.size != 1) {
-                    request.dropped = "capture_format"
-                    return@setOnImageAvailableListener
-                }
-                val stamp = img.timestamp
-                if (stamp > 0L && stamp <= previousTimestamp) {
-                    request.dropped = "capture_stale"
-                    return@setOnImageAvailableListener
-                }
-                val plane = img.planes[0]
-                val buffer = plane.buffer
-                CaptureGeometry.planeError(cw, ch, plane.pixelStride, plane.rowStride, buffer.remaining())?.let {
-                    request.dropped = it
-                    return@setOnImageAvailableListener
-                }
-                val bytes = ByteArray(buffer.remaining())
-                buffer.get(bytes)
-                val frame = RgbaFrame(cw, ch, plane.rowStride, bytes, stamp)
-                if (frames.complete(request, frame) && stamp > 0L) previousTimestamp = stamp
-            } finally {
-                img.close()
             }
         }, bgHandler)
         return reader
@@ -209,19 +215,30 @@ class ScreenCaptureManager(
 
     /** A timeout or orientation change must not turn a cached observation into a second proof. */
     fun captureFrame(timeoutMs: Long = FRAME_TIMEOUT_MS, stopping: () -> Boolean = { false }): RgbaFrame {
-        val geometry = readResolvedGeometry()
-        if (frameGeometry != geometry) {
-            reconfigureVirtualDisplay(geometry)
+        // Register under the lifecycle lock, but never hold it during a latch wait.
+        val geometry: DisplayGeometryResolver.ResolvedDisplayGeometry
+        val reader: ImageReader
+        val first: FrameGate.Request<RgbaFrame>
+        synchronized(this) {
+            geometry = readResolvedGeometry()
+            if (frameGeometry != geometry && projection != null) {
+                reconfigureVirtualDisplay(geometry)
+                onGeometryChanged()
+            }
+            reader = imageReader ?: error("录屏未就绪")
+            check(!stopping()) { "录屏等待已停止" }
+            first = frames.request(reader)
         }
-        val reader = imageReader ?: error("录屏未就绪")
         val firstTimeout = if (onPokeDisplay != null && timeoutMs > 1000L) 1000L else timeoutMs
-        val first = frames.request(reader)
         if (!stopping() && android.os.SystemClock.elapsedRealtime() - lastUpdateMs > 350L) {
             runCatching { onPokeDisplay?.invoke() }
         }
         val firstFrame = frames.await(first, firstTimeout, stopping)
         val frame = firstFrame ?: if (onPokeDisplay != null && timeoutMs > firstTimeout && !stopping()) {
-            val retryReq = frames.request(reader)
+            val retryReq = synchronized(this) {
+                check(reader === imageReader && !stopping()) { "录屏等待已停止" }
+                frames.request(reader)
+            }
             runCatching { onPokeDisplay?.invoke() }
             frames.await(retryReq, timeoutMs - firstTimeout, stopping).also {
                 if (retryReq.dropped != null) first.dropped = retryReq.dropped
@@ -230,16 +247,24 @@ class ScreenCaptureManager(
             null
         } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面" +
             first.dropped?.let { " ($it)" }.orEmpty())
-        check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
-            geometry == frameGeometry && geometry == readResolvedGeometry()) {
-            "录屏尺寸已变化，请重新确认画面"
+        synchronized(this) {
+            val live = readResolvedGeometry()
+            if (reader === imageReader && geometry != live) {
+                reconfigureVirtualDisplay(live)
+                onGeometryChanged()
+            }
+            check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
+                geometry == frameGeometry && !stopping() && EmergencyStopBus.acceptsFrame(frame.timestampNs)) {
+                "录屏尺寸已变化，请重新确认画面"
+            }
+            lastCapturedFrame = frame
+            channelTracker.observe(frame.rgbaBytes, frame.width, frame.height, frame.rowStride)
         }
-        lastCapturedFrame = frame
-        channelTracker.observe(frame.rgbaBytes, frame.width, frame.height, frame.rowStride)
         return frame
     }
 
     /** Read-only 3-region RGB/luminance summary of the latest captured frame (never used for OCR/input). */
+    @Synchronized
     internal fun sampleLatestFrameDiagnostics(): OverlayDiagnosticSummary.FrameSampleSummary? {
         val snap = lastCapturedFrame ?: return null
         val note = when {

@@ -124,4 +124,21 @@ class AppUpdateClientTest {
         }
         assertThrows(IllegalArgumentException::class.java) { AppUpdateClient.apkRedirect(origin, apkUrl, 0) }
     }
+
+    @Suppress("DEPRECATION")
+    @Test fun archiveFallbackIsLimitedToMissingSigningInfoOnPieThroughAndroid12L() {
+        val legacy = android.content.pm.PackageManager.GET_SIGNATURES
+        val modern = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        assertEquals(legacy, AppUpdateClient.signatureFlags(27))
+        val pair = setOf("A", "B")
+        for (api in 28..32) {
+            assertEquals(modern or legacy, AppUpdateClient.signatureFlags(api))
+            assertEquals(pair, AppUpdateClient.effectiveSigners(api, null, pair))
+            assertEquals(emptySet<String>(), AppUpdateClient.effectiveSigners(api, emptySet(), pair))
+            assertEquals(setOf("new"), AppUpdateClient.effectiveSigners(api, setOf("new"), setOf("old")))
+            assertFalse(pair == AppUpdateClient.effectiveSigners(api, setOf("A"), pair))
+        }
+        assertEquals(modern, AppUpdateClient.signatureFlags(33))
+        assertTrue(AppUpdateClient.effectiveSigners(33, null, pair).isEmpty())
+    }
 }

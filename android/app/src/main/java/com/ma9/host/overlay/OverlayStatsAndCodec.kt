@@ -556,7 +556,7 @@ internal object OverlayConfigCodec {
 
         val host = JSONObject()
         host.put("latency_samples", config.latencySamples)
-        host.put("auto_collapse", config.autoCollapseOnRun)
+        host.put("run_collapse_mode", prefs.runCollapseMode)
         host.put("panel_alpha", ((config.panelAlpha * 100f).toInt() / 100.0))
         host.put("dock_mode", prefs.dockMode)
         host.put("dim_on_run", prefs.dimScreenOnRun)
@@ -823,8 +823,10 @@ internal object OverlayConfigCodec {
                     config.latencySamples = clean
                 }
             }
-            applyBool(diffs, "运行自动收起", config.autoCollapseOnRun, ov, "auto_collapse") {
-                config.autoCollapseOnRun = it
+            val collapse = ov.optString("run_collapse_mode")
+            if (collapse in setOf(OverlayPrefs.DOCK_BALL, OverlayPrefs.DOCK_PILL) && collapse != prefs.runCollapseMode) {
+                diffs.add("运行收起形态 → " + dockLabel(collapse))
+                prefs.runCollapseMode = collapse
             }
             if (ov.has("panel_alpha")) {
                 val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.70f, 1.0f)

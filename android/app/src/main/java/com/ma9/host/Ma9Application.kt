@@ -45,6 +45,7 @@ class Ma9Application : Application() {
             accessibility = AccessibilityInputBackend(),
             initialMode = mode,
         )
+        shizukuBackend.onDisconnected = { inputRouter.backendDisconnected(shizukuBackend) }
         shizukuBackend.setEnabled(mode != InputMode.ACCESSIBILITY)
     }
 }
