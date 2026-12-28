@@ -7,9 +7,49 @@ from ..popup_vision import is_modal_top_bar_dimmed, modal_close_evidence
 from ..td_hud_reader import is_race_hud_alive
 from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, Sighting
-from .page_rois import PageRoiProvider, Rect
+from .menu_evidence import _two_buttons, modal_token_price, navigation_modal
+from .page_rois import PageRoiProvider, Rect, _RESULT_HDR_ROI
+from .solo_finish import clock_mark
 
 RESULT_PAGES = frozenset({"solo_result", "standings", "rewards", "triple_offer", "offer"})
+
+
+def _own_time_banner(seen: Sighting) -> bool:
+    """A solitary '隐藏' in the lower stats slot can mask the solo player's upper timer."""
+    if seen.page != "solo_result" or not (layout := action_layout(seen.obs.frame)):
+        return False
+    area = _RESULT_HDR_ROI.project(layout, seen.obs.frame.shape)
+    if not area or "获胜者" in seen.obs.text:
+        return False
+    words = tuple(seen.obs.evidence.region(area, .89))
+    # Overlapping hub crops may add clipped fragments such as '你的用时00:'.
+    labels = [word for word in words if word.text == "你的用时"
+              or (word.text.startswith("你的用时") and clock_mark(word.text.removeprefix("你的用时").lstrip(":：")))]
+    if len(labels) != 1 or not any(word.text == "比赛结果" and word.y < labels[0].y for word in words):
+        return False
+    label = labels[0]
+    times = [word for word in words if clock_mark(word.text)]
+    suffix = label.text.removeprefix("你的用时").lstrip(":：")
+    if suffix:
+        return not times and bool(clock_mark(suffix))
+    return (len(times) == 1 and times[0].x > label.x
+            and abs(times[0].y - label.y) < min(label.height, times[0].height) / 2)
+
+
+def pending_transition(seen: Sighting, pages: tuple[str, ...]) -> Sighting | None:
+    """One read-only wait for an embedded ad to finish animating after the reward tap."""
+    if (seen.page != "triple_offer" or "rewards" in pages or "offer" not in pages
+            or seen.read.controls or seen.read.provisional or seen.read.prefer_full_ocr
+            or seen.raw.words != ("广告",) or "观看广告" not in seen.obs.text
+            or not seen.facts.get("explicit_ad_overlay") or not seen.facts.get("fading")):
+        return None
+    amount = seen.facts.get("coins_earned")
+    layout = action_layout(seen.obs.frame)
+    if (not layout or not layout.is_ultrawide or type(amount) is not int or amount <= 0
+            or seen.facts.get("triple_coins") != 3 * amount or not clock_mark(seen.facts.get("race_time"))
+            or modal_token_price(seen.obs) or _two_buttons(seen.obs.frame, layout)):
+        return None
+    return replace(seen, read=replace(seen.read, provisional=True, facts={"fading": True}))
 
 
 def clear_probe_regions(frame, layout, rects: tuple[Rect, ...]) -> bool:
@@ -46,6 +86,11 @@ def complete_result_probe(seen: Sighting) -> bool:
     else:
         if read_only_result(seen) is None:
             return False
+        if seen.page == "solo_result":
+            if _two_buttons(seen.obs.frame, action_layout(seen.obs.frame)):
+                return False
+            if is_modal_top_bar_dimmed(seen.obs.frame) and (not _own_time_banner(seen) or seen.obs.once(navigation_modal)):
+                return False
         button = seen.read.controls["继续"]
     return _is_white_or_lime_cta(seen.obs.frame, button.point)
 
@@ -74,7 +119,7 @@ def read_only_result(seen: Sighting) -> Sighting | None:
         if type(amount) is not int or amount <= 0:
             return None
     elif seen.page in ("standings", "solo_result"):
-        if not seen.facts.get("race_time"):
+        if not seen.facts.get("race_time") and not _own_time_banner(seen):
             return None
     else:
         return None

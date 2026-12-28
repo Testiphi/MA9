@@ -9,10 +9,10 @@ from __future__ import annotations
 import re
 
 from ..mp_event_rewards import CREDIT_ART, TOKEN_ART, MilestoneCurrencies, TradeBundle
-from ..screen_evidence import compact, confidence, only
-from ..screen_risk import reward_prompt_veto, risk_words, store_grid
+from ..screen_evidence import center, compact, confidence, only
+from ..screen_risk import reward_prompt_veto, risk_words, spend_text, store_grid
 from ..viewport import action_layout, capture_overlay, layout_of_frame
-from .menu_evidence import button_risk
+from .menu_evidence import _TOKEN_PRICE, _two_buttons, button_risk
 from .receipt_trade import _FORBID_REAL_MONEY_RE, _has_pink_trade_pill, _is_white_continue_button, receipt_pixels
 
 
@@ -77,28 +77,73 @@ def _action_strip(frame, button, scale):
                    for _, top, ww, hh, n in blocks)
 
 
-def single_continue(obs, button) -> bool:
+def receipt_action_conflict(obs) -> bool:
+    """Check the action even if OCR dropped enough cards to miss the mixed-row reader."""
+    layout = action_layout(obs.frame)
+    lines = spend_text(obs.rows, frame=obs.frame)
+    return bool((layout and _two_buttons(obs.frame, layout)) or _TOKEN_PRICE.search(lines)
+                or re.search(r"(?:使用|补充|购买|扣除|消耗|花费|支付|兑换|充值)(?:蓝币|代币)|"
+                             r"(?:蓝币|代币)(?:购买|支付|补充)|订单金额|支付金额|立即支付", lines))
+
+
+def _navigation_rows(obs, layout, button):
+    """A clipped card may explain a trade caption only for leaving, never for accounting."""
+    heading = obs.word({"你获得了这些奖励", "获得了这些奖励", "名人堂", "赛季完赛奖励", "晋级宝箱"},
+                       (350, 25, 930, 160), anchor="center", threshold=.85)
+    if not heading:
+        return None
+    scale = max(layout.active_width/1280, layout.canvas_height/720)
+    rows = []
+    for row in obs.rows:
+        text = compact(row.get("text"))
+        if not text:
+            continue
+        pt = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        if pt is None:
+            return None
+        # A clipped or colon-less caption fails the normal prompt test. Only the
+        # pink trade ribbon above the footer can resolve this particular ambiguity.
+        if (re.fullmatch(r"(?:交易|易)?价格:?", text) and heading.y < pt[1] < button.point[1]-48
+                and _has_pink_trade_pill(obs.frame, *pt, scale)):
+            continue
+        rows.append(row)
+    return rows
+
+
+def single_continue(obs, button, *, navigation_only=False) -> bool:
     """Require a single labelled, unobstructed white action on a passive receipt."""
     from ..currency_guard import is_forbidden_purchase_visual
 
     frame, words = obs.frame, obs.evidence.words
     layout = action_layout(frame)
-    if (not layout or not obs.complete or obs.ocr_reused or len(obs.rows) != len(words)
+    if not layout or not obs.complete or obs.ocr_reused or obs.reused_from is not None:
+        return False
+    if (not button or obs.once(receipt_action_conflict)
+            or re.search(r"花费|消耗|使用蓝币|补油|买票|补票|付费|购买|观看广告", obs.text)):
+        return False
+    rows = _navigation_rows(obs, layout, button) if navigation_only else obs.rows
+    if (not rows or (not navigation_only and len(rows) != len(words))
             or not _is_white_continue_button(frame, button) or obs.text.count("继续") != 1
             or re.search(r"[+✚]|下一步|跳过|返回|关闭|刷新|SALE|USD|EUR|CNY|JPY|GOLD|CREDIT", obs.text)
-            or _FORBID_REAL_MONEY_RE.search(obs.text) or reward_prompt_veto(obs.rows, frame, button.point)
+            or _FORBID_REAL_MONEY_RE.search(obs.text) or reward_prompt_veto(rows, frame, button.point)
             or store_grid(obs.rows, frame=frame)
             or is_forbidden_purchase_visual(frame) or button_risk(obs, button.point, size=button.size)):
         return False
     x, y = button.point
-    if any(w.text != "继续" and w.y >= y - 48 for w in words):
-        return False
+    scale = max(layout.active_width/1280, layout.canvas_height/720)
     overlay = capture_overlay(frame)
-    if overlay and (overlay[0] < x + 108 and overlay[2] > x - 108 and overlay[3] > y - 52
-                    or any(overlay[0] <= w.x <= overlay[2] and overlay[1] <= w.y <= overlay[3]
-                           for w in words if w.text != "M9")):
+    if overlay and (overlay[0] < x+108*scale and overlay[2] > x-108*scale
+                    and overlay[1] < y+52*scale and overlay[3] > y-52*scale):
         return False
-    return _action_strip(frame, button, max(layout.active_width/1280, layout.canvas_height/720))
+    for word in words:
+        if word.text == "继续":
+            continue
+        covered = (overlay and overlay[0] <= word.x <= overlay[2] and overlay[1] <= word.y <= overlay[3])
+        if covered and navigation_only and re.fullmatch(r"[A-Z0-9]{1,3}", word.text.upper()):
+            continue  # A distant floating switch can be read as M9, MS or just 9.
+        if word.y >= y-48 or (covered and not navigation_only and word.text != "M9"):
+            return False
+    return _action_strip(frame, button, scale)
 
 
 def amounts_clear(obs):

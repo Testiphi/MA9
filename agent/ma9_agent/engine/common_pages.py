@@ -42,7 +42,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_mixed import amounts_clear, blueprint_row, needs_bundle, single_continue, wide_trade_bundle
+from .receipt_mixed import amounts_clear, blueprint_row, needs_bundle, receipt_action_conflict, single_continue, wide_trade_bundle
 from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -429,14 +429,16 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
+    if obs.once(receipt_action_conflict):
+        return PageRead((button.label,))
     paired = obs.has("交易价格", "蓝币") and not obs.once(blueprint_row)
     full = needs_bundle(obs)
     if paired or full:
-        if not _passive(obs) or not single_continue(obs, button):
-            return PageRead((button.label,))
+        passive = _passive(obs)
+        if not passive or not single_continue(obs, button):
+            safe = passive and single_continue(obs, button, navigation_only=True)
+            return PageRead((button.label,), controls={"继续": button} if safe else {})
         if full:
-            # A clean continuation never certifies a payout. Keep unexplained
-            # rows in the raw risk report and let the wallet verify the balance.
             mixed = _mixed_cards(obs, root, read_line, button)
             if not mixed or mixed[2]:
                 return PageRead((button.label,), controls={"继续": button})

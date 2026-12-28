@@ -53,8 +53,11 @@ def visible_probe_pages(pages: tuple[str, ...], frame: Any, provider: PageRoiPro
     if close.point is not None or (close.candidate and close.artwork_center is None):
         return ()
     dimmed = is_modal_top_bar_dimmed(frame, bgr=True)
+    # A fading finish can have a dark sky behind the top bar. The result reader
+    # still requires the personal timer, a lit Continue control and no modal.
     allowed = tuple(p for p in dict.fromkeys(pages)
-                    if (not dimmed or p in _DIMMED_PROBE_PAGES) and provider.has_page(p))
+                    if (not dimmed or p in _DIMMED_PROBE_PAGES or (layout.is_ultrawide and p == "solo_result"))
+                    and provider.has_page(p))
     # read_roi_batch masks the overlap only. The recognizer still has to find its
     # exact control and the gateway rejects a covered tap on this same capture.
     if cover := capture_overlay(frame):

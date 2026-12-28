@@ -201,9 +201,9 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "triple_offer": PageRoiSet("triple_offer", (
         _RESULT_HDR_ROI,
         _RESULT_COINS_ROI,
-        _OFFER_BANNER_ROI,
-        AnchorRoi("triple_payout", (505, 474, 880, 566), "center", "center"),
-        _OFFER_AD_ROI,
+        replace(_OFFER_BANNER_ROI, ultrawide_pad=(46, 0, 0, 52)),
+        AnchorRoi("triple_payout", (505, 474, 880, 566), "center", "center", ultrawide_pad=(42, 46, 0, 0)),
+        replace(_OFFER_AD_ROI, ultrawide_pad=(82, 48, 0, 0)),
         _CONTINUE_ROI,
     )),
     "weekend_reward_card": PageRoiSet("weekend_reward_card", (

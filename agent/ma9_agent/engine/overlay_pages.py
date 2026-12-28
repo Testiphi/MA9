@@ -6,6 +6,7 @@ Game Center splash ad, and generic notices) stays modular and reusable across al
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 
 from ..account_conflict import account_conflict_from_ocr
@@ -317,6 +318,30 @@ def _ticket_prompt(obs):
     return PageRead(("event_tickets_empty",), {"reason": "event_tickets_empty"}, {"X": _icon("X", cross)})
 
 
+def clipped_trade_continue(obs: Observation) -> Control | None:
+    """Resolve a cropped left-hand trade badge only for the same white receipt control."""
+    from .common_pages import _continue, _passive
+    from .menu_evidence import navigation_modal
+    from .receipt_mixed import needs_bundle, single_continue
+
+    layout = action_layout(obs.frame)
+    if not layout or not needs_bundle(obs) or not _passive(obs):
+        return None
+    caption = only(w for w in obs.evidence.words if "价格" in w.text)
+    if (not caption or not re.fullmatch(r"(?:交易|易)?价格:?", caption.text)
+            or caption.x > layout.active_left + .18 * layout.active_width):
+        return None
+    button = _continue(obs)
+    if not button or not single_continue(obs, button, navigation_only=True):
+        return None
+    # single_continue verifies the pink ribbon and the button, including its margins.
+    # Retain every other row for modal review and all raw rows for the balance check.
+    rows = tuple(r for r in obs.rows if compact(r.get("text")) != caption.text)
+    if len(rows) + 1 != len(obs.rows) or navigation_modal(replace(obs, rows=rows)):
+        return None
+    return button
+
+
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
     if detect_mp_match_phase(obs.rows) != "unknown":
@@ -328,6 +353,8 @@ def purchase(obs: Observation):
         return _huawei_sdk_ad(obs) if not popup else None
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((900, 70, 1220, 270), "center", v_anchor="center")
     mark = only(w for w in obs.evidence.region(area, .40) if w.text.upper() in {"X", "×", "✕"})
+    if popup.reason == "unverified_receipt_control" and obs.once(clipped_trade_continue):
+        return None
     if popup.reason == "unresolved_spend_overlay":
         return _offer_cross(obs, mark)
     close_target = popup.target if popup.action == Action.CLICK_CLOSE_X else None

@@ -16,7 +16,7 @@ from typing import Any, Callable, Sequence
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
 from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
 from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
-from .result_candidates import read_only_result, result_regions
+from .result_candidates import pending_transition, read_only_result, result_regions
 
 
 class Outdated(RuntimeError):
@@ -70,6 +70,7 @@ class Observer:
         self._roi_hint: str | None = None
         self._roi_misses = 0
         self._full_only: str | None = None
+        self._deferred_probe = False
 
     def _is_covered(self, page: str) -> bool:
         """True when another catalog page covers ``page`` (e.g. a generic fallback like ``menu``)."""
@@ -185,8 +186,12 @@ class Observer:
             return None
         seen = self._read_regions(shot, rects)
         if (seen is None or seen.page not in allowed or seen.spec is None or seen.spec.modal or seen.spec.hazard
-                or seen.read.incomplete_fields() or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
-                or probe_has_prompt(seen)):
+                or seen.read.incomplete_fields() or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER):
+            return None
+        if not self._deferred_probe and (pending := pending_transition(seen, self._probe_pages)) is not None:
+            self._deferred_probe = True
+            return pending
+        if probe_has_prompt(seen):
             return None
         if seen.read.prefer_full_ocr:
             self._full_only = seen.page

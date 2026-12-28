@@ -220,7 +220,11 @@ def navigation_risk(seen, target):
     decline = (seen.page in {"offer", "triple_offer"} and target == seen.read.controls.get("错失机会")
                and label in {"放弃", "错失机会"})
     if not close and not decline and (shop or obs.once(navigation_modal)):
-        return RiskReport(Risk.DIALOG, ("purchase_panel",))
+        from .overlay_pages import clipped_trade_continue
+
+        if (shop or seen.page != "receipt" or label != "继续" or target != seen.read.controls.get(label)
+                or target != obs.once(clipped_trade_continue)):
+            return RiskReport(Risk.DIALOG, ("purchase_panel",))
     if not close and not decline and (seen.spec.hazard or seen.spec.modal):
         return seen.risk
     tile = (seen.page in {"home", "hub"} and target.point[1] >= obs.frame.shape[0]-120)
