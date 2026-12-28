@@ -347,7 +347,11 @@ class MobileHoldTests(unittest.TestCase):
             phone.before_capture = changed
             with self.subTest(fail=fail), patch.object(Budget, "write", side_effect=interfere), self.assertRaises(Halt):
                 phone.run()
-            self.assertEqual(len(phone.taps), 1)
+            if fail == "no_return":
+                # Unchanged scoreboard inside submission window performs idempotent retries until expiry.
+                self.assertGreater(len(phone.taps), 1)
+            else:
+                self.assertEqual(len(phone.taps), 1)
             self.assertTrue(phone.report["attempted"])
             self.assertFalse(phone.report["submitted"] or (phone.week / "submit.verified").exists())
             with self.assertRaises(Halt):

@@ -101,6 +101,20 @@ def recovered_finish(sample, original, expected):
     return point
 
 
+def _has_spend_or_danger(frame, rows, layout) -> bool:
+    # A dimmed retry quote on the board can be split into two boxes behind the error.
+    # Only disregard the exact left-hand caption. Keep every price and the whole modal.
+    left = layout.roi_xywh_to_canvas((45, 610, 300, 105), "left", v_anchor="bottom")
+    prompts = merged([r for r in rows if compact(r.get("text")) not in ("重新开始", "重新开始1")
+                      or not inside(center(r, frame=frame), left)])
+    return bool(
+        SPEND.search(spend_text(rows, frame=frame))
+        or _DANGER.search(prompts)
+        or store_grid(rows, frame=frame)
+        or is_forbidden_purchase_visual(frame, bgr=True)
+    )
+
+
 def response(sample):
     """Resolve the foreground before classifying the still-readable scoreboard behind it."""
     frame, rows = sample.frame, sample.words
@@ -116,15 +130,20 @@ def response(sample):
     message = "".join(s for s, _ in middle)
     if _OVER.search(message):
         return "ended", None
+    close = layout.roi_xywh_to_canvas((950, 148, 255, 170), "center", v_anchor="center")
     if not (_ERROR.search(text) or _SYNC.search(text)):
-        return None, None
-    # A dimmed retry quote on the board can be split into two boxes behind the error.
-    # Only disregard the exact left-hand caption. Keep every price and the whole modal.
-    left = layout.roi_xywh_to_canvas((45, 610, 300, 105), "left", v_anchor="bottom")
-    prompts = merged([r for r in rows if compact(r.get("text")) not in ("重新开始", "重新开始1")
-                      or not inside(center(r, frame=frame), left)])
-    if (SPEND.search(spend_text(rows, frame=frame)) or _DANGER.search(prompts)
-            or store_grid(rows, frame=frame) or is_forbidden_purchase_visual(frame, bgr=True)):
+        if not is_modal_top_bar_dimmed(frame, bgr=True):
+            return None, None
+        point = find_modal_pink_close_x(frame, bgr=True)
+        if not (inside(point, close) and _uncovered(frame, point, 38, 38)):
+            return None, None
+        if _has_spend_or_danger(frame, rows, layout):
+            raise Halt("spend_or_refill_prompt")
+        from .engine.menu_evidence import _two_buttons
+        if _two_buttons(frame, layout):
+            return None, None
+        return "error", point
+    if _has_spend_or_danger(frame, rows, layout):
         raise Halt("spend_or_refill_prompt")
     # Sync can last tens of seconds during the Sunday rush. Never tap through it.
     if not _ERROR.search(message):
@@ -133,7 +152,6 @@ def response(sample):
     if not is_modal_top_bar_dimmed(frame, bgr=True) or _two_buttons(frame, layout):
         return "wait", None
     point = find_modal_pink_close_x(frame, bgr=True)
-    close = layout.roi_xywh_to_canvas((950, 148, 255, 170), "center", v_anchor="center")
     if inside(point, close) and _uncovered(frame, point, 38, 38):
         return "error", point
     area = layout.roi_xywh_to_canvas((455, 400, 370, 160), "center", v_anchor="center")

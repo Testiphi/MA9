@@ -208,3 +208,35 @@ class ScheduledSubmissionTests(TestCase):
             self.assertEqual(phone.report["reason"], EXPIRED if ended else "ranked_lobby_observed")
             self.assertEqual((phone.week/"submit.verified").exists(), not ended)
             self.assertEqual((phone.week/"submit.expired").exists(), ended)
+
+    def test_dimmed_non_spend_modal_dismisses_via_pink_x_and_resubmits_while_blocking_spend_and_two_buttons(self):
+        generic_notice = modal("网络波动，活动数据刷新完成", caption="活动公告")
+        kind, pt = response(observation(generic_notice))
+        self.assertEqual(kind, "error")
+        self.assertLessEqual(max(abs(pt[i] - CROSS[i]) for i in (0, 1)), 2)
+
+        # Two-button dialog MUST NOT be dismissed even with a pink close X.
+        def paint_two_btns(frame):
+            frame[208:512, 149:1130] = (70, 44, 8)
+            paint_close(frame, *CROSS, size=50)
+            frame[440:515, 290:540] = (230, 230, 230)
+            frame[440:515, 740:990] = (20, 240, 180)
+
+        two_btn_modal = Scene(
+            [word("活动提示", (190, 225, 159, 41)), word("普通消息", (491, 380, 180, 35))],
+            blue=None, coins=None, paint=paint_two_btns,
+        )
+        self.assertEqual(response(observation(two_btn_modal)), (None, None))
+
+        # Spend or account modal with pink X MUST halt immediately.
+        for bad in ("购买特惠礼包", "另一台设备登录"):
+            with self.subTest(bad=bad), self.assertRaises(Halt):
+                response(observation(modal(bad, caption="提示")))
+
+        # End-to-end replay: generic dimmed non-spend modal -> close X -> retry finish -> ranked lobby!
+        ui = Replay([retained()]*4 + [generic_notice, retained(), lobby(), lobby()])
+        res = ui.play(self.root / "generic_notice")
+        self.assertEqual(res.stop_reason, "ranked_lobby_observed")
+        self.assertEqual([ui.clicks[0], ui.clicks[-1]], [SUBMIT, SUBMIT])
+        self.assertEqual(len(ui.clicks), 3)
+        self.assertEqual(res.history[-1]["submit_attempts"], 2)

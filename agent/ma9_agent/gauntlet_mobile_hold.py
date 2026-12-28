@@ -383,7 +383,7 @@ class MobileDefenseHold:
                 raise Halt(_BAD_RESULT)
             point = recovered_finish(sample, proof[-1], intent["result"])
             authorize()
-            if not nearby(point, proof[-1]) or self.window.until_end() <= 0:
+            if not nearby(point, proof[-1]) or not self.window.retry_window_open():
                 raise Halt(_UNCONFIRMED)
             self.io.tap(point, _UNCONFIRMED)
 

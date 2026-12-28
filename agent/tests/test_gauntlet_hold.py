@@ -350,7 +350,7 @@ class HoldFlowTest(unittest.TestCase):
                 self.assertFalse(ui.clicks)
 
     def test_uncertain_receipt_and_click_error_reserve_the_only_attempt(self):
-        for pages in ([], [retained()]*10, [lobby(tickets=4), lobby(tickets=5)],
+        for pages in ([], [Scene([], blue=None, coins=None)], [lobby(tickets=4), lobby(tickets=5)],
                       [lobby(tickets=4, coins=9000001)], [opponents()]):
             with self.subTest(pages=len(pages)), TemporaryDirectory() as tmp:
                 ui = Replay([retained()]*4 + pages)
@@ -365,6 +365,32 @@ class HoldFlowTest(unittest.TestCase):
                     restart = Replay([page])
                     self.assertEqual(restart.play(Path(tmp)).stop_reason, "hold_submit_unverified")
                     self.assertFalse(restart.clicks)
+
+    def test_swallowed_submit_retries_idempotently_and_waits_through_unknown_loading(self):
+        # 1) Initial click swallowed on unchanged scoreboard -> retries after ~1.8s and lands in lobby.
+        ui = Replay([retained()]*4 + [retained()]*24 + [lobby(tickets=5)]*2)
+        summary = ui.play(self.root)
+        self.assertEqual(summary.stop_reason, "ranked_lobby_observed")
+        self.assertGreaterEqual(len(ui.inputs), 2)
+        self.assertGreaterEqual(summary.history[-1]["submit_attempts"], 2)
+
+        # 2) Post-click unknown/black loading frames for ~10s (<18s budget) wait without back or extra click.
+        with TemporaryDirectory() as tmp:
+            ui_load = Replay([retained()]*4 + [Scene([], blue=None, coins=None)]*120 + [lobby(tickets=5)]*2)
+            summary_load = ui_load.play(Path(tmp))
+            self.assertEqual(summary_load.stop_reason, "ranked_lobby_observed")
+            self.assertEqual(ui_load.inputs, [DUE])
+
+        # 3) Persistent unchanged scoreboard retries until beijing_clock 60s grace closes, then halts safely.
+        with TemporaryDirectory() as tmp:
+            ui_stuck = Replay([retained()]*4 + [retained()]*900, start=DUE + timedelta(seconds=55), value="23:44:55")
+            summary_stuck = ui_stuck.play(Path(tmp))
+            self.assertEqual(summary_stuck.stop_reason, "hold_submit_unverified")
+            self.assertGreater(len(ui_stuck.inputs), 2)
+            self.assertFalse((Path(tmp)/"gauntlet-hold/20261220/submit.verified").exists())
+            restart = Replay([retained()])
+            self.assertEqual(restart.play(Path(tmp)).stop_reason, "hold_submit_unverified")
+            self.assertFalse(restart.clicks)
 
     def test_file_io_fails_closed_both_sides_of_the_click(self):
         from ma9_agent.gauntlet_budget import Budget

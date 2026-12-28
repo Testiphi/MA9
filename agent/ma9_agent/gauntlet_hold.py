@@ -19,6 +19,9 @@ DEFAULT_CLOCK = "23:44:00"
 MAX_LATENESS = 5
 REVIEW_LEAD = .65
 IDLE_INTERVAL_MS = 100
+SUBMIT_RESEND_INTERVAL_S = 1.8
+UNKNOWN_WAIT_BUDGET_S = 18.0
+BEIJING_CLOCK_RETRY_GRACE_S = 60.0
 _CLOCK = re.compile(r"23:4[34]:[0-5][0-9]")
 _LAP = re.compile(r"([0-2][0-9]):([0-5][0-9])\.(\d{3})")
 
@@ -105,6 +108,17 @@ class SundayWindow:
         if self.event_end is not None:
             return self.event_end - self.monotonic()
         return (self.cutoff - now).total_seconds()
+
+    def retry_window_open(self) -> bool:
+        """Allow idempotent submission retries until event end, plus up to 60s grace on beijing_clock."""
+        rem = self.until_end()
+        if self.event_end is not None:
+            return rem > 0
+        return rem > -BEIJING_CLOCK_RETRY_GRACE_S
+
+    def receipt_expired(self) -> bool:
+        rem = self.until_end()
+        return rem < (-20.0 if self.event_end is not None else -(BEIJING_CLOCK_RETRY_GRACE_S + 15.0))
 
     def remaining(self):
         seconds = self.until_end()
@@ -233,12 +247,13 @@ def _verify_pair(io, sample, classify, expected):
 
 
 def _receipt(io, classify, *, window, retry, before_input, record):
-    """Observe sync, close only identified server errors, then retry the unchanged scoreboard."""
+    """Observe sync, close safe non-spend modals, and idempotently retry unchanged scoreboard in window."""
     from .gauntlet_daily_fsm import GauntletScreenState as Screen
     previous = None
     retry_ready = False
-    uncertain = 0
     close_pending = False
+    last_tap_t = window.monotonic()
+    unknown_since = None
     while True:
         io.wait(.08 if retry_ready or previous is None else .16)
         current, kind, point = io.read_return()
@@ -247,8 +262,8 @@ def _receipt(io, classify, *, window, retry, before_input, record):
             return None
         if kind:
             previous = None
-            uncertain = 0
-            if window.until_end() < -20:
+            unknown_since = None
+            if window.receipt_expired():
                 raise Halt("hold_submit_unverified")
             if kind == "error":
                 if not close_pending:
@@ -256,6 +271,7 @@ def _receipt(io, classify, *, window, retry, before_input, record):
                     io.tap(point, "hold_error_close_failed")
                     record["server_errors"] = record.get("server_errors", 0) + 1
                     retry_ready = close_pending = True
+                    last_tap_t = window.monotonic()
                 else:
                     close_pending = False
             continue
@@ -267,26 +283,36 @@ def _receipt(io, classify, *, window, retry, before_input, record):
         if (page.screen is Screen.RANKED_LOBBY and "满级车辆的额外图纸" in text
                 and "多余的卡牌将被兑换为红" in text
                 and PRICE_OR_CONFIRMATION.findall(text) == ["兑换"]):
-            if window.until_end() < -20:
+            if window.receipt_expired():
                 raise Halt("hold_submit_unverified")
             previous = None
+            unknown_since = None
             continue
         if PRICE_OR_CONFIRMATION.search(text):
             raise Halt("hold_submit_unverified")
-        if page.screen is Screen.QUALIFICATION_RESULTS and retry_ready and window.until_end() > 0:
-            retry(current)
-            record["submit_attempts"] = record.get("submit_attempts", 1) + 1
-            retry_ready = False
+        if page.screen is Screen.QUALIFICATION_RESULTS:
             previous = None
+            unknown_since = None
+            now_t = window.monotonic()
+            in_window = window.retry_window_open()
+            if in_window and (retry_ready or (now_t - last_tap_t) >= SUBMIT_RESEND_INTERVAL_S):
+                retry(current)
+                record["submit_attempts"] = record.get("submit_attempts", 1) + 1
+                retry_ready = False
+                last_tap_t = window.monotonic()
+                continue
+            if (not in_window and (now_t - last_tap_t) >= SUBMIT_RESEND_INTERVAL_S) or window.receipt_expired():
+                raise Halt("hold_submit_unverified")
             continue
-        if page.screen in (Screen.UNKNOWN, Screen.QUALIFICATION_RESULTS):
+        if page.screen is Screen.UNKNOWN:
             previous = None
-            uncertain += 1
-            if uncertain >= 10 and not retry_ready:
-                raise Halt("hold_submit_unverified")
-            if window.until_end() < -20:
+            now_t = window.monotonic()
+            if unknown_since is None:
+                unknown_since = now_t
+            if (now_t - unknown_since) >= UNKNOWN_WAIT_BUDGET_S or window.receipt_expired():
                 raise Halt("hold_submit_unverified")
             continue
+        unknown_since = None
         if page.screen is not Screen.RANKED_LOBBY:
             raise Halt("hold_submit_unverified")
         if (page.tickets_max != 5 or type(page.tickets_cur) is not int or not 0 <= page.tickets_cur <= 5):
@@ -373,7 +399,7 @@ def hold_and_submit(io, sample, classify, window, root, step):
     def again(fresh):
         confirmed = recovered_finish(fresh, target, expected)
         authorize()
-        if not nearby(confirmed, target) or window.until_end() <= 0:
+        if not nearby(confirmed, target) or not window.retry_window_open():
             raise Halt("hold_submit_unverified")
         io.tap(confirmed, "hold_submit_unverified")
 
