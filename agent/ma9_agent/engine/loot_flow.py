@@ -10,24 +10,11 @@ from typing import Any, Callable, Mapping, Protocol
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .evidence import Car, Control, Risk, Sighting
-from .gallery_semantics import next_preview
+from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
-    BUSY,
-    INTERRUPTS,
-    MENUS,
-    RESULTS,
-    SETTLE_EFFECTS,
-    Drive,
-    accepted,
-    dismiss_server_error,
-    entered,
-    go,
-    loaded,
-    press,
-    reselect,
-    result,
-    returned,
+    BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
+    entered, go, loaded, press, reselect, result, returned,
 )
 from .nav import make_navigate_state
 from .recovery import Fault, FaultError
@@ -68,6 +55,8 @@ class LootRound:
     gallery_sweeps: int = 0
     gallery_since: float | None = None
     preview_requested: bool = False
+    preview_target: Control | None = None
+    entry_attempts: int = 0
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
     preview_retries: int = 0
@@ -111,12 +100,19 @@ def at_daily_gallery(run: Run, now) -> Any:
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "战利品入口" in controls:
-        run.memo.preview_uncertain = False
-        run.memo.preview_uncertain_at = None
-        # An acknowledged entry can arrive at the end of a slow gallery scan.
-        # Start a fresh hub observation budget only for the actual Enter action.
-        destination = "entry_wait" if controls["战利品入口"].label == "进入" else None
-        return Press("战利品入口", Effect.OPEN, then=destination)
+        memo = getattr(run, "memo", None)
+        if memo is not None:
+            memo.preview_uncertain = False
+            memo.preview_uncertain_at = None
+        if controls["战利品入口"].label != "进入":
+            return Press("战利品入口", Effect.OPEN)
+        if getattr(memo, "entry_attempts", 0) >= 2:
+            return Fail(Fault.HOST, "loot_entry_unconfirmed")
+
+        def entered_gallery(_facts, _sent):
+            memo.entry_attempts += 1
+
+        return Press("战利品入口", Effect.OPEN, then="entry_wait", on_dispatch=entered_gallery)
     if getattr(run.memo, "preview_uncertain", False):
         at = run.clock.monotonic()
         if getattr(run.memo, "preview_uncertain_at", None) is None:
@@ -128,15 +124,20 @@ def at_daily_gallery(run: Run, now) -> Any:
         run.memo.preview_retries += 1
         run.memo.preview_uncertain = run.memo.preview_requested = False
         run.memo.preview_uncertain_at = None
-    if getattr(run.memo, "preview_requested", False) or now.facts.get("loot_selected"):
+    card = controls.get("战利品卡片")
+    requested = getattr(run.memo, "preview_requested", False)
+    if now.facts.get("loot_selected") or (requested and not retry_unchanged_preview(run, now, card)):
         if run.watched >= 9 and run.streak >= 3:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
         return Wait("waiting_for_loot_title")
     if "战利品卡片" in controls:
         def selected(_facts, sent):
-            run.memo.preview_requested = True
-            run.memo.preview_uncertain = not sent
-            run.memo.preview_uncertain_at = None if sent else run.clock.monotonic()
+            if requested:
+                run.memo.preview_retries += 1
+            run.memo.preview_requested, run.memo.preview_target = True, card
+            # Once an acknowledged tap has been retried, wait for entry even if that retry is uncertain.
+            run.memo.preview_uncertain = not sent and not requested
+            run.memo.preview_uncertain_at = run.clock.monotonic() if run.memo.preview_uncertain else None
         return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")

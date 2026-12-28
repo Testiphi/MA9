@@ -10,7 +10,7 @@ from ..daily_gallery_art import gallery_line
 from ..screen_evidence import compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, capture_overlay
-from .evidence import Control
+from .evidence import Control, Risk
 
 _CLOCK = re.compile(r"\d{1,2}(?:天\d{1,2}小时|小时\d{1,2}分|分\d{1,2}秒)")
 _CTA = re.compile("领取|确认|购买|进入|开始|比赛|充值|广告|解锁|继续|兑换|价格|支付|补充|[¥￥$€£]")
@@ -193,6 +193,15 @@ def enter_control(obs, read_line=None):
                    and re.search(r"\d|购买|确认|领取|支付|[¥￥$€£]", w.text) for w in obs.evidence.words)):
         return None
     return Control("进入", hit.point, (round(hit.width)+24, round(hit.height)+16), navigates=True)
+
+
+def retry_unchanged_preview(run, seen, target):
+    """A sent tap may have landed during a transition. Retry only the same inert artwork once."""
+    previous = run.memo.preview_target
+    return (previous is not None and not run.memo.preview_retries and previous.same(target)
+            and not seen.facts.get("loot_selected") and seen.complete and not seen.read.provisional
+            and not seen.obs.ocr_reused and seen.obs.reused_from is None and seen.raw.level == Risk.CLEAR
+            and run.streak >= 3 and seen.obs.at - run.last_input_at >= 3.0)
 
 
 def next_preview(run, seen):
