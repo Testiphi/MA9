@@ -62,6 +62,7 @@ _GRADLE_VER_RE = re.compile(r'versionName\s*=\s*"([0-9]+(?:\.[0-9]+)*)')
 DEFAULT_RULE_FILES: tuple[str, ...] = (
     "data/sources/daily_loot_rules.json",
     "data/sources/live_events.json",
+    "data/sources/mp_reward_pools.json",
     "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
     "data/sources/apk_legacy_track_aliases.json",

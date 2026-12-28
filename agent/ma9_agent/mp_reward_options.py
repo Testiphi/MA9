@@ -12,18 +12,38 @@ from .task_options import attachment
 KINDS = {"blueprint":"图纸", "decal":"车贴"}
 
 
+def _check_car_id(value):
+    if not isinstance(value, str) or not re.fullmatch("car_[0-9a-f]{16}", value):
+        raise ValueError("动态奖励车型编号无效")
+    return value
+
+
 def checked_choices(values):
+    """Validate blueprint/decal choices: single ``car_<16hex>`` string OR ordered priority list."""
     if values is None:
         return {}
     if not isinstance(values, dict) or set(values).difference(KINDS):
         raise ValueError("动态奖励设置无效")
     chosen = {}
-    for kind,value in values.items():
-        if value == "":
+    for kind, value in values.items():
+        if value == "" or value == []:
             continue
-        if not isinstance(value,str) or not re.fullmatch("car_[0-9a-f]{16}",value):
+        if isinstance(value, str):
+            chosen[kind] = _check_car_id(value)
+        elif isinstance(value, (list, tuple)):
+            if len(value) > 32:
+                raise ValueError("动态奖励候选列表过长")
+            ordered = []
+            seen = set()
+            for item in value:
+                cid = _check_car_id(item)
+                if cid not in seen:
+                    seen.add(cid)
+                    ordered.append(cid)
+            if ordered:
+                chosen[kind] = ordered
+        else:
             raise ValueError("动态奖励车型编号无效")
-        chosen[kind] = value
     return chosen
 
 
@@ -67,26 +87,36 @@ class CatalogPicker:
     def __init__(self, root, choices):
         self.titles = _titles(Path(root))
         self.choices = checked_choices(choices)
-        if any(key not in self.titles for key in self.choices.values()):
+        self._ordered = {
+            kind: ((val,) if isinstance(val, str) else tuple(val))
+            for kind, val in self.choices.items()
+        }
+        if any(cid not in self.titles for ids in self._ordered.values() for cid in ids):
             raise ValueError("动态奖励车型已不在车辆目录中，请重新选择")
 
     def __call__(self, _candidates):
         # The initial popup does not establish a complete or stationary row.
         return None
 
+    def _matches(self, target_id, label, maker):
+        full = self.titles[target_id]
+        if _key(maker) + label == full or label == full:
+            return True
+        # Trust a model without its maker only if no other vehicle has the
+        # same suffix. In particular GT must never mean a GT3 or CLK-GTR.
+        return bool(
+            not maker and len(label) >= 5 and full.endswith(label)
+            and sum(name.endswith(label) for name in self.titles.values()) == 1
+        )
+
     def rank(self, model, maker="", kind="blueprint"):
-        target = self.choices.get(kind)
-        if not target:
+        targets = self._ordered.get(kind)
+        if not targets:
             return 1
         label = _key(model)
         if not label:
-            return 1
-        full = self.titles[target]
-        if _key(maker)+label==full or label==full:
-            return 0
-        # Trust a model without its maker only if no other vehicle has the
-        # same suffix. In particular GT must never mean a GT3 or CLK-GTR.
-        if (not maker and len(label)>=5 and full.endswith(label)
-                and sum(name.endswith(label) for name in self.titles.values())==1):
-            return 0
-        return 1
+            return max(1, len(targets))
+        for idx, target_id in enumerate(targets):
+            if self._matches(target_id, label, maker):
+                return idx
+        return max(1, len(targets))

@@ -132,6 +132,23 @@ def _validate_loot_rules_schema(doc: Mapping[str, Any]) -> None:
                 _validate_loot_actions(v_spec.get("actions"), f"{key}.{v_key}")
 
 
+def _validate_mp_reward_pools_schema(doc: Mapping[str, Any]) -> None:
+    pools = doc.get("pools")
+    if doc.get("schema_version") != 1 or not isinstance(pools, list) or not pools:
+        raise ValueError("invalid mp_reward_pools top-level schema")
+    for pool in pools:
+        if (not isinstance(pool, dict)
+                or not isinstance(pool.get("id"), str) or not pool["id"].strip()
+                or pool.get("kind") not in ("blueprint", "decal")
+                or not isinstance(pool.get("title"), str) or not pool["title"].strip()
+                or not isinstance(pool.get("candidates"), list) or not pool["candidates"]):
+            raise ValueError("invalid mp_reward_pools pool entry")
+        for cand in pool["candidates"]:
+            cid = cand.get("id") if isinstance(cand, dict) else None
+            if not isinstance(cid, str) or not re.fullmatch(r"car_[0-9a-f]{16}", cid):
+                raise ValueError(f"invalid mp_reward_pools candidate id: {cid!r}")
+
+
 def _validate_json_bytes(norm: str, data: bytes) -> None:
     try:
         text = data.decode("utf-8")
@@ -155,6 +172,8 @@ def _validate_json_bytes(norm: str, data: bytes) -> None:
     elif name == "live_events.json":
         from .live_events import validate_live_events_schema
         validate_live_events_schema(doc)
+    elif name == "mp_reward_pools.json":
+        _validate_mp_reward_pools_schema(doc)
     elif name == "vehicle_catalog.json":
         if not isinstance(doc.get("vehicles"), list) or not doc["vehicles"]:
             raise ValueError("invalid vehicle_catalog schema")

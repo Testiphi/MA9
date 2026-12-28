@@ -607,7 +607,13 @@ internal class OverlayConsoleTabs(
         }
     }
 
-    private val rewardSelector by lazy { RewardSelector(context, config) { actions.onConfigMutated() } }
+    private val rewardSelector by lazy {
+        RewardSelector(
+            context = context,
+            config = config,
+            dataRoot = java.io.File(rawContext.filesDir, "ma9_data"),
+        ) { actions.onConfigMutated() }
+    }
 
     // Direct worker cycle scope state (UI rendering delegated to OverlayCycleHelper).
     private var cycleScope = OverlayCycleHelper.SCOPE_ALL

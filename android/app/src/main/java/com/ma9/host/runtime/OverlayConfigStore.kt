@@ -75,6 +75,7 @@ class OverlayConfigStore internal constructor(
         private const val KEY_MP_TRIAL_ALLOW_WEAK = "mp_trial_allow_weak_fallback"
         private const val KEY_MP_WEEKEND_STOP_MILESTONE = "mp_weekend_stop_at_milestone"
         private const val KEY_MP_WEEKEND_CAR_SLOTS = "car_slots_mp_weekend"
+        private const val KEY_MP_REWARD_POOL_CHOICES = "mp_reward_pool_choices_v1"
 
         val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
         val MP_TASK_TO_EVENT = linkedMapOf(
@@ -735,10 +736,78 @@ class OverlayConfigStore internal constructor(
         else if (id.matches(Regex("car_[0-9a-f]{16}"))) prefs.edit().putString(key, id).apply()
     }
 
-    fun rewardChoices() = JSONObject().apply {
+    private fun readPoolChoicesObject(): JSONObject {
+        val raw = prefs.getString(KEY_MP_REWARD_POOL_CHOICES, null) ?: return JSONObject()
+        return runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+    }
+
+    fun preferredPoolChoice(poolId: String): String {
+        val entry = readPoolChoicesObject().optJSONObject(poolId) ?: return ""
+        val id = entry.optString("car", "")
+        return if (id.matches(Regex("car_[0-9a-f]{16}"))) id else ""
+    }
+
+    fun setPreferredPoolChoice(poolId: String, type: RewardType, id: String) {
+        if (poolId.isBlank()) return
+        val root = readPoolChoicesObject()
+        if (id.isEmpty()) {
+            root.remove(poolId)
+        } else if (id.matches(Regex("car_[0-9a-f]{16}"))) {
+            root.put(poolId, JSONObject().put("kind", type.key).put("car", id))
+        } else {
+            return
+        }
+        if (root.length() == 0) {
+            prefs.edit().remove(KEY_MP_REWARD_POOL_CHOICES).apply()
+        } else {
+            prefs.edit().putString(KEY_MP_REWARD_POOL_CHOICES, root.toString()).apply()
+        }
+    }
+
+    fun clearAllRewardChoices(type: RewardType) {
+        setPreferredReward(type, "")
+        val root = readPoolChoicesObject()
+        val toRemove = mutableListOf<String>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (root.optJSONObject(k)?.optString("kind") == type.key) toRemove.add(k)
+        }
+        for (k in toRemove) root.remove(k)
+        if (root.length() == 0) {
+            prefs.edit().remove(KEY_MP_REWARD_POOL_CHOICES).apply()
+        } else {
+            prefs.edit().putString(KEY_MP_REWARD_POOL_CHOICES, root.toString()).apply()
+        }
+    }
+
+    fun preferredRewardList(type: RewardType, poolOrder: List<String> = emptyList()): List<String> {
+        val out = LinkedHashSet<String>()
+        val root = readPoolChoicesObject()
+        val visited = HashSet<String>()
+        fun collectPool(pid: String) {
+            if (!visited.add(pid)) return
+            val entry = root.optJSONObject(pid) ?: return
+            if (entry.optString("kind") != type.key) return
+            val id = entry.optString("car", "")
+            if (id.matches(Regex("car_[0-9a-f]{16}"))) out.add(id)
+        }
+        for (pid in poolOrder) collectPool(pid)
+        val keys = root.keys()
+        while (keys.hasNext()) collectPool(keys.next())
+        val fallback = preferredReward(type)
+        if (fallback.matches(Regex("car_[0-9a-f]{16}"))) out.add(fallback)
+        return out.toList()
+    }
+
+    fun rewardChoices(poolOrder: List<String> = emptyList()) = JSONObject().apply {
         for (type in RewardType.values()) {
-            val id = preferredReward(type)
-            if (id.isNotEmpty()) put(type.key, id)
+            val ids = preferredRewardList(type, poolOrder)
+            when (ids.size) {
+                0 -> Unit
+                1 -> put(type.key, ids[0])
+                else -> put(type.key, JSONArray(ids))
+            }
         }
     }
 

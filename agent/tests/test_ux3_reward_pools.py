@@ -1,0 +1,106 @@
+"""Tests for UX-3 hot-updatable mp_reward_pools.json and multi-priority CatalogPicker."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from ma9_agent.engine.resource_pack import ResourceResolver, install_override_pack, validate_resource_payload
+from ma9_agent.mp_reward_options import CatalogPicker, checked_choices
+from ma9_agent.mp_reward_strip import choose
+from test_mp_reward_strip import window
+from tools import build_rule_pack as brp
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Ux3RewardPoolsTests(unittest.TestCase):
+    def test_mp_reward_pools_json_all_ids_valid_and_thumbnails_within_budget(self):
+        pools_path = ROOT / "data/sources/mp_reward_pools.json"
+        raw = pools_path.read_bytes()
+        validate_resource_payload("data/sources/mp_reward_pools.json", raw)
+        doc = json.loads(raw.decode("utf-8"))
+        catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+        valid_ids = {v["id"] for v in catalog}
+        thumb_dir = ROOT / "assets/resource/image/ui/rewards"
+        total_thumb_bytes = 0
+        seen_thumbs: set[Path] = set()
+        for pool in doc["pools"]:
+            kind = pool["kind"]
+            self.assertIn(kind, ("blueprint", "decal"))
+            for cand in pool["candidates"]:
+                self.assertIn(cand["id"], valid_ids, cand)
+                thumb = thumb_dir / f"{cand['id']}_{kind}.webp"
+                self.assertTrue(thumb.is_file(), f"missing Clean-Room WebP: {thumb}")
+                if thumb not in seen_thumbs:
+                    seen_thumbs.add(thumb)
+                    data = thumb.read_bytes()
+                    self.assertEqual(data[:4], b"RIFF")
+                    self.assertEqual(data[8:12], b"WEBP")
+                    total_thumb_bytes += len(data)
+        self.assertGreater(total_thumb_bytes, 0)
+        self.assertLess(total_thumb_bytes, 150 * 1024)
+
+    def test_checked_choices_and_catalog_picker_support_ordered_priority_lists(self):
+        catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+        by_title = {v["title"]: v["id"] for v in catalog}
+        vanda = by_title["Vanda Electrics Dendrobium"]
+        gt3rs = by_title["Porsche 911 GT3 RS"]
+        mclaren_gt = by_title["McLaren GT"]
+
+        # Single string preserves exact legacy string representation
+        self.assertEqual(checked_choices({"blueprint": vanda}), {"blueprint": vanda})
+        # Ordered list deduplicates preserving priority order
+        self.assertEqual(
+            checked_choices({"blueprint": [vanda, gt3rs, vanda], "decal": [mclaren_gt]}),
+            {"blueprint": [vanda, gt3rs], "decal": [mclaren_gt]},
+        )
+        # Empty list omitted cleanly
+        self.assertEqual(checked_choices({"blueprint": []}), {})
+        # Invalid list items still rejected
+        for bad in ({"blueprint": ["car"]}, {"blueprint": [vanda, "bad"]}, {"blueprint": [123]}):
+            with self.assertRaises(ValueError):
+                checked_choices(bad)
+
+        picker = CatalogPicker(ROOT, {"blueprint": [vanda, gt3rs], "decal": [mclaren_gt]})
+        self.assertEqual(picker.rank("Vanda Electrics Dendrobium"), 0)
+        self.assertEqual(picker.rank("Porsche 911 GT3 RS"), 1)
+        self.assertEqual(picker.rank("Bugatti Chiron"), 2)
+        self.assertEqual(picker.rank("GT", "McLaren", "decal"), 0)
+        self.assertGreater(picker.rank("GT", "McLaren", "blueprint"), 0)
+
+        # Tier-2 pack (contains gt3rs + non-priority cars, not vanda) picks gt3rs cleanly when complete!
+        cards, _ = window(0, 130, [None, None, None, None, None])
+        c_other = replace(cards[0], kind="blueprint", model="CHIRON", maker="BUGATTI")
+        c_tier2 = replace(cards[3], kind="blueprint", model="911GT3RS", maker="PORSCHE")
+        self.assertEqual(choose([c_other, cards[1], cards[2], c_tier2, cards[4]], picker, True), 3)
+        # If both vanda (rank 0) and gt3rs (rank 1) appear, vanda wins immediately even before complete!
+        c_tier1 = replace(cards[2], kind="blueprint", model="DENDROBIUM", maker="VANDAELECTRICS")
+        self.assertEqual(choose([c_other, cards[1], c_tier1, c_tier2, cards[4]], picker, False), 2)
+
+    def test_rule_pack_includes_and_validates_mp_reward_pools(self):
+        self.assertIn("data/sources/mp_reward_pools.json", brp.DEFAULT_RULE_FILES)
+        with self.assertRaises(ValueError):
+            validate_resource_payload("data/sources/mp_reward_pools.json", b'{"schema_version":1,"pools":[]}')
+        with self.assertRaises(ValueError):
+            validate_resource_payload(
+                "data/sources/mp_reward_pools.json",
+                json.dumps({
+                    "schema_version": 1,
+                    "pools": [{"id": "p", "kind": "blueprint", "title": "t", "candidates": [{"id": "bad"}]}],
+                }).encode("utf-8"),
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            res = brp.build_rule_pack(repo_root=ROOT, out_dir=Path(tmp) / "out", pack_version="2026.12.28-ux3")
+            self.assertIn("data/sources/mp_reward_pools.json", res["files"])
+            data_dir = Path(tmp) / "data"
+            st = install_override_pack(res["pack_path"], data_dir)
+            self.assertTrue(st["valid"])
+            resolved = ResourceResolver(ROOT, data_dir).resolve_resource("data/sources/mp_reward_pools.json")
+            self.assertTrue(str(resolved).startswith(str((data_dir / "overrides").resolve())))
+
+
+if __name__ == "__main__":
+    unittest.main()

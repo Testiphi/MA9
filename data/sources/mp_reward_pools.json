@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "season_label": "经典多人里程碑自选池",
+  "updated_at": "2026-12-28",
+  "pools": [
+    {
+      "id": "bp_tier_mid",
+      "kind": "blueprint",
+      "title": "中段图纸自选包（青铜~白金）",
+      "note": "里程碑前期包常见候选，点选本档优先车型",
+      "candidates": [
+        { "id": "car_32a110aa2c73b696", "grade": "B", "label": "风籁 · Mazda Furai" },
+        { "id": "car_fb82811a2d6e1d9b", "grade": "B", "label": "玛莎 · Maserati Alfieri" },
+        { "id": "car_a49ee3f96290d23b", "grade": "B", "label": "讴歌 · Acura 2017 NSX" },
+        { "id": "car_d711970ead8502df", "grade": "B", "label": "迈凯伦GT · McLaren GT" },
+        { "id": "car_d8e95d7c699b2bba", "grade": "B", "label": "Mercedes-Benz SLR McLaren" },
+        { "id": "car_b71cb9e56fecf867", "grade": "B", "label": "Aston Martin DBS Superleggera" }
+      ]
+    },
+    {
+      "id": "bp_tier_high",
+      "kind": "blueprint",
+      "title": "高段图纸自选包（翡翠~钻石）",
+      "note": "里程碑中后段常见 A/S 级候选，可与中段独立勾选",
+      "candidates": [
+        { "id": "car_4a32660b2aecc559", "grade": "A", "label": "大五菱 · Chevrolet Corvette ZR1" },
+        { "id": "car_17d688ba88478367", "grade": "A", "label": "阿波罗n · Apollo N" },
+        { "id": "car_373cbeb3631af1a1", "grade": "A", "label": "超级快 · Ferrari 812 Superfast" },
+        { "id": "car_7ac5fadb42c90364", "grade": "A", "label": "埃文塔多 · Aventador SV Coupe" },
+        { "id": "car_319f06e44deda868", "grade": "A", "label": "绿蛙 · Porsche 911 GT3 RS" },
+        { "id": "car_0830cf5cbe5608e6", "grade": "B", "label": "小牛 · Huracan EVO Spyder" }
+      ]
+    },
+    {
+      "id": "bp_tier_top",
+      "kind": "blueprint",
+      "title": "顶段图纸自选包（精英~传奇）",
+      "note": "里程碑高分档常见 S 级图纸，优先于下方兜底",
+      "candidates": [
+        { "id": "car_f6f480da8fa60c6a", "grade": "S", "label": "万达 · Vanda Electrics Dendrobium" },
+        { "id": "car_baf60c33b3c3e4cc", "grade": "S", "label": "狼王 · W Motors Fenyr Supersport" },
+        { "id": "car_11472e1b5db2fc8d", "grade": "S", "label": "自燃 · Zenvo TS1 GT Anniversary" },
+        { "id": "car_a300cff262f93ba1", "grade": "S", "label": "Vision 1789" },
+        { "id": "car_7e37e1e6b9b2cf33", "grade": "S", "label": "Pagani Huayra BC" },
+        { "id": "car_f7f5bc5f07338b3b", "grade": "S", "label": "肥龙 · Bugatti Chiron" }
+      ]
+    },
+    {
+      "id": "decal_season",
+      "kind": "decal",
+      "title": "当期车贴自选池",
+      "note": "里程碑车贴轮盘常见候选，遇到车贴自选时按优先车命中",
+      "candidates": [
+        { "id": "car_d711970ead8502df", "grade": "B", "label": "迈凯伦GT · McLaren GT" },
+        { "id": "car_20330b61a38c076d", "grade": "C", "label": "Porsche 911 GT3 R Rennsport" },
+        { "id": "car_319f06e44deda868", "grade": "A", "label": "绿蛙 · Porsche 911 GT3 RS" },
+        { "id": "car_f6f480da8fa60c6a", "grade": "S", "label": "万达 · Vanda Electrics Dendrobium" },
+        { "id": "car_baf60c33b3c3e4cc", "grade": "S", "label": "狼王 · W Motors Fenyr Supersport" },
+        { "id": "car_11472e1b5db2fc8d", "grade": "S", "label": "自燃 · Zenvo TS1 GT Anniversary" }
+      ]
+    }
+  ]
+}

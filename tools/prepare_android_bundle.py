@@ -37,6 +37,7 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/vehicle_recognition.json", "sources/vehicle_recognition.json"),
     ("sources/daily_loot_rules.json", "sources/daily_loot_rules.json"),
     ("sources/live_events.json", "sources/live_events.json"),
+    ("sources/mp_reward_pools.json", "sources/mp_reward_pools.json"),
     # Also present in the standard rule manifest. Include the public metadata so
     # an identical online pack cannot shadow the built-in rules after an upgrade.
     ("sources/apk_legacy_track_aliases.json", "sources/apk_legacy_track_aliases.json"),
