@@ -23,6 +23,8 @@ internal object OverlayDisplayGeometry {
         val heightPx: Int,
         val densityDpi: Int,
         val rotation: Int = DisplayGeometryResolver.ROTATION_0,
+        val safeLeft: Int = 0,
+        val safeRight: Int = 0,
     ) {
         val density: Float
             get() = (if (densityDpi > 0) densityDpi else 320) / 160f
@@ -54,7 +56,23 @@ internal object OverlayDisplayGeometry {
             heightPx = resolved.displayHeight,
             densityDpi = resolved.displayDpi,
             rotation = resolved.rotation,
+            safeLeft = physicalInset(resolved.safeInsetLeft720p, resolved),
+            safeRight = physicalInset(resolved.safeInsetRight720p, resolved),
         )
+
+    private fun physicalInset(px: Int, geometry: DisplayGeometryResolver.ResolvedDisplayGeometry) =
+        kotlin.math.ceil(px * geometry.displayWidth.toDouble() / geometry.captureWidth.coerceAtLeast(1)).toInt()
+
+    fun racePeek(display: DisplayBounds): PanelRect? {
+        val pad = display.dp(6f)
+        val right = display.widthPx - display.safeRight - pad
+        val left = max(display.widthPx / 2, display.safeLeft + pad)
+        val top = display.dp(28f)
+        val width = min(right - left, display.dp(154f))
+        val height = min(display.heightPx / 2 - top - pad, display.dp(40f))
+        if (width < display.dp(92f) || height < display.dp(28f)) return null
+        return PanelRect(right - width, top, width, height, display.isLandscape, true)
+    }
 
     fun computeExpandedSize(display: DisplayBounds): Pair<Int, Int> {
         val sw = max(1, display.widthPx)
@@ -148,6 +166,19 @@ internal object OverlayDisplayGeometry {
         }
         val rawY = max((shortSide * yRatio).toInt(), display.dp(36f))
         return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
+    }
+
+    /** Preserve a requested capsule by moving it below the HUD before falling back to the ball. */
+    fun preferredPill(
+        display: DisplayBounds, state: HostRunState, x: Int, y: Int, width: Int, height: Int,
+    ): Pair<Int, Int>? {
+        pillForState(display, state, x, y, width, height)?.let { return it }
+        val below = (display.heightPx * .19f).toInt()
+        val pad = display.dp(4f)
+        val left = display.safeLeft + pad
+        val right = display.widthPx - display.safeRight - width - pad
+        if (right < left || below + height > display.heightPx / 2) return null
+        return pillForState(display, state, x.coerceIn(left, right), below, width, height)
     }
 
     /** Apply to saved and live positions. Null selects the edge ball for this run only. */

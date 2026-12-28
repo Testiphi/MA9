@@ -330,13 +330,25 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     @Volatile
     private var lastTaskLabelCache: String = ""
 
+    @Volatile private var raceInFlight = false
+
+    private fun updateRaceInFlight(inFlight: Boolean) {
+        raceInFlight = inFlight && runningFlag.get() && !EmergencyStopBus.isStopping()
+        overlayController.setRaceInFlight(raceInFlight)
+    }
+
     private val stateBusListener: (HostRunState, String?) -> Unit = { newState, detail ->
+        if (newState == HostRunState.STOPPING || newState == HostRunState.STOPPED || newState == HostRunState.IDLE) {
+            updateRaceInFlight(false)
+        }
         val taskLbl = currentActiveLabel().ifEmpty { lastTaskLabelCache }
         when (newState) {
             HostRunState.PAUSED -> {
+                captureManager.cancelPendingCapture()
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { inputBackend.releaseAll() }
-                val msg = "已暂停：$taskLbl（点▶继续或■停止）"
+                val msg = if (detail == "overlay_inspect_hold") com.ma9.host.overlay.OverlayInteraction.HOLD_HINT
+                    else "已暂停：$taskLbl（点▶继续或■停止）"
                 publishState(HostRunState.PAUSED, msg)
                 broadcastLog("[暂停] $msg")
             }
@@ -430,6 +442,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     overlayController.nudgeCompositor()
                 }
             },
+            onGeometryChanged = { overlayController.captureGeometryChanged() },
             onProjectionRevoked = {
                 mainHandler.post {
                     refillConfirmation.cancel()
@@ -457,6 +470,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
                 override fun onPauseOrResume() {
                     togglePauseOrResume()
+                }
+
+                override fun onInspectionClosed() {
+                    // Auto-collapse must never acknowledge a WAITING_INPUT recovery or toggle a running task.
+                    if (EmergencyStopBus.currentState() != HostRunState.PAUSED) return
+                    overlayController.prepareRun()
+                    if (!inputSuspendController.activeRunRequiresInput || inputSuspendController.evaluateNow()) {
+                        EmergencyStopBus.resume("user_resume")
+                    }
                 }
 
                 override fun finishCycleAction(): (() -> Unit)? {
@@ -779,10 +801,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING -> EmergencyStopBus.pause("user_pause")
             HostRunState.PAUSED -> {
+                overlayController.prepareRun()
                 if (inputSuspendController.activeRunRequiresInput) inputSuspendController.resumeByUser()
                 else EmergencyStopBus.resume("user_resume")
             }
-            HostRunState.WAITING_INPUT -> inputSuspendController.resumeByUser()
+            HostRunState.WAITING_INPUT -> {
+                overlayController.prepareRun()
+                inputSuspendController.resumeByUser()
+            }
             else -> Unit
         }
     }
@@ -827,6 +853,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         confirmed: List<TicketRefillPolicy.Request>? = null,
         confirmedDue: OffsetDateTime? = null,
     ) {
+        if (!overlayController.allowLaunch()) return
         if (refillConfirmation.showing || defenseConfirmation.showing) return
         huntAdvice.cancel()
         val defense = runCatching { GauntletDefensePolicy.request(items, fromOverlay) }.getOrElse {
@@ -956,6 +983,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         val finishSignal = if (cycleRequest?.optString("mode") == "race") AtomicBoolean(false) else null
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
+        updateRaceInFlight(false)
+        overlayController.prepareRun()
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
@@ -1094,6 +1123,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         onLootConfirmed = { session, rounds, coins, rate ->
                             loot?.confirmed(session, rounds, coins, rate)
                         },
+                        raceInFlightChanged = ::updateRaceInFlight,
                         onRaceStart = { city, track -> routeRecorder.start(city, track) },
                         onRaceAction = { progress, action, durationMs ->
                             routeRecorder.record(progress, action, durationMs.toLong())
@@ -1108,7 +1138,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     )
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
-                    val result = bridge.runTask(item.taskId, params, rotation)
+                    val result = try {
+                        bridge.runTask(item.taskId, params, rotation)
+                    } finally {
+                        updateRaceInFlight(false)
+                    }
                     val report = result.optJSONObject("report")
                     val status = result.optString("status")
                     val proof = when {

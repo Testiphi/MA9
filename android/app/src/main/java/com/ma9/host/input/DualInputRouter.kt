@@ -58,7 +58,16 @@ class DualInputRouter(
     private var degradedUntilMs: Long = Long.MIN_VALUE
     private var probeInFlight: Boolean = false
 
-    private class HeldContact(val backend: InputBackend, val epoch: Long)
+    private class HeldContact(val backend: InputBackend, val epoch: Long) {
+        var busy = false
+        var cancelled = false
+    }
+
+    private var releasesInProgress = 0
+    @Volatile private var releaseVersion = 0L
+    private val invalidationListener: () -> Unit = {
+        releaseMatching { !EmergencyStopBus.inputStillCurrent(it.epoch) }
+    }
 
     private val heldContacts = mutableMapOf<Int, HeldContact>()
 
@@ -67,7 +76,7 @@ class DualInputRouter(
 
     internal fun selectMode(next: InputMode): Boolean = synchronized(stateLock) {
         if (mode == next) return true
-        if (heldContacts.isNotEmpty() || EmergencyStopBus.currentState() !in
+        if (releasesInProgress != 0 || heldContacts.isNotEmpty() || EmergencyStopBus.currentState() !in
             setOf(HostRunState.IDLE, HostRunState.STOPPED)) return false
         mode = next
         degradedToAccessibility = false
@@ -134,9 +143,23 @@ class DualInputRouter(
         capturedAt: Long = EmergencyStopBus.captureEpoch(),
         multitouch: Boolean = false,
     ): InputBackend? {
+        val beforeProbe = synchronized(stateLock) {
+            if (releasesInProgress != 0) return null
+            releaseVersion
+        }
+        val selected = chooseBackend(capturedAt, multitouch)
+        return selected?.takeIf { releaseVersion == beforeProbe }
+    }
+
+    private fun chooseBackend(capturedAt: Long, multitouch: Boolean): InputBackend? {
+        releaseMatching { !EmergencyStopBus.inputStillCurrent(it.epoch) }
         if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
         pinned()?.let { only ->
-            if ((multitouch && !only.supportsMultitouch) || !canDispatch(only, capturedAt)) return null
+            if (!only.isReady()) {
+                releaseMatching { it.backend === only && it.epoch == capturedAt }
+                return null
+            }
+            if ((multitouch && !only.supportsMultitouch) || !EmergencyStopBus.inputStillCurrent(capturedAt)) return null
             return wrapSelected(only, capturedAt)
         }
 
@@ -147,9 +170,7 @@ class DualInputRouter(
                 if (multitouch && held !== shizuku) return null
                 return wrapSelected(held, capturedAt)
             }
-            synchronized(stateLock) {
-                heldContacts.values.removeAll { it.epoch == capturedAt && it.backend === held }
-            }
+            releaseMatching { it.epoch == capturedAt && it.backend === held }
         }
 
         if (multitouch) {
@@ -214,6 +235,7 @@ class DualInputRouter(
      *   - [touchDown] / [touchMove] stay on [accessibility] so in-race holds never jitter across channels.
      */
     private fun wrapHalfOpenProbe(capturedAt: Long): InputBackend = object : InputBackend {
+        private val version = releaseVersion
         override val name: String get() = accessibility.name
         override val supportsMultitouch: Boolean get() = false
         override fun isReady(): Boolean = shizuku.isReady() || accessibility.isReady()
@@ -246,10 +268,10 @@ class DualInputRouter(
         }
 
         override fun touchDown(x: Int, y: Int, contact: Int): Boolean =
-            wrapSelected(accessibility, capturedAt).touchDown(x, y, contact)
+            dispatchContact(accessibility, capturedAt, version, contact, down = true) { accessibility.touchDown(x, y, contact) }
 
         override fun touchMove(x: Int, y: Int, contact: Int): Boolean =
-            wrapSelected(accessibility, capturedAt).touchMove(x, y, contact)
+            dispatchContact(accessibility, capturedAt, version, contact, down = false) { accessibility.touchMove(x, y, contact) }
 
         override fun touchUp(contact: Int): Boolean = this@DualInputRouter.touchUp(contact)
 
@@ -260,6 +282,7 @@ class DualInputRouter(
         backend: InputBackend,
         capturedAt: Long,
     ): InputBackend = object : InputBackend {
+        private val version = releaseVersion
         override val name: String get() = backend.name
         override val supportsMultitouch: Boolean get() = backend.supportsMultitouch
         override fun isReady(): Boolean = backend.isReady()
@@ -280,26 +303,11 @@ class DualInputRouter(
             backend.swipe(x1, y1, x2, y2, durationMs, contact)
         }
 
-        override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
-            if (!canDispatch(backend, capturedAt)) return false
-            val hold = synchronized(stateLock) {
-                val owner = heldBackend(capturedAt)
-                if (owner != null && owner !== backend) return false
-                HeldContact(backend, capturedAt).also { heldContacts[contact] = it }
-            }
-            val accepted = EmergencyStopBus.inputStillCurrent(capturedAt) && backend.touchDown(x, y, contact)
-            if (!accepted) {
-                synchronized(stateLock) { heldContacts.remove(contact, hold) }
-            }
-            return accepted
-        }
+        override fun touchDown(x: Int, y: Int, contact: Int): Boolean =
+            dispatchContact(backend, capturedAt, version, contact, down = true) { backend.touchDown(x, y, contact) }
 
-        override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
-            if (!canDispatch(backend, capturedAt)) return false
-            val hold = synchronized(stateLock) { heldContacts[contact] } ?: return false
-            return hold.backend === backend && hold.epoch == capturedAt &&
-                EmergencyStopBus.inputStillCurrent(capturedAt) && backend.touchMove(x, y, contact)
-        }
+        override fun touchMove(x: Int, y: Int, contact: Int): Boolean =
+            dispatchContact(backend, capturedAt, version, contact, down = false) { backend.touchMove(x, y, contact) }
 
         override fun touchUp(contact: Int): Boolean = this@DualInputRouter.touchUp(contact)
 
@@ -432,15 +440,86 @@ class DualInputRouter(
     override fun touchMove(x: Int, y: Int, contact: Int): Boolean =
         selectForInput()?.touchMove(x, y, contact) == true
 
+    // Reserve a slot across IPC. Never hold stateLock while calling a backend: releaseAll
+    // must still be able to cancel a DOWN whose Binder reply has not yet arrived.
+    private fun dispatchContact(
+        backend: InputBackend, epoch: Long, version: Long, slot: Int, down: Boolean, send: () -> Boolean,
+    ): Boolean {
+        if (version != releaseVersion || slot !in 0..9) return false
+        if (!canDispatch(backend, epoch)) {
+            if (version != releaseVersion) return false
+            releaseMatching { it.backend === backend && it.epoch == epoch }
+            return false
+        }
+        val hold = synchronized(stateLock) {
+            if (version != releaseVersion || releasesInProgress != 0 || !EmergencyStopBus.inputStillCurrent(epoch)) return false
+            val previous = heldContacts[slot]
+            if (down) {
+                if (previous != null || heldContacts.values.any { it.backend !== backend }) return false
+                EmergencyStopBus.addInvalidationListener(invalidationListener)
+                HeldContact(backend, epoch).also { heldContacts[slot] = it }
+            } else {
+                if (previous == null || previous.cancelled || previous.busy ||
+                    previous.epoch != epoch || previous.backend !== backend) return false
+                previous
+            }.also { it.busy = true }
+        }
+        val sent = runCatching { EmergencyStopBus.inputStillCurrent(epoch) && send() }.getOrDefault(false)
+        synchronized(stateLock) {
+            hold.busy = false
+            if (sent && version == releaseVersion && !hold.cancelled && EmergencyStopBus.inputStillCurrent(epoch)) return true
+            hold.cancelled = true
+        }
+        releaseSlot(slot, hold)
+        return false
+    }
+
+    private fun releaseSlot(slot: Int, hold: HeldContact): Boolean {
+        synchronized(stateLock) {
+            if (heldContacts[slot] !== hold) return true
+            hold.cancelled = true
+            if (hold.busy) return true // dispatchContact owns the compensating UP.
+            hold.busy = true
+        }
+        try {
+            return runCatching { hold.backend.touchUp(slot) }.getOrDefault(false)
+        } finally {
+            synchronized(stateLock) {
+                heldContacts.remove(slot, hold)
+                if (heldContacts.isEmpty()) EmergencyStopBus.removeInvalidationListener(invalidationListener)
+            }
+        }
+    }
+
+    private fun releaseMatching(matches: (HeldContact) -> Boolean) {
+        val cancelled = synchronized(stateLock) {
+            if (heldContacts.isEmpty()) return
+            heldContacts.filterValues(matches).also { contacts ->
+                contacts.values.forEach { it.cancelled = true }
+            }
+        }
+        cancelled.forEach { (slot, hold) -> releaseSlot(slot, hold) }
+    }
+
+    internal fun backendDisconnected(backend: InputBackend) = releaseMatching { it.backend === backend }
+
     override fun touchUp(contact: Int): Boolean {
-        val hold = synchronized(stateLock) { heldContacts.remove(contact) }
-        return hold?.backend?.touchUp(contact) ?: true
+        if (contact !in 0..9) return false
+        val hold = synchronized(stateLock) { heldContacts[contact] } ?: return true
+        return releaseSlot(contact, hold)
     }
 
     override fun releaseAll() {
-        synchronized(stateLock) { heldContacts.clear() }
-        // Auto can have outstanding contacts on either backend. Pinned modes never cross channels.
-        if (mode != InputMode.SHIZUKU) runCatching { accessibility.releaseAll() }
-        if (mode != InputMode.ACCESSIBILITY) runCatching { shizuku.releaseAll() }
+        synchronized(stateLock) {
+            releaseVersion++
+            releasesInProgress++
+        }
+        try {
+            releaseMatching { true }
+            if (mode != InputMode.SHIZUKU) runCatching { accessibility.releaseAll() }
+            if (mode != InputMode.ACCESSIBILITY) runCatching { shizuku.releaseAll() }
+        } finally {
+            synchronized(stateLock) { releasesInProgress-- }
+        }
     }
 }

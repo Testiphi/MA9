@@ -45,6 +45,7 @@ class PythonBridge(
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    private val raceInFlightChanged: (Boolean) -> Unit = {},
     private val onRaceStart: (String, String) -> Unit = { _, _ -> },
     private val onRaceAction: (Int, String, Int) -> Unit = { _, _, _ -> },
     private val onLogMessage: (String) -> Unit,
@@ -68,7 +69,14 @@ class PythonBridge(
                 captureEpoch = -1L
                 inputGeometry = null
                 lastRgbaBytes = ByteArray(0)
+                EmergencyStopBus.awaitComposition()
                 val epoch = EmergencyStopBus.captureEpoch()
+                if (epoch < 0L) {
+                    when (EmergencyStopBus.currentState()) {
+                        HostRunState.PAUSED, HostRunState.WAITING_INPUT, HostRunState.RUNNING -> continue
+                        else -> error("stopped")
+                    }
+                }
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
                 } catch (err: IllegalStateException) {
@@ -77,7 +85,7 @@ class PythonBridge(
                     }
                     throw err
                 }
-                if (!EmergencyStopBus.inputStillCurrent(epoch)) continue
+                if (!EmergencyStopBus.inputStillCurrent(epoch) || !EmergencyStopBus.acceptsFrame(frame.timestampNs)) continue
                 // Freeze the overlay area with the frame, before any UI transition.
                 val overlay = captureManager.scaleRectToCapture(
                     overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
@@ -91,15 +99,24 @@ class PythonBridge(
             }
         }
 
-        fun takeLastRgbaBytes(): ByteArray = lastRgbaBytes
+        private fun requireCurrentFrame() {
+            check(!EmergencyStopBus.waitIfPausedOrStopping() && EmergencyStopBus.inputStillCurrent(captureEpoch)) { "capture_stale" }
+        }
+
+        fun takeLastRgbaBytes(): ByteArray {
+            requireCurrentFrame()
+            return lastRgbaBytes
+        }
 
         fun getDisplaySize(): IntArray = intArrayOf(
             captureManager.displayWidth,
             captureManager.displayHeight,
         )
 
-        fun ocrDetectBgr(pixels: ByteArray, width: Int, height: Int, threshold: Double): ByteArray =
-            checkNotNull(ocrEngine) { "OCR 未就绪" }.detectBgr(pixels, width, height, threshold.toFloat())
+        fun ocrDetectBgr(pixels: ByteArray, width: Int, height: Int, threshold: Double): ByteArray {
+            requireCurrentFrame()
+            return checkNotNull(ocrEngine) { "OCR 未就绪" }.detectBgr(pixels, width, height, threshold.toFloat())
+        }
 
         fun ocrLinesBgr(
             pixels: ByteArray,
@@ -107,7 +124,10 @@ class PythonBridge(
             padded: Int,
             model: String,
             classes: Int,
-        ): ByteArray = checkNotNull(ocrEngine) { "OCR 未就绪" }.linesBgr(pixels, widths, padded, model, classes)
+        ): ByteArray {
+            requireCurrentFrame()
+            return checkNotNull(ocrEngine) { "OCR 未就绪" }.linesBgr(pixels, widths, padded, model, classes)
+        }
 
         private fun mayInput(): Boolean {
             if (requiresInput && waitIfPausedOrStopping()) return false
@@ -184,8 +204,11 @@ class PythonBridge(
         private fun isRequiredInputReady(): Boolean =
             inputSuspendController?.isCurrentlyReady() ?: inputBackend.isReady()
 
-        fun isInputReady(): Boolean =
-            !requiresInput || (isRequiredInputReady() && EmergencyStopBus.captureEpoch() >= 0L)
+        fun isInputReady(): Boolean {
+            if (!requiresInput) return true
+            EmergencyStopBus.awaitComposition()
+            return isRequiredInputReady() && EmergencyStopBus.captureEpoch() >= 0L
+        }
 
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 
@@ -194,7 +217,12 @@ class PythonBridge(
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
 
-        fun onRaceStart(city: String, track: String) = onRaceStart.invoke(city, track)
+        fun onRaceInFlight(inFlight: Boolean) = raceInFlightChanged(inFlight)
+
+        fun onRaceStart(city: String, track: String) {
+            onRaceInFlight(true)
+            onRaceStart.invoke(city, track)
+        }
 
         fun onRaceAction(progress: Int, action: String, durationMs: Int) =
             onRaceAction.invoke(progress, action, durationMs)

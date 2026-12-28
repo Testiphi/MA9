@@ -34,6 +34,7 @@ internal class OverlayPrefs internal constructor(
         const val CONFLICT_60M = "60m"
         val VALID_CONFLICT_POLICIES = OverlayConfigStore.VALID_CONFLICT_POLICIES
 
+        private const val KEY_RUN_COLLAPSE_MODE = "overlay_ui_run_collapse_mode"
         private const val KEY_DOCK_MODE = "overlay_ui_dock_mode"
         private const val KEY_DIM_ON_RUN = "overlay_ui_dim_screen_on_run"
         private const val KEY_LOW_BATTERY_PCT = "overlay_ui_low_battery_stop_pct"
@@ -62,6 +63,12 @@ internal class OverlayPrefs internal constructor(
         set(value) {
             val clean = if (value == DOCK_BALL) DOCK_BALL else DOCK_PILL
             prefs.edit().putString(KEY_DOCK_MODE, clean).apply()
+        }
+
+    var runCollapseMode: String
+        get() = if (prefs.getString(KEY_RUN_COLLAPSE_MODE, dockMode) == DOCK_BALL) DOCK_BALL else DOCK_PILL
+        set(value) {
+            prefs.edit().putString(KEY_RUN_COLLAPSE_MODE, if (value == DOCK_BALL) DOCK_BALL else DOCK_PILL).apply()
         }
 
     var dimScreenOnRun: Boolean

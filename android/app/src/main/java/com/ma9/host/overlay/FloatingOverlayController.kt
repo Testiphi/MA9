@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.doOnPreDraw
 import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
 import com.ma9.host.capture.PrimaryDisplayReader
@@ -52,6 +53,7 @@ class FloatingOverlayController(
         fun onRunSingleTask(taskId: String, params: JSONObject)
         fun onRunQueue(items: List<OverlayConfigStore.QueuedTask>)
         fun onPauseOrResume()
+        fun onInspectionClosed()
         fun finishCycleAction(): (() -> Unit)?
         fun onRestartLast()
         fun onClearLogs()
@@ -70,7 +72,7 @@ class FloatingOverlayController(
         fun onQueueConfigChanged() {}
     }
 
-    private enum class OverlayMode { BALL, PILL, EXPANDED }
+    private enum class OverlayMode { BALL, PILL, EXPANDED, RACE_PEEK }
 
     companion object {
 
@@ -84,7 +86,7 @@ class FloatingOverlayController(
             val copy = JSONObject(params.toString())
             controller.mainHandler.post {
                 if (activeInstance === controller && controller.callbacks.isProjectionReady()) {
-                    controller.callbacks.onRunSingleTask("basic_cycle", copy)
+                    if (controller.allowLaunch()) controller.callbacks.onRunSingleTask("basic_cycle", copy)
                 }
             }
             return true
@@ -115,6 +117,8 @@ class FloatingOverlayController(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var compactPill: CompactPillView? = null
     private var dockBall: DockBallView? = null
+    private var peekCard: View? = null
+    private var inspectHint: TextView? = null
     private var expandedContainer: LinearLayout? = null
     private var consoleTabs: OverlayConsoleTabs? = null
 
@@ -149,9 +153,7 @@ class FloatingOverlayController(
     private var builtForCompactChrome: Boolean = false
     private var lastExpandedWidth: Int = 0
     private var lastExpandedHeight: Int = 0
-    private var lastDisplayWidth: Int = 0
-    private var lastDisplayHeight: Int = 0
-    private var lastDisplayRotation: Int = -1
+    private var lastDisplay: OverlayDisplayGeometry.DisplayBounds? = null
     private var displayListenerRegistered: Boolean = false
 
     private val displaySettleRunnable = Runnable { syncDisplayGeometryIfChanged() }
@@ -172,6 +174,108 @@ class FloatingOverlayController(
     private var queueIndex: Int = 0
     private var queueTotal: Int = 0
     private val startGuard = OverlayStartGuard()
+
+    @Volatile private var raceInFlight = false
+    private var inspecting = false
+    private var touchingPanel = false
+    private val collapseTimer = Runnable {
+        if (mode == OverlayMode.RACE_PEEK) collapse()
+        else if (inspecting && isExpanded) {
+            if (touchingPanel || isEditingText()) resetInspectionTimer() else collapse()
+        }
+    }
+
+    private fun isEditingText(): Boolean {
+        if (!isFocusableForIme) return false
+        val root = rootFrame ?: return false
+        if (Build.VERSION.SDK_INT >= 30) {
+            val visible = root.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())
+            if (visible != null) return visible
+        }
+        return root.findFocus()?.onCheckIsTextEditor() == true
+    }
+
+    private fun resetInspectionTimer() {
+        if (!inspecting) return
+        mainHandler.removeCallbacks(collapseTimer)
+        mainHandler.postDelayed(collapseTimer, OverlayInteraction.INSPECT_HOLD.timeoutMs)
+    }
+
+    private fun clearInspection() {
+        inspecting = false
+        touchingPanel = false
+        mainHandler.removeCallbacks(collapseTimer)
+    }
+
+    private fun collapsedMode(running: Boolean = currentState != HostRunState.IDLE && currentState != HostRunState.STOPPED): OverlayMode {
+        val preference = if (running) prefs.runCollapseMode else prefs.dockMode
+        return if (preference == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
+    }
+
+    private fun openConsole() {
+        if (rootFrame == null || isExpanded) return
+        when (OverlayInteraction.forOpen(EmergencyStopBus.currentState(), raceInFlight)) {
+            OverlayInteraction.RACE_PEEK -> {
+                setMode(OverlayMode.RACE_PEEK)
+                return
+            }
+            OverlayInteraction.INSPECT_HOLD -> {
+                if (!EmergencyStopBus.pause("overlay_inspect_hold")) return
+                inspecting = true
+                resetInspectionTimer()
+            }
+            OverlayInteraction.CONSOLE -> Unit
+        }
+        setMode(OverlayMode.EXPANDED)
+    }
+
+    private fun collapse() {
+        val resume = inspecting && EmergencyStopBus.currentState() == HostRunState.PAUSED
+        clearInspection()
+        setMode(collapsedMode())
+        if (resume) callbacks.onInspectionClosed()
+    }
+
+    internal fun setRaceInFlight(inFlight: Boolean) {
+        raceInFlight = inFlight
+        mainHandler.post {
+            if (raceInFlight && isExpanded) collapse()
+            if (!raceInFlight && mode == OverlayMode.RACE_PEEK) collapse()
+        }
+    }
+
+    // Reserve before waking the worker or enqueuing UI work.
+    private fun compose(change: () -> Unit) {
+        val ticket = EmergencyStopBus.beginComposition()
+        mainHandler.post {
+            change()
+            val root = rootFrame
+            if (root == null || !root.isAttachedToWindow || root.visibility != View.VISIBLE) {
+                EmergencyStopBus.commitComposition(ticket)
+            } else {
+                // Post from pre-draw so even a deferred measure/layout finishes before the 220 ms starts.
+                root.doOnPreDraw {
+                    mainHandler.post { EmergencyStopBus.commitComposition(ticket) }
+                }
+                root.invalidate()
+            }
+        }
+    }
+
+    internal fun prepareRun() = compose {
+        if (!inspecting || EmergencyStopBus.currentState() != HostRunState.PAUSED) {
+            clearInspection()
+            setMode(collapsedMode(running = true))
+        }
+    }
+
+    internal fun captureGeometryChanged() = compose { syncDisplayGeometryIfChanged() }
+
+    internal fun allowLaunch(): Boolean {
+        if (startGuard.allowLaunch()) return true
+        Toast.makeText(context, "刚结束运行，防误触保护中", Toast.LENGTH_SHORT).show()
+        return false
+    }
 
     private var pillX: Int = 0
     private var pillY: Int = 0
@@ -214,10 +318,15 @@ class FloatingOverlayController(
      * Zero-flicker transparent stealth used during post-race settlement / pack reveal where
      * top-center banners span the upper band; keeps window VISIBLE so emergency stop stays alive.
      */
+    @Volatile private var requestedStealth = false
+
+    @Synchronized
     fun setCaptureStealth(stealth: Boolean) {
-        mainHandler.post {
-            if (captureStealth == stealth) return@post
+        if (requestedStealth == stealth) return
+        requestedStealth = stealth
+        compose {
             captureStealth = stealth
+            if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
             applyCollapsedAlpha()
             syncWindowTouchFlags()
         }
@@ -248,9 +357,7 @@ class FloatingOverlayController(
             config.setTaskChecked("screen_probe", false)
 
             val display = readDisplayBounds()
-            lastDisplayWidth = display.widthPx
-            lastDisplayHeight = display.heightPx
-            lastDisplayRotation = display.rotation
+            lastDisplay = display
 
             val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
             builtForLandscape = expandedRect.isLandscape
@@ -261,10 +368,24 @@ class FloatingOverlayController(
             panelY = expandedRect.y
             val pillFits = resolveInitialPillPosition(display)
 
-            val root = FrameLayout(themedContext)
+            val root = object : FrameLayout(themedContext) {
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    if (inspecting) {
+                        touchingPanel = event.actionMasked != MotionEvent.ACTION_UP &&
+                            event.actionMasked != MotionEvent.ACTION_CANCEL
+                        resetInspectionTimer()
+                    }
+                    return super.dispatchTouchEvent(event)
+                }
+
+                override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_SCROLL) resetInspectionTimer()
+                    return super.dispatchGenericMotionEvent(event)
+                }
+            }
             val pill = CompactPillView(
                 context = themedContext,
-                onExpandConsole = { setMode(OverlayMode.EXPANDED) },
+                onExpandConsole = ::openConsole,
                 onMinimizeToBall = { setMode(OverlayMode.BALL) },
                 onPrimaryAction = { handleCompactPrimaryClick() },
                 onStopAction = { triggerStopFromOverlay() },
@@ -293,9 +414,10 @@ class FloatingOverlayController(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
+            peekCard = buildRacePeek().also { root.addView(it) }
             root.addView(expanded, FrameLayout.LayoutParams(expandedRect.width, expandedRect.height))
 
-            val startMode = if (!pillFits || prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
+            val startMode = if (!pillFits) OverlayMode.BALL else collapsedMode()
             // The queue label and run controls can change the measured width after first layout.
             pill.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> keepTitleClear() }
             mode = startMode
@@ -353,18 +475,13 @@ class FloatingOverlayController(
 
     fun toggleExpanded() {
         mainHandler.post {
-            setExpanded(!isExpanded)
+            setExpanded(!isExpanded && mode != OverlayMode.RACE_PEEK)
         }
     }
 
     fun setExpanded(expand: Boolean) {
         mainHandler.post {
-            if (expand) {
-                setMode(OverlayMode.EXPANDED)
-            } else {
-                val collapsedTarget = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
-                setMode(collapsedTarget)
-            }
+            if (expand) openConsole() else collapse()
         }
     }
 
@@ -376,9 +493,11 @@ class FloatingOverlayController(
         queueIndex: Int = 0,
         queueTotal: Int = 0,
     ) {
+        startGuard.onStateChanged(state)
         mainHandler.post {
+            // Ignore queued run updates overtaken by a pause or stop on another thread.
+            if (state == HostRunState.RUNNING && EmergencyStopBus.currentState() != state) return@post
             val prevState = currentState
-            startGuard.onStateChanged(state)
             currentState = state
             if (detail != null) currentDetail = detail
             this.canRestart = canRestart
@@ -398,25 +517,15 @@ class FloatingOverlayController(
                 mainHandler.postDelayed(elapsedTickRunnable, 1000L)
             }
 
-            // Auto-collapse expanded console right when a run begins so OCR & touches stay unobstructed;
-            // on short-landscape ultrawide phones (<= 420dp tall), dock to the edge ball so the top
-            // pill never overlaps hub countdown clocks or compact headers.
-            if (state == HostRunState.RUNNING && prevState != HostRunState.RUNNING && config.autoCollapseOnRun) {
-                val display = readDisplayBounds()
-                val shortLandscape = display.isLandscape && display.heightDp <= 420f
-                if (isExpanded || (shortLandscape && mode == OverlayMode.PILL)) {
-                    val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL || shortLandscape) {
-                        OverlayMode.BALL
-                    } else {
-                        OverlayMode.PILL
-                    }
-                    setMode(target)
-                } else {
-                    applyWindowBrightness()
-                }
-            } else {
-                applyWindowBrightness()
+            if (state != HostRunState.PAUSED && inspecting) clearInspection()
+            if (state == HostRunState.RUNNING && prevState != HostRunState.RUNNING) {
+                setMode(collapsedMode(running = true))
             }
+            if (state == HostRunState.STOPPED || state == HostRunState.IDLE) {
+                raceInFlight = false
+                if (mode == OverlayMode.RACE_PEEK) collapse()
+            }
+            applyWindowBrightness()
             renderAllStates()
             keepTitleClear()
         }
@@ -510,6 +619,7 @@ class FloatingOverlayController(
             setImeFocusable(false)
             hiddenForDialog = true
             view.visibility = View.GONE
+            if (EmergencyStopBus.currentState() == HostRunState.RUNNING) captureGeometryChanged()
             mainHandler.removeCallbacks(restoreDialogRunnable)
             mainHandler.postDelayed(restoreDialogRunnable, timeoutMs)
         }
@@ -521,6 +631,7 @@ class FloatingOverlayController(
             hiddenForDialog = false
             mainHandler.removeCallbacks(restoreDialogRunnable)
             rootFrame?.visibility = View.VISIBLE
+            if (EmergencyStopBus.currentState() == HostRunState.RUNNING) captureGeometryChanged()
             refreshEnvironmentViews()
         }
     }
@@ -534,8 +645,10 @@ class FloatingOverlayController(
             dismiss()
             show()
             mainHandler.post {
+                if (EmergencyStopBus.currentState() == HostRunState.RUNNING) captureGeometryChanged()
                 if (wasExpanded) {
-                    setMode(OverlayMode.EXPANDED)
+                    openConsole()
+                    resetInspectionTimer()
                     selectTab(prevTab)
                 }
             }
@@ -547,6 +660,7 @@ class FloatingOverlayController(
         mainHandler.post {
             if (activeInstance === this) activeInstance = null
             mainHandler.removeCallbacks(restoreDialogRunnable)
+            mainHandler.removeCallbacks(collapseTimer)
             mainHandler.removeCallbacks(elapsedTickRunnable)
             mainHandler.removeCallbacks(displaySettleRunnable)
             if (displayListenerRegistered) {
@@ -558,6 +672,8 @@ class FloatingOverlayController(
             val view = rootFrame ?: return@post
             hiddenForDialog = false
             captureStealth = false
+            requestedStealth = false
+            peekCard = null
             setImeFocusable(false)
             layoutParams?.let { lp ->
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -586,17 +702,19 @@ class FloatingOverlayController(
         val root = rootFrame ?: return
         val lp = layoutParams ?: return
         val display = readDisplayBounds()
-        if (display.widthPx == lastDisplayWidth &&
-            display.heightPx == lastDisplayHeight &&
-            display.rotation == lastDisplayRotation
-        ) {
-            return
-        }
-        lastDisplayWidth = display.widthPx
-        lastDisplayHeight = display.heightPx
-        lastDisplayRotation = display.rotation
+        if (display == lastDisplay) return
+        lastDisplay = display
 
+        if (EmergencyStopBus.currentState() == HostRunState.RUNNING) compose { keepTitleClear() }
         when (mode) {
+            OverlayMode.RACE_PEEK -> {
+                val rect = OverlayDisplayGeometry.racePeek(display) ?: return collapse()
+                lp.x = rect.x
+                lp.y = rect.y
+                lp.width = rect.width
+                lp.height = rect.height
+                runCatching { windowManager.updateViewLayout(root, lp) }.onFailure { collapse() }
+            }
             OverlayMode.PILL -> {
                 if (!resolveInitialPillPosition(display)) return setMode(OverlayMode.BALL)
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -650,9 +768,7 @@ class FloatingOverlayController(
         val expanded = expandedContainer ?: return
 
         val display = readDisplayBounds()
-        lastDisplayWidth = display.widthPx
-        lastDisplayHeight = display.heightPx
-        lastDisplayRotation = display.rotation
+        lastDisplay = display
 
         val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
         if (nextMode == OverlayMode.EXPANDED && (
@@ -683,6 +799,10 @@ class FloatingOverlayController(
             return
         }
 
+        val peek = if (nextMode == OverlayMode.RACE_PEEK) OverlayDisplayGeometry.racePeek(display) ?: return else null
+        if (mode == OverlayMode.RACE_PEEK) mainHandler.removeCallbacks(collapseTimer)
+        peekCard?.visibility = if (peek != null) View.VISIBLE else View.GONE
+
         // Save outgoing position before switching mode
         if (mode == OverlayMode.PILL) {
             pillX = lp.x
@@ -693,9 +813,21 @@ class FloatingOverlayController(
         }
 
         setImeFocusable(false)
+        lp.gravity = Gravity.TOP or Gravity.LEFT
         mode = nextMode
 
         when (nextMode) {
+            OverlayMode.RACE_PEEK -> {
+                checkNotNull(peek)
+                activeExpanded.visibility = View.GONE
+                pill.root.visibility = View.GONE
+                ball.root.visibility = View.GONE
+                lp.x = peek.x
+                lp.y = peek.y
+                lp.width = peek.width
+                lp.height = peek.height
+                mainHandler.postDelayed(collapseTimer, OverlayInteraction.RACE_PEEK.timeoutMs)
+            }
             OverlayMode.EXPANDED -> {
                 panelX = expandedRect.x
                 panelY = expandedRect.y
@@ -747,6 +879,24 @@ class FloatingOverlayController(
         renderAllStates()
     }
 
+    private fun buildRacePeek(): View = LinearLayout(themedContext).apply {
+        visibility = View.GONE
+        orientation = LinearLayout.HORIZONTAL
+        background = OverlayTheme.roundedBg(themedContext, OverlayTheme.BG_CONSOLE, 10f)
+        fun button(label: String, color: String, click: () -> Unit) {
+            addView(TextView(themedContext).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(OverlayTheme.color("#FFFFFFFF"))
+                background = OverlayTheme.roundedBg(themedContext, color, 8f)
+                setOnClickListener { click() }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        }
+        button("急停", OverlayTheme.STATE_STOPPED, ::triggerStopFromOverlay)
+        button("收起", OverlayTheme.BTN_SECONDARY, ::collapse)
+    }
+
     private fun rebuildExpandedForGeometry(
         root: FrameLayout,
         rect: OverlayDisplayGeometry.PanelRect,
@@ -786,7 +936,7 @@ class FloatingOverlayController(
         val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(260f)
         val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
         val (x, y) = OverlayDisplayGeometry.resolvePillPosition(display, saved, pillW, pillH)
-        val resolved = OverlayDisplayGeometry.pillForState(display, currentState, x, y, pillW, pillH) ?: return false
+        val resolved = OverlayDisplayGeometry.preferredPill(display, currentState, x, y, pillW, pillH) ?: return false
         pillX = resolved.first
         pillY = resolved.second
         return true
@@ -798,7 +948,7 @@ class FloatingOverlayController(
         val root = rootFrame ?: return
         val pill = compactPill?.root ?: return
         if (pill.width <= 0 || pill.height <= 0) return
-        val (x, y) = OverlayDisplayGeometry.pillForState(
+        val (x, y) = OverlayDisplayGeometry.preferredPill(
             readDisplayBounds(), currentState, lp.x, lp.y, pill.width, pill.height,
         ) ?: return setMode(OverlayMode.BALL)
         if (lp.x == x && lp.y == y) return
@@ -841,7 +991,7 @@ class FloatingOverlayController(
         hangupGuard = hangupGuard,
         actions = object : OverlayConsoleTabs.TabActions {
             override fun onRunSingleTask(taskId: String, params: JSONObject) {
-                callbacks.onRunSingleTask(taskId, params)
+                if (allowLaunch()) callbacks.onRunSingleTask(taskId, params)
             }
 
             override fun onClearLogs() = callbacks.onClearLogs()
@@ -897,8 +1047,7 @@ class FloatingOverlayController(
 
             override fun onDockPreferenceChanged() {
                 if (!isExpanded) {
-                    val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
-                    setMode(target)
+                    setMode(collapsedMode())
                 }
             }
 
@@ -906,8 +1055,7 @@ class FloatingOverlayController(
                 prefs.resetDockPositions()
                 resolveInitialPillPosition()
                 if (!isExpanded) {
-                    val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
-                    setMode(target)
+                    setMode(collapsedMode())
                 }
             }
 
@@ -997,7 +1145,7 @@ class FloatingOverlayController(
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             sizeDp = headerBtnSize,
             iconSizeDp = 14f,
-            onClick = { setMode(OverlayMode.BALL) },
+            onClick = { if (inspecting) collapse() else setMode(OverlayMode.BALL) },
         )
         val btnCollapse = OverlayWidgets.makeIconButton(
             themedContext,
@@ -1023,6 +1171,15 @@ class FloatingOverlayController(
 
         outer.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         outer.addView(OverlayWidgets.makeDivider(themedContext, horizontal = true))
+
+        inspectHint = TextView(themedContext).apply {
+            text = OverlayInteraction.HOLD_HINT
+            gravity = Gravity.CENTER
+            textSize = 12f
+            setTextColor(OverlayTheme.color(OverlayTheme.STATE_PAUSED_TEXT))
+            visibility = if (inspecting) View.VISIBLE else View.GONE
+            outer.addView(this)
+        }
 
         // 2. Responsive Body: Left 58dp Icon Rail (landscape) OR Top Tab Bar (portrait)
         navTabViews.clear()
@@ -1130,8 +1287,8 @@ class FloatingOverlayController(
         footerSecondarySlot = secSlot
         footerPrimarySlot = priSlot
 
-        footer.addView(tickerBox)
         footer.addView(secSlot, OverlayWidgets.hMargin(themedContext, endDp = 6f))
+        footer.addView(tickerBox)
         footer.addView(priSlot)
         outer.addView(
             footer,
@@ -1333,7 +1490,8 @@ class FloatingOverlayController(
             HostRunState.STOPPING -> Triple("停止中", OverlayTheme.STATE_PAUSED_SOFT, "#FFFDBA74")
             HostRunState.STOPPED -> Triple("已停止", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
-        headerStatePill?.text = pillText
+        inspectHint?.visibility = if (inspecting) View.VISIBLE else View.GONE
+        headerStatePill?.text = if (inspecting) "检视挂起" else pillText
         headerStatePill?.background = OverlayTheme.roundedBg(themedContext, pillBg, 10f)
         headerStatePill?.setTextColor(OverlayTheme.color(pillFg))
 
@@ -1348,10 +1506,47 @@ class FloatingOverlayController(
         secSlot.safeRemoveAllViews()
         priSlot.safeRemoveAllViews()
 
+        if (currentState == HostRunState.RUNNING || currentState == HostRunState.PAUSED ||
+            currentState == HostRunState.WAITING_INPUT) {
+            secSlot.addView(
+                OverlayWidgets.makeButton(
+                    themedContext,
+                    label = "急停",
+                    bgHex = OverlayTheme.STATE_STOPPED,
+                    pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
+                    fgHex = "#FFFFFFFF",
+                    icon = OverlayIcon.STOP,
+                    heightDp = btnH,
+                    hPadDp = 13f,
+                    onClick = { triggerStopFromOverlay() },
+                ),
+            )
+        }
+        if (currentState == HostRunState.RUNNING || inspecting) {
+            callbacks.finishCycleAction()?.let { finish ->
+                priSlot.addView(
+                    OverlayWidgets.makeButton(
+                        themedContext,
+                        label = "在途收尾",
+                        bgHex = OverlayTheme.BTN_SECONDARY,
+                        pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.TEXT_PRIMARY,
+                        heightDp = btnH,
+                        hPadDp = 9f,
+                        onClick = {
+                            finish()
+                            collapse()
+                        },
+                    ),
+                    OverlayWidgets.hMargin(themedContext, endDp = 6f),
+                )
+            }
+        }
+
         when (currentState) {
             HostRunState.IDLE, HostRunState.STOPPED -> {
                 if (canRestart) {
-                    secSlot.addView(
+                    priSlot.addView(
                         OverlayWidgets.makeButton(
                             themedContext,
                             label = "重开",
@@ -1384,25 +1579,7 @@ class FloatingOverlayController(
             }
 
             HostRunState.RUNNING -> {
-                callbacks.finishCycleAction()?.let { finish ->
-                    secSlot.addView(
-                        OverlayWidgets.makeButton(
-                            themedContext,
-                            label = "在途收尾",
-                            bgHex = OverlayTheme.BTN_SECONDARY,
-                            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                            fgHex = OverlayTheme.TEXT_PRIMARY,
-                            heightDp = btnH,
-                            hPadDp = 9f,
-                            onClick = {
-                                finish()
-                                setMode(if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL)
-                            },
-                        ),
-                        OverlayWidgets.hMargin(themedContext, endDp = 6f),
-                    )
-                }
-                secSlot.addView(
+                priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
                         label = "暂停",
@@ -1417,23 +1594,25 @@ class FloatingOverlayController(
                         onClick = { callbacks.onPauseOrResume() },
                     ),
                 )
-                priSlot.addView(
-                    OverlayWidgets.makeButton(
-                        themedContext,
-                        label = "急停",
-                        bgHex = OverlayTheme.STATE_STOPPED,
-                        pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
-                        fgHex = "#FFFFFFFF",
-                        icon = OverlayIcon.STOP,
-                        heightDp = btnH,
-                        hPadDp = 13f,
-                        onClick = { triggerStopFromOverlay() },
-                    ),
-                )
             }
 
             HostRunState.PAUSED -> {
-                secSlot.addView(
+                if (inspecting && callbacks.finishCycleAction() == null) {
+                    priSlot.addView(
+                        OverlayWidgets.makeButton(
+                            themedContext,
+                            label = "保持暂停",
+                            bgHex = OverlayTheme.BTN_SECONDARY,
+                            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                            fgHex = OverlayTheme.TEXT_PRIMARY,
+                            heightDp = btnH,
+                            hPadDp = 9f,
+                            onClick = { clearInspection(); renderAllStates() },
+                        ),
+                        OverlayWidgets.hMargin(themedContext, endDp = 6f),
+                    )
+                }
+                priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
                         label = "继续",
@@ -1448,24 +1627,11 @@ class FloatingOverlayController(
                         onClick = { callbacks.onPauseOrResume() },
                     ),
                 )
-                priSlot.addView(
-                    OverlayWidgets.makeButton(
-                        themedContext,
-                        label = "急停",
-                        bgHex = OverlayTheme.STATE_STOPPED,
-                        pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
-                        fgHex = "#FFFFFFFF",
-                        icon = OverlayIcon.STOP,
-                        heightDp = btnH,
-                        hPadDp = 13f,
-                        onClick = { triggerStopFromOverlay() },
-                    ),
-                )
             }
 
             HostRunState.WAITING_INPUT -> {
                 val connected = Ma9ForegroundService.inputReadyForTask()
-                secSlot.addView(
+                priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
                         label = if (connected) "继续" else "配置触控",
@@ -1478,19 +1644,6 @@ class FloatingOverlayController(
                         strokeHex = OverlayTheme.STATE_PAUSED,
                         strokeDp = 1f,
                         onClick = ::handleSuspendedInputClick,
-                    ),
-                )
-                priSlot.addView(
-                    OverlayWidgets.makeButton(
-                        themedContext,
-                        label = "急停",
-                        bgHex = OverlayTheme.STATE_STOPPED,
-                        pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
-                        fgHex = "#FFFFFFFF",
-                        icon = OverlayIcon.STOP,
-                        heightDp = btnH,
-                        hPadDp = 13f,
-                        onClick = { triggerStopFromOverlay() },
                     ),
                 )
             }
@@ -1546,18 +1699,12 @@ class FloatingOverlayController(
         config.buildBusinessQueue()
 
     private fun launchRestartGuarded() {
-        if (!startGuard.allowLaunch()) {
-            Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (!allowLaunch()) return
         callbacks.onRestartLast()
     }
 
     private fun launchCheckedQueue() {
-        if (!startGuard.allowLaunch()) {
-            Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (!allowLaunch()) return
         val queue = buildBusinessQueue()
         if (queue.isEmpty()) {
             selectTab(OverlayConsoleTabs.ConsoleTab.TASKS)
@@ -1582,10 +1729,7 @@ class FloatingOverlayController(
             HostRunState.RUNNING, HostRunState.PAUSED -> callbacks.onPauseOrResume()
             HostRunState.WAITING_INPUT -> handleSuspendedInputClick()
             HostRunState.IDLE, HostRunState.STOPPED -> {
-                if (!startGuard.allowLaunch()) {
-                    Toast.makeText(context, "刚结束任务，请稍候再点开始", Toast.LENGTH_SHORT).show()
-                    return
-                }
+                if (!allowLaunch()) return
                 if (currentState == HostRunState.STOPPED && canRestart) {
                     callbacks.onRestartLast()
                     return
@@ -1596,7 +1740,7 @@ class FloatingOverlayController(
                     canRestart -> callbacks.onRestartLast()
                     else -> {
                         activeTab = OverlayConsoleTabs.ConsoleTab.TASKS
-                        setMode(OverlayMode.EXPANDED)
+                        openConsole()
                         Toast.makeText(context, "请先勾选要执行的任务", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -1669,6 +1813,7 @@ class FloatingOverlayController(
             return
         }
         isFocusableForIme = focusable
+        resetInspectionTimer()
         lp.flags = OverlayWindowTouchPolicy.windowFlags(
             focusableForIme = focusable,
             captureStealthCollapsed = captureStealth && !isExpanded,
@@ -1731,6 +1876,8 @@ class FloatingOverlayController(
                     if (dragged) {
                         val display = readDisplayBounds()
                         prefs.savePillPosition(display.isLandscape, lp.x, lp.y)
+                    } else if (mode == OverlayMode.PILL) {
+                        openConsole()
                     }
                     true
                 }
@@ -1773,9 +1920,7 @@ class FloatingOverlayController(
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!dragged) {
-                        // Keep pause/stop reachable even if there is no safe compact position.
-                        setMode(OverlayMode.PILL)
-                        if (mode == OverlayMode.BALL) setMode(OverlayMode.EXPANDED)
+                        openConsole()
                     } else {
                         // Magnetic snap to nearer left or right physical screen edge & persist
                         val display = readDisplayBounds()

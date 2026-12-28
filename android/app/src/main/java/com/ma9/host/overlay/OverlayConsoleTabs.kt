@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.doOnNextLayout
 import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
 import com.ma9.host.input.InputMode
@@ -901,7 +902,7 @@ internal class OverlayConsoleTabs(
             strokeDp = 1f,
             textSizeSp = 11f,
             onClick = {
-                val summary = actions.buildDiagnosticSummary()
+                val summary = OverlayDiagnosticSummary.sanitizeDiagnosticText(actions.buildDiagnosticSummary())
                 val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
                 Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
@@ -938,7 +939,7 @@ internal class OverlayConsoleTabs(
             textSizeSp = 11f,
             onClick = {
                 val filtered = filteredLogs()
-                val text = filtered.joinToString("\n")
+                val text = OverlayLogStream.copy(filtered)
                 val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("MA9运行日志", text))
                 Toast.makeText(rawContext, "已复制 ${filtered.size} 条日志", Toast.LENGTH_SHORT).show()
@@ -1034,17 +1035,18 @@ internal class OverlayConsoleTabs(
         )
     }
 
-    private fun filteredLogs(): List<String> {
-        val newestFirst = actions.getLogsSnapshot().asReversed()
-        return when (prefs.logFilter) {
-            OverlayPrefs.LOG_FILTER_ALERT -> newestFirst.filter { isAlertLog(it) }
-            OverlayPrefs.LOG_FILTER_KEY -> newestFirst.filter { !isVerboseTapLog(it) }
-            else -> newestFirst
+    private fun filteredLogs(): List<String> = OverlayLogStream.filter(actions.getLogsSnapshot()) { line ->
+        when (prefs.logFilter) {
+            OverlayPrefs.LOG_FILTER_ALERT -> isAlertLog(line)
+            OverlayPrefs.LOG_FILTER_KEY -> !isVerboseTapLog(line)
+            else -> true
         }
     }
 
     fun renderLogText() {
         val tv = logBodyView ?: return
+        val scroll = tv.parent as? ScrollView
+        val follow = scroll != null && !scroll.canScrollVertically(1)
         val lines = filteredLogs()
         logCountView?.text = "${lines.size} 条"
         if (lines.isEmpty()) {
@@ -1088,6 +1090,9 @@ internal class OverlayConsoleTabs(
             if (idx < lines.lastIndex) sb.append("\n")
         }
         tv.text = sb
+        if (follow && scroll != null) {
+            scroll.doOnNextLayout { scroll.scrollTo(0, tv.bottom) }
+        }
     }
 
     private fun isAlertLog(line: String): Boolean =
@@ -1265,20 +1270,22 @@ internal class OverlayConsoleTabs(
         rebuildThemeSegment()
         uiCard.addView(tHolder, OverlayWidgets.vMargin(context, bottomDp = 6f))
 
-        uiCard.addView(
-            OverlayWidgets.makeSwitchRow(
+        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "开始和续跑时自动收起为"))
+        val runningDock = LinearLayout(context)
+        fun renderRunningDock() {
+            runningDock.safeRemoveAllViews()
+            runningDock.addView(OverlayWidgets.makeSegmentedControl(
                 context,
-                title = "任务开始时自动收起面板",
-                subtitle = "避免遮挡游戏识别区；全程在游戏内操作，不自动跳回桌面",
-                checked = config.autoCollapseOnRun,
-            ) {
-                config.autoCollapseOnRun = it
-                actions.onConfigMutated()
-            },
-            OverlayWidgets.vMargin(context, bottomDp = 8f),
-        )
-
-        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "收起默认形态"))
+                listOf(OverlayPrefs.DOCK_PILL to "紧凑状态胶囊", OverlayPrefs.DOCK_BALL to "贴边悬浮球"),
+                prefs.runCollapseMode,
+            ) { key ->
+                prefs.runCollapseMode = key
+                renderRunningDock()
+            })
+        }
+        renderRunningDock()
+        uiCard.addView(runningDock, OverlayWidgets.vMargin(context, bottomDp = 8f))
+        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "待命时收起为"))
         val dHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         dockSegmentHolder = dHolder
         rebuildDockSegment()

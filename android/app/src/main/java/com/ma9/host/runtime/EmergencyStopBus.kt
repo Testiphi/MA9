@@ -39,6 +39,47 @@ object EmergencyStopBus {
     private val pauseLock = Object()
     private val inputEpoch = AtomicLong()
 
+    // Invalidate before posting UI work. Only the newest layout commit can reopen capture.
+    internal const val COMPOSITION_DELAY_NS = 220_000_000L
+    private var compositionTicket = 0L
+    @Volatile private var frameFloorNs = Long.MIN_VALUE
+
+    internal fun beginComposition(): Long {
+        val ticket = synchronized(pauseLock) {
+            frameFloorNs = Long.MAX_VALUE
+            inputEpoch.incrementAndGet()
+            ++compositionTicket
+        }
+        notifyInvalidated()
+        return ticket
+    }
+
+    internal fun commitComposition(ticket: Long, nowNs: Long = System.nanoTime()) = synchronized(pauseLock) {
+        if (ticket == compositionTicket && frameFloorNs == Long.MAX_VALUE) {
+            frameFloorNs = nowNs + COMPOSITION_DELAY_NS
+            pauseLock.notifyAll()
+        }
+    }
+
+    internal fun acceptsFrame(timestampNs: Long, nowNs: Long = System.nanoTime()): Boolean {
+        val floor = frameFloorNs
+        return floor == Long.MIN_VALUE || (nowNs >= floor && timestampNs >= floor && timestampNs <= nowNs)
+    }
+
+    internal fun awaitComposition() = synchronized(pauseLock) {
+        val started = System.nanoTime()
+        while (!stopping.get() && stateRef.get() == HostRunState.RUNNING) {
+            val floor = frameFloorNs
+            if (floor == Long.MIN_VALUE) break
+            // Detached or frozen UI must fail closed without wedging the worker forever.
+            check(System.nanoTime() - started < 5_000_000_000L) { "等待悬浮窗布局超时" }
+            val pending = floor == Long.MAX_VALUE
+            val remainingNs = if (pending) 200_000_000L else floor - System.nanoTime()
+            if (remainingNs <= 0L) break
+            pauseLock.wait((remainingNs + 999_999L) / 1_000_000L)
+        }
+    }
+
     @Volatile
     internal var clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 
@@ -52,7 +93,7 @@ object EmergencyStopBus {
             stateRef.get() == HostRunState.RUNNING &&
             !paused.get() &&
             !waitingInput.get() &&
-            !stopping.get()
+            !stopping.get() && System.nanoTime() >= frameFloorNs
         ) epoch else -1L
     }
 
@@ -66,6 +107,21 @@ object EmergencyStopBus {
     @Volatile
     var lastReason: String? = null
         private set
+
+    // Includes invalidations without a lifecycle transition (rotation and stealth).
+    private val invalidationListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    internal fun addInvalidationListener(listener: () -> Unit) {
+        invalidationListeners.addIfAbsent(listener)
+    }
+
+    internal fun removeInvalidationListener(listener: () -> Unit) {
+        invalidationListeners.remove(listener)
+    }
+
+    private fun notifyInvalidated() {
+        for (listener in invalidationListeners) runCatching { listener() }
+    }
 
     private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val stateListeners = CopyOnWriteArrayList<(HostRunState, String?) -> Unit>()
@@ -103,11 +159,14 @@ object EmergencyStopBus {
 
     fun reset() {
         inputEpoch.incrementAndGet()
+        notifyInvalidated()
         lastReason = null
         synchronized(pauseLock) {
             paused.set(false)
             waitingInput.set(false)
             stopping.set(false)
+            compositionTicket++
+            frameFloorNs = Long.MIN_VALUE
             accumulatedSuspendedMs = 0L
             suspendedStartMs = -1L
             pauseLock.notifyAll()
@@ -283,6 +342,7 @@ object EmergencyStopBus {
 
     private fun publishState(newState: HostRunState, detail: String?) {
         if (stateRef.get() != newState) return
+        notifyInvalidated()
         for (listener in stateListeners) {
             runCatching { listener(newState, detail) }
         }

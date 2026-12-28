@@ -11,10 +11,11 @@ class DualInputRouterTest {
         var ready = true
         var accepted = true
         var probe: () -> Unit = {}
+        var during: (String) -> Unit = {}
         val sent = mutableListOf<String>()
         override val supportsMultitouch = name == "primary"
         override fun isReady(): Boolean { probe(); return ready }
-        private fun record(op: String): Boolean { sent.add(op); return accepted }
+        private fun record(op: String): Boolean { sent.add(op); during(op); return accepted }
         override fun tap(x: Int, y: Int, contact: Int) = record("tap")
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) = record("swipe")
         override fun touchDown(x: Int, y: Int, contact: Int) = record("down")
@@ -155,7 +156,7 @@ class DualInputRouterTest {
         assertFalse(router.touchMove(2, 3, 1))
         assertTrue(router.touchUp(1))
         assertTrue(router.tap(4, 5))
-        assertEquals(listOf("down"), primary.sent)
+        assertEquals(listOf("down", "up"), primary.sent)
         assertEquals(listOf("tap"), fallback.sent)
     }
 
@@ -408,5 +409,85 @@ class DualInputRouterTest {
         assertEquals(listOf("tap", "tap", "swipe"), primary.sent)
         assertEquals(2, logs.size)
         assertTrue(logs.last().contains("恢复"))
+    }
+
+    @Test fun lateDownAndMoveRepliesReleaseOnlyTheOriginalBackend() {
+        for (operation in listOf("down", "move")) {
+            primary.sent.clear()
+            primary.during = { if (it == operation) router.releaseAll() }
+            if (operation == "move") {
+                assertTrue(router.touchDown(5, 6, 9))
+                assertFalse(router.touchMove(6, 7, 9))
+            } else assertFalse(router.touchDown(5, 6, 9))
+            assertEquals(listOf("release", "up"), primary.sent.takeLast(2))
+            assertFalse(fallback.sent.contains("up"))
+            assertTrue(router.touchUp(9))
+            assertEquals(1, primary.sent.count { it == "up" })
+        }
+    }
+
+    @Test fun invalidEpochDuringDownCannotPinOrReuseTheSlot() {
+        primary.during = { if (it == "down") { bus.pause(); bus.resume() } }
+        assertFalse(router.touchDown(1, 2, 0))
+        assertEquals(listOf("down", "up"), primary.sent)
+        primary.during = {}
+        assertTrue(router.touchDown(1, 2, 0))
+        assertFalse(router.touchDown(1, 2, 10))
+        assertFalse(router.touchDown(1, 2, -1))
+        bus.pause()
+        assertEquals(listOf("down", "up", "down", "up"), primary.sent)
+    }
+
+    @Test fun binderTimeoutDoesNotQueueSubsequentInputBehindStuckCall() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        try {
+            assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                BinderDeadline.call(40L) {
+                    while (latch.count != 0L) {
+                        try { latch.await() } catch (_: InterruptedException) { /* Binder can ignore interruption. */ }
+                    }
+                }
+            }
+            assertTrue(BinderDeadline.call(1_000L) { true })
+        } finally {
+            latch.countDown()
+        }
+    }
+
+    @Test fun concurrentReleaseDuringDownKeepsSlotReservedUntilLateUp() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val reply = java.util.concurrent.CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        primary.during = { if (it == "down") { entered.countDown(); reply.await() } }
+        try {
+            val result = executor.submit<Boolean> { router.touchDown(1, 2, 5) }
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            router.releaseAll()
+            assertFalse(router.touchDown(2, 3, 5))
+            reply.countDown()
+            assertFalse(result.get(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(listOf("down", "release", "up"), primary.sent)
+        } finally {
+            reply.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun geometryInvalidationReleasesEverySlotWithoutWaitingForAnotherDispatch() {
+        for (slot in 0..9) assertTrue(router.touchDown(1, 2, slot))
+        bus.beginComposition()
+        assertEquals(10, primary.sent.count { it == "up" })
+        assertTrue(fallback.sent.isEmpty())
+    }
+
+    @Test fun releaseDuringReadinessProbeAlsoCancelsAnAlreadySelectedDown() {
+        val selected = checkNotNull(router.selectForInput())
+        primary.probe = router::releaseAll
+        assertFalse(router.touchDown(10, 10, 0))
+        assertFalse(selected.touchDown(10, 10, 0))
+        assertFalse(primary.sent.contains("down"))
+        primary.probe = {}
+        assertTrue(router.touchDown(10, 10, 0))
+        assertTrue(router.touchUp(0))
     }
 }

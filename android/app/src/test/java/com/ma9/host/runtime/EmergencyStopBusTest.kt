@@ -88,4 +88,40 @@ class EmergencyStopBusTest {
             bus.clockMs = { System.nanoTime() / 1_000_000L }
         }
     }
+
+    @Test fun compositionDiscardsQueuedFramesAndObsoleteLayoutCommits() {
+        val oldEpoch = bus.captureEpoch()
+        val first = bus.beginComposition()
+        val last = bus.beginComposition()
+        assertFalse(bus.inputStillCurrent(oldEpoch))
+        bus.commitComposition(first, 10L)
+        assertFalse(bus.acceptsFrame(500_000_000L, 500_000_000L))
+        bus.commitComposition(last, 100_000_000L)
+        assertFalse(bus.acceptsFrame(319_999_999L, 319_999_999L))
+        assertFalse(bus.acceptsFrame(319_999_999L, 999_999_999L))
+        assertFalse(bus.acceptsFrame(0L, 999_999_999L))
+        assertTrue(bus.acceptsFrame(320_000_000L, 320_000_000L))
+        assertFalse(bus.inputStillCurrent(oldEpoch))
+    }
+
+    @Test fun inspectHoldFreezesTheBudgetAndDoesNotResumeThroughDisconnect() {
+        val saved = bus.clockMs
+        var now = 500L
+        try {
+            bus.clockMs = { now }
+            val epoch = bus.captureEpoch()
+            assertTrue(bus.pause("overlay_inspect_hold"))
+            now += 15_000
+            assertEquals(15_000L, bus.totalSuspendedMillis())
+            assertTrue(bus.suspendForInputDisconnect())
+            assertFalse(bus.resume())
+            assertTrue(bus.isWaitingForInput())
+            now += 1_000
+            assertTrue(bus.resumeFromInputDisconnect())
+            assertEquals(16_000L, bus.totalSuspendedMillis())
+            assertFalse(bus.inputStillCurrent(epoch))
+        } finally {
+            bus.clockMs = saved
+        }
+    }
 }

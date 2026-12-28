@@ -145,7 +145,7 @@ internal class OverlayToolsHelper(
                 fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.SHIELD, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
                 strokeHex = OverlayTheme.BORDER_ACTIVE, strokeDp = 1f,
                 onClick = {
-                    val summary = actions.buildDiagnosticSummary()
+                    val summary = OverlayDiagnosticSummary.sanitizeDiagnosticText(actions.buildDiagnosticSummary())
                     val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
                     Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
