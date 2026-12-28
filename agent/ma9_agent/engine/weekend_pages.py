@@ -22,17 +22,23 @@ from ..mp_event_pool import Event
 from ..mp_event_screen import TRIAL_TIERS
 from ..mp_result_screen import clean_total_coins
 from ..screen_evidence import compact, only
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
-from ..viewport import action_layout, layout_of_frame
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, store_grid
+from ..viewport import action_layout, capture_overlay, layout_of_frame
 from ..vision import control_pixels
-from .common_pages import CONTINUE_AREA, RIGHT_BOTTOM, _continue, _hud, _result, _rows_of, _tabs, _wallet
-from .evidence import Control, Observation, PageRead, PageSpec
+from .common_pages import CONTINUE_AREA, RIGHT_BOTTOM, _back, _continue, _hud, _result, _rows_of, _tabs, _wallet
+from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .page_pack import PagePack
 from .receipt_trade import passive_trade_pairs
 
-_TRIPLE_HEADLINE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|TRIPLECOINS|3XCOINS")
+_TRIPLE_HEADLINE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|三倍奖励|3倍奖励|TRIPLECOINS|3XCOINS")
 _TRIPLE_TOKEN = re.compile(r"^[X×]3》?$|^[3]X$|^[3三]倍$")
 _TRIPLE_AMOUNT = re.compile(r"^[Q@C》>0O]?([1-9]\d{0,2},\d{3}|[1-9]\d{3,6})$")
+_TRIPLE_FORBID = re.compile(
+    r"退出比赛|放弃比赛|确认退出|购买|充值|支付|付款|点券|蓝币|代币|补油|补票|礼包|商店|商城|"
+    r"确认|取消|是否|异地登录|并行存取|另一台设备|其他设备|[¥￥$€]|"
+    r"BUY|PURCHASE|PAY|CONFIRM|CANCEL|SHOP|STORE|REFILL|TOKEN"
+)
+_DECLINE_LABELS = frozenset({"错失机会", "放弃", "MISS OUT", "NO THANKS"})
 _FORBID_CARD = re.compile(
     r"购买|充值|支付|付款|选购|礼包|商店|商城|开包|再抽|确认|确定|是否|取消|重试|账号|"
     r"升星|升级|解锁|刷新|兑换|广告|观看|售价|放弃|补油|补票|门票|点券|"
@@ -100,8 +106,48 @@ def _parse_triple_coins(obs: Observation) -> int | None:
     return vals[0] if len(set(vals)) == 1 else None
 
 
+def _decline_clean(obs: Observation, btn: Control, *, check_ad_distance: bool = False) -> bool:
+    from ..currency_guard import has_blue_token_pixels
+
+    if obs.frame is None:
+        return False
+    x, y = round(btn.point[0]), round(btn.point[1])
+    w, h = btn.size
+    box = capture_overlay(obs.frame)
+    if box and box[0] < x + w // 2 + 12 and box[2] > x - w // 2 - 12 and box[1] < y + h // 2 + 12 and box[3] > y - h // 2 - 12:
+        return False
+    if has_blue_token_pixels(obs.frame, (max(0, x - w // 2), max(0, y - h // 2), w, h), min_hits=5)[0]:
+        return False
+    for word in obs.evidence.words:
+        txt = compact(word.text).upper()
+        if check_ad_distance and any(k in txt for k in ("观看广告", "看广告", "免费", "WATCHAD")):
+            if abs(word.x - x) <= 90 and abs(word.y - y) <= 45:
+                return False
+        if abs(word.x - x) <= w / 2 + 14 and abs(word.y - y) <= h / 2 + 10:
+            if txt not in {s.replace(" ", "") for s in _DECLINE_LABELS}:
+                if re.search(r"\d|[¥￥$€£]|广告|观看|免费|购买|蓝币|点券|支付|确认|取消", txt):
+                    return False
+    return True
+
+
+def clean_triple_decline(obs: Observation, *, allow_center_modal: bool = False) -> Control | None:
+    """Locate a clean ``错失机会`` or ``放弃`` decline control, never an ad CTA or bottom-bar nav."""
+    if (obs.frame is None or obs.once(_hud) or obs.once(_tabs) >= 3
+            or purchase_visual(obs.frame) or store_grid(obs.rows, frame=obs.frame)
+            or _TRIPLE_FORBID.search(obs.text.upper())):
+        return None
+    btn = _continue(obs, *_DECLINE_LABELS)
+    if btn is not None and _decline_clean(obs, btn):
+        return btn
+    if allow_center_modal:
+        cand = obs.button(_DECLINE_LABELS, (260, 460, 1020, 704), anchor="center", v_anchor="bottom", threshold=0.88)
+        if cand is not None and _decline_clean(obs, cand, check_ad_distance=True):
+            return cand
+    return None
+
+
 def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
-    """Post-race X3 coin-multiplier overlay (fading-in or ready with ``错失机会``)."""
+    """Post-race X3 coin-multiplier overlay (embedded card or modal; fading-in or ready)."""
     if obs.once(_hud) or obs.once(_tabs) >= 3:
         return None
     upper = obs.text.upper()
@@ -111,18 +157,25 @@ def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
         center_area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((450, 180, 920, 600), "center", v_anchor="center")
         has_token = any(_TRIPLE_TOKEN.fullmatch(w.text.upper()) and w.score >= 0.75
                         for w in obs.evidence.region(center_area, 0.75))
-    has_cta_cue = ("观看广告" in obs.text or "免费" in obs.text or "错失机会" in obs.text)
+    has_cta_cue = any(k in obs.text for k in ("观看广告", "免费", "错失机会", "放弃"))
     if not (has_headline or (has_token and has_cta_cue)):
         return None
     result_seen = obs.once(_result)
     has_race_ctx = bool(
         result_seen.rewards or result_seen.confirmed
         or any(k in obs.text for k in ("比赛奖励", "总金币", "你的用时", "排名"))
-        or ("观看广告" in obs.text and "错失机会" in obs.text)
+        or ("观看广告" in obs.text and any(k in obs.text for k in ("错失机会", "放弃")))
+        or (has_headline and ("观看广告" in obs.text or "免费" in obs.text))
     )
     if not has_race_ctx:
         return None
-    refuse = _continue(obs, "错失机会", "MISS OUT", "NO THANKS")
+    explicit_ad = bool(
+        has_headline and ("观看广告" in obs.text or "免费" in obs.text)
+        and obs.frame is not None and not purchase_visual(obs.frame)
+        and not store_grid(obs.rows, frame=obs.frame) and not _TRIPLE_FORBID.search(upper)
+    )
+    refuse = clean_triple_decline(obs, allow_center_modal=explicit_ad)
+    back_ctrl = _back(obs).get("返回") if (refuse is None and explicit_ad) else None
     triple_coins = _parse_triple_coins(obs)
     values = clean_total_coins(obs.frame, obs.rows, result_seen.values, read_line)
     ad_free = ("免费" in obs.text and "观看广告" not in obs.text)
@@ -132,11 +185,35 @@ def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
         multiplier=3,
         triple_coins=triple_coins,
         ad_free=ad_free,
+        explicit_ad_overlay=explicit_ad,
+        decline_label=refuse.label if refuse is not None else None,
         fading=(refuse is None),
     )
-    controls = {"错失机会": refuse} if refuse is not None else {}
+    controls = {"错失机会": refuse} if refuse is not None else ({"返回": back_ctrl} if back_ctrl is not None else {})
     ident = ("triple", "ready" if refuse else "fading", values.get("coins_earned"), triple_coins)
     return PageRead(ident, facts, controls, provisional=_xp_crest_glint_present(obs))
+
+
+def triple_offer_decision(run, now):
+    """Unified triple-ad dismissal shared by settlement and navigation charts."""
+    from .chart_spec import Press, Wait
+    from .gateway import Effect
+
+    controls = now.read.controls if now.read is not None else {}
+    if "错失机会" in controls:
+        return Press("错失机会", Effect.DISMISS)
+    if (now.facts.get("explicit_ad_overlay") and "返回" in controls
+            and now.obs.complete and not now.obs.ocr_reused and now.obs.reused_from is None):
+        tries = int(getattr(run, "_triple_back_tries", 0))
+        last_back = float(getattr(run, "_triple_back_at", float("-inf")))
+        now_at = getattr(now.obs, "at", run.clock.monotonic())
+        if tries < 2 and run.watched >= 4.5 and run.streak >= 3 and (now_at - last_back) >= 2.0:
+            def _mark_back(_facts, _sent):
+                run._triple_back_tries = tries + 1
+                run._triple_back_at = run.clock.monotonic()
+
+            return Press("返回", Effect.BACK, on_dispatch=_mark_back)
+    return Wait("triple_offer_fading")
 
 
 def _verified_blue_card_rows(obs: Observation, *, min_label_score: float = 0.84) -> tuple[tuple, int | None]:
@@ -398,9 +475,11 @@ def build_weekend_hub_claim_page_pack() -> PagePack:
 __all__ = [
     "build_weekend_hub_claim_page_pack",
     "build_weekend_rewards_page_pack",
+    "clean_triple_decline",
     "detect_weekend_hub_claim",
     "tablet_promotion_card",
     "triple_offer",
+    "triple_offer_decision",
     "weekend_hub_claim",
     "weekend_reward_card",
 ]

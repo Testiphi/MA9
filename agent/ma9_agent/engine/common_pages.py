@@ -47,7 +47,7 @@ from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
 _SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支付|消耗")
-_OFFER_FADE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|观看广告|减少你的评级分损失")
+_OFFER_FADE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|三倍奖励|3倍奖励|观看广告|减少你的评级分损失|TRIPLECOINS|3XCOINS")
 
 
 def _hud(obs: Observation) -> bool:
@@ -333,7 +333,9 @@ def rewards(obs: Observation, *, read_line=None):
 
 
 def offer(obs: Observation, *, read_line=None):
-    refuse = _continue(obs, "错失机会")
+    from .weekend_pages import clean_triple_decline
+
+    refuse = clean_triple_decline(obs)
     if not refuse or not obs.once(_result).rewards:
         return None
     values = clean_total_coins(obs.frame, obs.rows, obs.once(_result).values, read_line)

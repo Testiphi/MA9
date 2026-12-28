@@ -62,6 +62,12 @@ def _claim_dynamic(run, now: Sighting) -> Decision:
     return Press("确认" if now.facts.get("selected") is not None else "选择", Effect.CONTINUE)
 
 
+def _decline_triple(run, now: Sighting) -> Decision:
+    from ..weekend_pages import triple_offer_decision
+
+    return triple_offer_decision(run, now)
+
+
 NAV_INTERRUPTS: Mapping[str, Interrupt] = dict(
     notice=Interrupt(lambda r, n: Press("关闭", Effect.DISMISS), limit=6),
     purchase=Interrupt(_dismiss_purchase, limit=6),
@@ -76,7 +82,8 @@ NAV_RESULT_CLEARS: Mapping[str, Handler] = dict(
     standings=lambda r, n: Press("继续", Effect.CONTINUE),
     solo_result=lambda r, n: Press("继续", Effect.CONTINUE),
     rewards=lambda r, n: Press("继续", Effect.CONTINUE),
-    offer=lambda r, n: Press("错失机会", Effect.DISMISS),
+    offer=_decline_triple,
+    triple_offer=_decline_triple,
     receipt=lambda r, n: Press("继续", Effect.CONTINUE),
     promotion=lambda r, n: Press("领取", Effect.CONTINUE),
     dynamic_reward=_claim_dynamic,

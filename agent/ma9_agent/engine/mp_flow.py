@@ -484,15 +484,16 @@ def claim_dynamic_reward(run, now):
 
 
 def decline_triple_offer(run, now):
-    """Record result values on the X3 overlay; wait while fading, then dismiss via ``错失机会`` only."""
+    """Record result values on the X3 overlay; wait during fade; dismiss cleanly or bounded-back."""
+    from .weekend_pages import triple_offer_decision
+
     if run.race and not native_solo(run):
         for k, v in now.facts.items():
             if k in ("coins_earned", "finish_rank", "race_time") and v is not None:
                 if k != "coins_earned" or "coins_earned" not in run.memo.result:
                     run.memo.result[k] = v
         run.saw(L.FINISHED)
-    controls = now.read.controls if now.read is not None else {}
-    return Press("错失机会", Effect.DISMISS) if "错失机会" in controls else Wait("triple_offer_fading")
+    return triple_offer_decision(run, now)
 
 
 def claim_weekend_reward_card(run, now):
@@ -511,7 +512,7 @@ RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继�
                weekend_reward_card=claim_weekend_reward_card, dynamic_reward=claim_dynamic_reward)
 BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
-SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS})
+SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS, Effect.BACK})
 
 STATES = {s.name: s for s in (
     make_navigate_state(
