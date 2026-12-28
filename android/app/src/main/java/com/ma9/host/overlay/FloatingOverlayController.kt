@@ -65,6 +65,7 @@ class FloatingOverlayController(
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
         fun buildDiagnosticSummary(): String
+        fun buildCompactDiagnosticCode(): String = ""
         fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {}
         fun onQueueConfigChanged() {}
     }
@@ -922,6 +923,7 @@ class FloatingOverlayController(
             override fun getLogsSnapshot(): List<String> = displayLogs.toList()
 
             override fun buildDiagnosticSummary(): String = callbacks.buildDiagnosticSummary()
+            override fun buildCompactDiagnosticCode(): String = callbacks.buildCompactDiagnosticCode()
 
             override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {
                 setExpanded(false)

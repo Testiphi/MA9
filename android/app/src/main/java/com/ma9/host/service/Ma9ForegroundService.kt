@@ -20,6 +20,7 @@ import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.DiagnosticBundleExporter
+import com.ma9.host.overlay.DiagnosticCodeCodec
 import com.ma9.host.overlay.MaskedDiagnosticExport
 import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayDiagnosticSummary
@@ -598,6 +599,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
                 override fun buildDiagnosticSummary(): String =
                     OverlayDiagnosticSummary.buildForAndroidHost(
+                        context = this@Ma9ForegroundService,
+                        captureManager = captureManager,
+                        dataRoot = File(dataRootPath()),
+                    )
+
+                override fun buildCompactDiagnosticCode(): String =
+                    DiagnosticCodeCodec.buildForHost(
                         context = this@Ma9ForegroundService,
                         captureManager = captureManager,
                         dataRoot = File(dataRootPath()),

@@ -63,6 +63,7 @@ internal class OverlayConsoleTabs(
         fun isProjectionReady(): Boolean
         fun getLogsSnapshot(): List<String>
         fun buildDiagnosticSummary(): String
+        fun buildCompactDiagnosticCode(): String = ""
         fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {}
     }
 

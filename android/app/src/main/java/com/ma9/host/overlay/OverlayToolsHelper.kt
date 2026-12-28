@@ -172,6 +172,29 @@ internal class OverlayToolsHelper(
         )
         diagCard.addView(bundleBtns)
         diagCard.addView(
+            OverlayWidgets.makeButton(
+                context, label = "复制浓缩诊断码（MA9D1，可直接电脑粘贴发群）",
+                bgHex = OverlayTheme.ACCENT_SKY_SOFT, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.EXPORT, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                strokeHex = OverlayTheme.BORDER_ACTIVE, strokeDp = 1f,
+                onClick = {
+                    val code = runCatching { actions.buildCompactDiagnosticCode() }.getOrDefault("")
+                    if (code.startsWith(DiagnosticCodeCodec.PREFIX)) {
+                        val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("MA9浓缩诊断码", code))
+                        Toast.makeText(
+                            rawContext,
+                            "已复制浓缩诊断码（MA9D1，共 ${code.length} 字，可直接粘贴发群）",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        Toast.makeText(rawContext, "暂时无法生成浓缩诊断码，请稍后重试", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ),
+            OverlayWidgets.vMargin(context, topDp = 6f),
+        )
+        diagCard.addView(
             OverlayWidgets.makeNote(context, "普通诊断包不含截图。下方带图导出会附上最近一帧并遮挡顶栏，发送前请检查聊天和通知。"),
             OverlayWidgets.vMargin(context, topDp = 4f),
         )

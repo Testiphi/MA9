@@ -154,7 +154,7 @@ internal object DiagnosticBundlePackager {
         Regex("""游戏渠道 (?:华为|九游|OPPO|TapTap|小米|未指定)"""),
     )
 
-    private fun allowedSummary(summary: String) = summary.lineSequence()
+    internal fun allowedSummary(summary: String) = summary.lineSequence()
         .filter { line -> shareableLines.any { it.matches(line) } }.distinct().take(6).joinToString("\n")
 
     /** The normal export deliberately does not take a frame. */
