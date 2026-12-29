@@ -5,9 +5,62 @@ import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.InputBackend
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PythonBridgeGameLifecycleTest {
+
+    @Test fun pauseAfterSwipeOrDuringChannelProbeDoesNotReportDisconnect() {
+        val bus = EmergencyStopBus
+        bus.resetForNewRun()
+        try {
+            val frame = bus.captureEpoch()
+            assertTrue(FakeAccessibility().swipe(1, 2, 3, 4, 320))
+            assertTrue(bus.pause("overlay_inspect_hold"))
+            assertTrue(bridgeInputReady(true) { true })
+            assertFalse(bridgeInputReady(true) { false })
+            assertEquals(HostRunState.PAUSED, bus.currentState())
+            assertFalse(bus.inputStillCurrent(frame))
+            assertTrue(bus.resume())
+            assertTrue(bridgeInputReady(true) { bus.pause("overlay_inspect_hold") })
+            assertTrue(bus.resume())
+            val layout = bus.beginComposition()
+            assertTrue(bridgeInputReady(true) { true })
+            assertEquals(-1L, bus.captureEpoch())
+            bus.commitComposition(layout, System.nanoTime() - EmergencyStopBus.COMPOSITION_DELAY_NS)
+            assertFalse(bus.inputStillCurrent(frame))
+        } finally {
+            bus.reset()
+            bus.markIdle()
+        }
+    }
+
+    @Test fun unbindingWhilePausedStillRequiresExplicitRecoveryAndStopWins() {
+        val bus = EmergencyStopBus
+        bus.resetForNewRun()
+        var online = true
+        val controller = InputChannelSuspendController({ online })
+        fun ready() = bridgeInputReady(true, controller::isCurrentlyReady)
+        try {
+            controller.beginRun(requiresInput = true)
+            assertTrue(bus.pause("overlay_inspect_hold"))
+            online = false
+            controller.onChannelStateChanged()
+            assertEquals(HostRunState.WAITING_INPUT, bus.currentState())
+            assertFalse(ready())
+            online = true
+            controller.onChannelStateChanged()
+            assertFalse(ready())
+            assertTrue(controller.resumeByUser())
+            assertTrue(ready())
+            assertFalse(bridgeInputReady(true) { bus.triggerStop("user_stop"); true })
+            assertTrue(bridgeInputReady(false) { error("read-only") })
+        } finally {
+            controller.endRun()
+            bus.markIdle()
+        }
+    }
 
     private class FakeShizukuPort : InputBackend, GameLifecyclePort {
         @Volatile var ready = true

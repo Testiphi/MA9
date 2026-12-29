@@ -1,6 +1,7 @@
 package com.ma9.host.service
 
 import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.InputMode
 import org.json.JSONObject
 import java.io.File
 
@@ -34,6 +35,23 @@ internal object GameRunStart {
 
     fun requiresScreen(taskId: String) = taskId != "webhook_test" && taskId != "clear_interrupted"
 
+    class Channels(mode: InputMode, connected: Boolean, remoteUid: () -> Int) {
+        val accessibilityOnly = mode == InputMode.ACCESSIBILITY
+        // AUTO can still bind on demand for a retry. An explicit selection never consults the other backend.
+        val autoAccessibility = mode == InputMode.AUTO && connected && remoteUid() < 0
+
+        fun foreground(target: String, window: String?, shellWindow: () -> String?): Boolean? {
+            fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
+                (target.isEmpty() || pkg == target)
+            return when {
+                window != null && matches(window) -> true
+                accessibilityOnly || (autoAccessibility && window != null) ->
+                    if (window == "") null else false // null service is offline, not a missing window event
+                else -> shellWindow()?.let(::matches)
+            }
+        }
+    }
+
     fun awaitScreenReady(
         target: String,
         hostForeground: () -> Boolean,
@@ -44,6 +62,7 @@ internal object GameRunStart {
         fallback: (String) -> Boolean,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         accessibilityOnly: Boolean = false,
+        autoAccessibility: Boolean = false,
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
@@ -73,7 +92,7 @@ internal object GameRunStart {
                 // Do not relaunch a landscape game just because a focus probe timed out.
                 focusPending = focused == null
                 // Some accessibility services lose the activity event during an SDK splash.
-                if (focused == true || (focusPending && accessibilityOnly && launchedPortrait && wide)) {
+                if (focused == true || (focusPending && (accessibilityOnly || autoAccessibility) && launchedPortrait && wide)) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) return !stopping()
@@ -90,7 +109,7 @@ internal object GameRunStart {
                 if (!requested || retryDue) {
                     retried = true
                     if (stopping()) return false
-                    val dispatched = fallback(target)
+                    val dispatched = !accessibilityOnly && fallback(target)
                     if (!dispatched && !requested) return false
                 }
             }

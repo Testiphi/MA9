@@ -16,6 +16,17 @@ internal interface GameLifecyclePort {
     fun inspectCurrentGame(boundGame: String): String
 }
 
+// Python uses false to report a disconnected channel. Pausing or recomposing the
+// overlay only invalidates frames; takeFrame and mayInput enforce those barriers.
+internal fun bridgeInputReady(requiresInput: Boolean, connected: () -> Boolean): Boolean {
+    if (!requiresInput) return true
+    if (EmergencyStopBus.isStopping() || !connected()) return false
+    return when (EmergencyStopBus.currentState()) {
+        HostRunState.RUNNING, HostRunState.PAUSED -> !EmergencyStopBus.isStopping()
+        else -> false
+    }
+}
+
 internal class GameLifecycleGate(
     private val inputBackend: InputBackend,
     private val mayInput: () -> Boolean,
@@ -214,11 +225,7 @@ class PythonBridge(
         private fun isRequiredInputReady(): Boolean =
             inputSuspendController?.isCurrentlyReady() ?: inputBackend.isReady()
 
-        fun isInputReady(): Boolean {
-            if (!requiresInput) return true
-            EmergencyStopBus.awaitComposition()
-            return isRequiredInputReady() && EmergencyStopBus.captureEpoch() >= 0L
-        }
+        fun isInputReady(): Boolean = bridgeInputReady(requiresInput, ::isRequiredInputReady)
 
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 

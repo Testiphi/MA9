@@ -2,6 +2,7 @@ package com.ma9.host.service
 
 import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
 import org.junit.Assert.*
 import org.junit.Rule
@@ -12,6 +13,44 @@ class GameRunStartTest {
     @get:Rule val temp = TemporaryFolder()
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
+
+    @Test fun pinnedAccessibilityNeverReadsStellarOrRetriesThroughIt() {
+        val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
+        val channels = GameRunStart.Channels(InputMode.ACCESSIBILITY, true) { error("remote uid") }
+        fun ready(accepted: Boolean, window: () -> String?): Boolean {
+            elapsed = 0
+            calls.clear()
+            return GameRunStart.awaitScreenReady(
+                oppo, { false }, { elapsed >= 5100 }, { false },
+                { channels.foreground(oppo, window()) { error("shell probe") } },
+                { calls.add(it); accepted }, { error("shell launch") }, { elapsed },
+                accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
+            ) { elapsed += it }
+        }
+        assertTrue(ready(true) { if (elapsed >= 6000) oppo else vivo })
+        assertTrue(elapsed in 6000L..6750L)
+        assertEquals(listOf(oppo), calls)
+        assertTrue(ready(true) { "" }) // connected but missing the SDK window event
+        assertEquals(5100L, elapsed)
+        assertFalse(ready(true) { null }) // unbound is never evidence of foreground
+        assertFalse(ready(false) { "" })
+        assertEquals(listOf(oppo), calls)
+    }
+
+    @Test fun shizukuAndAutoCanStillRetryAndVerifyTheTarget() {
+        for (mode in listOf(InputMode.SHIZUKU, InputMode.AUTO)) {
+            val channels = GameRunStart.Channels(mode, true) { 2000 }
+            var launched = false
+            elapsed = 0
+            assertTrue(GameRunStart.awaitScreenReady(
+                game, { false }, { true }, { false },
+                { channels.foreground(game, "") { if (launched) game else "" } },
+                { true }, { check(!launched); launched = true; true }, { elapsed },
+                accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
+            ) { elapsed += it })
+            assertTrue(launched)
+        }
+    }
 
     @Test fun oppoHiddenQueriesAndSilentOverlayDenialStillRequireMatchingLandscape() {
         val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
