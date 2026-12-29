@@ -162,8 +162,9 @@ class NativeLootTests(unittest.TestCase):
         self.assertEqual(script.rig.ledger.unknown_coin_rounds(), 1)
 
     def test_same_time_is_not_a_duplicate_and_does_not_inflate_income(self):
-        for final, earned, total in (((905, 24400), 4200, 8400), ((905, 29400), 4200, 8400),
-                                     ((905, 24400), None, 4200), ((905, None), 4200, 4200),
+        for final, earned, total in (((905, 24400), 4200, 8400), ((905, 29400), 4200, 13400),
+                                     ((905, 24400), None, 8400), ((905, None), 4200, 4200),
+                                     ((906, 29400), 4200, 8400), ((906, 24400), None, 4200),
                                      ((905, 2000), 4200, 4200), ((904, 24400), 4200, 8400)):
             with self.subTest(after=final, coins=earned):
                 script = self.script([(905, 20200), final],

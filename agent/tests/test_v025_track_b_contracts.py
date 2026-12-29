@@ -373,15 +373,17 @@ class GalleryTests(unittest.TestCase):
                 self.assertNotIn("offer_base", memo.result)
                 self.assertEqual(reconcile_loot_coins(memo, None, None, 3847), 3847)
 
-    def test_wallet_change_requires_a_rolling_counter_and_matching_payout(self):
+    def test_rolling_counter_uses_only_a_verified_wallet_delta(self):
         memo = NS(result={}, passive_awards=(0, 0), awards_uncertain=False)
-        for shown, delta, expected in ((400, 401, 400), (4200, 8400, 4200), (4200, 9200, 4200),
-                                       (3840, 4200, 3840), (3847, 4201, 3847), (2099, 4200, 2099),
-                                       (2101, 4200, 4200), (3847, 4200, 4200), (19999, 20000, 20000),
+        for shown, delta, expected in ((400, 401, 400), (4200, 8400, 8400), (4200, 9200, 9200),
+                                       (3840, 4200, 4200), (3847, 4201, 4201), (2099, 4200, 4200),
+                                       (2101, 4200, 4200), (3847, 4200, 4200), (19999, 20000, 19999),
+                                       (19998, 20000, 20000),
                                        (19999, 20100, 19999)):
             with self.subTest(shown=shown, delta=delta):
                 actual = reconcile_loot_coins(memo, (5, 10000), (5, 10000 + delta), shown)
                 self.assertEqual(actual, expected)
+                self.assertEqual(reconcile_loot_coins(memo, (5, 10000), (6, 10000 + delta), shown), shown)
 
     def test_truncated_credits(self):
         memo = NS(result={}, passive_awards=(0, 0), awards_uncertain=False)
