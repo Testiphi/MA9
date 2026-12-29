@@ -6,29 +6,51 @@ import numpy as np
 
 from ..popup_vision import modal_close_evidence
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
-from ..screen_risk import SPEND, receipt_control_veto
+from ..screen_risk import SPEND, TRADE_CAPTION, receipt_control_veto
 from ..viewport import action_layout
-from .evidence import Observation
+from .evidence import Observation, Risk, assess_risk
 from .gallery_semantics import carousel_slots
 from .gallery_ticket import _TRIAL_INTRO
 from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal, trial_poster_tail
-from .receipt_trade import passive_trade_pairs
+from .receipt_trade import _rows_matching_words, passive_trade_pairs
 
 
 def token_receipt_veto(obs, button, explained):
     """Check residual sale cues and the measured contact, independent of card count."""
+    trades = ()
     if "交易价格" in obs.text:
-        explained = (*explained, *passive_trade_pairs(obs, is_passive=True, button=button))
+        from ..mp_event_rewards import _trade_strip
+
+        trades = passive_trade_pairs(obs, is_passive=True, button=button)
+        if not trades:
+            # A verified conversion strip remains passive even if payout artwork is missing.
+            trades = _rows_matching_words(obs, tuple(w for w in obs.evidence.words
+                if TRADE_CAPTION.fullmatch(w.text) and _trade_strip(obs.frame, obs.evidence, w, min_x=48)))
+        explained = (*explained, *trades)
     rest = [r for r in obs.rows if not any(r is item for item in explained)]
+    # A passive conversion can carry a currency caption without a payout bundle.
+    # Keep it in the raw observation and in all button-local checks.
+    conversion = bool(trades) and "获得了这些奖励" in obs.text
+    if conversion and assess_risk(rest, obs.frame).level == Risk.NOUN:
+        rest = [dict(r, text=compact(r["text"]).removesuffix("蓝币"))
+                if compact(r.get("text")).endswith("蓝币") and not re.search(r"\d", r["text"])
+                and confidence(r) >= .85 and center(r.get("box")) else r for r in rest]
     if (receipt_control_veto(rest, obs.frame) or re.search("消费|票券|特惠|解锁|商店", obs.text)
-            or ("恭喜" in obs.text) != ("获得了这些奖励" in obs.text)
+            or (not conversion and ("恭喜" in obs.text) != ("获得了这些奖励" in obs.text))
             or obs.once(positive_spend_modal)):
         return True
     # A second amount printed inside the card above its earned quantity is ambiguous.
+    # Blueprint quantities belong to their own column, not to a neighbouring token title.
+    blueprints = [w for w in obs.evidence.words if conversion and w.text == "图纸" and w.score >= .85]
     for title in obs.evidence.words:
-        if title.text == "蓝币" and any(re.fullmatch(r"[0-9,]+", w.text)
-                and 0 < w.y-title.y < 190 and abs(w.x-title.x) < 3*title.width for w in obs.evidence.words):
-            return True
+        if title.text != "蓝币":
+            continue
+        for w in obs.evidence.words:
+            distance = abs(w.x-title.x)
+            if not (0 < w.y-title.y < 190 and distance < 3*title.width and re.fullmatch(r"[0-9,]+", w.text)):
+                continue
+            if not any(0 < w.y-b.y < 2*b.height and abs(w.x-b.x) < min(b.width/2, distance) for b in blueprints):
+                return True
     face = _button_face(obs.frame, *button.point)
     if not face:
         return True
