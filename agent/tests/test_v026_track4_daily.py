@@ -10,8 +10,8 @@ import numpy as np
 from engine_kit import Rig, Screen, spec
 from ma9_agent import daily_event_screen as screen
 from ma9_agent.engine.evidence import Observation, Sighting
-from ma9_agent.engine.gallery_navigation import can_scroll_gallery, gallery_blocked
-from ma9_agent.engine.gallery_semantics import safe_card_body
+from ma9_agent.engine.gallery_navigation import GallerySweep, can_scroll_gallery, gallery_blocked
+from ma9_agent.engine.gallery_semantics import loot_clock, safe_card_body
 from ma9_agent.engine.gateway import Effect, Gateway, Verdict
 from ma9_agent.engine.loot_flow import LootJob
 from ma9_agent.engine.loot_pages import _art_preview, daily_gallery
@@ -41,15 +41,19 @@ class GalleryTests(unittest.TestCase):
             frame[650:684, x-83:x+83] = GOLD
             rows.append(_row(x-24, 656, 48, 24, "领取"))
         frame[570:574, 260:264] = 30
+        expired = observation(frame, rows)
+        self.assertIsNone(_art_preview(expired, IMAGES))
+        self.assertFalse(daily_gallery(expired, root=ROOT).facts["has_loot_tile"])
+        frame[650:684] = 40
+        rows = [row for row in rows if row["text"] != "领取"]
+        self.assertIsNone(_art_preview(observation(frame, rows[:1]), IMAGES))
+        rows.extend(_row(x-70, 482, 110, 24, "12小时23分") for x in (260, 450))
         for extra, expected in (([], 260), ([_row(236, 640, 48, 24, "购买")], 450)):
             obs = observation(frame, rows+extra)
             page = daily_gallery(obs, root=ROOT)
             self.assertTrue(page.facts["has_loot_tile"])
             self.assertEqual(page.controls["战利品卡片"].point, (expected, 570))
             self.assertNotIn("战利品入口", page.controls)
-        frame[650:684] = 40
-        no_labels = observation(frame, [row for row in rows if row["text"] != "领取"])
-        self.assertEqual(_art_preview(no_labels, IMAGES), (260, 570))
 
     def test_body_clearance_and_price_veto(self):
         frame = np.full((720, 1280, 3), 45, np.uint8)
@@ -60,7 +64,14 @@ class GalleryTests(unittest.TestCase):
                 self.assertFalse(safe_card_body(obs, (350, 615)))
         self.assertFalse(safe_card_body(observation(frame, [_row(325, 475, 50, 26, "£2")]), (350, 570)))
 
-    def test_expired_claim_needs_one_underline_same_art_and_no_charge(self):
+    def test_expired_neighbour_does_not_hide_timed_green_entry(self):
+        frame, rows, (x, y) = _fixture((1280, 720, 0), "selected")
+        frame[y-17:y+17, x+110:x+270] = GOLD
+        rows.append(_row(x+170, y-12, 40, 24, "领取"))
+        entry = daily_gallery(observation(frame, rows), root=ROOT).controls["战利品入口"]
+        self.assertEqual((entry.label, entry.point), ("进入", (x, y)))
+
+    def test_live_claim_needs_clock_zero_badge_underline_and_same_art(self):
         frame, rows, (x, y) = _fixture((1280, 720, 0), "selected")
         frame[y-22:y+22, x-85:x+85] = GOLD
         rows[-1] = dict(rows[-1], text="领取")
@@ -69,7 +80,12 @@ class GalleryTests(unittest.TestCase):
         def entry(extra=()):
             read = daily_gallery(observation(frame, [*rows, *extra]), root=ROOT)
             return read and read.controls.get("战利品入口")
+        self.assertIsNone(entry())
+        _stamp_template(frame, "daily_loot/free.png", 260, 158)
         self.assertEqual(entry().point, (x, y))
+        untimed = daily_gallery(observation(frame, rows[1:]), root=ROOT)
+        self.assertEqual(untimed.facts["entry_state"], "expired")
+        self.assertNotIn("战利品入口", untimed.controls)
         for cue in ("今1", "2票", "价格", "¥30", "确认购买", "单人奖励", "俱乐部奖励"):
             self.assertIsNone(entry([_row(253, 145, 68, 25, cue)]), cue)
         frame[694:702, 520:700] = (0, 245, 199)
@@ -112,11 +128,18 @@ class StackedLoot(ScriptedLoot):
     def __init__(self, count):
         super().__init__([(905, 16400)])
         preview = Screen("daily_gallery", {"has_loot_tile": True}, ("每日车辆战利品#战利品卡片",))
-        claim = Screen("daily_gallery", {"loot_selected": True}, ("领取#战利品入口",))
+        self._sweep = GallerySweep()
+        self.directions = []
+        self.expired = Screen("daily_gallery", {"loot_selected": False, "entry_state": "expired"})
         enter = Screen("daily_gallery", {"loot_selected": True}, ("进入#战利品入口",))
-        reveal = Screen("reveal", buttons=("点击任意位置跳过#跳过",))
-        receipt = Screen("receipt", buttons=("继续",))
-        self.steps = [preview, claim, reveal, receipt]*count + [preview, enter]
+        self.steps = [self.expired]*count + [preview, enter]
+
+    def seek_gallery(self):
+        if self.steps[0] is not self.expired:
+            raise AssertionError("skipped live card")
+        self.directions.append(self._sweep.direction)
+        self.steps.pop(0)
+        return True
 
     def screen(self):
         return self.steps[0] if self.steps else super().screen()
@@ -129,16 +152,16 @@ class StackedLoot(ScriptedLoot):
 
 
 class LootFlowTests(unittest.TestCase):
-    def test_repeated_claims_then_one_verified_zero_ticket_race(self):
-        cycle = ["每日车辆战利品#战利品卡片", "领取#战利品入口", "点击任意位置跳过#跳过", "继续"]
-        race = [cycle[0], "进入#战利品入口", "比赛#选车", "开始#发车", "继续"]
+    def test_skip_expired_packs_then_one_verified_zero_ticket_race(self):
+        race = ["每日车辆战利品#战利品卡片", "进入#战利品入口", "比赛#选车", "开始#发车", "继续"]
         for count in (7, 10):
             with self.subTest(count=count):
                 port = StackedLoot(count)
                 self.addCleanup(port.rig.close)
                 result = port.execute()
                 self.assertEqual((result[2], port.launches), ("completed", 1), result)
-                self.assertEqual(port.rig.taps, cycle*count + race)
+                self.assertEqual(port.directions, [1]*count)
+                self.assertEqual(port.rig.taps, race)
                 events = [name for name, _ in port.rig.events]
                 self.assertNotIn("exhausted", events)
                 self.assertEqual(events.count("job"), 1)
@@ -191,11 +214,14 @@ class RecordedDailyTests(unittest.TestCase):
         path = Path.home() / ".gemini/antigravity/brain/c924a8f5-c2b6-48c7-8db4-2e665e105a10/.user_uploaded"
         seen = self.read(path / "media_1798514821397_4db73204.jpg", (720, 1584))
         self.assertIsNone(screen.selected_loot(seen.obs.frame, seen.obs.text, IMAGES))
-        self.assertEqual(seen.facts["entry_state"], "claim_ready")
-        x, y = self.check_open(seen, "战利品入口", "领取")
-        self.assertTrue(295 <= x < 474 and 650 <= y < 685)
-        cx, cy = _art_preview(seen.obs, IMAGES)
-        self.assertTrue(335 <= cx < 415 and 504 <= cy < 592)
+        self.assertEqual(seen.page, "daily_gallery")
+        self.assertFalse(loot_clock(seen.obs))
+        self.assertEqual(seen.facts["entry_state"], "expired")
+        self.assertFalse(seen.facts["loot_selected"])
+        self.assertNotIn("战利品入口", seen.read.controls)
+        self.assertNotIn("战利品卡片", seen.read.controls)
+        self.assertIsNone(_art_preview(seen.obs, IMAGES))
+        self.assertTrue(can_scroll_gallery(seen))
 
     def test_y700_recharge_poster(self):
         seen = self.read(self.y700 / "31_vivo_gallery_manual.png", (802, 1280))
@@ -206,8 +232,15 @@ class RecordedDailyTests(unittest.TestCase):
 
     def test_y700_live_claim(self):
         seen = self.read(self.y700 / "32_vivo_loot_claim_selected.png", (802, 1280))
+        self.assertTrue(loot_clock(seen.obs))
+        self.assertTrue(seen.facts["loot_selected"])
         self.assertEqual(seen.facts["entry_state"], "claim_ready")
         self.check_open(seen, "战利品入口", "领取")
+        # Retain the ticket refill and all neighbouring clocks, remove only the selected timer.
+        rows = [r for r in seen.obs.rows if r["text"] != "13小时51分"]
+        untimed = CATALOG.read(observation(seen.obs.frame, rows))
+        self.assertEqual(untimed.facts["entry_state"], "expired")
+        self.assertNotIn("战利品入口", untimed.read.controls)
 
     def test_active_entry(self):
         seen = self.read(self.debug / "worktrees/v02-integration/debug/v024/M20LP4.png", (720, 1600))

@@ -11,18 +11,18 @@ import cv2
 from ..daily_event_screen import (
     _scaled_template, gallery, gallery_reward_caption, gallery_ticket, image_folder,
     locate_loot_tile_points, loot_badge_ocr_frame, loot_zero_review, match as match_art,
-    read_loot_zero, template_peak, ticket_edge_label, timed_centers,
+    read_loot_zero, selected_claim_tile, selected_loot, template_peak, ticket_edge_label, timed_centers,
 )
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
-from ..screen_evidence import compact
+from ..screen_evidence import compact, only
 from ..screen_risk import (
     PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows,
     garage_logo_rows, risk_words, spend_text, store_grid,
 )
 from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
-from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk
+from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
@@ -233,21 +233,45 @@ def _faded_entry(obs):
     return control, "enter_ready"
 
 
-def _gallery_entry(obs, read_line):
+def _live_claim(obs, images, faces):
+    """Bind the selected pack to its header clock and zero fare, never a neighbour's timer."""
+    if (not images or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR or _gallery_prompt(obs)
+            or re.search(r"[¢₩₽₹₺₫]|USD|CNY|EUR|JPY|RMB|港币|金币|付费|订阅|\d[.]\d{2}(?!\d)", obs.text, re.I)):
+        return None
+    try:
+        badge = selected_loot(obs.frame, obs.text, images, minimum=.90)
+        if not badge or hub_ticket_conflict(obs, images):
+            return None
+        return only(face for face in faces if selected_claim_tile(
+            obs.frame, obs.rows, images / "daily_events", (face[0]+face[2]//2, face[1]+face[3]//2),
+            badge, button_rect=face))
+    except (OSError, RuntimeError, ValueError, cv2.error, AmbiguousTemplate):
+        return None
+
+
+def _gallery_entry(obs, images, read_line):
     frame, cover = obs.frame, capture_overlay(obs.frame)
     if obs.once(navigation_modal):
         return None, "title_without_action"
     h = frame.shape[0]
     if any(w.text == "可领取" and .43*h < w.y < .63*h for w in obs.evidence.words):
         return None, "expired"
-    green = footer_faces(frame)
-    if len(green) == 1:
+    green, gold = footer_faces(frame), footer_faces(frame, gold=True)
+    # A live pack can glow green above its gold footer. Neighbouring gold faces
+    # must not hide a genuine green entry on the selected card.
+    timed = loot_clock(obs)
+    claim = _live_claim(obs, images, gold) if gold and timed else None
+    if claim:
+        face, label = claim, "领取"
+    elif len(green) == 1:
         face, label = green[0], "进入"
     elif green:
         return None, "title_without_action"
     else:
-        if footer_faces(frame, gold=True) or ("进入" not in obs.text and any(
-                w.text == "领取" and w.y > .86*h for w in obs.evidence.words)):
+        if gold:
+            return None, "claim_not_matched" if timed else "expired"
+        if not timed and "进入" not in obs.text and any(w.text == "领取" and w.y > .86*h for w in obs.evidence.words):
             return None, "expired"
         if cover and any(w.text in {"进入", "领取"} and w.y > frame.shape[0]-110 and
                          _overlap(cover, (w.x-w.width/2, w.y-w.height/2, w.x+w.width/2, w.y+w.height/2))
@@ -278,7 +302,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if not semantic and controls and len(slots) >= 2:
         semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
-    entry, state = _gallery_entry(obs, read_line) if title else (None, None)
+    entry, state = _gallery_entry(obs, images, read_line) if title else (None, None)
     # The host stops scrolling on loot_selected. A stale title must not hide a live neighbour.
     if title and not loot_clock(obs) and not (entry and loot_clock(obs, entry.point[0])):
         entry, state = None, "expired"
