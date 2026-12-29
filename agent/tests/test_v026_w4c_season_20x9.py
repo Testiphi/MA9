@@ -59,7 +59,8 @@ class StageGuard(TestCase):
     def setUp(self):
         self.frame = np.full((720, 1600, 3), 120, np.uint8)
         self.tags = [word("阶段1", [401, 222, 68, 35]), word("阶段2", [760, 223, 70, 34])]
-        self.box = [502, 445, 26, 22]
+        self.box = [505, 436, 24, 20]
+        self.frame[436:456:2, 505:529] = 62
         self.mark = word("￥", self.box, .366)
 
     def check(self, *rows):
@@ -75,26 +76,61 @@ class StageGuard(TestCase):
         self.assertTrue(self.check(dict(text="￥", box=self.box)))
         self.assertTrue(self.check(word("￥", None, .1)))
         self.assertTrue(special.guard_reason(self.frame, [self.mark]))
+        self.assertTrue(special.guard_reason(self.frame, [self.tags[0], self.mark]))
         self.assertEqual(daily_guard(self.frame, [*self.tags, self.mark]), "¥")
 
-    def test_attached_and_split_prices_keep_their_veto(self):
+    def test_art_follows_the_card_across_layouts(self):
+        for width, height in ((1280, 720), (1280, 802), (1560, 720), (1600, 720), (1606, 720)):
+            for offset in (0, -75):
+                with self.subTest(size=(width, height), offset=offset):
+                    frame, _ = capture_canvas(np.full((height, width, 3), 95, np.uint8))
+                    dy = (height-720)//2
+                    left = width//2-40+offset
+                    tags = [word("阶段5", [left, 224+dy, 68, 30]),
+                            word("阶段6", [left+350, 224+dy, 68, 30])]
+                    x, y = left+101, 412+dy
+                    mark = word("€", [x, y, 19, 30], .4)
+                    digit = word("7", [x+21, y+1, 15, 25], .23)
+                    rows = [*tags, mark, digit]
+                    self.assertTrue(special.guard_reason(frame, rows))
+                    frame[y:y+30:2, x:x+19] = 71  # standard deviation exactly 12
+                    self.assertIsNone(special.guard_reason(frame, rows))
+                    frame[y:y+30:2, x:x+19] = 72
+                    self.assertTrue(special.guard_reason(frame, rows))
+
+    def test_attached_prices_and_spend_words_always_block(self):
         for text in ("¥6", "￥30", "$0.99", "€1", "6￥", "￥ ８", "￥8", "充值", "购买", "支付", "元",
                      "付款", "蓝币", "点券", "付费", "消耗", "订阅", "花费", "确认", "取消"):
             with self.subTest(text=text):
-                row = word(text, [1100, 321, 70, 30], .001)
+                row = word(text, self.box, .001)
                 self.assertTrue(self.check(self.mark, row))
                 if text not in ("确认", "取消"):
                     self.assertTrue(self.check(row))
-        for box in ([531, 437, 28, 26], [471, 445, 26, 20], None):
-            for text in ("8", "6", "30", "0.99", "1折"):
-                self.assertTrue(self.check(self.mark, word(text, box, .001)))
         self.assertTrue(self.check(self.mark, word("购", [1100, 321, 30, 30], .1),
                                    word("买", [1132, 321, 30, 30], .1)))
         self.assertIsNone(self.check(self.mark, word("10/10", [1092, 126, 106, 33])))
 
+    def test_split_digits_require_confidence_or_a_button(self):
+        for box in ([533, 437, 18, 21], [475, 435, 25, 22]):
+            for text in ("8", "6", "30", "0.99"):
+                self.assertIsNone(self.check(self.mark, word(text, box, .549)))
+                self.assertTrue(self.check(self.mark, word(text, box, .55)))
+                self.assertTrue(self.check(self.mark, dict(text=text, box=box)))
+        self.assertTrue(self.check(self.mark, word("6", None, .01)))
+        digit = word("6", [535, 435, 17, 22], .01)
+        self.assertIsNone(self.check(self.mark, digit))
+        self.assertTrue(self.check(self.mark, digit, word("收银台", [750, 193, 100, 30])))
+        self.frame[410:475, 532:710] = (18, 240, 190)
+        self.assertIsNone(self.check(self.mark))
+        self.assertTrue(self.check(self.mark, digit))
+
     def test_modal_buttons_and_blue_tokens(self):
-        for x, y in ((800, 360), (1001, 552), (1374, 516), (1420, 650), (475, 599)):
+        for x, y in ((800, 340), (1001, 552), (1374, 516), (1420, 650), (475, 599)):
+            self.frame[y:y+20:2, x:x+20] = 62
             self.assertTrue(self.check(word("$", [x, y, 20, 20], .01)))
+        self.frame[412:431, 490:510] = (248, 133, 7)
+        self.assertTrue(self.check(self.mark))
+        self.frame[412:431, 490:510] = 120
         self.frame[420:482, 425:635] = (18, 240, 190)
         self.assertTrue(self.check(self.mark))
         for x, y in ((1001, 552), (1374, 516), (1448, 652)):
@@ -104,6 +140,7 @@ class StageGuard(TestCase):
             self.assertTrue(self.check())
             self.assertTrue(self.check(self.mark))
         self.frame[:] = 120
+        self.frame[436:456:2, 505:529] = 62
         self.frame[510:596, 452:747] = 245
         self.frame[510:596, 854:1149] = (18, 240, 190)
         self.assertTrue(self.check(self.mark))
@@ -123,11 +160,14 @@ class Recorded(TestCase):
         self.assertEqual(s.overview(), [12, 366])
         self.assertIs(s.rows, rows)
         self.assertEqual(json.dumps(rows), original)
-        # The saved neighboring '8' is only disproved by those exact flowers.
-        for extra in (word("8", [530, 446, 25, 22], .01), word("购买", [880, 390, 35, 20], .01)):
+        frame ^= 1
+        self.assertIsNone(special.guard_reason(frame, rows))
+        self.assertEqual(s.overview(), [12, 366])
+        shifted = [dict(r, box=[861, *r["box"][1:]]) if r["text"] == "￥" else r for r in rows]
+        self.assertIsNone(special.guard_reason(frame, shifted))
+        for extra in (word("8", [530, 446, 25, 22], .55), word("购买", [880, 390, 35, 20], .01)):
             self.assertTrue(special.guard_reason(frame, [*rows, extra]))
-        frame[450, 540, 0] ^= 1
-        self.assertTrue(special.guard_reason(frame, rows))
+        s.rows = [*rows, word("￥8", [750, 410, 45, 26], .01)]
         with self.assertRaises(RuntimeError):
             s.overview()
         s.tap.assert_not_called()

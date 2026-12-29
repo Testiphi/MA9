@@ -10,7 +10,6 @@ Never relies on hardcoded card ordinal positions in the ``赛季赛事`` left si
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from hashlib import sha256
 import re
 from typing import Iterable
 
@@ -340,64 +339,65 @@ def _sidebar_strip(frame):
     return frame[top:bottom, left:right]
 
 
-def _printed_flowers(frame, mark, digit):
-    """The two flowers on the R34 hood can read as separate ¥ and 8 boxes.
-
-    The same second flower reads as 福 on a fresh pass. Require byte-identical
-    BGR artwork across BOTH boxes and the gap. A weak digit alone is a veto.
-    """
-    if (compact(mark["text"]) != "¥" or compact(digit["text"]) != "8"
-            or not 0 < confidence(digit, 1.) < .25):
-        return False
+def _adjacent_digits(frame, rows, mark):
     x, y, w, h = mark["box"]
-    if (w, h) != (26, 22) or tuple(digit["box"]) != (x+29, y-8, 28, 26):
-        return False
-    patch = frame[round(y)-8:round(y)+22, round(x):round(x)+57]
-    return sha256(patch.tobytes()).hexdigest() == "6fc13e0bbf8d988545e6feec874472362ee071cd477d2ce2725b43186505d675"
-
-
-def _adjacent_amount(frame, rows, mark):
-    x, y, w, h = mark["box"]
-    flower_seen = False
     for other in rows:
         if not re.search(r"\d", compact(other.get("text"))):
             continue
         box = other.get("box")
-        if not center(box, max_width=frame.shape[1], max_height=frame.shape[0]):
-            return True
+        pt = center(box, max_width=frame.shape[1], max_height=frame.shape[0])
+        if not pt:
+            yield other, None
+            continue
         u, v, a, b = box
-        # Count partial prices, decimals and digits on either side, regardless
-        # of confidence. OCR can split a price into several fragments.
         if max(u-x-w, x-u-a) <= max(20, h, b) and max(v-y-h, y-v-b) <= 4:
-            if flower_seen or not _printed_flowers(frame, mark, other):
-                return True
-            flower_seen = True
+            yield other, pt
+
+
+def _adjacent_amount(frame, rows, mark):
+    from .engine.menu_evidence import _button_face
+
+    for other, pt in _adjacent_digits(frame, rows, mark):
+        if not pt or not 0 <= confidence(other, 1.) < .55 or _button_face(frame, *map(round, pt)):
+            return True
     return False
 
 
 def _stage_art(frame, rows, mark, layout):
-    from .engine.menu_evidence import _button_face, _two_buttons
+    from .engine.evidence import Observation
+    from .engine.menu_evidence import _button_face, _two_buttons, positive_spend_modal
     from .n74 import stage_cards
-    from .popup_vision import is_modal_top_bar_dimmed
 
     pt = center(mark.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
     if not pt or not 0 <= confidence(mark, 1.) < .58:
         return False
     x, y, w, h = mark["box"]
-    # Restrict the exception to the illustration below a stage tag, clear
-    # of the header, bottom actions, hero CTA and central dialog controls.
-    mid_x, mid_y = layout.point_to_canvas((640, 360), "center", v_anchor="center")
+    cards = stage_cards(rows, frame=frame)
+    mid_y = layout.y_to_canvas(360, "center")
     if (max(w, h) > 64 or y < mid_y-90 or y+h > mid_y+120
-            or (x < mid_x+260 and x+w > mid_x-260)
-            or not any(left <= x and x+w <= left+310 for left in stage_cards(rows, frame=frame).values())
-            or is_modal_top_bar_dimmed(frame) or _two_buttons(frame, layout)
-            or _button_face(frame, *map(round, pt)) or _adjacent_amount(frame, rows, mark)):
+            or len(cards) < 2 or not any(left <= x and x+w <= left+310 for left in cards.values())):
+        return False
+    patch = frame[max(0, round(y)):round(y+h), max(0, round(x)):round(x+w)]
+    if not patch.size or float(patch.std()) < 12.0:
         return False
     for roi in PURCHASE_MODAL_ROIS_720P.values():
         u, v, a, b = layout.roi_xywh_to_canvas(roi, "center", v_anchor="center")
         if x < u+a and x+w > u and y < v+b and y+h > v:
             return False
-    return not has_blue_token_pixels(frame, (round(pt[0])-80, round(pt[1])-35, 160, 70))[0]
+    if (_two_buttons(frame, layout) or _button_face(frame, *map(round, pt))
+            or _adjacent_amount(frame, rows, mark)
+            or has_blue_token_pixels(frame, (round(pt[0])-80, round(pt[1])-35, 160, 70))[0]):
+        return False
+    if positive_spend_modal(Observation(0, 0., frame=frame, rows=tuple(rows))):
+        # spend_text joins touching boxes before looking for prices. Recheck
+        # only without weak, off-button numeric fragments verified above.
+        noise = [r for r, _ in _adjacent_digits(frame, rows, mark)
+                 if re.fullmatch(r"\d[\d,.]*", compact(r.get("text")))]
+        if not noise:
+            return False
+        remaining = tuple(r for r in rows if r not in noise)
+        return not positive_spend_modal(Observation(0, 0., frame=frame, rows=remaining))
+    return True
 
 
 def _blue_button(frame, layout):
