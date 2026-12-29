@@ -9,37 +9,20 @@ import re
 import cv2
 
 from ..daily_event_screen import (
-    gallery,
-    gallery_reward_caption,
-    gallery_ticket,
-    image_folder,
-    locate_loot_tile_points,
-    loot_badge_ocr_frame,
-    loot_zero_review,
-    match as match_art,
-    read_loot_zero,
-    selected_claim_tile,
-    selected_loot,
-    template_peak,
-    ticket_edge_label,
-    timed_centers,
+    _scaled_template, gallery, gallery_reward_caption, gallery_ticket, image_folder,
+    locate_loot_tile_points, loot_badge_ocr_frame, loot_zero_review, match as match_art,
+    read_loot_zero, selected_claim_tile, selected_loot, template_peak, ticket_edge_label, timed_centers,
 )
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
 from ..screen_risk import (
-    PRICE_OR_CONFIRMATION,
-    SPEND,
-    auto_claim_footnote_rows,
-    daily_loot_bg_risk_rows,
-    garage_logo_rows,
-    risk_words,
-    spend_text,
-    store_grid,
+    PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows,
+    garage_logo_rows, risk_words, spend_text, store_grid,
 )
 from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
-from .evidence import Control, Observation, PageRead, PageSpec
+from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
@@ -123,12 +106,7 @@ def _call_zero_line(read_line, frame, roi):
         return read_line(frame, roi)
 
 
-def _uw_loot_zero_review(
-    frame,
-    rest_rows: list[dict],
-    daily_dir: Path,
-    read_line,
-) -> tuple[int, int] | None:
+def _uw_loot_zero_review(frame, rest_rows: list[dict], daily_dir: Path, read_line) -> tuple[int, int] | None:
     """720p (16:9 & ultrawide) zero-ticket gallery badge proof via dual template + concentric ring + dual OCR."""
     layout = layout_of_frame(frame)
     if frame.shape[0] > 730:
@@ -175,12 +153,8 @@ def _uw_loot_zero_review(
     return None
 
 
-def _resolve_loot_tile(
-    obs: Observation,
-    images: Path | None,
-    promo_explained: list[dict],
-    read_line,
-) -> tuple[tuple[int, int] | None, dict]:
+def _resolve_loot_tile(obs: Observation, images: Path | None, promo_explained: list[dict],
+                       read_line) -> tuple[tuple[int, int] | None, dict]:
     """Legacy offline cost probe. Never used to navigate the live gallery."""
     if images is None:
         return None, {}
@@ -575,24 +549,50 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
 def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
                                data_root: Path | None = None) -> PagePack:
     """Composable ``PagePack`` for zero-ticket Daily Car Loot navigation and car selection."""
-    pages = (
-        PageSpec(
-            "daily_gallery",
-            partial(daily_gallery, root=root, data_root=data_root, read_line=read_line),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
-        PageSpec(
-            "loot_hub",
-            partial(loot_hub, root=root, data_root=data_root, read_line=read_line),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
-        PageSpec(
-            "loot_garage",
-            partial(loot_garage, root=root, data_root=data_root, read_line=read_line),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
-    )
+    readers = (("daily_gallery", daily_gallery), ("loot_hub", loot_hub), ("loot_garage", loot_garage))
+    pages = tuple(PageSpec(name, partial(reader, root=root, data_root=data_root, read_line=read_line),
+                           covers=frozenset({"menu"}), rotating=True) for name, reader in readers)
     return PagePack("daily_loot", pages, "Daily Events gallery and zero-ticket Daily Car Loot pages")
+
+
+class LootDetailCatalog(PageCatalog):
+    """Keep the host's guarded catalog and review only a fresh, otherwise playable loot start."""
+
+    def __init__(self, catalog, root, read_line):
+        super().__init__(catalog.pages.values(), visual=catalog.visual)
+        self.base, self.images, self.read_line = catalog, image_folder(root), read_line
+
+    def read(self, obs):
+        seen = self.base.read(obs)
+        obs, facts = seen.obs, seen.facts
+        if (seen.page != "detail" or seen.raw.level != Risk.CLEAR or seen.read.provisional
+                or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+                or facts.get("zero_ticket_verified") is not False or facts.get("price") is not None
+                or facts.get("blocked") or facts.get("playable") is not True or "发车" not in seen.read.controls
+                or not self.read_line or not self._aligned_zero(obs)):
+            return seen
+        return replace(seen, read=replace(seen.read, facts=dict(facts, zero_ticket_verified=True)))
+
+    def _aligned_zero(self, obs):
+        """Fractional scaling can round the ticket icon and its digit to adjacent pixel offsets."""
+        from .mp_pages import _normalize_zero_start_rows, _zero_badge, _zero_digit, _zero_fields, _zero_safe
+
+        frame, layout = obs.frame, layout_of_frame(obs.frame)
+        if not layout.is_ultrawide or obs.once(menu_observation) is not obs:
+            return False
+        peak = _zero_badge(frame, self.images, layout)
+        if (not peak or not peak.score >= .95 or _zero_digit(frame, self.images, peak)
+                or not _normalize_zero_start_rows(layout, obs.rows, peak.box) or not _zero_safe(obs, peak)):
+            return False
+        x, y, w, h = peak.box
+        art = _scaled_template(self.images / "daily_loot", "start_zero", peak.scale)
+        for left in (x-1, x+1):
+            patch = frame[y:y+h, left:left+w]
+            if art is None or patch.shape != art.shape:
+                continue
+            score = cv2.matchTemplate(patch, art, cv2.TM_CCOEFF_NORMED).item()
+            aligned = peak._replace(box=(left, y, w, h), score=score)
+            if (score >= .95 and _zero_digit(frame, self.images, aligned) and _zero_safe(obs, aligned)
+                    and _normalize_zero_start_rows(layout, obs.rows, aligned.box)):
+                return _zero_fields(frame, peak, self.read_line) and _zero_fields(frame, aligned, self.read_line)
+        return False

@@ -23,7 +23,7 @@ import cv2
 
 from . import daily_event_screen as screen
 from .daily_gallery_art import zero_ticket_cost
-from .daily_events import Hub, HuntResources, Ready, guard_reason, read_balances, require
+from .daily_events import Hub, HuntResources, Ready, read_balances, require
 from .daily_loot import Loot
 from .mp_classic_screen import MPDetailStatus, read_mp_detail_status
 from .mp_event_screen import _back_arrow
@@ -57,7 +57,9 @@ from .n74_cards import (
     token_reward,
 )
 from .n74_options import refill_budget, ticket_wait_budget, wait_budget
-from .season_entry import featured_vehicle, is_mp_weekend_showdown, match_catalog_car, open_season_event, season_label
+from .season_entry import (
+    featured_vehicle, guard_reason, is_mp_weekend_showdown, match_catalog_car, open_season_event, season_label,
+)
 from .viewport import try_to_height_720p
 
 # Fallback for strips without a visible border. Stay well above the paid ``跳过 [A] 20`` condition-skip buttons at y=530..578.
@@ -1001,7 +1003,12 @@ class SpecialEventSession(DynamicSeasonBase):
         return self.featured_header(overview=True)
 
     def overview(self):
-        self.safe()
+        # Entry and both pre-tap overview reads must agree on the same artwork.
+        # Never remove the suspect word from the session's original evidence.
+        if not any(screen.compact(r["text"]) in ("¥", "$", "€") for r in self.rows):
+            self.safe()
+        reason = guard_reason(self.frame, self.rows)
+        require(not reason, f"检测到{reason}，未操作", kind="spending")
         require(self._overview_progress() and self.featured_header(overview=True), "特殊赛事总览未确认")
         parts = screen.region(self.rows, self.overview_area((180, 140, 475, 192)), 0.85)
         counter = r"[>》]?(\d{1,3})/(\d{2,4})条件"

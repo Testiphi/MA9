@@ -10,14 +10,16 @@ Never relies on hardcoded card ordinal positions in the ``赛季赛事`` left si
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import re
 from typing import Iterable
 
 import cv2
 
 from . import daily_event_screen as screen
-from .daily_loot import guard_reason, require
-from .screen_evidence import Evidence
-from .screen_risk import event_menu_warning
+from .currency_guard import PURCHASE_MODAL_ROIS_720P, has_blue_token_pixels
+from .daily_loot import guard_reason as daily_guard_reason, require
+from .screen_evidence import Evidence, center, compact, confidence, merged
+from .screen_risk import SPEND, dialog_conflict, event_menu_warning, spend_text
 from .viewport import action_layout, layout_of_frame, try_to_height_720p
 from .navigation import navigation_template, route
 
@@ -249,7 +251,9 @@ def _sidebar_bounds(layout):
 def _sidebar_drag(layout):
     left, top, right, bottom = _sidebar_bounds(layout)
     x = (left + right) // 2
-    margin = round((bottom - top) * .16)
+    # Move about one thumbnail, leaving a full heading in the overlap even
+    # when the rail coasts after release.
+    margin = round((bottom - top) * .26)
     return (x, top + margin), (x, bottom - margin)
 
 
@@ -284,7 +288,7 @@ def find_sidebar_card(
     veh_tuple = tuple(vehicles)
     layout = layout_of_frame(frame)
     left, top, right, bottom = _sidebar_bounds(layout)
-    sub_hits: list[tuple[float, str]] = []
+    sub_hits: list[float] = []
     for r in rows:
         if r.get("confidence", 0.0) < 0.78:
             continue
@@ -308,13 +312,15 @@ def find_sidebar_card(
                 fields = ((x-3, y-3, w+5, h+5), (x-1, y-2, w+5, h+6))
                 same = verified_lines(read_line, fields) == (s, s)
             if same:
-                sub_hits.append((cy, s))
+                sub_hits.append(cy)
                 break
 
     candidates: list[tuple[str, tuple[int, int]]] = []
-    for sub_cy, _sub in sub_hits:
-        # Card title lines sit 25..95 px above the mode subtitle within the same left card.
-        raw_title = screen.text_in(rows, (left, max(60, int(sub_cy - 98)), right, int(sub_cy - 10)), 0.75)
+    for sub_cy in sub_hits:
+        # A mail/alert icon can straddle the rail edge and OCR as a confident
+        # "0". Use the title's left edge, not just its centre, for this column.
+        area = (left, max(60, int(sub_cy - 98)), right, int(sub_cy - 10))
+        raw_title = "".join(text for _, x, text in screen.region(rows, area, .75) if x >= left)
         car = match_catalog_car(raw_title, veh_tuple, target_car=target_car)
         if car:
             tap_y = max(95, min(bottom-10, int(round(sub_cy + 16))))
@@ -331,6 +337,114 @@ def find_sidebar_card(
 def _sidebar_strip(frame):
     left, top, right, bottom = _sidebar_bounds(layout_of_frame(frame))
     return frame[top:bottom, left:right]
+
+
+def _adjacent_digits(frame, rows, mark):
+    x, y, w, h = mark["box"]
+    for other in rows:
+        if not re.search(r"\d", compact(other.get("text"))):
+            continue
+        box = other.get("box")
+        pt = center(box, max_width=frame.shape[1], max_height=frame.shape[0])
+        if not pt:
+            yield other, None
+            continue
+        u, v, a, b = box
+        if max(u-x-w, x-u-a) <= max(20, h, b) and max(v-y-h, y-v-b) <= 4:
+            yield other, pt
+
+
+def _adjacent_amount(frame, rows, mark):
+    from .engine.menu_evidence import _button_face
+
+    for other, pt in _adjacent_digits(frame, rows, mark):
+        if not pt or not 0 <= confidence(other, 1.) < .55 or _button_face(frame, *map(round, pt)):
+            return True
+    return False
+
+
+def _stage_art(frame, rows, mark, layout):
+    from .engine.evidence import Observation
+    from .engine.menu_evidence import _button_face, _two_buttons, positive_spend_modal
+    from .n74 import stage_cards
+
+    pt = center(mark.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+    if not pt or not 0 <= confidence(mark, 1.) < .58:
+        return False
+    x, y, w, h = mark["box"]
+    cards = stage_cards(rows, frame=frame)
+    mid_y = layout.y_to_canvas(360, "center")
+    if (max(w, h) > 64 or y < mid_y-90 or y+h > mid_y+120
+            or len(cards) < 2 or not any(left <= x and x+w <= left+310 for left in cards.values())):
+        return False
+    patch = frame[max(0, round(y)):round(y+h), max(0, round(x)):round(x+w)]
+    if not patch.size or float(patch.std()) < 12.0:
+        return False
+    for roi in PURCHASE_MODAL_ROIS_720P.values():
+        u, v, a, b = layout.roi_xywh_to_canvas(roi, "center", v_anchor="center")
+        if x < u+a and x+w > u and y < v+b and y+h > v:
+            return False
+    if (_two_buttons(frame, layout) or _button_face(frame, *map(round, pt))
+            or _adjacent_amount(frame, rows, mark)
+            or has_blue_token_pixels(frame, (round(pt[0])-80, round(pt[1])-35, 160, 70))[0]):
+        return False
+    if positive_spend_modal(Observation(0, 0., frame=frame, rows=tuple(rows))):
+        # spend_text joins touching boxes before looking for prices. Recheck
+        # only without weak, off-button numeric fragments verified above.
+        noise = [r for r, _ in _adjacent_digits(frame, rows, mark)
+                 if re.fullmatch(r"\d[\d,.]*", compact(r.get("text")))]
+        if not noise:
+            return False
+        remaining = tuple(r for r in rows if r not in noise)
+        return not positive_spend_modal(Observation(0, 0., frame=frame, rows=remaining))
+    return True
+
+
+def _blue_button(frame, layout):
+    from .engine.menu_evidence import _button_face
+
+    for ref, anchor, vertical in (((841, 552), "center", "center"),
+                                  ((1100, 532), "right", "bottom"),
+                                  ((1128, 652), "right", "bottom")):
+        x, y = layout.point_to_canvas(ref, anchor, v_anchor=vertical)
+        face = _button_face(frame, x, y)
+        if face:
+            # A sliver of the next stage's illustration can cross the
+            # reference point on tall screens. Require a button interior.
+            l, t, w, h = face
+            if (l + .15*w <= x <= l + .85*w and t + .15*h <= y <= t + .85*h
+                    and has_blue_token_pixels(frame, face)[0]):
+                return True
+    return False
+
+
+def guard_reason(frame, rows):
+    """Season-only veto. Keep the original rows for every reader and action."""
+    rows = list(rows)
+    text = spend_text(rows, frame=frame)
+    # An isolated unit is also a warning. The event name 速度纪元 is not a price.
+    extra = re.search("(?<!纪)元|円|消费|付费|订阅|立即补充|跳过冷却", text)
+    if extra:
+        return extra.group()
+    hit = SPEND.search(text)
+    if hit and hit.group() not in ("¥", "$", "€"):
+        return hit.group()
+    layout = action_layout(frame)
+    if layout and _blue_button(frame, layout):
+        return "蓝币"
+    symbols = re.findall(r"[¥$€£]", merged(rows))
+    if not symbols:
+        return daily_guard_reason(frame, rows)
+    marks = [r for r in rows if compact(r.get("text")) in ("¥", "$", "€")]
+    if (not layout or len(symbols) != 1 or len(marks) != 1
+            or event_menu_warning(frame, rows) or dialog_conflict(rows, frame)
+            or has_blue_token_pixels(frame, PURCHASE_MODAL_ROIS_720P["right_btn"],
+                                     anchor="center", v_anchor="center")[0]
+            or not _stage_art(frame, rows, marks[0], layout)):
+        return symbols[0]
+    rest = [r for r in rows if r is not marks[0]]
+    hit = SPEND.search(spend_text(rest, frame=frame))
+    return hit.group() if hit else daily_guard_reason(frame, rest)
 
 
 def open_season_event(

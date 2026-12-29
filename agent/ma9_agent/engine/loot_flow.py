@@ -550,16 +550,11 @@ class LootJob:
         self.on_settled = on_settled
         self.uncredited: dict[str, Any] = {}
         eff_intent = ActionIntent("race_start") if intent is None else intent
-        self.engine = Engine(
-            LOOT_CHART,
-            gateway,
-            clock,
-            preview=preview,
-            intent=eff_intent,
-            journal=journal,
-        )
+        self.engine = Engine(LOOT_CHART, gateway, clock, preview=preview, intent=eff_intent, journal=journal)
 
     def run(self) -> Outcome:
+        from .loot_pages import LootDetailCatalog
+
         port_settled = getattr(self.port, "on_settled", None)
         extra_settled = self.on_settled
 
@@ -576,15 +571,18 @@ class LootJob:
                 raise FaultError(Fault.HOST, "loot_settlement_callback_failed") from exc
 
         cb = _combined_settled if (callable(port_settled) or callable(extra_settled)) else None
-        result = self.engine.run(
-            self.name,
-            LootRound(
-                self.port,
-                preview=self.preview,
-                before_launch=self.before_launch,
-                on_settled=cb,
-            ),
-        )
+        memo = LootRound(self.port, preview=self.preview, before_launch=self.before_launch, on_settled=cb)
+        host = getattr(self.port, "host", None)
+        root, read_line = getattr(host, "root", None), getattr(host, "read_line", None)
+        observer = self.engine.gateway.observer
+        original = observer.catalog
+        try:
+            # The picker and final permit check must use the same proof. Other jobs share this observer.
+            if getattr(host, "observer", None) is observer and root is not None and callable(read_line):
+                observer.catalog = LootDetailCatalog(original, root, read_line)
+            result = self.engine.run(self.name, memo)
+        finally:
+            observer.catalog = original
         # Campaign already bounds consecutive missing pages. A counter miss alone is not a wallet fault.
         if result.kind == "finished" and result.result == "uncredited":
             self.uncredited.update(result.facts, phase="uncredited")

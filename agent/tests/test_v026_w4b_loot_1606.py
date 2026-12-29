@@ -1,0 +1,227 @@
+"""Offline Daily Loot launch checks. No controller, ledger writes or input dispatch."""
+from dataclasses import replace
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+import cv2
+import numpy as np
+
+from ma9_agent.daily_event_screen import _scaled_template, image_folder
+from ma9_agent.device_port import CallableDevicePort
+from ma9_agent.engine.car_picker import PickerResult, PickerStatus
+from ma9_agent.engine.chart import Finish, Press, Wait
+from ma9_agent.engine.evidence import Car, Control, Observation, PageCatalog, PageRead, PageSpec
+from ma9_agent.engine.gateway import Effect
+from ma9_agent.engine.host import Host
+from ma9_agent.engine.loot_flow import LootJob, LootRound, at_loot_detail
+from ma9_agent.engine.loot_pages import LootDetailCatalog
+from ma9_agent.engine.mp_pages import _start
+from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+from ma9_agent.engine.purse import Purse
+from ma9_agent.viewport import bind_capture, capture_canvas, layout_of_frame
+
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGES = image_folder(ROOT)
+
+
+def row(text, box, confidence=.99):
+    return dict(text=text, confidence=confidence, box=list(box))
+
+
+def line(frame, roi, *, model=""):
+    return [row("0" if model == "english_v4" else "开始", roi)]
+
+
+def launch(seen, preview=False):
+    selection = PickerResult(PickerStatus.READY, car=Car.of(seen.facts))
+    memo = LootRound(SimpleNamespace(), preview=preview, selection=selection)
+    return at_loot_detail(SimpleNamespace(memo=memo, purse=Purse()), seen)
+
+
+class DetailProofTests(unittest.TestCase):
+    def setUp(self):
+        frame = np.full((720, 1606, 3), 48, np.uint8)
+        frame[:, -1] = 0
+        badge = _scaled_template(IMAGES / "daily_loot", "start_zero", 1605/1280).copy()
+        h, w = badge.shape[:2]
+        # Model independent icon and digit rounding without changing the template cache.
+        shifted = cv2.warpAffine(badge, np.float32([[1, 0, -1.3], [0, 1, 0]]), (w, h),
+                                 borderMode=cv2.BORDER_REPLICATE)
+        split = round(w*.66)
+        badge[:, split:] = shifted[:, split:]
+        frame[603:603+h, 1370:1370+w] = badge
+        self.obs = Observation(1, .1, frame, (row("开始", (1300, 615, 70, 38)),))
+        self.facts = dict(zero_ticket_verified=False, price=None, playable=True,
+                          fuel=6, tank=6, score=1738, touchdrive=True)
+        page = PageRead(facts=self.facts, controls={"发车": Control("开始", (1335, 634))})
+        self.base = PageCatalog([PageSpec("detail", lambda obs: page)])
+        self.catalog = LootDetailCatalog(self.base, ROOT, line)
+
+    def test_offset_needs_both_digit_reads_and_never_changes_original(self):
+        self.assertFalse(_start(self.obs, IMAGES, line)[3])
+        calls = []
+
+        def read(frame, roi, *, model=""):
+            if model:
+                calls.append(roi)
+            return line(frame, roi, model=model)
+
+        seen = LootDetailCatalog(self.base, ROOT, read).read(self.obs)
+        self.assertTrue(seen.facts["zero_ticket_verified"])
+        self.assertFalse(self.facts["zero_ticket_verified"])
+        self.assertEqual(calls, [(1421, 616, 25, 33), (1420, 616, 25, 33)])
+        self.assertEqual(launch(seen).effect, Effect.START_RACE)
+        self.assertEqual(launch(seen, True).result, "preview")
+
+    def reject(self, obs, catalog=None):
+        seen = (catalog or self.catalog).read(obs)
+        self.assertFalse(seen.facts["zero_ticket_verified"])
+        for preview in (True, False):
+            self.assertNotIsInstance(launch(seen, preview), (Press, Finish))
+
+    def test_never_discard_a_conflicting_row_or_line(self):
+        for text in ("1", "2", "10", "¥", "￥", "蓝币"):
+            with self.subTest(text=text):
+                conflict = row(text, (1409, 615, 31, 33), .12)
+                self.reject(replace(self.obs, rows=self.obs.rows + (conflict,)))
+                for x in (1420, 1421):
+                    def disagree(frame, roi, *, model=""):
+                        if model and roi[0] == x:
+                            return [row(text, roi)]
+                        return line(frame, roi, model=model)
+                    self.reject(self.obs, LootDetailCatalog(self.base, ROOT, disagree))
+        for price in (1, 2, 10):
+            self.facts["price"] = price
+            self.reject(self.obs)
+
+    def test_needs_fresh_unobscured_ink(self):
+        for change in (dict(complete=False), dict(ocr_reused=True), dict(reused_from=1)):
+            self.reject(replace(self.obs, **change))
+        for reader in (None, lambda *args, **kwargs: []):
+            self.reject(self.obs, LootDetailCatalog(self.base, ROOT, reader))
+        for rect, color in (((1420, 616, 1446, 650), (18, 240, 185)),
+                            ((1344, 617, 1360, 637), (235, 122, 0))):
+            frame = self.obs.frame.copy()
+            l, t, r, b = rect
+            frame[t:b, l:r] = color
+            self.reject(replace(self.obs, frame=frame))
+        bind_capture(self.obs.frame, overlay=(1418, 616, 1446, 650))
+        self.reject(replace(self.obs))
+
+    def test_real_badges_and_roi_coverage_across_layouts(self):
+        for width, height in ((1280, 720), (1280, 802), (1560, 720), (1584, 720), (1600, 720), (1606, 720)):
+            for left in (0, 44, 59, 81):
+                with self.subTest(width=width, height=height, left=left):
+                    self.check_layout(width, height, left)
+
+    def check_layout(self, width, height, left):
+        frame, layout = capture_canvas(np.full((height, width, 3), 48, np.uint8), safe_inset_left=left)
+        rois = DEFAULT_ROI_PROVIDER.rois_for("detail", frame)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("detail", frame), .255)
+        scale = (width-left)/1280 if layout.is_ultrawide else height/720
+        if layout.is_ultrawide:
+            l, t, r, b = rois[0]
+            self.assertLessEqual(l, left + round(695*scale))
+            self.assertGreaterEqual(r, left + round(793*scale) + 26)
+        for name in ("start_zero", "start_one", "start_two"):
+            free = name == "start_zero"
+            image = frame.copy()
+            bind_capture(image, layout=layout)
+            art = _scaled_template(IMAGES / ("daily_loot" if free else "daily_events"), name, scale)
+            h, w = art.shape[:2]
+            cx, cy = width-round(154*scale), height-round(72*scale)
+            x, y = cx-(w//2 if free else round(92*scale)), cy-h//2
+            image[y:y+h, x:x+w] = art
+            if free:
+                self.assertTrue(any(l <= x and t <= y and r >= x+w and b >= y+h for l, t, r, b in rois))
+            obs = Observation(1, 0., image, (row("开始", (cx-round(84*scale), cy-19, 60, 38)),))
+            self.assertIs(_start(obs, IMAGES, line)[3], free)
+            if not free:
+                self.reject(obs)
+
+
+class RecordedLootTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import onnxruntime
+        except ImportError as exc:
+            raise unittest.SkipTest("optional ONNX Runtime unavailable") from exc
+        from ma9_agent.ocr_models import verified_ocr_models
+        from tools.replay_android_ocr import AndroidReplayOcr
+
+        debug = ROOT.parents[1]
+        cls.folder = Path(os.getenv("MA9_W4B_CAPTURES", debug / "v026_dual_qa_20261229/w3_mumu"))
+        models = Path(os.getenv("MA9_OCR_MODELS", ROOT / "assets/resource/model/ocr"))
+        if not (models / "det.onnx").is_file() or not cls.folder.is_dir():
+            raise unittest.SkipTest("private W4-B captures or ONNX models unavailable")
+        cls.ocr = AndroidReplayOcr(models)
+        if not (models / "english_v4").is_dir():
+            bundle = Path(os.getenv("MA9_ANDROID_BUNDLE", debug.parent / "android/app/src/main/assets/ma9_bundle"))
+            if not verified_ocr_models(bundle):
+                raise unittest.SkipTest("pinned English digit model unavailable")
+            # The primary sessions and vocabulary were loaded above. Only the English reader is lazy.
+            cls.ocr.models = bundle / "ocr"
+
+    def test_logged_active_span_and_fractional_scale(self):
+        for name in ("91_loot_detail.png", "92_loot_picker.png", "108_high_preview_detail.png"):
+            raw = cv2.imdecode(np.fromfile(self.folder / name, np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(raw.shape[:2], (1080, 2408))
+            for resize in ("fit", "fractional", "stretch"):
+                with self.subTest(name=name, resize=resize):
+                    if resize == "stretch":
+                        frame = cv2.resize(raw, (1606, 720))
+                    else:
+                        pixels = cv2.resize(raw, (1605, 720)) if resize == "fit" else cv2.resize(raw, None, fx=2/3, fy=2/3)
+                        frame = cv2.copyMakeBorder(pixels, 0, 0, 0, 1, cv2.BORDER_CONSTANT)
+                    self.check_host(frame, name.startswith("91"), resize == "stretch")
+
+    def check_host(self, frame, garage, stretch):
+        port = CallableDevicePort(capture_fn=lambda: frame, ocr_fn=self.ocr)
+        host = Host(port, ROOT, modes=("daily.loot",), preview=True)
+        host.observer.catalog = LootDetailCatalog(host.observer.catalog, host.root, host.read_line)
+        for mode in ("full", "roi"):
+            host.observer.invalidate_cache()
+            if mode == "roi":
+                host.observer.hint_page("detail")
+            seen = host.gateway.look(force_full=mode == "full")
+            self.assertEqual(host.observer.last_roi_mode, mode)
+            self.assertEqual(layout_of_frame(seen.obs.frame).active_right, 1606 if stretch else 1605)
+            self.assertEqual(seen.facts["blue_tokens"], 42296)
+            if garage:
+                self.assertEqual(seen.page, "loot_garage")
+                self.assertNotIn("发车", seen.read.controls)
+                continue
+            self.assertEqual(seen.page, "detail")
+            self.assertEqual((seen.facts["score"], seen.facts["fuel"], seen.facts["tank"]), (1738, 6, 6))
+            # Stretching to fill the padding can cause full OCR to report an explicit "10".
+            if stretch and mode == "full" and any(r["text"] == "10" and r["box"][1] > 590 for r in seen.obs.rows):
+                self.assertIsInstance(launch(seen), Wait)
+                self.assertFalse(seen.facts["zero_ticket_verified"])
+                continue
+            self.assertTrue(seen.facts["zero_ticket_verified"])
+            self.assertEqual(launch(seen).effect, Effect.START_RACE)
+            self.assertEqual(launch(seen, True).result, "preview")
+
+    def test_job_reviews_new_captures_and_restores_shared_observer(self):
+        raw = cv2.imdecode(np.fromfile(self.folder / "108_high_preview_detail.png", np.uint8), 1)
+        pixels = cv2.resize(raw, None, fx=2/3, fy=2/3)
+        frame = cv2.copyMakeBorder(pixels, 0, 0, 0, 1, cv2.BORDER_CONSTANT)
+        for preview in (False, True):
+            port = CallableDevicePort(capture_fn=lambda: frame.copy(), ocr_fn=self.ocr)
+            host = Host(port, ROOT, modes=("daily.loot",), preview=True)
+            original = host.observer.catalog
+            picked = PickerResult(PickerStatus.READY, car=Car(None, 1738, 6, 6))
+            events = []
+            job = LootJob(host.gateway, host.clock, SimpleNamespace(host=host, choose=lambda run: picked),
+                          preview=preview, before_launch=lambda *args: "offline",
+                          journal=lambda event, **fields: events.append((event, fields)))
+            job.engine.chart = replace(job.engine.chart, start="choose")
+            outcome = job.run()
+            self.assertIs(host.observer.catalog, original)
+            self.assertEqual(outcome.result, "preview" if preview else "cycle_withheld", events)
+            checks = [fields for event, fields in events if event == "loot_start_check"]
+            self.assertTrue(checks and checks[-1]["zero_ticket"] and checks[-1]["blue_read"], events)
