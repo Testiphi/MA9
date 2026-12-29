@@ -162,7 +162,12 @@ def unlabelled_carousel(obs, slots, images):
     if not layout or obs.once(navigation_modal) or assess_risk(obs.rows, frame).level != Risk.CLEAR:
         return False
     h, right = layout.canvas_height, layout.active_right-layout.safe_inset_right
-    bar = frame[:h//12, layout.active_left+layout.safe_inset_left:right]
+    left = layout.active_left + layout.safe_inset_left
+    # The ticket icon and card artwork can persist while only the top bar is readable.
+    body = obs.evidence.region((left, layout.y_to_canvas(160, "top"), right, h), .8)
+    if not any(ch.isalnum() for word in body for ch in word.text):
+        return False
+    bar = frame[:h//12, left:right]
     if bar.mean() <= 85:
         return False
     meter = any(w.score >= .8 and right-.4*h < w.x < right-.05*h and .10*h < w.y < .25*h
