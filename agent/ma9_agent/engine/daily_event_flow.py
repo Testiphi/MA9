@@ -31,6 +31,7 @@ from .race_loading import TicketPrompt
 from .solo_finish import record_ticket_return
 
 F = frozenset
+_EVENT_HUBS = ("condition_event_hub", "daily_hunt_hub", "daily_cups_hub")
 
 
 class ConditionEventPort(Protocol):
@@ -107,14 +108,16 @@ class CupsRound(_DailyRoundBase):
 def _at_gallery(run: Run, now: Any) -> Any:
     if "blue_tokens" in now.facts or "coins" in now.facts:
         run.purse.read(now.facts)
+    if run.inputs and run.last_press:  # last_press alone can be from a previous approach.
+        ((origin, _), _, effect), _ = run.last_press
+        if effect is Effect.BACK and origin in _EVENT_HUBS and (sweep := getattr(run.memo.port, "_sweep", None)):
+            sweep.confirm_hub_return(now)
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
         return Press("赛事入口", Effect.OPEN)
-    if isinstance(run.memo, ConditionRound) and run.streak >= 2:
-        return Go("gallery_seek")
-    if run.streak >= 3:
+    if run.streak >= (2 if isinstance(run.memo, ConditionRound) else 3):
         return Go("gallery_seek")
     return Wait("gallery_settling")
 
@@ -420,10 +423,7 @@ def _returned_cups(run: Run, now: Any) -> Any:
 
 
 _EVENT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE))
-_EVENT_RETURN_MENUS = (
-    *MENUS, "daily_gallery", "condition_event_hub", "daily_hunt_hub",
-    "daily_cups_hub", "daily_event_garage", "loot_garage",
-)
+_EVENT_RETURN_MENUS = (*MENUS, "daily_gallery", *_EVENT_HUBS, "daily_event_garage", "loot_garage")
 _EVENT_ALL_MENUS = (*_EVENT_RETURN_MENUS, "menu")
 
 

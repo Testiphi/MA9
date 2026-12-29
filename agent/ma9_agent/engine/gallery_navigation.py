@@ -16,11 +16,15 @@ def gallery_blocked(seen):
             or gallery_purchase_button(seen.obs, layout_of_frame(seen.obs.frame)))
 
 
+def _fresh_gallery(seen):
+    return (seen.page == "daily_gallery" and not seen.facts.get("guide") and seen.complete
+            and not seen.obs.ocr_reused and seen.obs.reused_from is None and not seen.read.provisional)
+
+
 def gallery_failure(seen, sweep):
     if gallery_blocked(seen):
         return "gallery_risk"
-    if (seen.page != "daily_gallery" or seen.facts.get("guide") or not seen.complete
-            or seen.obs.ocr_reused or seen.obs.reused_from is not None):
+    if not _fresh_gallery(seen):
         return "gallery_search_unconfirmed"
     if not sweep.confirm_preview(seen):
         return "gallery_input_unconfirmed"
@@ -95,6 +99,11 @@ class GallerySweep:
         self.unconfirmed = True
         self.blocked = reason
         return False
+
+    def confirm_hub_return(self, seen):
+        # Opening a hub proves the tap took effect. Back can restore the very same poster.
+        if self.pending_art is not None and _fresh_gallery(seen) and not gallery_blocked(seen):
+            self.pending_art = None
 
     def confirm_preview(self, seen):
         if self.pending_art is None:
