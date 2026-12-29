@@ -1,0 +1,305 @@
+"""Exercise the gate on disposable repositories, without touching the user's index."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import shlex
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+import venv
+
+from tools import codex_gate as gate
+
+
+class Repository(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "ticket repo"
+        self.repo.mkdir()
+        env = patch.dict(os.environ, OWNED_FILES="")
+        env.start()
+        self.addCleanup(env.stop)
+        self.git("init", "-q")
+        self.write(".gitignore", "*.ignored\n")
+        self.write("agent/a.py", "first\nsecond\nthird\n")
+        self.commit()
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=Gate", "-c", "user.email=test@example.org",
+                        "-c", "commit.gpgsign=false", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def write(self, name, content):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+
+    def check(self, *args, error=None):
+        log = StringIO()
+        with redirect_stdout(log), redirect_stderr(log):
+            code = gate.main(["--repo", str(self.repo), *args])
+        self.assertEqual(code, int(error is not None), log.getvalue())
+        if error:
+            self.assertIn(error, log.getvalue())
+        return log.getvalue()
+
+    def gate(self, *args, error=None):
+        return self.check("--owned-files", "**", *args, error=error)
+
+
+class Ownership(Repository):
+    def test_required_options_and_empty(self):
+        self.check("--allow-empty", error="OWNED_FILES")
+        self.write("cache.ignored", "noise")
+        self.gate(error="empty")
+        self.gate("--allow-empty")
+        self.gate("--base-ref", "absent", error="gate failed")
+
+    def test_union_including_index_only_and_unicode(self):
+        self.write("agent/a.py", "changed\n")
+        self.git("add", "agent/a.py")
+        self.write("agent/a.py", "first\nsecond\nthird\n")
+        self.write(".gitignore", "*.ignored\n*.bak\n")
+        self.write("工具/子目录/两个 字.py", "pass")
+        output = self.check("--owned-files", "工具/*.py", error="outside")
+        for name in ("agent/a.py", ".gitignore", "工具/子目录/两个 字.py"):
+            self.assertIn(name, output)
+        os.environ["OWNED_FILES"] = r"agent\*.py,工具/**/*.py; .gitignore"
+        self.check()
+        self.check("--owned-files", "agent/*", error=".gitignore")
+
+    def test_rename_locks_both_paths(self):
+        self.git("mv", "agent/a.py", "other.py")
+        self.check("--owned-files", "other.py", error="agent/a.py")
+        self.check("--owned-files", "agent/a.py", error="other.py")
+        self.gate("--max-net-added", "0")
+
+    def test_empty_new_file_and_net_deletion(self):
+        self.write("empty.py", "")
+        self.gate("--max-net-added", "0")
+        self.git("rm", "-q", "agent/a.py")
+        self.gate("--max-net-added", "-3")
+        self.gate("--max-net-added", "-4", error="net added -3")
+
+    def test_receipt_argument(self):
+        path = self.root / "receipt.txt"
+        self.gate("--allow-empty", "--receipt", str(path), error="receipt.txt")
+        path.write_text("abc1234 | 缺门禁 | tools/a.py +1 | 未触发 | 3 | 无", encoding="utf-8")
+        self.gate("--allow-empty", "--receipt", str(path))
+
+    def test_net_counts_deletions_index_untracked_and_post_commit(self):
+        self.write("agent/a.py", "first\n")
+        self.write("staged.txt", "new\n")
+        self.git("add", "staged.txt")
+        self.write("new.txt", "+++\n---\nlast")
+        self.write("empty", "")
+        self.write("binary.bin", "\0\n\n")
+        self.gate("--max-net-added", "1", error="net added 2")
+        self.gate("--max-net-added", "2")
+        self.commit()
+        self.gate(error="empty")
+        self.gate("--base-ref", "HEAD~1", "--max-net-added", "2")
+        self.gate("--base-ref", "HEAD~1", "--max-net-added", "1", error="net added 2")
+
+
+class StaticScan(Repository):
+    def test_image_hashes(self):
+        for code in ("hashlib.sha256(frame.tobytes())", "md5(pixels)", "hashlib.new('md5', img)"):
+            with self.subTest(code=code):
+                self.write("agent/a.py", code)
+                self.gate(error="image hash")
+        self.write("agent/a.py", "sha256(config.read_bytes())")
+        self.gate()
+        self.write("android/app/src/main/Scan.kt", 'MessageDigest.getInstance("SHA-256").digest(bitmap)')
+        self.gate(error="image hash")
+
+    def test_hash_argument_changed_without_touching_call_line(self):
+        self.write("agent/a.py", "checksum = hashlib.sha256(\n    config.read_bytes()\n)\n")
+        self.commit()
+        self.write("agent/a.py", "checksum = hashlib.sha256(\n    pixels\n)\n")
+        self.gate(error="image hash")
+
+    def test_unrelated_checksums_and_documentation(self):
+        self.write("agent/a.py", "digest = md5(config)\nframe = read()\n# size == (1606, 720)\n")
+        self.write("android/src/main/Settings.kt", 'MessageDigest.getInstance("MD5").digest(settings)')
+        self.gate()
+
+    def test_pixels_and_resolution(self):
+        for code in ("img.crop((100, 20, 310, 72))", "roi = (1,\n 100, 3, 200)",
+                     "box = (x, 1_200, 300, y)"):
+            with self.subTest(code=code):
+                self.write("agent/new.py", code)
+                self.gate(error="pixel box")
+        for code in ("width == 1606", "720 == height", "frame.shape[1] == 1606", "size == (1606, 720)"):
+            with self.subTest(code=code):
+                self.write("agent/new.py", code)
+                self.gate(error="fixed resolution")
+
+    def test_only_changed_expressions_and_business_paths(self):
+        self.write("agent/a.py", "roi = (100, 200, 300, 400)\n")
+        self.commit()
+        self.write("agent/a.py", "roi = (100, 200, 300, 400)\nratio = (0.1, 0.2, 0.4, 0.8)\n")
+        for path in ("agent/tests/a.py", "agent/test_demo.py", "android/app/src/test/T.kt",
+                     "android/app/src/androidTest/T.kt", "tools/sample.py"):
+            self.write(path, "sha256(image)\nwidth == 1606\nallow_purchase = True")
+        self.write("android/src/main/A.kt", "width == 1606")
+        self.gate()
+
+    def test_retired_symbols_even_in_tools_or_tests(self):
+        for symbol in ("is_modal_" "top_bar_dimmed", "_reuse_" "static", "Observer._reuse_" "static"):
+            with self.subTest(symbol=symbol):
+                self.write("tools/tests/example.py", symbol + "()")
+                self.gate(error="retired symbol")
+
+    def test_deleting_retired_code_is_allowed(self):
+        self.write("tools/old.py", "Observer._reuse_" "static()\n")
+        self.commit()
+        self.write("tools/old.py", "pass")
+        self.gate()
+
+    def test_cannot_hide_staged_violation(self):
+        self.write("agent/a.py", "md5(frame)")
+        self.git("add", "agent/a.py")
+        self.write("agent/a.py", "first\nsecond\nthird\n")
+        self.gate(error="image hash")
+        self.git("checkout", "--", "agent/a.py")
+        self.commit()
+        self.gate("--base-ref", "HEAD~1", error="image hash")
+
+    def test_remove_each_guard_independently(self):
+        checks = ["StartLedger()", "rating_guard(event)", "spend_guard()", "ticket_cost(frame)",
+                  "is_forbidden_purchase_visual(frame)", "block_modal_purchase()", "stop_on_spend"]
+        self.write("agent/a.py", "\n".join(checks))
+        self.commit()
+        for check in checks:
+            with self.subTest(check=check):
+                self.write("agent/a.py", "\n".join(c for c in checks if c != check))
+                self.gate(error="removed guard")
+        self.write("agent/a.py", "\n".join("result = " + c for c in reversed(checks)))
+        self.gate()
+
+    def test_guard_must_remain_active_in_same_file(self):
+        self.write("agent/a.py", "from ledger import StartLedger\nledger = StartLedger()\n")
+        self.commit()
+        self.write("agent/a.py", "from ledger import StartLedger\n# StartLedger()\n")
+        self.write("agent/b.py", "ledger = StartLedger()")
+        self.gate(error="removed guard")
+        self.write("agent/a.py", 'log("StartLedger()")\nledger: StartLedger\n')
+        self.gate(error="removed guard")
+
+    def test_deleted_android_guard_file(self):
+        path = self.write("android/src/main/Safety.kt", "if (purchaseGuard()) return")
+        self.commit()
+        path.unlink()
+        self.gate(error="removed guard")
+
+    def test_index_guard_cannot_be_restored_just_in_worktree(self):
+        self.write("agent/a.py", "rating_guard(event)\n")
+        self.commit()
+        self.write("agent/a.py", "pass\n")
+        self.git("add", "agent/a.py")
+        self.write("agent/a.py", "rating_guard(event)\n")
+        self.gate(error="removed guard")
+
+    def test_bypass_flags(self):
+        for code in ("rating_guard = False", "ENABLE_START_LEDGER = 0", "stop_on_spend: bool = False",
+                     "allow_purchase=True", "skip_ticket_price_check = 1", 'cfg["modal_guard"] = False',
+                     "val bypassSpendGuard = true", "val purchaseGuardEnabled = false"):
+            with self.subTest(code=code):
+                self.write("android/main/A.kt" if code.startswith("val") else "agent/a.py", code)
+                self.gate(error="guard bypass")
+                self.write("agent/a.py", "rating_guard = True\nallow_purchase = False")
+        self.write("android/main/A.kt", "val bypassSpendGuard = false")
+        self.gate()
+
+
+class Replay(Repository):
+    def interpreter(self, name):
+        directory = self.root / name
+        venv.EnvBuilder(with_pip=False).create(directory)
+        return str(directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+
+    def command(self, python, code):
+        args = [python, "-c", code]
+        return subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
+
+    def test_all_automatic_paths(self):
+        for path in ("screen_evidence.py", "screen_risk.py", "viewport.py", "engine/evidence.py",
+                     "engine/observer.py", "engine/menu_evidence.py", "engine/page_rois.py",
+                     "deep/vision/picker.py", "ocr_pipeline.py", "engine/foo_vision.py"):
+            with self.subTest(path=path):
+                target = self.write("agent/ma9_agent/" + path, "pass")
+                self.gate(error="--onnx-cmd required")
+                target.unlink()
+        self.write("tools/vision.py", "pass")
+        self.gate()
+        self.gate("--require-onnx", error="--onnx-cmd required")
+
+    def test_invalid_interpreter_even_if_output_mentions_myenv(self):
+        self.write("agent/ma9_agent/viewport.py", "pass")
+        self.gate("--onnx-cmd", "echo myenv", error="must invoke Python")
+        cmd = self.command(self.interpreter("isolated"), "print('myenv onnxruntime')")
+        self.gate("--onnx-cmd", cmd, error="requires myenv")
+
+    def test_real_subprocess_contract(self):
+        # A disposable environment tests command execution, not model accuracy.
+        python = self.interpreter("myenv")
+        self.write("agent/ma9_agent/engine/observer.py", "pass")
+        code = ("import os; assert os.environ['PYTHONNOUSERSITE']=='1'; "
+                r"assert os.environ['MA9_OCR_MODELS']==r'E:\hzz\work\MA9\assets\resource\model\ocr'; "
+                "assert os.path.exists('agent/a.py'); print('10 passed')")
+        self.assertIn("10 passed", self.gate("--onnx-cmd", self.command(python, code)))
+        for code in ("pass", "print('   ')", "print('OK'); exit(3)", "print('SKIPPED')",
+                     "print('3 passed, 1 skipped')", "print('0 passed')", "print('Ran 0 tests')",
+                     "import sys; print('OK'); print('skipped=1', file=sys.stderr)"):
+            with self.subTest(code=code):
+                self.gate("--onnx-cmd", self.command(python, code), error="ONNX failed")
+        self.commit()
+        self.gate("--allow-empty", "--require-onnx", "--onnx-cmd", self.command(python, "print('OK')"))
+        self.gate("--base-ref", "HEAD~1", error="--onnx-cmd required")
+
+
+class Receipt(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "receipt.txt"
+        self.values = ["abcdef1", "漏检新增文件", "tools/a.py +5/-2", "未触发（工具）", "12", "无"]
+
+    def test_valid_formats(self):
+        self.path.write_text(" | ".join(self.values), encoding="utf-8")
+        gate.receipt(self.path)
+        lines = [f"{k}：{v}" for k, v in zip(gate.FIELDS, self.values)]
+        self.path.write_text(" | ".join(lines), encoding="utf-8")
+        gate.receipt(self.path)
+        self.path.write_text("\n\n" + "\n".join(reversed(lines)), encoding="utf-8-sig")
+        gate.receipt(self.path)
+        for prefix in ("\n\n\n", "Commit SHA: abcdef1\n"):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                self.path.write_text(prefix + "\n".join(lines), encoding="utf-8")
+                gate.receipt(self.path)
+
+    def test_missing_encoding_size_and_structure(self):
+        with self.assertRaises(OSError):
+            gate.receipt(self.path)
+        for data in (b"", b"\xff", b"   ", b"\n"*9, b"a|b|c", b"unknown: test\n", b"Commit SHA: abcdef1\n"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.path.write_bytes(data)
+                gate.receipt(self.path)
+
+    def test_empty_placeholder_or_invalid_fields(self):
+        for i, bad in enumerate(("xyz", " ", "a.py", "N/A", "passed", "待填写")):
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                values = self.values.copy()
+                values[i] = bad
+                self.path.write_text("|".join(values), encoding="utf-8")
+                gate.receipt(self.path)

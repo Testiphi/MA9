@@ -1,0 +1,334 @@
+"""Check a ticket before staging and again with --base-ref HEAD~1 after commit."""
+
+import argparse
+import ast
+import fnmatch
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+
+MODELS = r"E:\hzz\work\MA9\assets\resource\model\ocr"
+VISION = {
+    "screen_evidence.py", "screen_risk.py", "viewport.py", "engine/evidence.py",
+    "engine/observer.py", "engine/menu_evidence.py", "engine/page_rois.py",
+}
+RETIRED = re.compile(r"\b(?:is_modal_" r"top_bar_dimmed|_reuse_" r"static)\b")
+SOURCE = {
+    ".py", ".pyi", ".kt", ".kts", ".java", ".c", ".cpp", ".h", ".hpp", ".js", ".ts",
+    ".mjs", ".cjs", ".mts", ".tsx", ".jsx", ".sh", ".ps1", ".bat", ".cmd", ".rs", ".go", ".lua",
+}
+
+
+def git(repo, *args):
+    result = subprocess.run(["git", "--literal-pathspecs", *args], cwd=repo, capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip() or "git failed")
+    return result.stdout
+
+
+def owned(parts, pattern):
+    """Match from the repository root. Only ** can span directories."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(owned(parts[i:], pattern[1:]) for i in range(len(parts) + 1))
+    return bool(parts and fnmatch.fnmatchcase(parts[0], pattern[0]) and owned(parts[1:], pattern[1:]))
+
+
+def changes(repo, base, patterns, allow_empty):
+    def names(*args):
+        return {p.decode() for p in git(repo, *args).split(b"\0") if p}
+
+    diff = ("diff", "--no-renames", "--name-only", "-z")
+    tracked = names(*diff, base, "--")
+    staged = names(*diff, "--cached", "--")
+    new = names("ls-files", "--others", "--exclude-standard", "-z")
+    files = tracked | staged | new
+    rules = [p.replace("\\", "/").removeprefix("./").split("/") for p in patterns]
+    outside = [p for p in sorted(files) if not any(owned(p.split("/"), rule) for rule in rules)]
+    if outside:
+        raise ValueError("outside owned files:\n" + "\n".join(outside))
+    if not files and not allow_empty:
+        raise ValueError("empty change set")
+    return files, staged, new, tracked
+
+
+def vision(path):
+    root = "agent/ma9_agent/"
+    module = path.lower().removeprefix(root)
+    return path.lower().startswith(root) and (module in VISION or "vision" in module or "ocr" in module)
+
+
+def business(path):
+    name = Path(path)
+    return (path.startswith(("agent/", "android/"))
+            and not {"tests", "test", "androidtest", "testfixtures"}.intersection(path.lower().split("/"))
+            and not name.stem.startswith("test_")
+            and not name.stem.endswith(("_test", "Test", "Tests")))
+
+
+HASH = re.compile(r"""(?i)(?:\b(?:sha_?256|md5)\s*\(|(?:getInstance|new)\s*\(\s*["'](?:sha-?256|md5)["'])""")
+IMAGE = re.compile(
+    r"(?i)image|img|frame|pixel|bitmap|screen|crop|picture|tobytes|jpeg|png|rgba?|bgr|roi|canvas|snapshot|vision"
+)
+BOX = re.compile(r"[\[(]\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,?\s*[\])]")
+DIM = r"\b(?:\w*(?:width|height)|w|h|shape\s*\[\s*[01]\s*\])"
+RESOLUTION = re.compile(
+    rf"(?i)(?:{DIM}\s*==\s*\d{{3,}}\b|\b\d{{3,}}\s*==\s*{DIM}\b"
+    r"|==\s*[\[(]\s*\d{3,}\s*,\s*\d{3,}\s*[\])]|[\[(]\s*\d{3,}\s*,\s*\d{3,}\s*[\])]\s*==)"
+)
+
+# Match snake_case and Android camelCase spellings. Keep distinct protections
+# separate so a surviving spend check cannot excuse a deleted ticket check.
+GUARD = re.compile(
+    r"startledger|ratingguard|ticket(?:price|cost|guard)|(?:spend|spending|currency|purchase|buy|modal)guard"
+    r"|forbiddenpurchase|purchasepopup|refillmodal|modal(?:purchase|buy)|(?:purchase|buy)modal"
+    r"|spendtext|riskwords|stopon(?:spend|purchase)|(?:block|prevent|check|guard|veto|deny|reject|protect|forbid)"
+    r"(?:spend|purchase|buy|ticket|modal|currency|payment)|(?:spend|purchase|buy|modal)(?:block|risk|veto|protect)"
+)
+SWITCH = re.compile(
+    r"""(?i)\b(\w+)["']?\]?\s*(?::\s*\w+\s*)?(?:=(?!=)|:)\s*(true|false|0|1|none|null)\b(?!\.\d)"""
+)
+
+
+def guards(lines):
+    for line in lines:
+        line = line.strip()
+        if line.startswith(("import ", "from ", "#", "//", "* ", "/*")):
+            continue
+        definition = re.match(r"(?:async )?(?:def|class|fun)\s+(\w+)", line)
+        code = re.sub(r"""(["']).*?\1|#.*|//.*""", " ", line)
+        for token, call in re.findall(r"(\w+)\s*(\(?)", code):
+            match = GUARD.search(token.lower().replace("_", ""))
+            if match:
+                kind = "definition" if definition and token == definition[1] else "call" if call else "use"
+                yield kind, match.group()
+
+
+def bypass(line):
+    for key, value in SWITCH.findall(line):
+        name = key.lower().replace("_", "")
+        if not (GUARD.search(name) or re.search(r"spend|ticket|purchase|currency|modal|rating|buy|guard|paid", name)):
+            continue
+        inverted = re.search(r"allow|skip|bypass|disable|ignore|unsafe|override|permit", name)
+        enabled = value.lower() in {"true", "1"}
+        if enabled == bool(inverted) and (inverted or GUARD.search(name) or "guard" in name):
+            return True
+    return False
+
+
+def python_expressions(path, source, lines, added):
+    """Check complete expressions even when only one argument changed."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    agent = path.startswith("agent/")
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Call, ast.Compare, ast.Tuple, ast.List)):
+            continue
+        if added.isdisjoint(range(node.lineno, node.end_lineno + 1)):
+            continue
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if name.lower() in {"sha256", "sha_256", "md5", "new"}:
+                call = ast.unparse(node)
+                if HASH.search(call) and IMAGE.search(Path(path).stem + lines[node.lineno-1] + call):
+                    raise ValueError(f"{path}:{node.lineno}: image hash")
+        elif agent and isinstance(node, ast.Compare):
+            if RESOLUTION.search(ast.unparse(node)):
+                raise ValueError(f"{path}:{node.lineno}: fixed resolution")
+        elif agent and len(node.elts) == 4:
+            values = [item.value for item in node.elts if isinstance(item, ast.Constant)]
+            if sum(isinstance(v, (int, float)) and v >= 100 for v in values) >= 2:
+                raise ValueError(f"{path}:{node.lineno}: hardcoded pixel box")
+    return True
+
+
+def scan(path, source, added, removed):
+    if Path(path).suffix.lower() not in SOURCE:
+        return
+    lines = source.split("\n")
+    production = business(path)
+    for number in sorted(added):
+        line = lines[number - 1].strip()
+        if RETIRED.search(line):
+            raise ValueError(f"{path}:{number}: retired symbol")
+        if production and not line.startswith(("#", "//")) and bypass(line):
+            raise ValueError(f"{path}:{number}: guard bypass")
+    if not production:
+        return
+    lost = set(guards(removed))
+    if lost:
+        lost.difference_update(guards(lines))
+    if lost:
+        raise ValueError(f"{path}: removed guard {sorted(lost)}")
+
+    if not added or (path.endswith(".py") and python_expressions(path, source, lines, added)):
+        return
+
+    # Android sources and partial Python snippets still need textual checks.
+    def fresh(pattern):
+        for match in pattern.finditer(source):
+            start = source.count("\n", 0, match.start()) + 1
+            end = start + match.group().count("\n")
+            if any(n in added for n in range(start, end + 1)) and not lines[start-1].lstrip().startswith(("#", "//")):
+                yield start, match
+
+    for n, match in fresh(HASH):
+        context = source[match.start():match.end()+160].split("\n\n")[0]
+        if IMAGE.search(Path(path).stem + lines[n-1] + context):
+            raise ValueError(f"{path}:{n}: image hash")
+    if path.startswith("agent/"):
+        for n, match in fresh(BOX):
+            if sum(int(v) >= 100 for v in match.groups()) >= 2:
+                raise ValueError(f"{path}:{n}: hardcoded pixel box")
+        for n, _ in fresh(RESOLUTION):
+            raise ValueError(f"{path}:{n}: fixed resolution")
+
+
+def inspect_file(repo, base, path, new=False, tracked=True, cached=False):
+    """Use zero-context hunk coordinates, including lines that start with +++."""
+    target = repo / path
+    index = ["--cached"] if cached else []
+    patch = ""
+    if tracked:
+        patch = git(repo, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0",
+                    "--inter-hunk-context=0", "--no-color", *index, base, "--", path).decode(errors="replace")
+    removed, added = [], set()
+    in_hunk = False
+    for line in patch.split("\n"):
+        hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+        if hunk:
+            in_hunk = True
+            start, size = hunk.groups()
+            added.update(range(int(start), int(start) + int(size or 1)))
+        elif in_hunk and line.startswith("-"):
+            removed.append(line[1:])
+    if cached:
+        if not patch:
+            return 0
+        data = b"" if "\ndeleted file mode " in patch else git(repo, "show", ":" + path)
+    elif target.is_symlink():
+        data = os.readlink(target).encode()
+    else:
+        data = target.read_bytes() if target.is_file() else b""
+    if b"\0" in data or "\nBinary files " in patch:
+        if Path(path).suffix.lower() in SOURCE:
+            raise ValueError(f"{path}: binary source")
+        return 0
+    source = data.decode("utf-8-sig", errors="replace")
+    if new:
+        count = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+        if Path(path).suffix.lower() not in SOURCE:
+            return count - len(removed)
+        added = set(range(1, count + 1))
+    scan(path, source, added, removed)
+    return len(added) - len(removed)
+
+
+def check_diff(args, repo):
+    patterns = args.owned_files or re.split(r"[,;\s]+", os.environ.get("OWNED_FILES", "").strip())
+    if not any(patterns):
+        raise ValueError("provide --owned-files or OWNED_FILES")
+    base = git(repo, "rev-parse", "--verify", "--end-of-options", args.base_ref+"^{commit}").decode().strip()
+    files, staged, new, tracked = changes(repo, base, patterns, args.allow_empty)
+    net = sum(inspect_file(repo, base, p, new=p in new, tracked=p in tracked) for p in sorted(files))
+    if args.max_net_added is not None and net > args.max_net_added:
+        raise ValueError(f"net added {net} exceeds {args.max_net_added}")
+    # A working-tree edit may conceal a different version about to be committed.
+    for path in sorted(staged):
+        inspect_file(repo, base, path, cached=True)
+    print(f"{len(files)} files, net {net:+d}")
+    return any(map(vision, files))
+
+
+def replay(repo, command):
+    if not command or not command.strip():
+        raise ValueError("--onnx-cmd required")
+    windows = os.name == "nt"
+    argv = [s.strip('"') for s in shlex.split(command, posix=False)] if windows else shlex.split(command)
+    # Probe the actual interpreter, never trust a substring in arguments or output.
+    prefix = []
+    if Path(argv[0]).stem.lower() in {"conda", "mamba"} and argv[1:2] == ["run"]:
+        prefix = argv[:4]
+    if len(argv) <= len(prefix) or not re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", Path(argv[len(prefix)]).stem.lower()):
+        raise ValueError("--onnx-cmd must invoke Python (directly or via conda run -n ENV)")
+    env = dict(os.environ, MA9_OCR_MODELS=MODELS, PYTHONNOUSERSITE="1")
+    probe = ("import pathlib,sys\nif pathlib.Path(sys.prefix).name.lower() != 'myenv': import onnxruntime")
+    result = subprocess.run([*argv[:len(prefix)+1], "-I", "-c", probe], cwd=repo, env=env, capture_output=True)
+    if result.returncode:
+        raise ValueError("ONNX requires myenv or importable onnxruntime")
+    result = subprocess.run(command if windows else argv, cwd=repo, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout.decode(errors="replace")).strip()
+    print(output)
+    if result.returncode or not output or re.search(r"skipped|\b(?:0\s+passed|ran\s+0\s+tests?)\b", output, re.I):
+        raise ValueError(f"ONNX failed, empty or skipped (exit {result.returncode})")
+
+
+FIELDS = ("Commit SHA", "1句话根因", "改动文件与净增减行", "ONNX实图回放结果", "单测通过数", "残余风险")
+
+
+def receipt(path):
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    if not lines or len(lines) > 8:
+        raise ValueError("receipt must contain 1 to 8 lines")
+    values = {}
+    if len(lines) == 1:
+        parts = lines[0].split("|")
+        if len(parts) != 6:
+            raise ValueError("expected six receipt fields")
+        for key, part in zip(FIELDS, parts):
+            values[key] = re.sub(rf"^\s*{key}\s*[:：=]\s*", "", part, flags=re.I).strip()
+    else:
+        for line in lines:
+            if not line.strip():
+                continue
+            pair = re.split(r"\s*[:：=]\s*", line.strip(), maxsplit=1)
+            if len(pair) != 2 or pair[0] not in FIELDS or pair[0] in values:
+                raise ValueError("invalid receipt key")
+            values[pair[0]] = pair[1].strip()
+    for key in FIELDS:
+        value = values.get(key, "")
+        if (not value or value in FIELDS or (key != "残余风险" and value == "无") or re.fullmatch(
+                r"[-—._…?？\s]+|n/?a|null|none|todo|tbd|待填.*|待补.*|占位.*|<.*>|未知|空", value, re.I)):
+            raise ValueError(f"missing receipt value: {key}")
+    if not re.fullmatch(r"(?!0+$)(?:[a-f0-9]{7,40}|[a-f0-9]{64})", values[FIELDS[0]], re.I):
+        raise ValueError("invalid Commit SHA")
+    if not re.search(r".+(?:[+\-±]|净增?减?)\s*\d+", values[FIELDS[2]]):
+        raise ValueError("missing file or net lines")
+    if not re.search(r"\d+", values[FIELDS[4]]):
+        raise ValueError("missing test count")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--base-ref", default="HEAD")
+    parser.add_argument("--owned-files", nargs="+")
+    parser.add_argument("--allow-empty", action="store_true")
+    parser.add_argument("--max-net-added", type=int)
+    parser.add_argument("--require-onnx", action="store_true")
+    parser.add_argument("--onnx-cmd")
+    parser.add_argument("--receipt", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        repo = Path(git(args.repo, "rev-parse", "--show-toplevel").decode().strip())
+        needs_replay = check_diff(args, repo)
+        if args.receipt:
+            receipt(args.receipt)
+        if needs_replay or args.require_onnx or args.onnx_cmd is not None:
+            replay(repo, args.onnx_cmd)
+    except (OSError, ValueError) as error:
+        print(f"gate failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
