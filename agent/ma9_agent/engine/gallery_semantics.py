@@ -5,12 +5,12 @@ import re
 
 import cv2
 
-from ..daily_event_screen import timed_centers
+from ..daily_event_screen import gallery_ticket, timed_centers
 from ..daily_gallery_art import gallery_line
 from ..screen_evidence import compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, capture_overlay
-from .evidence import Control, Risk
+from .evidence import Control, Risk, assess_risk
 
 _CLOCK = re.compile(r"\d{1,2}(?:天\d{1,2}小时|小时\d{1,2}分|分\d{1,2}秒)")
 _CTA = re.compile("领取|确认|购买|进入|开始|比赛|充值|广告|解锁|继续|兑换|价格|支付|补充|[¥￥$€£]")
@@ -127,8 +127,7 @@ def carousel_slots(obs):
     clocks = [w for w in obs.evidence.region(band, .8) if 13 <= w.height <= 50
               and 64 <= w.width <= 200 and _CLOCK.fullmatch(compact(w.text))]
     # An elevated countdown belongs to the active card. Only the aligned row may be previewed.
-    visual = _visual_clocks(frame, layout)
-    candidates = list(visual)
+    candidates = list(_visual_clocks(frame, layout))
     for clock in sorted(clocks, key=lambda w: w.x):
         if not any(115 <= abs(other.x-clock.x) <= 340 and abs(other.y-clock.y) <= 12 for other in clocks):
             continue
@@ -153,6 +152,31 @@ def gallery_context(obs, title, slots):
         return False
     return bool(obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center", threshold=.8)
                 or obs.word("每日赛事", (20, 60, 650, 285), anchor="stretch", threshold=.85))
+
+
+def unlabelled_carousel(obs, slots, images):
+    """Confirm the page without inferring any tappable slot from card geometry."""
+    from .menu_evidence import navigation_modal
+
+    frame, layout = obs.frame, action_layout(obs.frame)
+    if not layout or obs.once(navigation_modal) or assess_risk(obs.rows, frame).level != Risk.CLEAR:
+        return False
+    h, right = layout.canvas_height, layout.active_right-layout.safe_inset_right
+    bar = frame[:h//12, layout.active_left+layout.safe_inset_left:right]
+    if bar.mean() <= 85:
+        return False
+    meter = any(w.score >= .8 and right-.4*h < w.x < right-.05*h and .10*h < w.y < .25*h
+                and re.fullmatch(r"\d{1,2}/10[+十]?", compact(w.text)) for w in obs.evidence.words)
+    if not (meter or images and gallery_ticket(frame, images / "daily_events")):
+        return False
+    if len(slots) >= 2:
+        return True
+    # Completed cards can lose every clock. Look for three tall gutters at card pitch.
+    band = frame[round(.72*h):round(.94*h), :right]
+    dark = cv2.inRange(band, (0, 0, 0), (80, 80, 80))
+    gaps = cv2.connectedComponentsWithStats((dark.mean(axis=0, keepdims=True) > 225).astype("uint8"))[2]
+    xs = [x for x, _, width, _, _ in gaps[1:].tolist() if .005*h <= width <= .035*h]
+    return any(.22*h < b-a < .31*h and abs(c-b-(b-a)) < .04*h for a, b, c in zip(xs, xs[1:], xs[2:]))
 
 
 def passive_reward_row(obs, slots, read_line=None):

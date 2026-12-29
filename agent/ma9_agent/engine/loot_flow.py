@@ -55,6 +55,7 @@ class LootRound:
     preview_requested: bool = False
     preview_target: Control | None = None
     entry_attempts: int = 0
+    claim_at: float | None = None
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
     preview_retries: int = 0
@@ -80,6 +81,21 @@ class LootRound:
             # A lingering receipt may acknowledge the same button twice. Never count it twice.
             (self._awards if sent else self._unconfirmed).add((blue, coins))
             self.result["passive_awards"] = list(self.passive_awards)
+
+
+def _gallery_claim(run: Run, now: Sighting):
+    if (now.risk.level != Risk.CLEAR or now.raw.level != Risk.CLEAR
+            or now.read.controls["战利品入口"].label != "领取"):
+        return Fail(Fault.SPENDING, "loot_claim_risk")
+    if run.memo.claim_at is not None:
+        if run.clock.monotonic() - run.memo.claim_at < 10:
+            return Wait("loot_claim_pending")
+        return Fail(Fault.HOST, "loot_claim_unconfirmed")
+
+    def claimed(_facts, _sent):
+        run.memo.claim_at = run.clock.monotonic()
+
+    return Press("战利品入口", Effect.OPEN, on_dispatch=claimed)
 
 
 def at_daily_gallery(run: Run, now) -> Any:
@@ -108,7 +124,7 @@ def at_daily_gallery(run: Run, now) -> Any:
             memo.preview_retries = 0
             memo.preview_uncertain_at = None
         if controls["战利品入口"].label != "进入":
-            return Press("战利品入口", Effect.OPEN)
+            return _gallery_claim(run, now)
         if getattr(memo, "entry_attempts", 0) >= 2:
             return Fail(Fault.HOST, "loot_entry_unconfirmed")
 
@@ -159,18 +175,17 @@ def at_daily_gallery(run: Run, now) -> Any:
     if preview := next_preview(run, now):
         name, remember = preview
         return Press(name, Effect.OPEN, on_dispatch=remember)
-    if run.streak >= 3:
-        return Go("gallery_seek")
-    return Wait("gallery_settling")
+    return Go("gallery_seek") if run.streak >= 3 else Wait("gallery_settling")
 
 
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     if memo.recenter:
         memo.recenter, memo.recentered = False, True
-        if not memo.port.recenter_gallery():
-            return Fail(Fault.HOST, "loot_selection_unconfirmed")
-        return Go("approach")
+        return Go("approach") if memo.port.recenter_gallery() else Fail(Fault.HOST, "loot_selection_unconfirmed")
+    sweep = getattr(memo.port, "_sweep", None)
+    if not memo.gallery_sweeps and sweep is not None and not sweep.edges:
+        sweep.direction = 1  # Search right first. Only the sweep can reverse at a measured edge.
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > 10:
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
@@ -183,7 +198,7 @@ def seek_gallery(run: Run) -> Any:
             return Go("approach")
         if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, blocked)
-        if getattr(getattr(memo.port, "_sweep", None), "unconfirmed", False) is True:
+        if getattr(sweep, "unconfirmed", False) is True:
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         return Fail(Fault.TRANSIENT, "loot_card_not_found")
     return Go("approach")
@@ -269,7 +284,7 @@ def at_loot_reveal(run: Run, now: Sighting) -> Any:
         return Fail(Fault.TRANSIENT, "loot_reveal_no_progress")
 
     def dispatched(_facts, _sent):
-        memo.reveal_sample = None
+        memo.claim_at = memo.reveal_sample = None
         memo.reveal_attempts += 1
         memo.reveal_at = run.clock.monotonic()
 
@@ -371,10 +386,7 @@ def at_loot_detail(run: Run, now) -> Any:
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
-        return Finish(
-            "preview",
-            dict(facts, selection=sel_facts, balance=balance, car_score=score),
-        )
+        return Finish("preview", dict(facts, selection=sel_facts, balance=balance, car_score=score))
     check_routes = getattr(memo.port, "preflight_routes", None)
     if check_routes is not None and not check_routes():
         return Fail(Fault.HOST, "route_missing")
@@ -408,6 +420,7 @@ def drive_loot(run: Run) -> Any:
 
 def loot_receipt(run: Run, now) -> Press:
     """Only an acknowledged continuation on the final verified frame can explain wallet growth."""
+    run.memo.claim_at = None
     return Press("继续", Effect.CONTINUE, on_dispatch=run.memo.record_award if run.race else None)
 
 
@@ -427,21 +440,12 @@ _AFTER_HUB = ("loot_garage", "loot_hub")
 
 def _loot_approach() -> State:
     state = make_navigate_state(
-        "approach",
-        "daily.loot_hub",
-        on_target=go("hub"),
-        extra_on=dict(
-            _LOOT_RESULTS,
-            reveal=at_loot_reveal,
-            daily_gallery=at_daily_gallery,
-            loot_hub=at_loot_approach_hub,
-            loot_garage=arrived_at_garage,
-        ),
-        pages=_LOOT_ALL_MENUS,
-        waits=F({"matching", "loading", "race"}),
+        "approach", "daily.loot_hub", on_target=go("hub"),
+        extra_on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, daily_gallery=at_daily_gallery,
+                      loot_hub=at_loot_approach_hub, loot_garage=arrived_at_garage),
+        pages=_LOOT_ALL_MENUS, waits=F({"matching", "loading", "race"}),
         exits=F({"hub", "gallery_seek", "choose", "entry_wait", "approach"}),
-        extra_effects=SETTLE_EFFECTS,
-        budget=_APPROACH_BUDGET,
+        extra_effects=SETTLE_EFFECTS, budget=_APPROACH_BUDGET,
     )
     return replace(state, on=dict(state.on, menu=at_loot_approach_menu(state.on["menu"])),
                    next_probes={"loot_hub": _AFTER_HUB})

@@ -41,6 +41,73 @@ def launch(seen, preview=False):
     return at_loot_detail(SimpleNamespace(memo=memo, purse=Purse()), seen)
 
 
+class GalleryClaimTests(unittest.TestCase):
+    def test_centered_loot_entry_needs_no_cover_template_or_hint(self):
+        from ma9_agent.engine.loot_pages import daily_gallery
+        from ma9_agent.engine.gallery_semantics import footer_faces
+
+        frame, layout = capture_canvas(np.full((720, 1584, 3), 40, np.uint8), safe_inset_left=71)
+        x, y = layout.canvas_width//2, layout.canvas_height-50
+        frame[y-210:y-16, x-98:x+98] = (175, 90, 45)
+        frame[y-16:y+16, x-98:x+98] = (5, 205, 250)
+        frame[y-70:y, x+80:x+86] = (5, 205, 250)
+        frame[y+29:y+37, x-98:x+98] = (0, 245, 199)
+        self.assertFalse(footer_faces(frame, gold=True))
+        frame[y-10:y+18, x+115:x+285] = (5, 205, 250)
+        rows = (row("每日车辆战利品", (x//5, 220, 340, 45)), row("每日车辆战利品活动规则", (x//5, 290, 470, 32)),
+                row("可领取", (x-35, 390, 70, 32)), row("领取", (x-24, y-13, 48, 26)),
+                row("领取", (x+175, y-10, 48, 26)))
+        obs = Observation(1, 0., frame, rows)
+
+        def entry(view):
+            page = daily_gallery(view)
+            return page and page.controls.get("战利品入口")
+
+        for view in (obs, replace(obs, rows=rows[:2]+rows[3:])):
+            for page in (daily_gallery(view), daily_gallery(view, root=ROOT)):
+                self.assertTrue(page.facts["loot_selected"])
+                self.assertFalse(page.facts["has_loot_tile"])
+                control = page.controls["战利品入口"]
+                self.assertEqual((control.point, control.label, control.navigates), ((x, y), "领取", True))
+        for text in ("¥6", "蓝币", "代币", "购买", "充值", "确认", "30", "€", "₩", "USD", "6.00"):
+            self.assertIsNone(entry(replace(obs, rows=rows+(row(text, (x+57, y-10, 28, 20), .12),))), text)
+        for i in (0, 1, 3):
+            self.assertIsNone(entry(replace(obs, rows=rows[:i]+rows[i+1:])))
+        self.assertIsNone(entry(replace(obs, ocr_reused=True)))
+        self.assertIsNone(entry(replace(obs, rows=rows+(row("2票", (x//3, 150, 40, 30)),))))
+        self.assertIsNone(entry(replace(obs, frame=bind_capture(frame.copy(), layout=layout,
+                                                              overlay=(x-5, y-5, x+5, y+5)))))
+        no_gold = frame.copy()
+        no_gold[y-16:y+16, x-98:x+98] = 0
+        self.assertIsNone(entry(replace(obs, frame=no_gold)))
+        frame[y-8:y+8, x+53:x+70] = (245, 125, 0)
+        self.assertIsNone(entry(replace(obs)))
+        frame[y-8:y+8, x+53:x+70] = (5, 205, 250)
+        frame[y+27:] = 0
+        self.assertIsNone(entry(replace(obs)))
+        frame[y+29:y+37, x+115:x+285] = (0, 245, 199)
+        self.assertIsNone(entry(replace(obs)))
+
+    def test_static_claim_is_not_dispatched_twice(self):
+        from ma9_agent.engine.loot_flow import at_daily_gallery
+        from ma9_agent.engine.evidence import Risk, RiskReport, Sighting
+        from ma9_agent.engine.chart import Fail
+
+        read = PageRead(controls={"战利品入口": Control("领取", (1, 1))})
+        seen = Sighting(Observation(1, 0.), "daily_gallery", read)
+        run = SimpleNamespace(memo=LootRound(None), clock=SimpleNamespace(monotonic=lambda: at))
+        at = 1.
+        for level in Risk:
+            if level != Risk.CLEAR:
+                self.assertIsInstance(at_daily_gallery(run, replace(seen, risk=RiskReport(level))), Fail)
+        press = at_daily_gallery(run, seen)
+        self.assertEqual(press.effect, Effect.OPEN)
+        press.on_dispatch({}, True)
+        self.assertIsInstance(at_daily_gallery(run, seen), Wait)
+        at += 11
+        self.assertIsInstance(at_daily_gallery(run, seen), Fail)
+
+
 class DetailProofTests(unittest.TestCase):
     def setUp(self):
         frame = np.full((720, 1606, 3), 48, np.uint8)

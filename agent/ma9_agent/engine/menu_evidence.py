@@ -179,6 +179,41 @@ def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
 navigation_modal = positive_spend_modal
 
 
+def trial_poster_tail(rows, frame):
+    """Explain only the wrapped narrative verb. Keep the token noun and all raw evidence."""
+    from ..popup_vision import modal_close_evidence
+    from .evidence import assess_risk
+    from .gallery_semantics import carousel_slots
+    from .gallery_ticket import _TRIAL_INTRO
+
+    layout = action_layout(frame)
+    if not layout or not layout.is_ultrawide or capture_overlay(frame):
+        return None
+    obs = Observation(0, 0., frame, tuple(rows))
+    parts = [r for r in rows if re.search("蓝币|购买", compact(r.get("text")))]
+    if (len(parts) != 2 or any(confidence(r) < .97 or not center(r.get("box"), max_width=layout.canvas_width,
+                                                               max_height=layout.canvas_height) for r in parts)
+            or "".join(compact(r["text"]) for r in parts).rstrip("。.") != _TRIAL_INTRO
+            or "做好购买准备" not in compact(parts[1]["text"])):
+        return None
+    x, y, w, h = parts[0]["box"]
+    a, b, width, height = parts[1]["box"]
+    if (not 20 <= h <= 46 or not .7*h <= height <= 1.35*h or abs(a-x) > h/2
+            or not .65*h <= b-y <= 1.45*h or not 14*h <= w <= 30*h or not 3*h <= width <= 14*h
+            or not layout.active_left <= x < x+w < layout.active_left+.7*layout.active_width
+            or not 220 <= y < b+height <= 420
+            or not any(t.text.endswith("试驾赛事") and t.score >= .9 and x <= t.x <= x+w
+                       and h < y-t.y < 3*h for t in obs.evidence.words)
+            or not any(t.text == "精选奖励" and t.score >= .9 and t.x > x+w and 0 < y-t.y < 4*h
+                       for t in obs.evidence.words)):
+        return None
+    if (assess_risk(rows, frame, explained=parts).level != Risk.CLEAR or navigation_modal(obs)
+            or _two_buttons(frame, layout) or modal_close_evidence(frame).candidate
+            or not back_arrow_point(frame) or len(carousel_slots(obs)) < 3):
+        return None
+    return parts[1]
+
+
 def navigation_blocked(seen):
     """Only an actual modal, a critical conflict or an unknown view prevents menu navigation."""
     return bool(seen.spec and (seen.spec.hazard or seen.spec.modal)) or navigation_modal(seen)
@@ -259,6 +294,19 @@ def modal_token_price(obs: Observation) -> bool:
     return bool(_TOKEN_PRICE.search(spend_text(rows, frame=obs.frame)))
 
 
+def _pending_menu(obs):
+    """Shared chrome, including the free-pack banner, survives a page change."""
+    layout = action_layout(obs.frame)
+    if not layout.is_ultrawide:
+        return False
+    if re.search("试驾挑战|大师系列赛|系列赛分数|我的评级分|每日车辆战利品|精选奖励|选择参与此赛事", obs.text):
+        return True
+    top = layout.y_to_canvas(80, "top")
+    return not any(w.score >= .80 and w.y >= top and re.search(r"[一-龥A-Z]{2}", w.text.upper())
+                   and w.text not in {"车辆选择", "每日赛事", "单人奖励", "俱乐部奖励", "活动规则", "免费包!"}
+                   for w in obs.evidence.words)
+
+
 def navigation_risk(seen, target):
     """A page-confirmed control is scoped to its own face. Launch uses a separate permit."""
     obs, label = seen.obs, compact(target.label).upper()
@@ -294,6 +342,8 @@ def navigation_risk(seen, target):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
     if not close and (seen.spec.hazard or seen.spec.modal):
         return seen.risk
+    if seen.page == "menu" and label in {"返回", "主页", "<"} and _pending_menu(obs):
+        return seen.raw if seen.raw.level >= Risk.OFFER else RiskReport(Risk.OFFER, ("unconfirmed_menu",))
     return RiskReport(Risk.CLEAR, ())
 
 

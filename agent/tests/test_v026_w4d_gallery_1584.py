@@ -57,9 +57,9 @@ class CupsGalleryTests(unittest.TestCase):
                 host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock())
                 port = DailyEventHost(host, Mock(bundle={}), event_arg="cups", preview=True)
                 back = (("condition_event_hub", ()), "返回", Effect.BACK)
-                run = Mock(memo=CupsRound(port), inputs=1, last_press=(back, 0.), streak=1)
+                run = Mock(memo=CupsRound(port), inputs=1, last_press=(back, 0.), streak=2)
                 approach = CUPS_EVENT_CHART.states["approach"]
-                self.assertEqual(approach.frames, 1)
+                self.assertGreaterEqual(approach.frames, 2)
                 seek = CUPS_EVENT_CHART.states["gallery_seek"].run
                 host.observer.last_roi_mode = "full"
                 first, middle, target = (gallery(1584, 720) for _ in range(3))
@@ -77,22 +77,24 @@ class CupsGalleryTests(unittest.TestCase):
                     return True
 
                 with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", drag):
-                    for seq, (view, after) in enumerate(((first, first), (first, middle),
-                                                          (middle, target), (target, None)), 1):
+                    host.observer.glance.side_effect = [first.obs]*2 + [middle.obs]*2 + [target.obs]*2
+                    def look(*, force_full):
+                        self.assertTrue(force_full)
+                        host.observer.seq += 1
+                        return replace(view, obs=replace(view.obs, seq=host.observer.seq))
+                    host.gateway.look.side_effect = look
+                    for seq, view in zip((1, 3, 4), (first, middle, target)):
                         host.observer.seq = seq
                         view = replace(view, obs=replace(view.obs, seq=seq))
-                        host.gateway.look.return_value = view
-                        if after:
-                            host.observer.glance.return_value = after.obs
                         self.assertEqual(approach.on["daily_gallery"](run, view), Go("gallery_seek"))
                         self.assertEqual(seek(run), Go("approach"))
                         run.inputs = 0
-                        if after:
-                            host.gateway.look.assert_not_called()
+                        if seq < 4:
+                            host.gateway.look.assert_called_once_with(force_full=True)
                             host.tap.assert_not_called()
                             self.assertIsNone(port._sweep.pending_art)
                 self.assertEqual(directions, [False, True, True])
-                host.gateway.look.assert_called_once_with(force_full=True)
+                self.assertEqual(host.gateway.look.call_count, 2)
                 host.tap.assert_called_once_with(362, 575)
                 self.assertIsNotNone(port._sweep.pending_art)
 

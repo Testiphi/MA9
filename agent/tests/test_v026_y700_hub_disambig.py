@@ -1,12 +1,15 @@
 """Real Android OCR replay for the series.trial page catalogue."""
 import os
+from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase
 
 import cv2
 import numpy as np
 
-from ma9_agent.engine.evidence import Observation
+from ma9_agent.engine.evidence import Observation, Risk
+from ma9_agent.engine.gallery_navigation import can_scroll_gallery
+from ma9_agent.engine.gateway import Effect, Gateway, Verdict
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.viewport import capture_canvas
 from tools.replay_android_ocr import AndroidReplayOcr
@@ -58,3 +61,65 @@ class TrialHubReplay(TestCase):
     def test_trial_garage(self):
         seen = self.replay(QA / "w3_mumu/47_mid_garage.png", (1600, 720), "garage")
         self.assertTrue(seen.facts["trial_garage"])
+
+    def observe(self, path, *, cutout=False):
+        raw = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        if cutout:
+            raw = cv2.resize(raw, (1570, 720), interpolation=cv2.INTER_AREA)
+        frame, _ = capture_canvas(raw, safe_inset_left=81 if cutout else 0)
+        return Observation(1, 0., frame, tuple(self.ocr(frame)))
+
+    def check_exit(self, seen, expected):
+        self.assertEqual(seen.page, "menu", seen.note)
+        gate = Gateway(None, None, None)
+        gate.tracker.push(seen)
+        exits = {"返回", "主页"}.intersection(seen.read.controls)
+        self.assertTrue(exits)
+        for name in exits:
+            self.assertEqual(gate.review(name, Effect.BACK).verdict, expected)
+
+    def test_cutout_chrome_is_not_exit_evidence(self):
+        for name, page in (("46_mid_series", "series"), ("84_gallery", "daily_gallery"),
+                           ("88_loot_hub", "loot_hub"), ("90_loot_choose", "loot_garage")):
+            with self.subTest(name=name):
+                obs = self.observe(QA / f"w3_mumu/{name}.png", cutout=True)
+                top = tuple(r for r in obs.rows if r["box"][1] < 60)
+                self.check_exit(self.catalog.read(replace(obs, rows=top)), Verdict.HOLD)
+                for r in obs.rows:
+                    if "试驾挑战" in r["text"] or "选择参与" in r["text"]:
+                        self.check_exit(self.catalog.read(replace(obs, rows=(*top, r))), Verdict.HOLD)
+                self.assertEqual(self.catalog.read(obs).page, page)
+        settings = ROOT / "captures/设置_语言_中文.png"
+        for cutout in (False, True):
+            self.check_exit(self.catalog.read(self.observe(settings, cutout=cutout)), Verdict.SENT)
+
+    def test_gallery_copy_keeps_original_offer_and_every_extra_warning(self):
+        path = QA.parent / "mumu-v02-20261227/sprint1600/rc2-accept/P0-1/ps-rear-card.png"
+        obs = self.observe(path, cutout=True)
+        seen = self.catalog.read(obs)
+        self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("daily_gallery", Risk.OFFER, Risk.NOUN))
+        self.assertEqual(seen.risk.words, ("蓝币",))
+        self.assertTrue(can_scroll_gallery(seen))
+        for text in ("确认购买", "支付", "￥68", "50蓝币", "购买门票", "补票", "立即购买"):
+            row = dict(text=text, confidence=.99, box=[obs.frame.shape[1]//2, 365, 95, 32])
+            bad = self.catalog.read(replace(obs, rows=(*obs.rows, row)))
+            self.assertGreaterEqual(bad.risk.level, Risk.OFFER, text)
+            self.assertIn("购买", bad.risk.words)
+            if text == "确认购买":
+                self.assertFalse(can_scroll_gallery(bad))
+
+    def test_feedback_and_repro_samples(self):
+        path = QA.parent / "beta_group_feedback_20261229/iqoo15_loot_claimable_1584x720.png"
+        seen = self.replay(path, (1584, 720), "daily_gallery")
+        self.assertEqual(seen.read.controls["战利品入口"].label, "领取")
+        catalog = DEFAULT_REGISTRY.catalog_for(["daily.cups"], root=ROOT)
+        folder = QA / "v2_mumu_3455472f/repro_samples"
+        files = sorted(folder.glob("*.png"))
+        self.assertGreaterEqual(len(files), 8)
+        for path in files:
+            with self.subTest(path=path):
+                seen = catalog.read(self.observe(path))
+                expected = {"cup_seek": "daily_gallery", "cup_first_swipe_check": "daily_gallery",
+                            "w6_stage_engine": None}.get(path.stem, "condition_event_hub")
+                self.assertEqual(seen.page, expected, seen.note)
+                self.assertEqual(seen.note, "" if expected else "unknown")

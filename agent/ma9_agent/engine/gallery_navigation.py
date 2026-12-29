@@ -109,7 +109,7 @@ class GallerySweep:
 
     def can_scan_cups(self, port, seen) -> bool:
         return (not self.cup_slots and self.pending_art is None and getattr(port, "cups_rotation", None) is not None
-                and port._ev_dir is not None and _fresh_gallery(seen)
+                and getattr(port, "_ev_dir", None) is not None and _fresh_gallery(seen)
                 and getattr(port.host.observer, "last_roi_mode", None) == "full" and can_scroll_gallery(seen)
                 and not gallery_blocked(seen))
 
@@ -123,10 +123,27 @@ class GallerySweep:
         def stop_at(check):
             return check is not seen and _fresh_gallery(check) and candidate(check)
 
-        if seen.obs.seq != port.host.observer.seq or candidate(seen):
+        if (not getattr(port, "_ev_dir", None) or not getattr(port, "cups_rotation", None)
+                or self.cup_slots or self.pending_art is not None):
+            return port.seek_gallery()
+        host = port.host
+        if host.observer.last_roi_mode != "full":
+            seen = host.gateway.look(force_full=True)
+            host.gateway.purse.read(seen.facts)
+        if not self.can_scan_cups(port, seen) or seen.obs.seq != host.observer.seq or candidate(seen):
             return port.seek_gallery()
         port.last_error_facts = {}
-        moved = self.scroll(port.host, seen, 520, stop_at=stop_at)
+        edges = self.edges
+        moved = self.scroll(host, seen, 520, stop_at=stop_at)
+        if moved and edges == 0 and self.edges == 1:
+            # Reverse at the first boundary, but never drag from the pre-swipe observation.
+            previous, seen = seen, host.gateway.look(force_full=True)
+            if (not self.can_scan_cups(port, seen) or seen.obs.seq != host.observer.seq
+                    or seen.obs.seq <= previous.obs.seq or action_layout(seen.obs.frame) != action_layout(previous.obs.frame)
+                    or candidate(seen)):
+                return True
+            host.gateway.purse.read(seen.facts)
+            moved = self.scroll(host, seen, 520, stop_at=stop_at)
         if self.blocked:
             port.last_error_facts = dict(phase=self.blocked)
         if self.complete:

@@ -946,8 +946,6 @@ class Season(DailyEvents):
         return super().safe(cup)
 
     def read(self, delay=0, *, visual_only=False):
-        import cv2
-
         text = super().read(delay, visual_only=visual_only)
         # A flashing badge can hide part or all of the club tab from the
         # full pass. A missing tab still needs an exact independent reading.
@@ -981,27 +979,19 @@ class Season(DailyEvents):
         layout = self.layout()
         sx0, sy0 = layout.point_to_canvas((45, 220), "left", "center")
         sx1, sy1 = layout.point_to_canvas((135, 380), "left", "center")
-        t = self._stage_label(sx0, sy0, sx1, sy1)
-        if not t:
-            # Expanded reward panels put the sidebar halfway from the safe left
-            # anchor to the centred one. Never replace a conflicting reading.
-            extra = layout.extra_width - layout.safe_inset_left - layout.safe_inset_right
-            dx = round(max(0, extra) / 4)
-            if dx:
-                t = self._stage_label(sx0 + dx, sy0, sx1 + dx, sy1)
+        extra = layout.extra_width - layout.safe_inset_left - layout.safe_inset_right
+        canvas, (x, y) = self.frame.copy(), layout.point_to_canvas((250, 250), "center", "center")
+        w, h = 2*(sy1-sy0), 2*(sx1-sx0)
+        # Try the expanded panel only on an empty reading, never on a mismatch.
+        for dx in dict.fromkeys((0, round(max(0, extra) / 4))):
+            crop = self.frame[sy0:sy1, sx0+dx:sx1+dx]
+            canvas[y:y+h, x:x+w] = cv2.resize(cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE), (w, h))
+            rows = self.reader.read(self.ctx, canvas, (x, y, w, h))
+            if t := screen.text_in(rows, (0, 0, canvas.shape[1], canvas.shape[0]), 0.6):
+                break
         self.record("stage_read", label=t)
         m = re.fullmatch(r"阶段(\d+)", t)
         return int(m[1]) if m else None
-
-    def _stage_label(self, sx0, sy0, sx1, sy1):
-        import cv2
-
-        canvas = self.frame.copy()
-        canvas[250:430, 250:570] = cv2.resize(
-            cv2.rotate(self.frame[sy0:sy1, sx0:sx1], cv2.ROTATE_90_CLOCKWISE), (320, 180)
-        )
-        rows = self.reader.read(self.ctx, canvas, (250, 250, 320, 180))
-        return screen.text_in(rows, (0, 0, canvas.shape[1], canvas.shape[0]), 0.6)
 
     def condition_page(self):
         return (self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text
@@ -1197,8 +1187,6 @@ class Season(DailyEvents):
             if "£" in self.text:
                 return super().review_trade_prize()
             if "蓝币" in self.text:
-                import cv2
-
                 fh, fw = self.frame.shape[:2]
                 layout = self.layout()
                 dx_c = int(round(layout.x_to_canvas(660, "center") - 660))
