@@ -1040,8 +1040,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 val boundGame = GameRunStart.target(
                     File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
                     Ma9AccessibilityService.lastObservedTargetPackage,
-                )
+                    Ma9AccessibilityService.instance?.foregroundWindow,
+                ) { component ->
+                    val name = android.content.ComponentName.unflattenFromString(component) ?: return@target false
+                    @Suppress("DEPRECATION")
+                    val info = packageManager.getActivityInfo(name, 0)
+                    info.enabled && info.exported && info.applicationInfo.enabled
+                }
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
+                val accessibilityOnly = Ma9AccessibilityService.isConnected() && Ma9Application.shizukuBackend.remoteUid() < 0
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
@@ -1052,8 +1059,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         val window = Ma9AccessibilityService.instance?.foregroundWindow.orEmpty()
                         fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
                             (boundGame.isEmpty() || pkg == boundGame)
-                        if (matches(window)) true else Ma9Application.shizukuBackend.startupWindow()?.let(::matches)
+                        when {
+                            matches(window) -> true
+                            accessibilityOnly && window.isEmpty() && Ma9AccessibilityService.isConnected() -> null
+                            else -> Ma9Application.shizukuBackend.startupWindow()?.let(::matches)
+                        }
                     },
+                    accessibilityOnly = accessibilityOnly,
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = {
                         val sent = Ma9Application.shizukuBackend.launchGame(it)

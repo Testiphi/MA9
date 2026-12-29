@@ -9,14 +9,19 @@ internal object GameRunStart {
     private const val POLL_MS = 150L
     private const val TIMEOUT_MS = 15_000L
 
-    // The caller supplies the installed mainland channels.
-    fun target(dataRoot: File, installed: List<String>, recentTarget: String? = null): String {
+    fun target(
+        dataRoot: File, installed: List<String>, recentTarget: String? = null,
+        foreground: String? = null, componentEnabled: (String) -> Boolean = { false },
+    ): String {
+        val available = BoundGameClient.MAINLAND_CHANNELS.values.filter {
+            it.pkg in installed || it.pkg == foreground || runCatching { componentEnabled(it.launcherComponent) }.getOrDefault(false)
+        }.map { it.pkg }
         val config = File(dataRoot, "config/game_channel.json")
         val selected = if (!config.isFile) "" else runCatching {
             JSONObject(config.readText()).optString("selected_package", "").trim()
         }.getOrDefault("")
-        return selected.takeIf { it in installed } ?: recentTarget?.takeIf { it in installed }
-            ?: installed.singleOrNull().orEmpty()
+        return selected.takeIf { it in available } ?: foreground?.takeIf { it in available }
+            ?: recentTarget?.takeIf { it in available } ?: available.singleOrNull().orEmpty()
     }
 
     fun requiresScreen(taskId: String) = taskId != "webhook_test" && taskId != "clear_interrupted"
@@ -30,6 +35,7 @@ internal object GameRunStart {
         launch: (String) -> Boolean,
         fallback: (String) -> Boolean,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        accessibilityOnly: Boolean = false,
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
@@ -39,6 +45,7 @@ internal object GameRunStart {
         var observed = false
         var focusPending = false
         var requested = false
+        var launchedPortrait = false
         val retryAfter = if (fromHost) 3000L else 1500L
         var retried = false
         var wasWide = false
@@ -57,16 +64,21 @@ internal object GameRunStart {
                 if (stopping() || nowMs() - started > TIMEOUT_MS) return false
                 // Do not relaunch a landscape game just because a focus probe timed out.
                 focusPending = focused == null
-                if (focused == true) {
+                // Some accessibility services lose the activity event during an SDK splash.
+                if (focused == true || (focusPending && accessibilityOnly && launchedPortrait && wide)) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) return !stopping()
                 }
             }
             wasWide = wide
-            if (!observed && !retried && !(wide && !host && focusPending)) {
+            // A window event can arrive after the first landscape sample, even with no visible packages.
+            if (!observed && !retried && !(wide && !host && (focusPending || target.isEmpty()))) {
                 if (!allowed || stopping()) return false
-                if (!requested) requested = launch(target)
+                if (!requested) {
+                    requested = launch(target)
+                    launchedPortrait = requested && !wide
+                }
                 if (!requested || retryDue) {
                     retried = true
                     if (stopping()) return false

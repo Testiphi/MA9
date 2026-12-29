@@ -79,6 +79,28 @@ class GameRunStartTest {
     }
 
     private var elapsed = 0L
+
+    @Test fun hiddenLauncherUsesOnlyUniqueComponentOrObservedGame() {
+        assertEquals(game, GameRunStart.target(temp.root, emptyList()) {
+            if (it == "$game/$game.MainActivity") true else throw SecurityException()
+        })
+        assertEquals("", GameRunStart.target(temp.root, listOf(vivo)) { it.startsWith("$game/") })
+        assertEquals(game, GameRunStart.target(temp.root, listOf(vivo), vivo, foreground = game))
+        assertTrue(start(target = "", hostUntil = 0, portraitUntil = 0, observedAt = 750))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun accessibilityNeedsActualRotationWhenWindowEventIsMissing() {
+        fun ready(rotateAt: Long): Boolean {
+            elapsed = 0
+            return GameRunStart.awaitScreenReady(game, { false }, { elapsed >= rotateAt }, { false },
+                { null }, { true }, { false }, { elapsed }, accessibilityOnly = true) { elapsed += it }
+        }
+        assertTrue(ready(12300L))
+        assertEquals(12300L, elapsed)
+        assertFalse(ready(0))
+        assertFalse(ready(Long.MAX_VALUE))
+    }
     private val calls = mutableListOf<String>()
     private fun start(
         target: String = game,
