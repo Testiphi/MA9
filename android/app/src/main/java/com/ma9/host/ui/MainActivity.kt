@@ -50,6 +50,7 @@ import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.concurrent.Executors
 
@@ -64,6 +65,14 @@ class MainActivity : AppCompatActivity() {
     companion object {
         @Volatile internal var isForeground = false
             private set
+        @Volatile private var startedActivity: WeakReference<MainActivity>? = null
+
+        fun startExternalActivityIfForeground(intent: Intent): Boolean {
+            val activity = startedActivity?.get() ?: return false
+            if (!isForeground) return false
+            activity.startActivity(intent)
+            return true
+        }
     }
 
     private lateinit var rootScroll: ScrollView
@@ -620,6 +629,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        startedActivity = WeakReference(this)
         syncExistingLogs()
         Ma9ForegroundService.addLogListener(logListener)
         Ma9ForegroundService.addStatusListener(statusListener)
@@ -669,6 +679,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (startedActivity?.get() === this) startedActivity = null
         Ma9ForegroundService.removeLogListener(logListener)
         Ma9ForegroundService.removeStatusListener(statusListener)
         Ma9AccessibilityService.removeConnectionListener(accessibilityListener)

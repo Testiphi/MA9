@@ -182,6 +182,8 @@ internal class OverlayConsoleTabs(
         val listScroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             isVerticalScrollBarEnabled = true
+            clipToPadding = false
+            setPadding(0, 0, 0, OverlayTheme.dp(context, 16f))
         }
         val listHost = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -206,6 +208,7 @@ internal class OverlayConsoleTabs(
 
         // Right parameter drawer card
         val detailScroll = ScrollView(context).apply {
+            clipToPadding = false
             layoutParams = if (isLandscape) {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.56f).apply {
                     marginStart = OverlayTheme.dp(context, 8f)
@@ -226,7 +229,7 @@ internal class OverlayConsoleTabs(
                 OverlayTheme.dp(context, 11f),
                 OverlayTheme.dp(context, 10f),
                 OverlayTheme.dp(context, 11f),
-                OverlayTheme.dp(context, 10f),
+                OverlayTheme.dp(context, 16f),
             )
         }
         val detailHost = LinearLayout(context).apply {

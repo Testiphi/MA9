@@ -17,6 +17,27 @@ class DiagnosticEngineJournalTest {
         return text.trim().lines().drop(1).map { JSONObject(it) }
     }
 
+    @Test fun holdAndVetoKeepOnlyKnownInputReasonsAndStripDynamicDetails() {
+        temp.newFolder("debug", "engine")
+        val reasons = listOf("unstable", "no_control", "gap", "no_page", "start_permit", "spending_label",
+            "start_label", "hazard_page", "label_not_allowed", "spending_dialog", "risk_purchase_panel",
+            "risk_unsafe_control", "risk_veto", "not_seen")
+        val cases = reasons.map { it to it } + listOf(
+            "no_control:private:menu" to "no_control", "risk:private" to "risk_veto",
+            "unstable:private" to null, "risk_private" to null, "private" to null,
+        )
+        // Alternate event kinds so consecutive rejected holds are not deduplicated.
+        val rows = cases.flatMap { (raw, _) ->
+            listOf("hold", "veto").map { JSONObject().put("event", it).put("reason", raw) }
+        } + JSONObject().put("event", "press").put("reason", "unstable")
+        val projected = export(rows)
+        assertEquals(rows.size, projected.size)
+        for ((index, row) in projected.withIndex()) {
+            assertEquals(rows[index].getString("event"), row.getString("event"))
+            assertEquals(cases.getOrNull(index / 2)?.second, row.opt("reason"))
+        }
+    }
+
     @Test fun pickerProjectionKeepsOnlyKnownReasonsPagesAndBoundedIntegers() {
         temp.newFolder("debug", "engine")
         val reasons = listOf("garage_cards_unreadable", "no_car_with_fuel", "uncertain_cards_seen",

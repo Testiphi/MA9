@@ -48,6 +48,8 @@ class Ma9AccessibilityService : AccessibilityService() {
         @Volatile
         var instance: Ma9AccessibilityService? = null
             private set
+        @Volatile internal var lastObservedTargetPackage: String? = null
+            private set
 
         private val connectionListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
@@ -99,6 +101,7 @@ class Ma9AccessibilityService : AccessibilityService() {
             foregroundWindow, packageName, MainActivity.isForeground,
             event.packageName?.toString(), event.className?.toString(),
         )
+        if (foregroundWindow in BoundGameClient.MAINLAND_CHANNELS) lastObservedTargetPackage = foregroundWindow
     }
 
     override fun onInterrupt() {

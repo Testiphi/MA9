@@ -48,6 +48,11 @@ internal object DiagnosticEngineJournal {
         "detail_back_failed", "garage_unexpected_page", "gallery_search_unconfirmed", "season_tab_unconfirmed",
         "season_event_ended", "stop_unranked", "swipe_opened_detail_recovered", "d_grade_bound_reached",
     )
+    private val inputReasons = setOf(
+        "unstable", "no_control", "gap", "no_page", "start_permit", "spending_label", "start_label",
+        "hazard_page", "label_not_allowed", "spending_dialog", "risk_purchase_panel", "risk_unsafe_control",
+        "risk_veto", "not_seen",
+    )
     private val pickerReasons = setOf(
         "garage_cards_unreadable", "no_car_with_fuel", "uncertain_cards_seen", "scan_not_at_end",
         "max_swipes_exceeded", "selected_ready", "fuel_skip_budget", "fuel_return_unconfirmed",
@@ -195,6 +200,16 @@ internal object DiagnosticEngineJournal {
                 fields += "\"fuel\":$fuel"
                 fields += "\"capacity\":$capacity"
             }
+        }
+        if (kind == "hold" || kind == "veto") {
+            val raw = field("reason") as? String
+            val reason = when {
+                raw in inputReasons -> raw
+                raw?.startsWith("no_control:") == true -> "no_control"
+                raw?.startsWith("risk:") == true -> "risk_veto"
+                else -> null
+            }
+            if (reason != null) fields += "\"reason\":\"$reason\""
         }
         if (kind in setOf("race", "route_unavailable", "route_quality", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
             val raw = field("reason") as? String
