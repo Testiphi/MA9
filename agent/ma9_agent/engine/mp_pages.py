@@ -25,6 +25,7 @@ from ..screen_evidence import compact, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import layout_of_frame
 from .closeup import add_rows
+from . import common_pages
 from .menu_evidence import menu_observation
 from .common_pages import (
     CONTINUE_AREA,
@@ -47,7 +48,6 @@ from .common_pages import (
     home,
     league_change,
     loading,
-    matching,
     menu,
     notice,
     offer,
@@ -73,6 +73,29 @@ _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|�
 _CAPTIONS = "最大速度", "加速", "操控性", "氮气"
 _FIGURE = re.compile(r"\D?(\d{2,3}[.,]\d{1,2})")
 _START_AREA = (972, 608, 1240, 693)
+
+
+def matching(obs: Observation):
+    """A violet/white patch alone cannot outweigh an identified menu."""
+    hit = common_pages.matching(obs)
+    if hit is None or hit.facts["matchmaking"]:
+        return hit
+    if (re.search("车辆选择|选择参与此赛事的车辆|每日赛事|精选奖励|每日车辆战利品", obs.text)
+            or obs.once(_tabs) >= 3 or obs.frame is not None and selected_league(obs.frame) is not None):
+        return None
+    wallet = obs.once(_wallet)
+    if (wallet.get("blue_tokens") is not None and wallet.get("coins") is not None
+            and (_back(obs) or obs.word({"主页", "返回"}, (0, 0, 1280, 70), anchor="stretch"))):
+        return None
+    return hit
+
+
+# Both the mode registry and multiplayer_pages build the shared pack first.
+# Preserve its ordering and covers, registering the MP-specific reader in that single slot.
+common_pages.COMMON_BASE_PAGES = tuple(
+    replace(spec, read=matching) if spec.name == "matching" else spec
+    for spec in common_pages.COMMON_BASE_PAGES
+)
 
 
 def _rotating_card(obs: Observation, event: Event):

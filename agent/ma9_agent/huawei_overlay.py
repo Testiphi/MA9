@@ -1,7 +1,7 @@
 """Huawei Game Center overlay. Detection never authorizes a game action."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import time
 
@@ -13,6 +13,7 @@ from .currency_guard import is_forbidden_purchase_visual
 from .gauntlet_guard import Halt
 from .screen_evidence import Evidence
 from .screen_risk import CRITICAL, SPEND, reminder_conflict
+from .viewport import action_layout
 
 TASK_QUERY = "dumpsys activity activities | grep -E '^[ ]*[*] Task[{]|topResumedActivity=|mResumedActivity[:=]'"
 LABEL = "本应用今日不再展示"
@@ -30,20 +31,41 @@ _EMPTY = _mask("000003fff8400044000240002400024000240002400024000240002400024000
 _TICK = _mask("0000000000000000000000000000000000000060000c0061c00738003f0001e0000c00000000000000000000000000000000", 20)
 
 
-def _find(frame, template, x, y, radius, threshold):
-    size = len(template) // 2
-    patch = frame[y-size-radius:y+size+radius, x-size-radius:x+size+radius]
-    mask = (patch.min(2) > 72).astype(np.uint8)
-    _, score, _, (u,v) = cv2.minMaxLoc(cv2.matchTemplate(mask, template, cv2.TM_CCOEFF_NORMED))
-    if score >= threshold:
-        return x+u-radius, y+v-radius
+def _find(frame, template, x, y, radius, threshold, scale):
+    """Allow for pixel rounding of the ring and strokes after canvas resampling."""
+    size = round(len(template)*scale)
+    margin = radius + size//2 + 2
+    patch = frame[y-margin:y+margin, x-margin:x+margin]
+    mask = (patch.min(2) > 72).astype(np.float32)
+    matches = []
+    for side in range(size-1, size+2):
+        glyph = cv2.resize(template.astype(np.float32), (side, side))
+        _, score, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(mask, glyph, cv2.TM_CCOEFF_NORMED))
+        if score >= threshold:
+            matches.append((score, x+u+side//2-margin, y+v+side//2-margin))
+    return max(matches)[1:] if matches else None
+
+
+def _poster(frame):
+    layout = action_layout(frame)
+    if not layout or frame[::80, ::80].mean() > 65:
+        return None
+    cx, cy = layout.point_to_canvas((640, 360), "center", v_anchor="center")
+    # The SDK centers its own poster, independently of the game's safe insets.
+    # The close ring sits outside the image, one poster half-width to the right.
+    found = set()
+    for scale in (1., .9, 1.1):
+        pt = _find(frame, _CLOSE, round(cx+270*scale), round(cy-137*scale), 14, .78, scale)
+        if pt:
+            found.add(pt)
+    if len(found) == 1:
+        close = found.pop()
+        return close, (close[0]-cx)/270
 
 
 def candidate(frame):
     """Cheap reject before any OCR or channel probe, including in a live race."""
-    if not isinstance(frame, np.ndarray) or frame.shape != (720,1280,3) or frame[::80,::80].mean() > 65:
-        return False
-    return bool(_find(frame, _CLOSE, 910, 223, 5, .78))
+    return _poster(frame) is not None
 
 
 @dataclass(frozen=True)
@@ -53,9 +75,13 @@ class Overlay:
     close: tuple
 
 
-def _label(rows):
+def _label(rows, box, scale):
     """A check glyph may be a separate OCR box. Accept only one complete line."""
-    tokens = sorted(rows.region((857,493,1040,529), 0), key=lambda w: w.x)
+    x, y = box
+    region = (x+9*scale, y-18*scale, x+192*scale, y+18*scale)
+    tokens = sorted((replace(w, x=848+(w.x-x)/scale, y=(w.y-y)/scale,
+                             width=w.width/scale, height=w.height/scale)
+                     for w in rows.region(region, 0)), key=lambda w: w.x)
     if not 1 <= len(tokens) <= 4:
         return False
     left = tokens[0].x - tokens[0].width / 2
@@ -72,26 +98,55 @@ def _label(rows):
             and "".join(w.text for w in tokens) == LABEL)
 
 
-def observe(frame, words):
-    rows = Evidence.read(words)
-    if LABEL not in rows.all_text and not candidate(frame):
+def _verified_poster(frame, rows):
+    poster = _poster(frame)
+    if LABEL not in rows.all_text and not poster:
         return None
     if (CRITICAL.search(rows.all_text) or SPEND.search(rows.all_text)
             or reminder_conflict(rows) or re.search("确认|CONFIRM", rows.all_text)):
         raise Halt("hms_risk")
-    if not candidate(frame):
+    if not poster:
         raise Halt("hms_layout_unverified")
     if is_forbidden_purchase_visual(frame):
         raise Halt("hms_risk")
-    if not _label(rows):
-        raise Halt("hms_label_unverified")
-    close = _find(frame, _CLOSE, 910, 223, 5, .78)
-    box = _find(frame, _EMPTY, 848, 511, 4, .75)
-    tick = _find(frame, _TICK, 848, 511, 4, .72)
+    return poster
+
+
+def close_control(frame, words):
+    """Engine-only dismissal. A branded poster can lack a readable preference box."""
+    rows = Evidence.for_frame(words, frame)
+    poster = _verified_poster(frame, rows)
+    if not poster:
+        return None
+    close, scale = poster
+    x, y = close
+    footer = (x-415*scale, y+225*scale, x-125*scale, y+320*scale)
+    caption = "".join(w.text for w in rows.region(footer, .85))
+    preference = (x-65*scale, y+255*scale, x+155*scale, y+320*scale)
+    label = "".join(w.text for w in rows.region(preference, .85))
+    if "华为游戏中心" in caption and ("今日不再展示" in label or "点击图文区域跳转" in caption):
+        return close
+    return _preference(frame, rows, poster).close
+
+
+def observe(frame, words):
+    rows = Evidence.for_frame(words, frame)
+    poster = _verified_poster(frame, rows)
+    return _preference(frame, rows, poster) if poster else None
+
+
+def _preference(frame, rows, poster):
+    close, scale = poster
+    x, y = round(close[0]-62*scale), round(close[1]+288*scale)
+    box = _find(frame, _EMPTY, x, y, 10, .75, scale)
+    tick = _find(frame, _TICK, x, y, 10, .72, scale)
     if bool(box) == bool(tick):
         raise Halt("hms_checkbox_unknown")
     x,y = tick or box
-    b,g,r = cv2.split(frame[y-7:y+7,x-7:x+7])
+    if not _label(rows, (x, y), scale):
+        raise Halt("hms_label_unverified")
+    d = round(7*scale)
+    b,g,r = cv2.split(frame[y-d:y+d,x-d:x+d])
     blue = ((b>185) & (g>65) & (g<178) & (r<60)).mean()
     if (tick and blue < .55) or (box and max(b.mean(),g.mean(),r.mean()) > 55):
         raise Halt("hms_checkbox_unknown")
@@ -130,7 +185,11 @@ def verify_channel(guard):
 
 
 def same_ad(a,b):
-    left, right = (cv2.resize(f[216:493,500:780], (48,48), interpolation=cv2.INTER_AREA) for f in (a,b))
+    def thumbnail(frame):
+        layout = action_layout(frame)
+        l, t, r, bottom = layout.bounds_ltrb_to_canvas((500, 216, 780, 493), "center", v_anchor="center")
+        return cv2.resize(frame[t:bottom, l:r], (48,48), interpolation=cv2.INTER_AREA)
+    left, right = thumbnail(a), thumbnail(b)
     return cv2.absdiff(left,right).mean() < 12
 
 

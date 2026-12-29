@@ -12,8 +12,9 @@ frame deadlocks on 3D showroom pages.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import partial
 import math
 import re
 from typing import Any, Callable, Mapping
@@ -21,13 +22,117 @@ from typing import Any, Callable, Mapping
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
-from .evidence import Control, Risk, Sighting, Tracker
+from .evidence import Control, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
 from .menu_evidence import navigation_risk, positive_spend_modal
 from .solo_finish import CheckedResult
-from .observer import Observer, Outdated, Stopped
+from .observer import Observer as _Observer, Outdated, Stopped
 from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
+
+
+def _stale(exc):
+    return not isinstance(exc, (Stopped, Outdated, FaultError)) and "capture_stale" in str(exc)
+
+
+class _OcrCatalog(PageCatalog):
+    """Keep an auxiliary OCR failure across PageCatalog's reader_error conversion."""
+
+    def __init__(self, catalog):
+        self._expired = None
+        callbacks = {}
+
+        def guarded(reader):
+            # Optional accounting readers can catch RuntimeError themselves. Remember
+            # stale OCR at the callback, preserving shared reader identity for page_wallet.
+            if isinstance(reader, partial):
+                overrides = {}
+                for key in ("read_line", "read_part"):
+                    if (fn := reader.keywords.get(key)) is not None:
+                        overrides[key] = callbacks.setdefault(id(fn), partial(self._checked, fn))
+                reader = partial(reader, **overrides)
+            return partial(self._checked, reader)
+
+        pages = (replace(spec, read=guarded(spec.read)) for spec in catalog.pages.values())
+        super().__init__(pages, visual=catalog.visual)
+
+    def _checked(self, reader, *args, **kwargs):
+        if self._expired is not None:
+            raise self._expired
+        try:
+            return reader(*args, **kwargs)
+        except Exception as exc:
+            if _stale(exc):
+                self._expired = exc
+            raise
+
+    def read(self, obs):
+        seen = super().read(obs)
+        if self._expired is not None:
+            error, self._expired = self._expired, None
+            raise error
+        return seen
+
+
+def _prepare_observer(observer):
+    if type(observer.catalog) is PageCatalog:
+        observer.catalog = _OcrCatalog(observer.catalog)
+    observer.capture_epoch = 0
+
+
+def _observe(observer, first):
+    """Retry a whole capture and its readers when a bridge pause expires the frame."""
+    for attempt in range(4):
+        try:
+            if not attempt:
+                return first()
+            return _Observer.read(observer, observer.glance(), force_full=True)
+        except Exception as exc:
+            if not _stale(exc):
+                raise
+            observer.invalidate_cache()
+            observer.capture_epoch += 1
+            observer.check()
+            if attempt == 3:
+                raise FaultError(Fault.TRANSIENT, "capture_stale") from exc
+            observer.clock.sleep(.06)
+
+
+class Observer(_Observer):
+    """The host's pause-aware observation boundary."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _prepare_observer(self)
+
+    def look(self, *, force_ocr=False, force_full=False):
+        read = super().read
+        return _observe(self, lambda: read(self.glance(), force_full=force_full))
+
+    def read(self, shot, *, force_full=False):
+        return _observe(self, partial(super().read, shot, force_full=force_full))
+
+    def identify(self, frame):
+        return _observe(self, partial(super().identify, frame))
+
+    def _run_roi_ocr(self, frame, rects):
+        try:
+            return super()._run_roi_ocr(frame, rects)
+        except Exception as exc:
+            self._roi_expired = _stale(exc)
+            raise
+
+    def identify_after_hud_gap(self, frame, *, fallback=None):
+        # The base result probe falls back on any OCR exception. Never reuse an expired frame there.
+        self._roi_expired = False
+        identify = fallback or super().identify
+
+        def fresh(image):
+            if self._roi_expired:
+                raise RuntimeError("capture_stale")
+            return identify(image)
+
+        return _observe(self, partial(super().identify_after_hud_gap, frame, fallback=fresh))
 
 
 class Effect(str, Enum):
@@ -170,6 +275,9 @@ class Gateway:
     ):
         del _legacy  # Legacy keyword compatibility only.
         self.observer, self._tap, self.ledger = observer, tap, ledger
+        if type(observer) is _Observer:
+            _prepare_observer(observer)
+        self._epoch = getattr(observer, "capture_epoch", None)
         self.tracker, self.purse = Tracker(), Purse()
         self._checked_result = None
         self._changed = _frame_differs if changed is None else changed
@@ -204,7 +312,14 @@ class Gateway:
                 self._pending = None
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
-        sighting = self.observer.look(force_ocr=force_ocr, force_full=force_full)
+        try:
+            look = partial(self.observer.look, force_ocr=force_ocr, force_full=force_full)
+            sighting = _observe(self.observer, look) if type(self.observer) is _Observer else look()
+        finally:
+            if self._epoch != getattr(self.observer, "capture_epoch", None):
+                self._epoch = self.observer.capture_epoch
+                self.tracker.reset()
+                self.purse.interrupt()
         self.tracker.push(sighting)
         self.purse.watch(sighting)
         if self._diagnostics:

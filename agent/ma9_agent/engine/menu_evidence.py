@@ -211,16 +211,15 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
             continue
         local.append((word.x, text))
     text = "".join(value for _, value in sorted(local))
+    preview = artwork and button_rect is None
     if (SPEND.search(text) or _PROMPT.search(text)
             or re.search(r"元|円|领取|解锁|升星|价格|订阅|费用|付费|补充|刷新|[+＋]", text)
-            or not artwork and re.search(r"\d", text)):
+            or not preview and re.search(r"\d", text)
+            or any(re.fullmatch(r"\d[\d.,，]*", value.removeprefix(label)) for _, value in local)):
         return True
     roi = (l, t, w, h)
-    # A blue illustration can share token chroma. Only on a card preview require
-    # a solid vivid patch as well. Buttons and guide dismissals use the full fuse.
-    preview = artwork and label in _ART_TARGETS and button_rect is None
-    vivid = has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]
-    if vivid and not preview:
+    # Navy tabs and card art share token chroma. A measured button always uses both checks.
+    if not preview and has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]:
         return True
     patch = frame[max(0, t):b, max(0, l):r]
     blue, green, red = np.moveaxis(patch.astype(np.int16), 2, 0)
