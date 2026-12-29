@@ -37,6 +37,15 @@ internal fun confirmedTap(
     } catch (_: TimeoutException) { "timeout" }
 }
 
+// A gesture can finish while the overlay pauses the worker. Hand the original result
+// back after inspection so the next frame probe doesn't see the paused capture epoch.
+// Never retry here: Android may already have delivered the gesture.
+internal fun finishAccessibilityGesture(completed: Boolean, sameService: () -> Boolean): Boolean {
+    if (!sameService()) return false
+    if (EmergencyStopBus.isPaused() && EmergencyStopBus.waitIfPausedOrStopping()) return false
+    return completed && !EmergencyStopBus.isStopping() && sameService()
+}
+
 /**
  * Default non-root input backend backed by Ma9AccessibilityService.
  * Reports supportsMultitouch = false so MA9's TouchDrive actuator automatically uses
@@ -81,7 +90,7 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
             return false
         } catch (e: RuntimeException) { e.javaClass.simpleName }
         if (status != "completed") android.util.Log.w("MA9-Input", "Accessibility tap: $status")
-        return status == "completed"
+        return finishAccessibilityGesture(status == "completed") { Ma9AccessibilityService.instance === service }
     }
 
     override fun swipe(
@@ -92,8 +101,10 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
         durationMs: Int,
         contact: Int,
     ): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
-        return Ma9AccessibilityService.instance?.performSwipe(x1, y1, x2, y2, durationMs) ?: false
+        if (EmergencyStopBus.isStopping() || Looper.myLooper() == Looper.getMainLooper()) return false
+        val service = Ma9AccessibilityService.instance ?: return false
+        val completed = service.performSwipe(x1, y1, x2, y2, durationMs)
+        return finishAccessibilityGesture(completed) { Ma9AccessibilityService.instance === service }
     }
 
     override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
