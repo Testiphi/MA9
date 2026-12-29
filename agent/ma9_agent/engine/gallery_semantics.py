@@ -95,25 +95,32 @@ def safe_card_body(obs, point, *, allow_footer=True):
     return True
 
 
-def stacked_preview(obs, peaks):
-    """Bind repeated logos to the carousel by their footer or adjacent card spacing."""
-    h = obs.frame.shape[0]
-    footers = [w.x for w in obs.evidence.words if w.text in {"领取", "进入"} and w.y >= h-96]
-    footers.extend(l+width/2 for l, _, width, _ in footer_faces(obs.frame, gold=True))
-    previous = None
-    for hit in peaks:
-        if not hit or hit.score < .88:
+def loot_clock(obs, x=None):
+    """Only the selected event owns the header clock. Other cards need their own timer."""
+    layout = action_layout(obs.frame)
+    if not layout:
+        return False
+    h = layout.canvas_height
+    for word in obs.evidence.words:
+        text = compact(word.text)
+        if word.score < .8 or not _CLOCK.fullmatch(text) or not re.search("[1-9]", text):
             continue
-        x, y = hit.center
-        if previous and abs(x-previous[0]) < 90:
-            continue
-        adjacent = (previous and 115*h/720 <= x-previous[0] <= 250*h/720 and abs(y-previous[1]) <= 60)
-        if adjacent and safe_card_body(obs, previous):
-            return previous
-        if (adjacent or any(abs(cx-x) <= 55 for cx in footers)) and safe_card_body(obs, hit.center):
-            return hit.center
-        previous = hit.center
-    return None
+        if x is None:
+            if .15*h < word.y < .27*h and layout.active_left < word.x < layout.active_left + .42*h:
+                return True
+        elif .60*h < word.y < .73*h and -.10*h < word.x-x < .05*h:
+            return True
+    return False
+
+
+def _gold_footers(obs):
+    return footer_faces(obs.frame, gold=True)
+
+
+def timed_loot_preview(obs, point):
+    x, _ = point
+    return (loot_clock(obs, x) and safe_card_body(obs, point, allow_footer=False)
+            and not any(l <= x < l+w for l, _, w, _ in obs.once(_gold_footers)))
 
 
 def carousel_slots(obs):

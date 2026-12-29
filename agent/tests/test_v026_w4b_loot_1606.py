@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -11,11 +12,14 @@ import numpy as np
 from ma9_agent.daily_event_screen import _scaled_template, image_folder
 from ma9_agent.device_port import CallableDevicePort
 from ma9_agent.engine.car_picker import PickerResult, PickerStatus
-from ma9_agent.engine.chart import Finish, Press, Wait
+from ma9_agent.engine.chart import Finish, Go, Press, Wait
 from ma9_agent.engine.evidence import Car, Control, Observation, PageCatalog, PageRead, PageSpec
-from ma9_agent.engine.gateway import Effect
+from ma9_agent.engine.gateway import Effect, Gateway, Verdict
 from ma9_agent.engine.host import Host
-from ma9_agent.engine.loot_flow import LootJob, LootRound, at_loot_detail
+from ma9_agent.engine.loot_flow import (
+    LootJob, LootRound, at_daily_gallery, at_loot_approach_hub, at_loot_detail, at_loot_hub, seek_gallery,
+)
+from ma9_agent.engine.loot_host import LootHost
 from ma9_agent.engine.loot_pages import LootDetailCatalog
 from ma9_agent.engine.mp_pages import _start
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
@@ -42,7 +46,7 @@ def launch(seen, preview=False):
 
 
 class GalleryClaimTests(unittest.TestCase):
-    def test_centered_loot_entry_needs_no_cover_template_or_hint(self):
+    def test_expired_pack_has_no_entry_with_or_without_hint(self):
         from ma9_agent.engine.loot_pages import daily_gallery
         from ma9_agent.engine.gallery_semantics import footer_faces
 
@@ -65,10 +69,9 @@ class GalleryClaimTests(unittest.TestCase):
 
         for view in (obs, replace(obs, rows=rows[:2]+rows[3:])):
             for page in (daily_gallery(view), daily_gallery(view, root=ROOT)):
-                self.assertTrue(page.facts["loot_selected"])
-                self.assertFalse(page.facts["has_loot_tile"])
-                control = page.controls["战利品入口"]
-                self.assertEqual((control.point, control.label, control.navigates), ((x, y), "领取", True))
+                self.assertFalse(page.facts["loot_selected"])
+                self.assertEqual(page.facts["entry_state"], "expired")
+                self.assertFalse({"战利品入口", "战利品卡片"} & page.controls.keys())
         for text in ("¥6", "蓝币", "代币", "购买", "充值", "确认", "30", "€", "₩", "USD", "6.00"):
             self.assertIsNone(entry(replace(obs, rows=rows+(row(text, (x+57, y-10, 28, 20), .12),))), text)
         for i in (0, 1, 3):
@@ -88,24 +91,21 @@ class GalleryClaimTests(unittest.TestCase):
         frame[y+29:y+37, x+115:x+285] = (0, 245, 199)
         self.assertIsNone(entry(replace(obs)))
 
-    def test_static_claim_is_not_dispatched_twice(self):
-        from ma9_agent.engine.loot_flow import at_daily_gallery
-        from ma9_agent.engine.evidence import Risk, RiskReport, Sighting
-        from ma9_agent.engine.chart import Fail
+    def test_expired_previews_do_not_consume_the_active_search(self):
+        from ma9_agent.engine.gallery_navigation import GallerySweep
+        from ma9_agent.engine.evidence import Sighting
 
-        read = PageRead(controls={"战利品入口": Control("领取", (1, 1))})
+        port = Mock(_sweep=GallerySweep())
+        run = Mock(memo=LootRound(port, preview_requested=True, preview_uncertain=True), inputs=0, streak=2)
+        run.clock.monotonic.return_value = 0.
+        read = PageRead(facts=dict(entry_state="expired", loot_selected=False))
         seen = Sighting(Observation(1, 0.), "daily_gallery", read)
-        run = SimpleNamespace(memo=LootRound(None), clock=SimpleNamespace(monotonic=lambda: at))
-        at = 1.
-        for level in Risk:
-            if level != Risk.CLEAR:
-                self.assertIsInstance(at_daily_gallery(run, replace(seen, risk=RiskReport(level))), Fail)
-        press = at_daily_gallery(run, seen)
-        self.assertEqual(press.effect, Effect.OPEN)
-        press.on_dispatch({}, True)
-        self.assertIsInstance(at_daily_gallery(run, seen), Wait)
-        at += 11
-        self.assertIsInstance(at_daily_gallery(run, seen), Fail)
+        for _ in range(12):
+            self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
+            self.assertEqual(seek_gallery(run), Go("approach"))
+            self.assertEqual(port._sweep.direction, 1)
+        self.assertEqual(port.seek_gallery.call_count, 12)
+        self.assertFalse(run.memo.preview_requested or run.memo.preview_uncertain)
 
 
 class DetailProofTests(unittest.TestCase):
@@ -232,6 +232,104 @@ class RecordedLootTests(unittest.TestCase):
                 raise unittest.SkipTest("pinned English digit model unavailable")
             # The primary sessions and vocabulary were loaded above. Only the English reader is lazy.
             cls.ocr.models = bundle / "ocr"
+
+    def replay(self, path, left=0, width=0):
+        raw = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        if width:
+            raw = cv2.resize(raw, (width, 720), interpolation=cv2.INTER_AREA)
+        frame, _ = capture_canvas(raw, safe_inset_left=left)
+        port = CallableDevicePort(capture_fn=lambda: frame, ocr_fn=self.ocr)
+        host = Host(port, ROOT, modes=("daily.loot",), preview=True)
+        catalog = LootDetailCatalog(host.observer.catalog, ROOT, host.read_line)
+        return catalog.read(Observation(1, 0., frame, tuple(self.ocr(frame))))
+
+    def review(self, seen, action, name, effect=Effect.OPEN):
+        self.assertEqual((action.control, action.effect), (name, effect))
+        gate = Gateway(None, self.fail, None)
+        gate.tracker.push(seen)
+        self.assertEqual(gate.review(name, effect).verdict, Verdict.SENT)
+
+    def test_expired_club_returns_then_skips_the_pack_strip(self):
+        feedback = self.folder.parent.parent / "beta_group_feedback_20261229"
+        host = Mock()
+        with patch.object(LootHost, "__post_init__", return_value=None):
+            run = Mock(memo=LootRound(LootHost(host, None)), inputs=0, streak=3)
+        club = self.replay(feedback / "Ori_faf6fd2785ddc5b9b506b2a0063171fb.jpg", 71)
+        self.assertEqual(club.page, "loot_hub")
+        self.assertEqual(set(club.read.controls), {"单人奖励", "返回"})
+        run.clock.monotonic.return_value = 0.
+        switch = at_loot_approach_hub(run, club)
+        self.review(club, switch, "单人奖励")
+        switch.on_dispatch({}, True)
+        self.assertIsInstance(at_loot_hub(run, club), Wait)
+        club = replace(club, obs=replace(club.obs, at=3.))
+        x, y = club.read.controls["返回"].point
+        self.assertLess(max(x, y), club.obs.frame.shape[0] / 5)
+        back = at_loot_hub(run, club)
+        self.review(club, back, "返回", Effect.BACK)
+        self.assertEqual(back.then, "approach")
+        back.on_dispatch({}, True)
+        self.assertIsInstance(at_loot_hub(run, club), Wait)
+
+        seen = self.replay(feedback / "iqoo15_loot_claimable_1584x720.png", 71)
+        self.assertEqual((seen.page, seen.facts["entry_state"]), ("daily_gallery", "expired"))
+        self.assertIn("29天22小时", seen.obs.text)
+        self.assertFalse(seen.read.controls)
+        self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
+        host.gateway.look.return_value = seen
+        with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", return_value=True) as swipe, \
+                patch("ma9_agent.engine.gallery_navigation.settled_frame", return_value=seen.obs.frame):
+            self.assertEqual(seek_gallery(run), Go("approach"))
+            swipe.assert_called_once()
+            _, start, end, _ = swipe.call_args.args
+            self.assertGreater(start[0], end[0])
+
+    def test_live_claim_opens_hub_and_solo_can_race(self):
+        debug = self.folder.parent.parent
+        run = Mock(memo=LootRound(None), inputs=0, last_input_at=0., streak=2)
+        run.clock.monotonic.return_value = 0.
+        gallery = self.replay(debug / "qa-v025-112-20261229/y700/32_vivo_loot_claim_selected.png")
+        self.assertEqual(gallery.facts["entry_state"], "claim_ready")
+        action = at_daily_gallery(run, gallery)
+        self.review(gallery, action, "战利品入口")
+        self.assertEqual(action.then, "entry_wait")
+        action.on_dispatch({}, True)
+        club = self.replay(debug / "beta_group_feedback_20261229/Ori_faf6fd2785ddc5b9b506b2a0063171fb.jpg", 71)
+        switch = at_loot_hub(run, club)
+        self.review(club, switch, "单人奖励")
+        switch.on_dispatch({}, True)
+        run.inputs = 1
+        solo = self.replay(self.folder.parent / "v2_proactive_y700_16x10/11_loot.png")
+        solo = replace(solo, obs=replace(solo.obs, at=3.))
+        self.review(solo, at_loot_hub(run, solo), "选车")
+
+    def test_current_card_to_zero_ticket_hub(self):
+        qa = self.folder.parent
+        tablet = qa / "v2_proactive_y700_16x10"
+        for width, left, card, selected, hub in (
+            (1606, 0, self.folder / "86_loot.png", self.folder / "87_loot_open.png", self.folder / "88_loot_hub.png"),
+            (1584, 71, qa / "v2_mumu_3455472f/gallery3.png", self.folder / "87_loot_open.png",
+             self.folder / "88_loot_hub.png"),
+            (0, 0, tablet / "10_loot.png", tablet / "17_gallery.png", tablet / "11_loot.png"),
+        ):
+            with self.subTest(width=width):
+                run = Mock(memo=LootRound(None), inputs=0, last_input_at=0., streak=2)
+                run.clock.monotonic.return_value = 1.
+                tile = self.replay(card, left, width)
+                preview = at_daily_gallery(run, tile)
+                self.review(tile, preview, "战利品卡片")
+                preview.on_dispatch({}, True)
+                gallery = self.replay(selected, left, width)
+                self.review(gallery, at_daily_gallery(run, gallery), "战利品入口")
+                self.assertEqual(gallery.read.controls["战利品入口"].label, "进入")
+                race = self.replay(hub, left, width)
+                self.assertEqual(race.page, "loot_hub")
+                self.assertIn("今0", race.obs.text)
+                self.review(race, at_loot_hub(run, race), "选车")
+                detail = self.replay(self.folder / "92_loot_picker.png" if width else tablet / "13_loot.png",
+                                     left, width)
+                self.assertTrue(detail.facts["zero_ticket_verified"])
+                self.assertEqual(launch(detail).effect, Effect.START_RACE)
 
     def test_logged_active_span_and_fractional_scale(self):
         for name in ("91_loot_detail.png", "92_loot_picker.png", "108_high_preview_detail.png"):

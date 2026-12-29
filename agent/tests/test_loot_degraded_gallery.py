@@ -55,7 +55,8 @@ def _fixture(viewport, page, *, paid=False):
                      _row(center_x + 147, height - 244, 118, 23, "11小时58分")))
         target = (center_x, card_y)
     elif page == "selected":
-        rows.extend((_row(inset + 105, 207, 285, 48, "每日车辆战利品"),
+        rows.extend((_row(inset + 105, 145, 115, 26, "08小时14分"),
+                     _row(inset + 105, 207, 285, 48, "每日车辆战利品"),
                      _row(inset + 105, 270 + layout.extra_height // 2, 110, 30, "活动规则")))
         target = (inset + 340, height - 61)
         x, y = target
@@ -113,6 +114,23 @@ class LootDegradedGalleryTests(unittest.TestCase):
             self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
             self.assertEqual(seek_gallery(run), Go("approach"))
             self.assertEqual(port._sweep.direction, 1)
+
+    def test_only_own_countdown_qualifies_and_a_claim_footer_vetoes_preview(self):
+        for viewport in VIEWPORTS:
+            with self.subTest(viewport=viewport):
+                frame, rows, (x, y) = _fixture(viewport, "selected")
+                own = _row(x-65, y-212, 110, 24, "22小时03分")
+                neighbour = _row(x-256, y-212, 110, 24, "02天03小时")
+                untimed = rows[1:]+[neighbour]
+                for extra in ([], [dict(own, text="00小时00分")], [own, _row(x, 390, 84, 26, "可领取")]):
+                    seen = self.see(frame, untimed+extra)
+                    self.assertEqual(seen.facts["entry_state"], "expired")
+                    self.assertNotIn("战利品入口", seen.read.controls)
+                self.assertIn("战利品入口", self.see(frame, untimed+[own]).read.controls)
+                frame, rows, (x, _) = _fixture(viewport, "browse")
+                self.assertNotIn("战利品卡片", self.see(frame, rows[:1]+rows[2:]).read.controls)
+                frame[y-16:y+16, x-80:x+80] = (5, 205, 250)
+                self.assertNotIn("战利品卡片", self.see(frame, rows).read.controls)
 
     def test_gallery_recovers_a_missing_enter_box_from_only_one_unpriced_button_face(self):
         from ma9_agent.engine.loot_pages import daily_gallery
@@ -201,6 +219,9 @@ class LootDegradedGalleryTests(unittest.TestCase):
                         self.assertEqual(self.review_open(seen, control), Verdict.SENT)
 
     def test_price_and_nonzero_hub_ticket_cannot_open_garage(self):
+        from types import SimpleNamespace
+        from ma9_agent.engine.loot_flow import at_loot_hub
+
         for viewport in VIEWPORTS:
             for paid in (False, True):
                 with self.subTest(viewport=viewport, nonzero_ticket=paid):
@@ -212,6 +233,7 @@ class LootDegradedGalleryTests(unittest.TestCase):
                     self.assertNotEqual(self.review_open(seen, "选车"), Verdict.SENT)
                     if paid:
                         self.assertNotIn("选车", seen.read.controls)
+                        self.assertEqual(at_loot_hub(SimpleNamespace(streak=3), seen).reason, "loot_ticket_not_free")
 
     def test_unrelated_price_does_not_block_gallery_controls_after_degradation(self):
         for viewport in VIEWPORTS:

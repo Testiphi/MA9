@@ -194,9 +194,17 @@ class TrialHubReplay(TestCase):
                 self.assertFalse(can_scroll_gallery(bad))
 
     def test_feedback_and_repro_samples(self):
+        from unittest.mock import Mock
+        from ma9_agent.engine.loot_flow import Go, LootRound, at_daily_gallery
+
         path = QA.parent / "beta_group_feedback_20261229/iqoo15_loot_claimable_1584x720.png"
         seen = self.replay(path, (1584, 720), "daily_gallery")
-        self.assertEqual(seen.read.controls["战利品入口"].label, "领取")
+        # The visible countdown belongs to a neighbouring card, not the yellow claim pack.
+        self.assertEqual(seen.facts["entry_state"], "expired")
+        self.assertNotIn("战利品入口", seen.read.controls)
+        self.assertNotIn("战利品卡片", seen.read.controls)
+        self.assertTrue(can_scroll_gallery(seen))
+        self.assertEqual(at_daily_gallery(Mock(memo=LootRound(None)), seen), Go("gallery_seek"))
         catalog = DEFAULT_REGISTRY.catalog_for(["daily.cups"], root=ROOT)
         folder = QA / "v2_mumu_3455472f/repro_samples"
         files = sorted(folder.glob("*.png"))
