@@ -15,7 +15,7 @@ from ..daily_event_screen import (
 )
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
-from ..screen_evidence import compact
+from ..screen_evidence import compact, only
 from ..screen_risk import (
     PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows,
     garage_logo_rows, risk_words, spend_text, store_grid,
@@ -233,39 +233,61 @@ def _faded_entry(obs):
     return control, "enter_ready"
 
 
+def _centered_claim(obs):
+    """On a titled loot page the pack cover and transient hint do not identify the selected card."""
+    frame, layout = obs.frame, layout_of_frame(obs.frame)
+    h, mid = layout.canvas_height, layout.active_left + layout.active_width//2
+    rules = obs.evidence.region((layout.active_left, h//3, mid, h//2))
+    if not any("活动规则" in word.text for word in rules):
+        return None
+    band = (layout.active_left, h//7, mid, h*3//10)
+    if any(re.search(r"小时|分钟?|秒|[1-9]\d*票", w.text) or re.fullmatch(r"[今令又A票]?[1-9]\d*", w.text)
+           for w in obs.evidence.region(band, 0)):
+        return None
+    strip = frame[h-h//25:]
+    bar = cv2.inRange(strip, (0, 180, 120), (105, 255, 235))
+    bar[strip[:, :, 1] <= strip[:, :, 2]] = 0
+    line = only((x, width) for x, _, width, height, area in cv2.connectedComponentsWithStats(bar)[2][1:].tolist()
+                if .2*h <= width <= .36*h and .004*h <= height <= .023*h and area > .7*width*height)
+    if not line or abs(line[0]+line[1]/2-mid) > h/40:
+        return None
+    left, width = line
+    claim = only(obs.evidence.region((left, h*7//8, left+width, h), 0))
+    if not claim or claim.text != "领取" or claim.score < .95 or abs(claim.x-mid) > h/40:
+        return None
+    # Measure the full yellow face separately from the blue pack above it.
+    y, dy = claim.point[1], h//25
+    gold = cv2.inRange(frame[y-dy:y+dy, left:left+width], (0, 180, 225), (140, 255, 255)) > 0
+    rows = (gold.mean(axis=1) > .6).nonzero()[0]
+    if h*.91 < y < h*.95 and len(rows) >= h*.03 and rows[0] < dy < rows[-1]:
+        top, end = int(rows[0]), int(rows[-1])+1
+        if gold[top:end].mean() >= .75:
+            return left, y-dy+top, width, end-top
+
+
 def _gallery_entry(obs, images, read_line):
-    frame = obs.frame
-    cover = capture_overlay(frame)
-    green = footer_faces(frame)
-    gold = footer_faces(frame, gold=True)
+    frame, cover = obs.frame, capture_overlay(obs.frame)
+    green, gold = footer_faces(frame), footer_faces(frame, gold=True)
     if obs.once(navigation_modal):
         return None, "title_without_action"
     matches = []
-    if images and (gold or (not green and "可领取" in obs.text)):
+    if gold or (not green and "领取" in obs.text):
         try:
             if hub_ticket_conflict(obs, images):
                 return None, "claim_not_matched"
-            badge = selected_loot(frame, obs.text, images, minimum=.90)
-            matches = [box for box in gold if selected_claim_tile(
-                frame, obs.rows, images / "daily_events", (box[0]+box[2]//2, box[1]+box[3]//2),
-                badge, button_rect=box)]
-            if not matches and not green and "可领取" in obs.text:
-                # The illuminated card can merge with its yellow footer. Require independent
-                # OCR, gold ink, selected underline and card artwork in the same column.
-                h, w = frame.shape[:2]
-                mid, dx, dy = w//2, h//7, h//36
-                hint = obs.evidence.unique((mid-dx, h//2, mid+dx, h*5//8), {"可领取"}, .95)
-                claim = obs.evidence.unique((mid-dx, h*7//8, mid+dx, h), {"领取"}, .95)
-                if (hint and claim and max(abs(v.x-mid) for v in (hint, claim)) < dy
-                        and selected_claim_tile(frame, obs.rows, images / "daily_events", claim.point, badge)):
-                    x, y = claim.point
-                    matches.append((x-dx, y-dy, dx*2, dy*2))
+            if not green and (centered := _centered_claim(obs)):
+                matches = [centered]
+            elif images and gold:
+                badge = selected_loot(frame, obs.text, images, minimum=.90)
+                matches = [box for box in gold if selected_claim_tile(
+                    frame, obs.rows, images / "daily_events", (box[0]+box[2]//2, box[1]+box[3]//2),
+                    badge, button_rect=box)]
         except (OSError, RuntimeError, ValueError, cv2.error, AmbiguousTemplate):
             return None, "claim_not_matched"
     if len(matches) == 1:
         if (not obs.complete or obs.ocr_reused or obs.reused_from is not None
                 or assess_risk(obs.rows, frame).level != Risk.CLEAR or _gallery_prompt(obs)
-                or re.search(r"[¢₩₽₹₺₫]|USD|CNY|EUR|JPY|RMB|港币|付费|订阅|\d[.]\d{2}(?!\d)", obs.text, re.I)):
+                or re.search(r"[¢₩₽₹₺₫]|USD|CNY|EUR|JPY|RMB|港币|金币|付费|订阅|\d[.]\d{2}(?!\d)", obs.text, re.I)):
             return None, "button_risk_vetoed"
         face, label = matches[0], "领取"
     elif len(matches) > 1 or (gold and not green):
@@ -297,17 +319,15 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if "精选奖励" in obs.text or "每日车辆战利品" in obs.text:
         obs = obs.once(menu_observation)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    images = _loot_images(root, data_root)
-    layout = layout_of_frame(obs.frame)
+    images, layout = _loot_images(root, data_root), layout_of_frame(obs.frame)
     title = loot_heading(obs)
-    slots = carousel_slots(obs)
+    slots = () if title else carousel_slots(obs)
     semantic = gallery_context(obs, title, slots)
     if not semantic and controls and len(slots) >= 2:
         semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
-    background = (caption,) if caption else ()
-    # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
-    if _is_dimmed_claim_guide(obs, images, layout):
+    entry, state = _gallery_entry(obs, images, read_line) if title else (None, None)
+    if state != "claim_ready" and _is_dimmed_claim_guide(obs, images, layout):
         for ref in ((200, 128), (320, 128), (160, 164)):
             pt = layout.point_to_canvas(ref, "left", v_anchor="top")
             x, y = pt
@@ -316,40 +336,22 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
                 controls["关闭引导"] = _icon("关闭", pt, (56, 36))
                 break
         return PageRead(("guide",), dict(page_wallet(obs, obs.once(_wallet), read_line),
-                                         nav_node="daily.gallery", guide=True), controls, background)
-
-    if not semantic:
-        if not controls:
-            return None
-        if images is not None and not gallery(obs.frame, obs.text, images / "daily_events"):
-            return None
-        if images is None and not ("精选奖励" in obs.text and "每日赛事" in obs.text):
-            return None
-
+                                         nav_node="daily.gallery", guide=True), controls, (caption,) if caption else ())
+    if not semantic and not (controls and (gallery(obs.frame, obs.text, images / "daily_events")
+                                          if images is not None else obs.has("精选奖励", "每日赛事"))):
+        return None
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
-    if caption:
+    if not caption and images is not None and read_line is not None:
+        caption = gallery_reward_caption(obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi))
+    if caption is not None:
         explained.append(caption)
-    elif images is not None and read_line is not None:
-        cap = gallery_reward_caption(
-            obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi)
-        )
-        if cap is not None:
-            explained.append(cap)
-
     tile_pt = _art_preview(obs, images) if images and not title else None
-    pictogram = ticket_pictogram(obs, images / "daily_events", tile_pt) if tile_pt and "$0" in obs.text else None
-    if pictogram:
+    if tile_pt and "$0" in obs.text and (pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt)):
         explained.append(pictogram)
-    # Selecting artwork is navigation. Keep raw evidence for price-sensitive decisions.
-    clear = not obs.once(navigation_modal)
-    tile_diag: dict = {}
-    if title:
-        entry, state = _gallery_entry(obs, images, read_line)
-        if entry:
-            controls["战利品入口"] = entry
-    elif clear and images is not None:
+    if entry:
+        controls["战利品入口"] = entry
+    elif not title and images is not None and not obs.once(navigation_modal):
         if tile_pt is not None and not button_risk(obs, tile_pt, size=(110, 90), label="战利品卡片", artwork=True):
-            tile_diag["card_hit"] = 1
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
         elif semantic and tile_pt is None and not _gallery_prompt(obs):
             for i, point in enumerate(slots):
@@ -359,11 +361,10 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
                  loot_selected=title, has_loot_tile="战利品卡片" in controls)
     if title:
         facts["entry_state"] = state
-    if tile_diag:
-        facts["tile_diag"] = tile_diag
-    ident = ("selected" if title else ("tile" if "战利品卡片" in controls else "browse"),)
-    return PageRead((*ident, controls["战利品卡片"].point) if "战利品卡片" in controls else ident,
-                    facts, controls, tuple(explained), prefer_full_ocr=title and facts["entry_state"] != "enter_ready")
+    if facts["has_loot_tile"]:
+        facts["tile_diag"] = {"card_hit": 1}
+    ident = ("tile", tile_pt) if facts["has_loot_tile"] else ("selected" if title else "browse",)
+    return PageRead(ident, facts, controls, tuple(explained), prefer_full_ocr=title and state != "enter_ready")
 
 
 def _is_gold_cta_patch(frame, point: tuple[int, int]) -> bool:
