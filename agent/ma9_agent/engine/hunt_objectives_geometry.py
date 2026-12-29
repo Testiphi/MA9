@@ -47,10 +47,10 @@ def _edges(frame, upper: bool):
     weak = cv2.inRange(contrast, (0, 0, 0), (38, 38, 38))
     dark = cv2.inRange(band, (0, 0, 0), (84, 84, 84))
     mask = cv2.bitwise_not(cv2.bitwise_or(weak, dark))
-    for op, span in ((cv2.MORPH_CLOSE, .009), (cv2.MORPH_OPEN, .036)):
+    for op, span in ((cv2.MORPH_CLOSE, .009), (cv2.MORPH_OPEN, .014)):
         mask = cv2.morphologyEx(mask, op, np.ones((1, round(span * height)), np.uint8))
     for x, y, w, h, _ in cv2.connectedComponentsWithStats(mask)[2][1:]:
-        if .03 * height < w < .64 * height and h < .03 * height:
+        if .012 * height < w < .64 * height and h < .03 * height:
             yield int(x), int(a + y + (0 if upper else h)), int(x + w)
 
 
@@ -65,7 +65,13 @@ def _side(frame, card: Panel, left: bool) -> bool:
     # Compare each interior candidate border column to the gutter on the outside.
     outer = x + (-2 if left else 2) * radius
     delta = np.abs(band.astype(np.int16) - frame[lo:hi, outer:outer + 1])
-    return bool((delta.max(axis=(1, 2)) >= 38).mean() >= .75)
+    line = delta.max(axis=(1, 2)) >= 38
+    if left and x < .08 * frame.shape[0]:
+        # The message tab can hide the middle, but not both corners.
+        end = len(line)//8
+        if line[:end].mean() >= .85 and line[-end:].mean() >= .85 and line.mean() >= .5:
+            return True
+    return bool(line.mean() >= .75)
 
 
 def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
@@ -98,8 +104,13 @@ def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
             return (), False, False
     # The margin by itself cannot prove an endpoint. During a swipe the previous
     # card may still occupy the first few percent of the viewport.
-    aligned = [(x, r) for edges, baseline in ((tops, first.top), (bottoms, first.bottom))
-               for x, y, r in edges if abs(y - baseline) <= gutter]
+    # A thin remnant must show both borders at the same horizontal position.
+    # Isolated short strokes at the height of a border also occur in the HUD.
+    upper = [(x, r) for x, y, r in tops if abs(y - first.top) <= gutter]
+    lower = [(x, r) for x, y, r in bottoms if abs(y - first.bottom) <= gutter]
+    aligned = [(x, r) for x, r in upper + lower if r-x >= .12*first.width]
+    aligned.extend((x, r) for x, r in upper if any(
+        abs(a-x) <= gutter and abs(b-r) <= gutter for a, b in lower))
     # The card strip can be inset with the controls or span the active artwork.
     anchors_l = outer_l, max(outer_l, layout.safe_inset_left)
     anchors_r = outer_r, min(outer_r, layout.canvas_width - layout.safe_inset_right)

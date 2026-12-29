@@ -76,6 +76,9 @@ class Entry:
     opened: float
     updated: float
     facts: dict[str, Any] = field(default_factory=dict)
+    # Transient evidence belongs to this start only. Never restore it on restart.
+    loot_return: Balance | None = field(default=None, compare=False, repr=False)
+    loot_base: int | None = field(default=None, compare=False, repr=False)
 
     @property
     def open(self):
@@ -247,6 +250,10 @@ class StartLedger:
             self._move(entry, UNCREDITED, reason=objection, marks=list(receipt.marks))
             return entry
         before, after = entry.facts.get("before"), receipt.after
+        loot = entry.job == "daily.loot" and receipt.solo is not None
+        if loot and entry.loot_return and (not after or all(
+                prior is None or prior == fresh for prior, fresh in zip(after, entry.loot_return))):
+            after = entry.loot_return
         net = (after[1] - before[1] if before and after and type(after[1]) is int and type(before[1]) is int else None)
         extra = {} if receipt.passive_awards is None else {"passive_awards": list(receipt.passive_awards)}
         coins, marks = receipt.coins, receipt.marks
@@ -256,7 +263,11 @@ class StartLedger:
                 marks, coins = (entry.id,), None
         if receipt.solo is not None or entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent"):
             # A visible bonus can increase net. Never promote it to race income.
-            if (type(coins) is not int or coins < 0 or net is None or coins > net or receipt.awards_uncertain
+            dropped = (loot and before and after and type(before[0]) is int and type(after[0]) is int
+                       and after[0] < before[0])
+            proven = loot and entry.loot_base == coins and type(coins) is int and 0 < coins <= 20_000
+            if (type(coins) is not int or coins < 0 or dropped or receipt.awards_uncertain
+                    or (net is None and not proven) or (net is not None and coins > net)
                     or (entry.job == "daily.loot" and coins > 20_000)):
                 coins = None
             extra["coins_known"] = coins is not None

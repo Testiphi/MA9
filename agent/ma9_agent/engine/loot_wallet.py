@@ -150,7 +150,12 @@ def verified_wallet(obs: Observation, wallet: dict, read_line) -> dict:
 
 def reconcile_loot_coins(memo, before, after, coins):
     """The animation may have stopped mid-count. Never attribute a passive award to driving."""
-    base = memo.result.get("offer_base")
+    base = memo.result.get("offer_base") or memo.result.get("base_coins")
+    confirm = getattr(getattr(memo, "port", None), "confirm_loot_return", None)
+    if callable(confirm):
+        fresh = confirm(after, base)
+        if isinstance(fresh, tuple):
+            memo.result["rechecked_after"] = after = fresh
     if type(base) is int and 0 < base <= 20_000:
         return base
     awards = getattr(memo, "passive_awards", None)

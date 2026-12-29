@@ -243,11 +243,55 @@ class LootHost:
         if surveyed and not unclear and policy.priority_complete(scan, surveyed):
             self._absent_priority.update(priority - fuelled - self._drained - self._fuel_skipped)
 
+    def confirm_loot_return(self, after, base):
+        """Read at most two fresh hub frames, through the normal wallet fuse."""
+        from .evidence import Risk
+
+        gate = self.host.gateway
+        purse, current = gate.purse, gate.ledger.current
+        if (not current or current.job != "daily.loot" or not current.certain
+                or current.facts.get("session") != purse.session or purse.blue_dropped):
+            return None
+        now = gate.tracker.last
+        if not now:
+            return None
+        hub = now.page == "loot_hub" or (now.page == "menu" and "每日车辆战利品" in now.obs.text)
+        if hub and (not after or None in after or not purse.samples):
+            lower_blue = False
+            for _ in range(2):
+                previous, now = now, gate.look(force_full=True)
+                if (gate.ledger.current is not current or current.facts.get("session") != purse.session
+                        or purse.blue_dropped or now.page not in ("loot_hub", "menu")
+                        or now.risk.level >= Risk.DIALOG or not now.spec or now.spec.modal or now.spec.hazard):
+                    return None
+                before, blue = current.facts.get("before"), now.facts.get("blue_tokens")
+                if before and type(before[0]) is int and type(blue) is int and blue < before[0]:
+                    lower_blue = True
+                    continue  # Let the normal second sample confirm a drop and trip the fuse.
+                if lower_blue:
+                    return None
+                if (now.obs.seq <= previous.obs.seq or not now.complete or now.obs.ocr_reused
+                        or now.obs.reused_from is not None or now.read.provisional or not purse.samples
+                        or now.page == "menu" and "每日车辆战利品" not in now.obs.text):
+                    continue
+                pair = purse.monitor(now.facts)
+                if None in pair:
+                    continue
+                if after and any(old is not None and new != old for old, new in zip(after, pair)):
+                    return None
+                current.loot_return = pair
+                break
+            if lower_blue:
+                return None
+        if type(base) is int and 0 < base <= 20_000 and not purse.blue_dropped:
+            current.loot_base = base
+        return current.loot_return
+
     def on_settled(self, out_facts: Mapping[str, Any]) -> None:
         # The skipped ad applies only to this selection. A new round can see naturally restored fuel.
         self._fuel_skipped.clear()
         detail = out_facts.get("detail") or {}
-        before, after = out_facts.get("before"), out_facts.get("after")
+        before, after = out_facts.get("before"), out_facts.get("rechecked_after") or out_facts.get("after")
         def delta(i):
             return after[i]-before[i] if before and after and None not in (before[i], after[i]) else None
         award = out_facts.get("passive_awards") or (0, 0)

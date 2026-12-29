@@ -51,12 +51,12 @@ def _recover_progress(obs, card, layout, read_line):
         return card
     word = words[0]
     match = re.fullmatch(r"([^\W\d_])([0-9]{1,3}/[0-9]{1,3})", word.text)
-    if (not match or word.text[0].isnumeric() or word.x-word.width/2 > x+.43*w
+    if (not match or word.text[0].isnumeric() or word.text[0] in "元币价购付充券" or word.x-word.width/2 > x+.43*w
             or SPEND.search(word.text.upper()) or PRICE_OR_CONFIRMATION.search(word.text)):
         return card
     # Both icon-free crops must independently reproduce every visible digit.
     pair = _green_counter(obs.frame, (), panel, read_line)
-    if not pair or match[2] != f"{pair[0]}/{pair[1]}":
+    if not pair or not 0 <= pair[0] < pair[1] <= 50 or match[2] != f"{pair[0]}/{pair[1]}":
         return card
     return replace(card, done=pair[0], total=pair[1], met=False)
 
@@ -155,7 +155,8 @@ def _stable(old, fresh):
 def _still_visible(card, shift, layout):
     x, _, w, _ = card.box
     # A complete card safely inside the next viewport cannot simply disappear.
-    return layout.active_left + w*.04 <= x+shift and x+w+shift <= layout.active_right - w*.04
+    margin = max(.04*w, .025*layout.canvas_height)
+    return layout.active_left + margin <= x+shift and x+w+shift <= layout.active_right - .04*w
 
 
 def _overlap(before, after, direction, layout):

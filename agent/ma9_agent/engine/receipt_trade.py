@@ -68,7 +68,7 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
 
 
 def recover_receipt_continue(obs, read_line):
-    """Recover a missed white caption without replacing any full-screen evidence."""
+    """Replace only weak fragments of the exit caption, retaining all risk evidence."""
     frame = obs.frame
     if (frame is None or not read_line or not obs.complete or obs.ocr_reused or obs.reused_from is not None
             or not obs.has("获得了这些奖励", "图纸") or _FORBID_REAL_MONEY_RE.search(obs.text)
@@ -88,8 +88,11 @@ def recover_receipt_continue(obs, read_line):
     x, y, w, h = faces[0]
     cover = capture_overlay(frame)
     if (cover and cover[0] < x+w and cover[2] > x and cover[1] < y+h and cover[3] > y
-            or any(obs.evidence.region((x, y, x+w, y+h), 0))
             or has_blue_token_pixels(frame, faces[0], step_x=1, step_y=1, min_hits=5)[0]):
+        return obs
+    fragments = tuple(obs.evidence.region((x, y, x+w, y+h), 0))
+    if any(word.score >= .89 or not re.fullmatch(r"继[\u4e00-\u9fff]?|续", word.text)
+           or re.search("元|币|价|购|付|充|券", word.text) for word in fragments):
         return obs
     face = frame[y:y+h, x:x+w]
     a, b, iw, ih = cv2.boundingRect(cv2.inRange(face, (0,)*3, (155,)*3))
@@ -99,7 +102,9 @@ def recover_receipt_continue(obs, read_line):
     rows = read_line(cv2.bitwise_not(face), (0, 0, w, h))
     if not rows or len(rows) != 1 or compact(rows[0]["text"]) != "继续" or rows[0]["confidence"] < .95:
         return obs
-    return replace(obs, rows=(*obs.rows, dict(rows[0], box=(x+a, y+b, iw, ih))))
+    weak = _rows_matching_words(obs, fragments)
+    kept = tuple(row for row in obs.rows if row not in weak)
+    return replace(obs, rows=(*kept, dict(rows[0], box=(x+a, y+b, iw, ih))))
 
 
 def single_receipt_continue(obs: Observation, button: Control) -> bool:

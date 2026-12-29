@@ -462,8 +462,8 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
             target = Control(solo.text, solo.point, (round(solo.width), round(solo.height)), navigates=True)
             if not button_risk(obs, solo.point, label=solo.text, button_rect=target.box):
                 controls["单人奖励"] = target
-            return PageRead(("reward_tabs",), dict(nav_node="daily.loot_hub", reward_tabs=True),
-                            controls, prefer_full_ocr=True)
+            facts = dict(page_wallet(obs, obs.once(_wallet), read_line), nav_node="daily.loot_hub", reward_tabs=True)
+            return PageRead(("reward_tabs",), facts, controls, prefer_full_ocr=True)
     if not semantic and images is not None:
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2

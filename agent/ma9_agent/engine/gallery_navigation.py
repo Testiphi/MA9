@@ -32,9 +32,12 @@ def gallery_failure(seen, sweep):
 
 
 def _preview_art(frame):
-    # Exclude the header wallet, animated timers, and the carousel itself.
+    # Retain both the left title and the right prizes when sibling cups share art.
     h, w = frame.shape[:2]
-    return cv2.resize(frame[h//4:h//2, w//6:5*w//6], (80, 24), interpolation=cv2.INTER_AREA)
+    def band(top, bottom, rows):
+        crop = frame[round(top*h):round(bottom*h), w//18:w-w//18]
+        return cv2.resize(crop, (96, rows), interpolation=cv2.INTER_AREA)
+    return np.vstack((band(.20, .56, 28), band(.90, .97, 5)))
 
 
 def can_scroll_gallery(seen, read_line=None) -> bool:

@@ -238,6 +238,8 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         # Include the entire left-anchored veto region used by hub_ticket_conflict, including its bottom edge.
         AnchorRoi("loot_hub_header", (48, 96, 482, 260), "left", "top", ultrawide_pad=(44, 0, 0, 0)),
         AnchorRoi("loot_hub_tabs", (780, 173, 1130, 244), "right", "top", ultrawide_stretch=True),
+        AnchorRoi("loot_trade_notice", (round(.12*1280), round(.74*720), round(.58*1280), round(.9*720)),
+                  "stretch", "bottom"),
         AnchorRoi("loot_hub_play", (955, 614, 1240, 708), "right", "bottom", ultrawide_stretch=True),
     )),
     "condition_event_hub": PageRoiSet("condition_event_hub", (

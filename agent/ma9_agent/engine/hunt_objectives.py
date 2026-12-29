@@ -5,9 +5,9 @@ from dataclasses import dataclass, replace
 import re
 
 from .. import daily_event_screen as screen
-from ..ocr_regions import verified_lines
+from ..screen_evidence import Evidence, compact, confidence
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
-from ..viewport import action_layout
+from ..viewport import action_layout, capture_overlay
 from .daily_condition_parser import clock_to_ms, normalize_clock, parse_daily_counter, read_header_text
 from .hunt_objectives_geometry import Panel, locate_panels, progress_tone
 
@@ -177,7 +177,7 @@ def _reward(frame, rows, panel, read_part):
                 found.add("pack")
             elif text == "车钥匙":
                 found.add("key")
-            elif text == "图纸":
+            elif text.replace("紙", "纸") == "图纸":
                 found.add("blueprint")
         return found
 
@@ -194,12 +194,22 @@ def _green_counter(frame, rows, panel: Panel, read_line):
     like an extra leading digit. Only a matching visible fraction can prove it.
     """
     field = panel.rect(.34, .617, .66, .757)
+    cover = capture_overlay(frame)
+    if cover and cover[0] < field[2] and cover[2] > field[0] and cover[1] < field[3] and cover[3] > field[1]:
+        return None
     printed = set()
-    for _, _, text in screen.region(list(rows), field, 0):
+    words = tuple(Evidence.for_frame(rows, frame).region(field, 0))
+    for word in words:
+        text = word.text
         if SPEND.search(text.upper()) or PRICE_OR_CONFIRMATION.search(text):
             return None
         if re.search(r"[0-9/]", text):
-            if not _COUNTER.fullmatch(text):
+            if (callable(read_line) and len(words) == 1 and word.x-word.width/2 <= panel.left+.43*panel.width
+                    and not text[0].isnumeric() and text[0] not in "元币价购付充券"
+                    and re.fullmatch(r"[^\W\d_][0-9]{1,2}/[0-9]{1,2}", text)):
+                # One fused arrow is recoverable only with two agreeing icon-free reads.
+                text = text[1:]
+            elif not _COUNTER.fullmatch(text):
                 return None
             printed.add(text)
     if not callable(read_line):
@@ -212,19 +222,25 @@ def _green_counter(frame, rows, panel: Panel, read_line):
         for bounds in ((.454, .654, .601, .738), (.458, .662, .600, .730)):
             x, y, r, b = panel.rect(*bounds)
             crops.append((x, y, r - x, b - y))
-        readings = verified_lines(lambda roi: read_line(frame, roi), crops)
-        if not readings or readings[0] != readings[1]:
+        readings = []
+        for roi in crops:
+            lines = read_line(frame, roi)
+            if (not lines or len(lines) != 1 or tuple(lines[0].get("box") or ()) != roi
+                    or confidence(lines[0]) < .90):
+                return None
+            readings.append(compact(lines[0].get("text")))
+        if crops[0] == crops[1] or readings[0] != readings[1]:
             return None
         value = readings[0]
-    if not re.fullmatch(r"[1-9]\d{0,2}/[1-9]\d{0,2}", value):
+    if not re.fullmatch(r"(?:0|[1-9]\d?)/[1-9]\d?", value):
         return None
     done, total = map(int, value.split("/"))
-    if done >= total:
+    if not 0 <= done < total <= 50:
         return None
     for text in printed:
         if text == value:
             continue
-        if text[0] not in ":/02356" or text[1:] != value:
+        if text[0] not in ":/√✓✔02356" or text[1:] != value:
             return None
         # An ordinary, valid but different numerator may not be shortened.
         if text[0] in "2356" and int(text.split("/")[0]) <= total:
@@ -259,7 +275,7 @@ def _counter(frame, rows, panel, tone, read_line, read_part):
     if len(counts) != 1:
         return None
     pair = counts.pop()
-    return pair if pair and (pair[0] == pair[1]) == (tone == "complete") else None
+    return pair if pair and 0 <= pair[0] <= pair[1] <= 50 and (pair[0] == pair[1]) == (tone == "complete") else None
 
 
 def _objective(frame, rows, vehicles, panel: Panel, read_line, read_part):
