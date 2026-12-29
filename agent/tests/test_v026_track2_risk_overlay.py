@@ -50,6 +50,44 @@ def read(frame, rows):
 
 
 class RiskTests(TestCase):
+    def test_activity_notice_only_explains_the_dated_copy_and_only_targets_the_cross(self):
+        from ma9_agent.popup_marks import activity_notice
+        from ma9_agent.engine.evidence import Risk
+        from popup_fixtures import paint_close
+
+        catalog = PageCatalog([PageSpec("notice", activity_notice, modal=True)])
+        for width, height in SIZES:
+            f = canvas(width, height)
+            x, y = round(width*.9), round(height*.16)
+            paint_close(f, x, y)
+            f[y-36:y-14, 86:134] = (90, 40, 230)
+            rows = (word("通知", 110, y-25), word("X", x, y, 18), word("活动", 270, 325, 240, 90),
+                    word("计划", 270, 425, 240, 90), word("狂飙寻宝活动公告", 575, 210, 210, 30),
+                    word("限时充值活动", 525, 550, 110), word("活动时间：2026年12月31日16:00-2027年1月7日15:59", 710, 571, 480),
+                    word("充值达到指定档次，即可领取海量限定福利，实际奖励以具体活动为准。", 740, 592, 540))
+            obs = Observation(1, 0., f, rows)
+            seen = catalog.read(obs)
+            self.assertEqual((seen.raw.level, seen.risk.level), (Risk.OFFER, Risk.CLEAR))
+            self.assertEqual(list(seen.read.controls), ["关闭"])
+            self.assertLessEqual(max(abs(a-b) for a, b in zip(seen.read.controls["关闭"].point, (x, y))), 1)
+            self.assertEqual(review(seen, "关闭"), Verdict.SENT)
+            self.assertEqual(review(seen, "充值"), Verdict.HOLD)
+            for cue in ("确认", "立即充值", "充值", "购买", "支付", "蓝币", "¥6", "$", "50", "取消", "其他设备"):
+                extra = dict(word(cue, 700, 650), confidence=.05)
+                self.assertIsNone(activity_notice(replace(obs, rows=rows+(extra,))), cue)
+            for bad in (replace(obs, complete=False), replace(obs, ocr_reused=True), replace(obs, rows=rows[1:]),
+                        replace(obs, rows=rows+(dict(text="确认充值"),)), replace(obs, rows=rows[:-1]),
+                        replace(obs, rows=rows+(word("X", x, y),)), replace(obs, rows=rows[:-2]+rows[-1:])):
+                self.assertIsNone(activity_notice(bad))
+            covered = bind_capture(f.copy(), overlay=(x-5, y-5, x+5, y+5))
+            self.assertIsNone(activity_notice(replace(obs, frame=covered)))
+            for color in ((225, 135, 18), (0, 245, 199)):
+                copy = f.copy()
+                copy[605:645, 600:800] = color
+                self.assertIsNone(activity_notice(replace(obs, frame=copy)))
+            paint_close(f, x, y, glyph=False)
+            self.assertIsNone(activity_notice(obs))
+
     def test_navy_tabs_and_cards_keep_vivid_token_and_cost_vetoes(self):
         for label in ("每日", "多人", "通行证", "俱乐部", "赛季", "单人", "经典系列赛", "试驾挑战"):
             with self.subTest(label=label):
