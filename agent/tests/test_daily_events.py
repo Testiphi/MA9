@@ -632,6 +632,9 @@ class TestEventScreen(unittest.TestCase):
                       row(f"打破比赛用时纪录：{label}秒" if label else "漂移米数：500", c, 541)])
             f[468:506, c-35:c+35] = (21, 241, 186) if label else (167, 100, 2)
         self.assertEqual(list(s.hunt_badges(f, w).values()), [True, True, True, False])
+        epic = [dict(r, text=r["text"].replace("寻车赛事包", "史诗寻车包+")) for r in w]
+        self.assertEqual(s.hunt_badges(f, epic), s.hunt_badges(f, w))
+        self.assertFalse(s.hunt_badges(f, [r for r in epic if "包" not in r["text"]]))
 
     def test_trial_route_is_a_local_copy(self):
         import json
@@ -747,6 +750,98 @@ class TestEventScreen(unittest.TestCase):
                       "周末爆冲：Mazda RX-7 Spirit R", "寻车赛事包：Nissan GT-R50 Italdesign",
                       "寻车赛事：Nissan GT-R50 Italdesign充值奖励", "寻车赛事：GT-R"):
             self.assertIsNone(s.event_title([row(title, 411, 150)], CARS), title)
+
+    def test_hunt_headings_and_dedicated_modes(self):
+        from ma9_agent.daily_condition_event import is_excluded_daily_title
+        for prefix, car in (("寻车赛事", "Nissan GT-R Nismo"), ("史诗寻车", "Mazda RX-7 Spirit R")):
+            title = prefix + "：" + car
+            self.assertTrue(is_excluded_daily_title(title))
+            self.assertTrue(is_excluded_daily_title(car, prefix + "活动规则"))
+            self.assertIsNone(s.event_title([row(title, 360, 141)], ()))
+            for width, height in ((1280, 720), (1280, 802), (1584, 720), (1600, 720)):
+                frame = np.zeros((height, width, 3), np.uint8)
+                with self.subTest(prefix=prefix, size=(width, height)):
+                    self.assertEqual(s.event_title([row(title, 360, 141)], CARS, frame=frame), car)
+                    overlap = [row(prefix + ":" + car[0], 150, 230), row(car, 170, 228)]
+                    self.assertEqual(s.event_title(overlap, CARS, True, frame=frame), car)
+                    wrapped = [row(prefix + "：", 150, 270), row(car, 150, 290)]
+                    self.assertEqual(s.event_title(wrapped, CARS, True, frame=frame), car)
+                    self.assertIsNone(s.event_title(wrapped[:1], CARS, True, frame=frame))
+            for bad in (prefix + "包：" + car, title + "充值奖励", prefix + "：GT-R"):
+                self.assertIsNone(s.event_title([row(bad, 350, 145)], CARS))
+        for title in ("新年登录礼", "周末爆冲：Mazda RX-7 Spirit R", "巅峰赛事：Nissan GT-R Nismo",
+                      "狂飙寻宝：Koenigsegg Chimera", "限时充值活动"):
+            self.assertTrue(is_excluded_daily_title(title))
+        self.assertFalse(is_excluded_daily_title("极速回溯：Pagani Huayra R"))
+        self.assertTrue(is_excluded_daily_title("极速回溯：Pagani Huayra R", "专属排名赛事"))
+
+    def test_engine_hunt_objectives_and_ticket_checks(self):
+        from ma9_agent.engine.chart import Finish, Wait
+        from ma9_agent.engine.daily_event_flow import HuntRound
+        from ma9_agent.engine.daily_event_pages import condition_event_hub, daily_hunt_hub
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.engine.hunt_session import HuntSession, hunt_hub
+        from test_hunt_objectives import Strip
+
+        for prefix, car in (("史诗寻车", "Mazda RX-7 Spirit R"), ("寻车赛事", "Nissan GT-R Nismo")):
+            with self.subTest(prefix=prefix):
+                strip = Strip()
+                strip.rows[0]["text"] = prefix + "：" + car
+                strip.add("打破比赛用时纪录：35秒", prefix + "包+", None, "green")
+                strip.add("使用" + car + "完成比赛", prefix + "包", None, "blue")
+                view = strip.read(expected_title=car)
+                timed, finish = view.cards
+                self.assertEqual((timed.reward, timed.target_ms, timed.met), ("pack", 35000, True))
+                self.assertEqual((finish.reward, finish.car, finish.met), ("pack", car, False))
+                self.assertIsNone(strip.read(expected_title="Nissan Z GT4"))
+                obs = Observation(1, 0., strip.frame, tuple(strip.rows))
+                self.assertIsNone(condition_event_hub(obs, vehicles=CARS))
+                read = daily_hunt_hub(obs, vehicles=CARS)
+                self.assertEqual((read.facts["event_kind"], read.facts["car_title"]), ("hunt", car))
+                state = HuntSession(ranked=False, plan=object())
+                run = SimpleNamespace(memo=HuntRound(SimpleNamespace(hunt_session=state)), purse=Mock())
+                now = SimpleNamespace(read=read, facts=dict(read.facts, tickets=0, ticket_cost=2))
+                result = hunt_hub(run, now)
+                self.assertIsInstance(result, Finish)
+                self.assertEqual(result.facts["reason"], "insufficient_tickets")
+                for cost in (0, None, 3):
+                    now.facts.update(tickets=10, ticket_cost=cost)
+                    self.assertIsInstance(hunt_hub(run, now), Wait)
+                strip.rows[0] = dict(strip.rows[0], text=prefix + "包：" + car)
+                self.assertIsNone(strip.read())
+                self.assertIsNone(daily_hunt_hub(replace(obs, rows=tuple(strip.rows)), vehicles=CARS))
+
+    def test_engine_wrapped_hunt_and_rank_prize_evidence(self):
+        from ma9_agent.engine.daily_event_pages import match_gallery_daily_entry
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.engine.hunt_ranking import hunt_rank_hub
+        from test_hunt_ranking import extra, hub
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        obs = Observation(1, 0., frame, (row("史诗寻车：", 150, 270), row("Mazda RX-7 Spirit R", 150, 290),
+                                        row("精选奖励", 1140, 220), row("进入", 510, 660)))
+        entry = match_gallery_daily_entry(obs, hunt_any=True, vehicles=CARS)
+        self.assertEqual(entry.title, "Mazda RX-7 Spirit R")
+        self.assertIsNone(match_gallery_daily_entry(replace(obs, rows=obs.rows[1:]), hunt_any=True, vehicles=CARS))
+        ranked = hub()
+        rows = tuple(dict(r, text="史诗寻车包") if r["text"] == "寻车赛事包" else r for r in ranked.rows)
+        ranked = replace(ranked, rows=rows)
+        self.assertEqual(hunt_rank_hub(ranked).status, "new")
+        for token in ("购买", "¥6", "蓝币"):
+            unsafe = hunt_rank_hub(extra(ranked, row(token, 900, 530)))
+            self.assertEqual((unsafe.status, unsafe.explained), ("unknown", ()))
+
+    def test_weekend_rail_uses_kind_and_catalog_not_adjacent_events(self):
+        from ma9_agent.season_entry import find_sidebar_card, match_catalog_car
+        mazda = "Mazda RX-7 Spirit R"
+        for name in ("Koenigsegg Chimera", "Pagani Huayra R", "Nissan GT-R Nismo", mazda):
+            self.assertEqual(match_catalog_car(name, CARS), name)
+            self.assertIsNone(match_catalog_car(name, ()))
+        rail = [row("Koenigsegg Chimera", 175, 120), row("狂飙寻宝", 175, 164),
+                row(mazda, 175, 283), row("周末爆冲", 175, 327)]
+        self.assertEqual(find_sidebar_card(rail, CARS, kind="weekend_rampage")[0], mazda)
+        self.assertIsNone(find_sidebar_card(rail, CARS, kind="special_event"))
+        self.assertIsNone(find_sidebar_card(rail, (), kind="weekend_rampage"))
 
     def test_retry_gap_requires_first_row_and_unambiguous_time(self):
         w = [row("01:25.043", 1120, 210), row("01:25.151", 1115, 253)]
@@ -1506,6 +1601,23 @@ class TestDailyLoop(unittest.TestCase):
         self.assertTrue(e.wanted(s.MACH))
         e.event = s.MACH
         self.assertFalse(e.wanted(s.GTR50))
+
+    def test_hunt_selection_does_not_switch_cars_between_events(self):
+        mazda, nissan = "Mazda RX-7 Spirit R", "Nissan GT-R Nismo"
+        args = SimpleNamespace(event="hunt", mode="preview", rounds=0, hunt_car=mazda)
+        e = DailyEvents(self.ctx, ROOT, self.tmp, args)
+        e.frame = np.zeros((720, 1584, 3), np.uint8)
+        e._active_enter_button = Mock(return_value=(755, 660))
+        for name in ("寻车赛事：" + nissan, "周末爆冲：" + mazda, "史诗寻车包：" + mazda):
+            e.rows = [row(name, 340, 226)]
+            self.assertIsNone(e.enter_point())
+        e._active_enter_button.assert_not_called()
+        e.rows = [row("史诗寻车：" + mazda, 340, 226)]
+        self.assertEqual(e.enter_point(), (755, 660))
+        e.hunt_car, e.event = None, e.title(True)
+        self.assertFalse(e.wanted(nissan))
+        e.vehicles = ()
+        self.assertIsNone(e.enter_point())
 
     def test_retry_is_deferred_for_other_cars_and_spent_once(self):
         e = self.session

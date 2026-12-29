@@ -146,9 +146,9 @@ def is_excluded_daily_title(title: str, desc: str = "") -> bool:
         return True
     if re.fullmatch(r"[DCBAS]级杯", t) or "周末杯赛" in t:
         return True
-    if t.startswith(("寻车赛事", "寻车暴动")) or "寻车赛事" in d:
+    if t.startswith((*screen.HUNT_TITLES, "寻车暴动", "巅峰赛事", "寻车竞赛", "周末爆冲", "狂飙寻宝", "新年登录礼")):
         return True
-    return False
+    return t.endswith("巅峰赛") or any(k in d for k in (*screen.HUNT_TITLES, "寻车竞赛", "专属排名赛事"))
 
 
 def _normalize_clock(raw_clock: str) -> str | None:

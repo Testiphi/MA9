@@ -18,6 +18,8 @@ from .viewport import layout_of_frame, try_to_height_720p, template_scales
 
 
 GRADES = "DCBAS"
+HUNT_TITLES = ("寻车赛事", "史诗寻车")
+HUNT_PREFIX = "(?:" + "|".join(HUNT_TITLES) + ")"
 MACH = "Ford Mustang Mach-E1400"
 GTR50 = "Nissan GTR-50 Italdesign"
 
@@ -122,7 +124,7 @@ def _hunt_heading_line(words):
         overlap = (a.x+a.width/2) - (b.x-b.width/2)
         # Two independently recognised boxes can both cover the first
         # Latin letter. No missing letter or partial car name is inferred.
-        if (re.fullmatch(r"寻车赛事:[A-Z]", a.text) and b.text.startswith(a.text[-1])
+        if (re.fullmatch(HUNT_PREFIX + r":[A-Z]", a.text) and b.text.startswith(a.text[-1])
                 and not b.text.startswith(a.text[-1]*2) and min(a.score, b.score) >= .9
                 and .35*min(a.height, b.height) <= overlap <= min(a.height, b.height)):
             return a.text[:-1] + "".join(w.text for w in words[1:])
@@ -137,7 +139,7 @@ def _single_hunt_line(rows, vehicles, frame, rect):
         return None
     if max(w.y for w in words)-min(w.y for w in words) > min(12, .4*min(w.height for w in words)):
         return None
-    match = re.fullmatch(r"寻车赛事:?([^\u3400-\u9fff]+)", _hunt_heading_line(words))
+    match = re.fullmatch(HUNT_PREFIX + r":?([^\u3400-\u9fff]+)", _hunt_heading_line(words))
     return identify(match[1], vehicles) if match else None
 
 
@@ -164,29 +166,33 @@ def _wrapped_hunt(rows, vehicles, frame, rect, height):
             or any(w.score < .8 or not .7*head.height <= w.height <= 1.55*head.height for w in words)):
         return None
     first, second = map(_hunt_heading_line, lines)
-    match = re.fullmatch(r"寻车赛事:?(.*[A-Za-z0-9])", first)
+    match = re.fullmatch(HUNT_PREFIX + r":?((?:.*[A-Za-z0-9])?)", first)
     if not match or re.search(r"[\u3400-\u9fff]", match[1]+second):
         return None
     return identify(match[1]+second, vehicles)
 
 
-def event_title(rows, vehicles, gallery=False, *, frame=None):
-    layout = layout_of_frame(frame)
-    rect = layout.bounds_ltrb_to_canvas(
+def event_heading_bounds(layout, gallery):
+    return layout.bounds_ltrb_to_canvas(
         (50, 192, 810, 278) if gallery else (37, 118, 978, 171), "left", v_anchor="top"
     )
+
+
+def event_title(rows, vehicles, gallery=False, *, frame=None):
+    layout = layout_of_frame(frame)
+    rect = event_heading_bounds(layout, gallery)
     title = text_in(rows, rect)
     if re.fullmatch("[DCBAS]级杯", title):
         return title[0]
-    if "寻车赛事" in title and frame is not None:
+    if frame is not None and any(prefix in title for prefix in HUNT_TITLES):
         heading = _single_hunt_line(rows, vehicles, frame, rect)
         if heading:
             return heading
-    if gallery and (layout.canvas_height > 730 or layout.is_ultrawide):
+    if gallery and (layout.canvas_height > 730 or layout.is_ultrawide or title.rstrip(":") in HUNT_TITLES):
         wrapped = _wrapped_hunt(rows, vehicles, frame, rect, layout.canvas_height)
         if wrapped:
             return wrapped
-    match = re.fullmatch(r"寻车赛事[:：]?(.+)", title)
+    match = re.fullmatch(HUNT_PREFIX + r":?(.+)", title)
     if not match or re.search(r"[\u3400-\u9fff]", match[1]):
         return None
     car = identify(match[1], vehicles)
@@ -2175,6 +2181,11 @@ def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False, row
         yield x, x in targets, tile
 
 
+def hunt_pack_at(rows, x, y):
+    label = text_in(rows, (x-102, y-31, x+102, y+31))
+    return bool(re.fullmatch(HUNT_PREFIX + r"包[+十]?", label))
+
+
 def hunt_badges(frame, rows):
     """Visible reward strips only. Never turn an inferred finish time into a pack count."""
     canvas, layout = try_to_height_720p(frame)
@@ -2191,7 +2202,7 @@ def hunt_badges(frame, rows):
         label = compact(row["text"])
         if not re.fullmatch(r"(?:打破比赛用时纪?录:\d+秒|漂移米数:\d+)", label):
             continue
-        if "寻车赛事包" not in text_in(rows, (center-102, 253+dy, center+102, 315+dy)):
+        if not hunt_pack_at(rows, center, 284+dy):
             continue
         b, g, r = cv2.split(canvas[467+dy:509+dy, center-48:center+48])
         if ((g > 185) & (r > 125) & (b < 100)).mean() > .31:
