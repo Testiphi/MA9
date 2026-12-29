@@ -13,6 +13,7 @@ Phase 2:
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -215,6 +216,169 @@ class _FullScorePreview:
         return selection_evidence(self.event, row, stats, expected_milestone=self.limit)
 
 
+class _EngineProgressReporter:
+    """Render only known events and bounded numbers. Never echo OCR or journal payloads."""
+
+    def __init__(self, emit, rounds=1, *, preview=False, clock=time.monotonic):
+        self.emit, self.rounds, self.preview, self.clock = emit, rounds, preview, clock
+        self.label, self.last = "每日赛事", ""
+        self.completed = self.gallery = self.coins = 0
+        self.settled = self.chosen = False
+        self.round_coins = None
+        self.recent = {}
+
+    def _say(self, message, group=None):
+        now = self.clock()
+        key = group or message
+        line = f"[{self.label}] {message}"
+        if self.last == line or now - self.recent.get(key, -10) < 2:
+            return
+        self.last, self.recent[key] = line, now
+        self.emit(line)
+
+    def _round(self):
+        total = f"/{self.rounds}" if type(self.rounds) is int and 1 < self.rounds <= 999 else ""
+        return f"第 {self.completed + 1}{total} 局"
+
+    def _choice(self, choice=None, model=None, fuel=None, capacity=None, score=None, swipes=None, **_):
+        self.chosen = True
+        if choice != "ready":
+            reason = "无可用燃油" if choice == "empty" else "待复核"
+            return self._say(f"本轮未选出可用车辆（{reason}）")
+        name = model.upper() if model in ("ktm", "leaf", "ds", "zl1", "lancer") else "车辆"
+        info = []
+        if type(fuel) is int and type(capacity) is int and 0 < fuel <= capacity <= 12:
+            info.append(f"油 {fuel}/{capacity}")
+        if type(score) is int and 0 < score < 10000:
+            info.append(f"评分 {score}")
+        if type(swipes) is int and 0 <= swipes < 100:
+            info.append(f"滑动{swipes}次")
+        self._say(f"已选定{name}" + ("（" + "·".join(info) + "）" if info else ""))
+
+    def _press(self, page="", control="", label="", effect="", **_):
+        if page == "daily_gallery":
+            if control == "战利品卡片" or str(control).startswith("预览赛事卡"):
+                self._say("正在画廊定位战利品活动卡…")
+            elif control == "战利品入口" and label == "领取":
+                self._say("领取未结战利品奖励…")
+            elif control == "赛事入口" or control == "战利品入口" and label == "进入":
+                self._say("已确认入口，进入赛事主页…")
+        elif control == "选车":
+            self._say("进入车库选车…")
+        elif control == "继续" and page in ("solo_result", "standings", "rewards", "triple_offer", "receipt"):
+            self._say("正在确认结算奖励…", "settle")
+        elif not self.preview and (effect == "start_race" or control in ("发车", "票券发车")):
+            self._say("赛前核验通过，准备发车…")
+
+    def __call__(self, event, **fields):
+        name = fields.get("name", fields.get("state"))
+        if event in ("job", "job_start"):
+            self.label = {"daily.loot": "车辆战利品", "classic": "多人上", "series.trial": "多人中",
+                          "series.weekend": "多人右"}.get(name, "每日赛事")
+            self.settled = self.chosen = False
+            self.gallery = 0
+            self.recent.clear()
+            self._say(("预演" if self.preview else self._round()) + " · 正在进入活动…")
+        elif event == "gallery_swipe" and fields.get("sent") is not False:
+            self.gallery += 1
+            self._say(f"横滑搜索赛事画廊（第 {self.gallery} 页）…", "gallery")
+        elif event == "press":
+            self._press(**fields)
+        elif event == "picker_step":
+            action, count = fields.get("action"), fields.get("swipes")
+            if action == "scroll_next":
+                page = count + 1 if type(count) is int and 0 <= count < 99 else 1
+                self._say(f"车库选车：向右查找可用车辆（第 {page} 页）…", action)
+            elif action == "scroll_prev":
+                self._say("车库选车：向左回卷定位候选车…")
+        elif event == "choice":
+            self._choice(**fields)
+        elif self.preview:
+            return
+        elif event == "loot_start_check" and not (fields.get("zero_ticket") and fields.get("td_on")):
+            self._say("正在核对0票与自动驾驶…")
+        elif event == "dispatch" and fields.get("control") in ("发车", "票券发车") and fields.get("verdict") == "sent":
+            self._say("0票与自动驾驶核验通过，正式发车！" if self.label == "车辆战利品" else "赛前核验通过，正式发车！")
+        elif (event in ("state", "state_enter") and name == "drive"
+              or event == "drive" and fields.get("outcome") in (None, "started")):
+            self._say("自动驾驶接管中…")
+        elif event == "drive" and fields.get("outcome") == "finished":
+            self._say("冲线完赛，正在确认结算奖励…", "settle")
+        elif event == "loot_progress":
+            self.coins = None if fields.get("unknown_coin_rounds") else fields.get("coins_earned")
+        elif event == "loot_booked":
+            gain = fields.get("race_coins")
+            self.coins = self.coins + gain if type(self.coins) is int and type(gain) is int and gain >= 0 else None
+        elif (event in ("end", "job_end") and not self.settled and fields.get("result") == "round"
+              and fields.get("kind", "finished") == "finished"):
+            note = f"（累计金币 +{self.coins:,}）" if type(self.coins) is int and 0 < self.coins < 10**10 else ""
+            if self.label != "车辆战利品" and self.round_coins is not None:
+                note = f"（金币 +{self.round_coins:,}）"
+            self._say(f"{self._round()}结算完成{note}")
+            self.completed += 1
+            self.settled = True
+
+
+class _ProgressStream:
+    """Journal.log forwards only a subset. Read new complete records on the task thread."""
+
+    def __init__(self, session, rounds, preview):
+        self.report = _EngineProgressReporter(session._emit_log, rounds, preview=preview)
+        self.path = session.storage.debug_dir / "engine" / "journal.jsonl"
+        self.next_read = 0
+        try:
+            self.offset = self.path.stat().st_size
+        except OSError:
+            self.offset = 0
+
+    def poll(self, *, force=False):
+        now = time.monotonic()
+        if not force and now < self.next_read:
+            return
+        self.next_read = now + .35
+        try:
+            size = self.path.stat().st_size
+            if size == self.offset:
+                return
+            with self.path.open("rb") as stream:
+                stream.seek(self.offset if size > self.offset else 0)  # Journal rotates at 8 MiB.
+                while line := stream.readline():
+                    if not line.endswith(b"\n"):
+                        break
+                    self.offset = stream.tell()
+                    try:
+                        self.report(**json.loads(line))
+                    except (ValueError, TypeError, RecursionError):
+                        continue
+        except OSError:
+            return
+
+    def mirrored(self, message):
+        # _StatusMirror reports the last round before the campaign converts it
+        # to a goal. Keep the numeric award for events without loot_progress.
+        choice = "] 已选 " in message
+        if choice or " 局已结算" in message:
+            amount = message.partition(" 局已结算，金币 +")[2]
+            self.report.round_coins = int(amount) if len(amount) <= 9 and amount.isdecimal() else None
+            self.poll(force=True)
+            self.report.round_coins = None
+            return self.report.chosen if choice else self.report.settled
+        return False
+
+
+@contextmanager
+def _engine_progress(session, rounds, preview):
+    if session.desktop or session._log_fn is None:
+        yield
+        return
+    session._progress = _ProgressStream(session, rounds, preview)
+    try:
+        yield
+    finally:
+        stream, session._progress = session._progress, None
+        stream.poll(force=True)
+
+
 class AndroidHostSession:
     """High-level coordinator bridging Kotlin host capabilities to MA9's zero-``maa`` Python core."""
 
@@ -250,6 +414,7 @@ class AndroidHostSession:
                         StoragePaths.android(bundle_root=bundle_root, data_root=data_root))
         self.storage.ensure_writable_dirs()
         self._log_fn = log_fn
+        self._progress = None
         self._loot_progress_fn = loot_progress_fn
         self._stop_fn = stop_fn or (lambda: False)
         self._display_size_fn = display_size_fn
@@ -267,8 +432,13 @@ class AndroidHostSession:
             self.context = desktop_context
             self._input_backend_name = "maafw"
             return
+        def capture():
+            if self._progress:
+                self._progress.poll()
+            return (capture_fn or self._missing_capture)()
+
         self.port = CallableDevicePort(
-            capture_fn=capture_fn or self._missing_capture,
+            capture_fn=capture,
             ocr_fn=ocr_fn or (lambda _img, _roi: []),
             tap_fn=tap_fn,
             swipe_fn=swipe_fn,
@@ -305,6 +475,8 @@ class AndroidHostSession:
         )
 
     def _emit_log(self, message: str) -> None:
+        if self._progress and self._progress.mirrored(message):
+            return
         if self._log_fn is not None:
             try:
                 self._log_fn(str(message))
@@ -804,16 +976,9 @@ class AndroidHostSession:
             engine_opts["series"] = {"trial": {}}
             engine_opts["daily"] = ("loot",)
 
-        self._emit_log(
-            f"[引擎预演] 开始端侧零发车预演（series={list(engine_opts.get('series') or ())}, "
-            f"daily={list(engine_opts.get('daily') or ())}, conflict={conflict}, preview=True）"
-        )
-        report = run_campaign(
-            self.context,
-            self.storage.bundle_root,
-            engine_opts,
-            log=lambda line: self._emit_log(f"[引擎预演] {line}"),
-        )
+        self._emit_log("[引擎预演] 开始端侧零发车预演")
+        with _engine_progress(self, 1, True):
+            report = run_campaign(self.context, self.storage.bundle_root, engine_opts)
         rounds = dict(report.rounds)
         if any(v > 0 for v in rounds.values()):
             raise RuntimeError("引擎预演出现异常发车计数")
@@ -958,7 +1123,8 @@ class AndroidHostSession:
                                      "engine_disabled", time.monotonic() - started)
         self.context.mp_single_trial = pilot
         try:
-            res = run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
+            with _engine_progress(self, limit, not live):
+                res = run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
         finally:
             self.context.mp_single_trial = None
         if cycle is not None:
@@ -1099,7 +1265,8 @@ class AndroidHostSession:
         if not gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_events"):
             return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
                                      "engine_disabled", time.monotonic() - started)
-        return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
+        with _engine_progress(self, limit, mode != "race"):
+            return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
 
     def _run_daily_loot(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         """Phase-2 pilot: 0-ticket daily car loot (``inspect`` / ``select`` dry-run / ``race``)."""
@@ -1159,7 +1326,8 @@ class AndroidHostSession:
         from .engine.bridge import gray_engine_enabled, run_android_bridged_task
         if (mode in ("select", "race")
                 and gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_loot")):
-            return run_android_bridged_task(self, "daily_loot", opts, started, AndroidTaskResult)
+            with _engine_progress(self, rounds, mode != "race"):
+                return run_android_bridged_task(self, "daily_loot", opts, started, AndroidTaskResult)
 
         cal_profile: dict[str, Any] | None = None
         cal_path = self.storage.data_root / LATENCY_CALIBRATION_REL

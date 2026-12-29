@@ -75,7 +75,7 @@ class LootCarPolicy:
     """Zero-ticket Daily Car Loot policy.
 
     - Respects ``slot_order`` when explicit 1-based positions are configured, otherwise
-      orders by ``priority_ids`` (pushing ``drained_ids`` behind fresh priority cars).
+      orders by ``priority_ids`` (fresh fuel overrides prior absence or depletion).
     - Full stars and over 90% performance are ranking preferences. A confirmed
       playable car with fuel remains eligible regardless of upgrade progress.
     - A verified list end with no eligible car ends the job, only after resolving all candidates.
@@ -86,6 +86,8 @@ class LootCarPolicy:
     slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()
     allow_any_fallback: bool = True
+    absent_ids: frozenset[str] = frozenset()
+    priority_swipes: int = 3
 
     def is_eligible(self, candidate: CarCandidate) -> bool:
         return (candidate.playable and not candidate.uncertain
@@ -129,11 +131,23 @@ class LootCarPolicy:
         )
 
     def _ordered_targets(self, refuelled: set[str]) -> tuple[str, ...]:
-        drained = {canonical_car_key(k) for k in self.drained_ids} - refuelled
-        norm = [canonical_car_key(k) for k in self.priority_ids if canonical_car_key(k)]
-        fresh = [k for k in norm if k not in drained]
-        tail = [k for k in norm if k in drained]
-        return tuple(dict.fromkeys((*fresh, *tail)))
+        skip = {canonical_car_key(k) for k in self.absent_ids | self.drained_ids} - refuelled
+        keys = (canonical_car_key(k) for k in self.priority_ids)
+        return tuple(dict.fromkeys(k for k in keys if k and k not in skip))
+
+    @staticmethod
+    def beyond_priority_rank(car: CarCandidate) -> bool:
+        # The D-only reader can still read a rank on an unidentified later card.
+        return (car.reason != "score_conflict" and not candidate_keys(car).intersection(DEFAULT_LOOT_PRIORITY)
+                and ((car.score or 0) >= 2200 or (car.max_score or 0) > 2200))
+
+    def priority_complete(self, summary: ScanSummary, visible: Sequence[CarCandidate] = ()) -> bool:
+        """Stop ranking at the D-car window. Only a real sweep can prove EMPTY."""
+        if summary.swept_to_end or summary.priority_bound or summary.swipes >= self.priority_swipes:
+            return True
+        # Include earlier frames so that a rewind cannot restart the forward search.
+        return (set(self.priority_ids) <= set(DEFAULT_LOOT_PRIORITY)
+                and any(self.beyond_priority_rank(c) for c in (*visible, *summary.candidates_seen)))
 
     def decide(
         self,
@@ -146,7 +160,7 @@ class LootCarPolicy:
         eligible_visible = [c for c in visible if self.is_eligible(c)]
         targets = self._ordered_targets({key for car in eligible_visible for key in candidate_keys(car)}
                                         | {canonical_car_key(key) for key in summary.fuelled_seen_ids})
-        if not targets:
+        if not self.priority_ids:
             if eligible_visible:
                 return PolicyAction.PICK, max(eligible_visible, key=self.preferred), "first_eligible"
             if summary.swept_to_end or summary.at_right_edge:
@@ -155,42 +169,32 @@ class LootCarPolicy:
                 return PolicyAction.UNSURE, None, "max_swipes_exceeded"
             return PolicyAction.SCROLL_NEXT, None, "scan_next"
 
-        done = summary.swept_to_end or summary.priority_bound or summary.swipes >= min(3, summary.max_swipes)
+        # Unknown high-rank cards drop out of resolved_candidates on the way back.
+        done = bool(summary.rewinds) or self.priority_complete(summary, visible) or summary.swipes >= summary.max_swipes
         seen_set = {canonical_car_key(s) for s in summary.seen_ids}
         ineligible_visible = {
             k for cand in visible
             if not cand.uncertain and not self.is_eligible(cand)
             for k in candidate_keys(cand)
         }
-        nonpreferred = {k for c in (*summary.candidates_seen, *visible) if not self.preferred(c)
-                        for k in candidate_keys(c)}
-        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - nonpreferred
-        visible_by_key: dict[str, CarCandidate] = {}
-        for cand in eligible_visible:
-            if not self.preferred(cand):
-                continue
-            for key in candidate_keys(cand):
-                visible_by_key.setdefault(key, cand)
-
-        for idx, target in enumerate(targets):
-            higher = targets[:idx]
-            unresolved_higher = [
-                h for h in higher
-                if (h in fuelled_seen) or (h not in seen_set and not done)
-            ]
-            if target in visible_by_key and not unresolved_higher:
-                return PolicyAction.PICK, visible_by_key[target], f"priority:{target}"
-
-        # Rewind left if a higher-priority car we already passed was fuelled while later ones are dry/absent.
-        if not summary.at_left_edge:
-            for target in targets:
-                if target in fuelled_seen and target not in visible_by_key:
-                    higher_unseen = any(
-                        h not in seen_set and not done
-                        for h in targets[:targets.index(target)]
-                    )
-                    if not higher_unseen:
-                        return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
+        current = {k: c for c in eligible_visible for k in candidate_keys(c)}
+        seen_set.update(ineligible_visible, current)
+        fuelled = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - ineligible_visible
+        starters = {k for c in summary.candidates_seen if not self.preferred(c) for k in candidate_keys(c)}
+        # Don't reverse the survey for a starter passed over for a preferred car.
+        # A currently visible starter only waits for genuinely higher priorities.
+        prefer = any(self.preferred(c) for c in eligible_visible)
+        passed_preferred = any(self.preferred(c) for c in summary.candidates_seen)
+        for target in targets:
+            car = current.get(target)
+            if car is not None:
+                if not prefer or self.preferred(car):
+                    return PolicyAction.PICK, car, f"priority:{target}"
+            elif target in fuelled:
+                if not summary.at_left_edge and (target not in starters or not (prefer or passed_preferred)):
+                    return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
+            elif target not in seen_set and not done:
+                break
 
         if (not done and not summary.at_right_edge and not set(targets) <= seen_set
                 and summary.swipes < summary.max_swipes):

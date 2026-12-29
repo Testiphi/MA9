@@ -24,12 +24,15 @@ from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from .car_picker import (
     DEFAULT_LOOT_PRIORITY,
+    CarCandidate,
     CarPicker,
     CardReader,
     EventColumnMemory,
     GarageScrollDriver,
     LootCarPolicy,
     PickerResult,
+    PickerStatus,
+    candidate_keys,
     canonical_car_key,
     parse_car_slot_spec,
 )
@@ -86,6 +89,7 @@ class LootHost:
     max_race_s: float = 195.0
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
+    _absent_priority: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
@@ -171,6 +175,8 @@ class LootHost:
             priority_ids=priority_ids,
             slot_order=slot_order,
             drained_ids=frozenset(self._drained),
+            absent_ids=frozenset(self._absent_priority),
+            priority_swipes=2 if set(priority_ids) <= set(DEFAULT_LOOT_PRIORITY) else 3,
         )
         scroller = GarageScrollDriver(
             self.host.gateway,
@@ -178,6 +184,7 @@ class LootHost:
             self._swipe_canvas,
             garage_pages=frozenset({"loot_garage"}),
         )
+        surveyed: list[CarCandidate] = []
         picker = CarPicker(
             self.host.gateway,
             self.host.clock,
@@ -195,6 +202,7 @@ class LootHost:
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
+            on_page=surveyed.extend,
             column_memory=self._column_memory,
             event_key="daily.loot",
         )
@@ -202,9 +210,37 @@ class LootHost:
             self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)
         self._last_car_facts = dict(picked.facts)
-        if picked.status.value != "ready":
+        if picked.status is PickerStatus.READY:
+            if not slot_order and not picker.at_bound:
+                self._remember_priority(policy, picked, surveyed)
+        else:
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
         return picked
+
+    def _remember_priority(self, policy: LootCarPolicy, picked: PickerResult, surveyed: list[CarCandidate]) -> None:
+        """Learn only from successful selections, scoped to this host's garage."""
+        scan = picked.summary
+        if scan is None:
+            return
+        priority = {canonical_car_key(key) for key in policy.priority_ids}
+        fuelled = {canonical_car_key(key) for key in scan.fuelled_seen_ids}
+        if picked.candidate:
+            fuelled.update(candidate_keys(picked.candidate))
+        for car in scan.candidates_seen:
+            keys = priority.intersection(candidate_keys(car))
+            if policy.is_eligible(car):
+                fuelled.update(keys)
+            elif not car.uncertain and car.reason == "locked_or_upgrade":
+                self._absent_priority.update(keys)
+            elif not car.uncertain and car.fuel == 0:
+                self._drained.update(keys)
+        self._drained.difference_update(fuelled)
+        self._absent_priority.difference_update(fuelled)
+        # Bookmark probes don't call on_page. Unknown cards below the rank bound
+        # could still be priority cars, even if the eventual pick was confirmed.
+        unclear = scan.uncertain_count and any(c.uncertain and not policy.beyond_priority_rank(c) for c in surveyed)
+        if surveyed and not unclear and policy.priority_complete(scan, surveyed):
+            self._absent_priority.update(priority - fuelled - self._drained - self._fuel_skipped)
 
     def on_settled(self, out_facts: Mapping[str, Any]) -> None:
         # The skipped ad applies only to this selection. A new round can see naturally restored fuel.
