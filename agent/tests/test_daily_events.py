@@ -1973,6 +1973,27 @@ class TestDailyLoop(unittest.TestCase):
         with patch.object(s, "hunt_badges", return_value={"漂移米数:500": True}), self.assertRaises(RuntimeError):
             e.stable_hub()
 
+    def test_hunt_offset_pack_rechecks_tickets_when_strip_does_not_move(self):
+        from ma9_agent.viewport import capture_canvas
+
+        e = self.session
+        e.hunt, e.grade = True, "hunt"
+        e.hub_button, e.ranking = Mock(return_value=True), Mock(return_value=False)
+        before = Hub(s.MACH, 2, 5, (90, 1400), ())
+        after = replace(before, tickets=6)
+        for label, width, inset in (("寻车赛事包", 1280, 0), ("史诗寻车包+", 1584, 71)):
+            with self.subTest(label=label):
+                e.frame, _ = capture_canvas(np.zeros((720, width, 3), np.uint8), safe_inset_left=inset)
+                e.rows = [row("使用指定车", x+inset, 531) for x in (218, 518, 818)]
+                e.rows += [row(label, 995+inset, 278), row("漂移米数：500", 1048+inset, 541)]
+                e.frame[468:506, 1013+inset:1083+inset] = (167, 100, 2)
+                self.assertEqual(s.hunt_badges(e.frame, e.rows), {"漂移米数:500": False})
+                e.swipe = Mock()
+                e.observe_hub = Mock(side_effect=[before] * 3 + [after] * 3)
+                self.assertEqual(e.stable_hub(steady=3), after)
+                e.swipe.assert_called_once()
+                self.assertEqual(e.observe_hub.call_count, 6)
+
     def test_disabled_refill_and_preview(self):
         s1 = self.session
         s1.base = replace(s1.base, tickets=0)

@@ -1109,7 +1109,8 @@ class DailyEvents(Loot):
                 self.event = hub.title
                 badges = screen.hunt_badges(self.frame, self.rows) if self.hunt else {}
                 if (self.hunt and not shifted and hub.title == screen.MACH and attempt < 5
-                        and len(badges) == 1 and screen.hunt_pack_at(self.rows, *self._pt((1110, 284), "left", "center"))
+                        and len(badges) == 1
+                        and screen.hunt_pack_at(self.rows, *self._pt((1111, 276), "left", "center"), size=(270, 53))
                         and all("使用" in screen.text_in(self.rows, self._bounds((x, 511, x+288, 578), "left", "center"))
                                 for x in (80, 380, 680))):
                     # The repeatable packs sit to the right of the three

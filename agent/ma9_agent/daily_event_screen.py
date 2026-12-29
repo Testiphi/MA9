@@ -2191,8 +2191,11 @@ def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False, row
         yield x, x in preferred, tile
 
 
-def hunt_pack_at(rows, x, y):
-    label = text_in(rows, (x-102, y-31, x+102, y+31))
+def hunt_pack_at(rows, x, y, *, size=(204, 62)):
+    """Use the narrow badge crop by default, or the full slot for a panel inspection."""
+    w, h = size
+    left, top = x - w//2, y - h//2
+    label = text_in(rows, (left, top, left+w, top+h))
     return bool(re.fullmatch(HUNT_PREFIX + r"包[+十]?", label))
 
 
