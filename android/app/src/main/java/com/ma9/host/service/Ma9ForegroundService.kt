@@ -19,6 +19,7 @@ import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
+import com.ma9.host.overlay.ActionBanner
 import com.ma9.host.overlay.DiagnosticBundleExporter
 import com.ma9.host.overlay.DiagnosticCodeCodec
 import com.ma9.host.overlay.MaskedDiagnosticExport
@@ -423,6 +424,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 overlayController.clearLogDisplay()
             } else {
                 overlayController.appendLogLine(line)
+                // broadcastLog prepends [HH:mm:ss]. Keep the full line in the console only.
+                ActionBanner.summary(line.substringAfter("] "))?.let(overlayController::showActionBanner)
             }
         }
     }
@@ -1136,7 +1139,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         boundGame = boundGame,
                         requiresInput = requiresInput,
                         inputSuspendController = inputSuspendController,
-                        overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
+                        overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
+                        actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
                             loot?.confirmed(session, rounds, coins, rate)
@@ -1529,7 +1533,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
         isProjectionReady = false
         isTaskRunning = false
-        overlayController.dismiss()
+        overlayController.destroy()
         captureManager.stop()
         ocrEngine?.close()
         worker.shutdownNow()

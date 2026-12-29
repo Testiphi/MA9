@@ -37,6 +37,16 @@ class OverlayTouchGuardTest {
     }
 
     @Test
+    fun bannerCannotTakeFocusOrTouchesAndHonorsSystemOpacityLimit() {
+        val flags = OverlayWindowTouchPolicy.BANNER_FLAGS
+        assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
+        assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        assertTrue(flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN != 0)
+        assertEquals(.8f, OverlayWindowTouchPolicy.bannerOpacity(1f), 0f)
+        assertEquals(.6f, OverlayWindowTouchPolicy.bannerOpacity(.6f), 0f)
+    }
+
+    @Test
     fun stopToStartTransitionBlocksAccidentalRestartThenAllowsDeliberateStart() {
         var clock = 10_000L
         val guard = OverlayStartGuard(nowMs = { clock }, cooldownMs = 1_500L)
@@ -125,19 +135,24 @@ class OverlayTouchGuardTest {
         }
     }
 
-    @Test fun runningDefaultsToBallAndExplicitPillDoesNotMoveOntoHeadings() {
+    @Test fun legacyPreferencesAndClipboardJsonCannotRestoreTheRetiredDock() {
         val prefs = com.ma9.host.runtime.OverlayConfigStorePolicyTest.InMemorySharedPreferences()
+        val config = com.ma9.host.runtime.OverlayConfigStore(prefs)
+        val fresh = OverlayPrefs(prefs)
+        assertEquals("ball", fresh.dockMode)
+        assertEquals("ball", fresh.runCollapseMode)
+        val keys = listOf("overlay_ui_dock_mode", "overlay_ui_run_collapse_mode")
+        for (key in keys) prefs.edit().putString(key, "pill").apply()
         val ui = OverlayPrefs(prefs)
-        assertEquals(OverlayPrefs.DOCK_PILL, ui.dockMode)
-        assertEquals(OverlayPrefs.DOCK_BALL, ui.runCollapseMode)
-        ui.dockMode = OverlayPrefs.DOCK_BALL
-        ui.runCollapseMode = OverlayPrefs.DOCK_PILL
-        assertEquals("pill", OverlayPrefs(prefs).runCollapseMode)
-        assertEquals("ball", OverlayPrefs(prefs).dockMode)
-        val display = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440)
-        fun place(state: HostRunState) = OverlayDisplayGeometry.preferredPill(display, state, 538, 156, 454, 84)
-        assertEquals(null, place(HostRunState.RUNNING))
-        assertEquals(538 to 156, place(HostRunState.IDLE))
-        assertEquals(538 to 156, place(HostRunState.STOPPED))
+        for (key in keys) assertEquals("ball", prefs.getString(key, null))
+        val raw = """{"schema":"ma9_overlay_v1","overlay":{"dock_mode":"pill","run_collapse_mode":"pill","panel_alpha":0.78}}"""
+        val result = OverlayConfigCodec.importJson(raw, config, ui)
+        assertTrue(result.ok)
+        assertEquals(.78f, config.panelAlpha, .001f)
+        assertEquals("ball", ui.dockMode)
+        assertEquals("ball", ui.runCollapseMode)
+        val exported = org.json.JSONObject(OverlayConfigCodec.exportJson(config, ui)).getJSONObject("overlay")
+        assertEquals("ball", exported.getString("dock_mode"))
+        assertEquals("ball", exported.getString("run_collapse_mode"))
     }
 }

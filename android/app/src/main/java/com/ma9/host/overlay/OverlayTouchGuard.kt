@@ -9,6 +9,11 @@ import kotlin.math.max
  * (and stealth-invisible collapsed windows) never intercept game touches.
  */
 internal object OverlayWindowTouchPolicy {
+    const val BANNER_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    fun bannerOpacity(systemLimit: Float): Float = systemLimit.coerceIn(0f, .8f)
+
     fun windowFlags(focusableForIme: Boolean, captureStealthCollapsed: Boolean): Int {
         val base = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL

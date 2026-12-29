@@ -52,7 +52,6 @@ internal object OverlayTheme {
     val BG_CARD_ELEVATED: String get() = if (isLight) "#FFF7F9FC" else "#FF222832"
     val BG_CARD_SELECTED: String get() = if (isLight) "#FFE6F2FC" else "#FF1A2B3F"
     val BG_WELL: String get() = if (isLight) "#FFEEF2F6" else "#FF111418"
-    val BG_PILL: String get() = if (isLight) "#F2FFFFFF" else "#EE161B22"
     val BG_BALL: String get() = if (isLight) "#F0FFFFFF" else "#EC161B22"
 
     // Borders
@@ -185,7 +184,6 @@ internal enum class OverlayIcon {
     STOP,
     RESTART,
     COLLAPSE_DOWN,
-    TO_BALL,
     CHECK,
     LOCK,
     COPY,
@@ -357,19 +355,6 @@ internal class VectorGlyphDrawable(
 
             OverlayIcon.COLLAPSE_DOWN -> {
                 canvas.drawLine(5.5f * s, 12f * s, 18.5f * s, 12f * s, strokePaint)
-            }
-
-            OverlayIcon.TO_BALL -> {
-                // Double left chevron representing minimize-to-dock-ball
-                val p = Path().apply {
-                    moveTo(11.5f * s, 7f * s)
-                    lineTo(6.5f * s, 12f * s)
-                    lineTo(11.5f * s, 17f * s)
-                    moveTo(17.5f * s, 7f * s)
-                    lineTo(12.5f * s, 12f * s)
-                    lineTo(17.5f * s, 17f * s)
-                }
-                canvas.drawPath(p, strokePaint)
             }
 
             OverlayIcon.CHECK -> {

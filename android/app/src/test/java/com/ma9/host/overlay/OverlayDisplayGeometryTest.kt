@@ -1,7 +1,6 @@
 package com.ma9.host.overlay
 
 import com.ma9.host.capture.DisplayGeometryResolver
-import com.ma9.host.runtime.HostRunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,55 +9,26 @@ import org.junit.Test
 class OverlayDisplayGeometryTest {
 
     @Test
-    fun storedPillAvoidsTopCenterWhenRunningPausedOrWaitingEvenWithoutAnExpandedPanel() {
-        for ((w, h, dpi) in listOf(Triple(2800, 1260, 560), Triple(3040, 1904, 440),
-                Triple(1600, 720, 320), Triple(1280, 802, 240), Triple(1600, 900, 320),
-                Triple(1570, 720, 440), Triple(1584, 720, 560))) {
-            val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi)
-            val pw = display.dp(224f)
-            val ph = display.dp(36f)
-            val saved = w / 4 to h / 11
-            val (x, y) = OverlayDisplayGeometry.resolvePillPosition(display, saved, pw, ph)
-            fun place(s: HostRunState, l: Int = x, t: Int = y, width: Int = pw) =
-                OverlayDisplayGeometry.pillForState(display, s, l, t, width, ph)
-            assertEquals(saved, place(HostRunState.IDLE))
-            assertEquals(saved, place(HostRunState.STOPPED))
-            for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
-                // A saved position crossing both the title and race counter needs the edge ball.
-                assertEquals(null, place(state))
-                for (top in listOf(0, y, (h * .19f).toInt(), h / 4, (h * .38f).toInt() - 1, h * 7 / 10)) {
-                    assertEquals(null, place(state, t = top))
-                    assertEquals(null, OverlayDisplayGeometry.preferredPill(display, state, x, top, pw, ph))
-                }
-                assertEquals(x to h / 2, place(state, t = h / 2))
-                assertEquals(null, place(state, l = w * 7 / 10, width = w / 5))
-                assertEquals(null, place(state, width = w * 36 / 100))
-            }
+    fun bannerFitsTheCenterStripAcrossAspectRatiosAndInsets() {
+        for (d in listOf(
+            OverlayDisplayGeometry.DisplayBounds(1600, 900, 240),
+            OverlayDisplayGeometry.DisplayBounds(1280, 802, 320),
+            OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440),
+            OverlayDisplayGeometry.DisplayBounds(1600, 720, 320, safeLeft = 59),
+            OverlayDisplayGeometry.DisplayBounds(1584, 720, 440, safeRight = 81),
+            OverlayDisplayGeometry.DisplayBounds(2800, 1260, 560, safeLeft = 136),
+        )) {
+            val rect = OverlayDisplayGeometry.actionBanner(d)
+            assertEquals(minOf(d.dp(280f), (d.widthPx * .34f).toInt()), rect.width)
+            assertEquals((d.widthPx - rect.width) / 2, rect.x)
+            assertTrue(rect.x >= (d.widthPx * .33f).toInt())
+            assertTrue(rect.x + rect.width <= d.widthPx * .67f)
+            assertTrue(rect.x >= d.safeLeft && rect.x + rect.width <= d.widthPx - d.safeRight)
+            assertEquals(maxOf(d.dp(34f), (d.heightPx * .078f).toInt()), rect.y)
+            assertEquals(d.dp(24f), rect.height)
         }
         val portrait = OverlayDisplayGeometry.DisplayBounds(1260, 2800, 560)
-        assertEquals(320 to 160, OverlayDisplayGeometry.pillForState(portrait, HostRunState.RUNNING, 320, 160, 760, 120))
-    }
-
-    @Test
-    fun raceHudAndTouchZonesUseTheEntireClampedPill() {
-        val display = OverlayDisplayGeometry.DisplayBounds(2000, 1000, 320)
-        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
-            fun race(x: Int, y: Int) = OverlayDisplayGeometry.preferredPill(
-                display, state, x, y, 400, 80, raceInFlight = true,
-            )
-            assertEquals(null, race(100, 159))
-            assertEquals(100 to 160, race(100, 160))
-            assertEquals(640 to 100, race(640, 100))
-            assertEquals(960 to 100, race(960, 100))
-            assertEquals(null, race(961, 239))
-            assertEquals(1500 to 240, race(1500, 240))
-            assertEquals(500 to 340, race(500, 340))
-            assertEquals(null, race(500, 341))
-            fun lobby(y: Int) = OverlayDisplayGeometry.preferredPill(display, state, 500, y, 400, 80)
-            assertEquals(500 to 380, lobby(380))
-            assertEquals(500 to 640, lobby(640))
-            assertEquals(null, lobby(641))
-        }
+        assertEquals(portrait.dp(56f), OverlayDisplayGeometry.actionBanner(portrait).y)
     }
 
     @Test
@@ -80,17 +50,6 @@ class OverlayDisplayGeometryTest {
                 }
             }
         }
-    }
-
-    @Test
-    fun tabletPillThatMissesTheTitleButCoversTheProgressSignUsesTheBall() {
-        val y700 = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440)
-        // Measured top-left pill covered x=225..254 on the 1280x802 canvas.
-        val position = 538 to 156
-        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
-            assertEquals(null, OverlayDisplayGeometry.pillForState(y700, state, 538, 156, 454, 84))
-        }
-        assertEquals(position, OverlayDisplayGeometry.pillForState(y700, HostRunState.IDLE, 538, 156, 454, 84))
     }
 
     @Test
@@ -160,37 +119,21 @@ class OverlayDisplayGeometryTest {
         assertTrue(landRect.x + landRect.width <= landscape.widthPx - landscape.dp(8f))
         assertTrue(landRect.y + landRect.height <= landscape.heightPx - landscape.dp(8f))
 
-        // Dragging pill across full 2800px width must NOT hit an invisible x<=1260 half-screen wall!
-        val pillW = landscape.dp(200f) // 700px
-        val pillH = landscape.dp(36f)  // 126px
-        val (dragX, dragY) = OverlayDisplayGeometry.clampToScreen(landscape, x = 2300, y = 900, viewW = pillW, viewH = pillH)
-        val expectedMaxX = 2800 - pillW - landscape.dp(4f) // 2086px
+        // Drag across the full landscape width after a portrait start.
+        val ball = landscape.dp(40f)
+        val (dragX, dragY) = OverlayDisplayGeometry.clampToScreen(landscape, 3000, 900, ball, ball)
+        val expectedMaxX = 2800 - ball - landscape.dp(4f)
         assertEquals(expectedMaxX, dragX)
-        assertTrue("Pill must freely drag into right half (>1260px), got $dragX", dragX > 1800)
+        assertTrue("Ball must freely drag into right half (>1260px), got $dragX", dragX > 1800)
         assertEquals(900, dragY)
 
         // Dragging beyond bottom edge clamps inside 1260px height (not stale 2800px height!)
-        val (_, clampedBottomY) = OverlayDisplayGeometry.clampToScreen(landscape, x = 800, y = 2400, viewW = pillW, viewH = pillH)
-        assertEquals(1260 - pillH - landscape.dp(4f), clampedBottomY)
+        val (_, clampedBottomY) = OverlayDisplayGeometry.clampToScreen(landscape, 800, 2400, ball, ball)
+        assertEquals(1260 - ball - landscape.dp(4f), clampedBottomY)
     }
 
     @Test
-    fun defaultPillLeavesTheRewardTitleClearAndPreservesManualPlacement() {
-        for ((w, h, dpi) in listOf(Triple(1600, 900, 240), Triple(2800, 1260, 560), Triple(3040, 1904, 440))) {
-            val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi)
-            for (dp in listOf(160f, 200f, 240f)) {
-                val width = display.dp(dp)
-                val p = OverlayDisplayGeometry.resolvePillPosition(display, null, width)
-                assertTrue(p.first >= display.dp(12f))
-                assertTrue(p.first + width <= w * .4f)
-                val moved = w / 2 to h / 2
-                assertEquals(moved, OverlayDisplayGeometry.resolvePillPosition(display, moved, width))
-            }
-        }
-    }
-
-    @Test
-    fun dockBallAndPillRepositionCleanlyAcrossPortraitLandscapeTransitions() {
+    fun dockBallRepositionsCleanlyAcrossPortraitLandscapeTransitions() {
         val landscape = OverlayDisplayGeometry.DisplayBounds(
             widthPx = 2800,
             heightPx = 1260,
@@ -222,18 +165,6 @@ class OverlayDisplayGeometryTest {
         assertEquals(2800 - ballPx - landscape.dp(6f), snapX)
         assertEquals(630, snapY)
         assertEquals(0.5f, meta.second, 0.01f)
-
-        // Default landscape pill lands in safe upper-left-center gap inside 2800x1260.
-        val (px, py) = OverlayDisplayGeometry.resolvePillPosition(landscape, savedForOrientation = null)
-        assertTrue(px in landscape.dp(12f)..(2800 - landscape.dp(240f)))
-        assertTrue(py in landscape.dp(36f)..(1260 - landscape.dp(36f)))
-
-        // Stale out-of-bounds saved position (e.g., portrait y=2200) is safely clamped into 1260px height.
-        val (_, clampedSavedY) = OverlayDisplayGeometry.resolvePillPosition(
-            landscape,
-            savedForOrientation = 100 to 2200,
-        )
-        assertTrue(clampedSavedY <= 1260 - landscape.dp(36f) - landscape.dp(4f))
     }
 
     @Test

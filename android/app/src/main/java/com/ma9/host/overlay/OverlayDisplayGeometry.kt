@@ -1,7 +1,6 @@
 package com.ma9.host.overlay
 
 import com.ma9.host.capture.DisplayGeometryResolver
-import com.ma9.host.runtime.HostRunState
 import kotlin.math.max
 import kotlin.math.min
 
@@ -142,69 +141,11 @@ internal object OverlayDisplayGeometry {
         return x.coerceIn(display.horizontalRange(effectiveW, pad)) to y.coerceIn(pad, maxY)
     }
 
-    fun resolvePillPosition(
-        display: DisplayBounds,
-        savedForOrientation: Pair<Int, Int>?,
-        estimatedPillW: Int = display.dp(240f),
-        estimatedPillH: Int = display.dp(36f),
-    ): Pair<Int, Int> {
-        if (savedForOrientation != null) {
-            return clampToScreen(
-                display,
-                savedForOrientation.first,
-                savedForOrientation.second,
-                estimatedPillW,
-                estimatedPillH,
-            )
-        }
-        val sw = display.widthPx
-        val sh = display.heightPx
-        val longSide = max(sw, sh)
-        val shortSide = min(sw, sh)
-        // Bound the entire default pill, including its stop button, to the left of reward headings.
-        val yRatio = if (longSide.toFloat() / max(1, shortSide).toFloat() >= 1.75f) 0.086f else 0.080f
-        val rawX = if (display.isLandscape) {
-            max(display.dp(12f), min((sw * .19f).toInt(), (sw * .35f).toInt() - estimatedPillW))
-        } else {
-            display.dp(12f)
-        }
-        val rawY = max((shortSide * yRatio).toInt(), display.dp(36f))
-        return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
-    }
-
-    fun preferredPill(
-        display: DisplayBounds, state: HostRunState, x: Int, y: Int, width: Int, height: Int,
-        raceInFlight: Boolean = false,
-    ): Pair<Int, Int>? = pillForState(display, state, x, y, width, height, raceInFlight)
-
-    /** Apply to saved and live positions. Null selects the edge ball for this run only. */
-    fun pillForState(
-        display: DisplayBounds,
-        state: HostRunState,
-        x: Int,
-        y: Int,
-        width: Int,
-        height: Int,
-        raceInFlight: Boolean = false,
-    ): Pair<Int, Int>? {
-        val position = clampToScreen(display, x, y, width, height)
-        val (px, py) = position
-        val w = display.widthPx
-        val h = display.heightPx
-        if (px + width > w - display.safeRight - display.dp(4f)) return null
-        if (!display.isLandscape || (state != HostRunState.RUNNING && state != HostRunState.PAUSED &&
-                state != HostRunState.WAITING_INPUT)) return position
-
-        val bottom = py + height
-        val blocked = if (raceInFlight) {
-            val nearCounter = py < h * .16f && px < w * .32f && px + width > w * .08f
-            val nearControls = py < h * .24f && px + width > w * .68f
-            nearCounter || nearControls || bottom > h * .42f
-        } else {
-            // Wallets and the overlapping title/timer band cover the entire top 38%.
-            py < h * .38f || bottom > h * .72f
-        }
-        return position.takeUnless { blocked }
+    fun actionBanner(display: DisplayBounds): PanelRect {
+        val width = min(display.dp(280f), (display.widthPx * .34f).toInt())
+        val y = if (display.isLandscape) max((display.heightPx * .078f).toInt(), display.dp(34f))
+            else display.dp(56f)
+        return PanelRect((display.widthPx - width) / 2, y, width, display.dp(24f), display.isLandscape, true)
     }
 
     // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.
