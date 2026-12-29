@@ -37,6 +37,51 @@ class OverlayTouchGuardTest {
     }
 
     @Test
+    fun preparingRunRestoresInteractionBeforeCollapseWithOneComposition() {
+        val pending = ArrayDeque<() -> Unit>()
+        val rendered = mutableListOf<Boolean>()
+        val control = OverlayCaptureStealth(pending::addLast) { rendered.add(it) }
+        control.setCaptureStealth(true)
+        control.setCaptureStealth(true)
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        assertEquals(listOf(true), rendered)
+
+        // Simulate a previous run ending without its normal cleanup.
+        repeat(2) {
+            var collapsed = false
+            control.prepareRun {
+                assertFalse(rendered.last())
+                val flags = OverlayWindowTouchPolicy.windowFlags(false, rendered.last())
+                assertEquals(0, flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                collapsed = true
+            }
+            assertEquals(1, pending.size)
+            assertFalse(collapsed)
+            pending.removeFirst().invoke()
+            assertTrue(collapsed)
+        }
+        // Also reapply the reset if the last request was already false.
+        assertEquals(listOf(true, false, false), rendered)
+        control.setCaptureStealth(false)
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
+    fun pendingStealthFromPreviousRunCannotWinOverPreparation() {
+        val pending = ArrayDeque<() -> Unit>()
+        var hidden = false
+        val control = OverlayCaptureStealth(pending::addLast) { hidden = it }
+        control.setCaptureStealth(true)
+        control.prepareRun { assertFalse(hidden) }
+        while (pending.isNotEmpty()) pending.removeFirst().invoke()
+        assertFalse(hidden)
+        control.setCaptureStealth(true)
+        pending.removeFirst().invoke()
+        assertTrue(hidden)
+    }
+
+    @Test
     fun bannerCannotTakeFocusOrTouchesAndHonorsSystemOpacityLimit() {
         val flags = OverlayWindowTouchPolicy.BANNER_FLAGS
         assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)

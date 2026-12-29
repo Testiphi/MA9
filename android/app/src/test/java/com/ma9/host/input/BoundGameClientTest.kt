@@ -70,6 +70,43 @@ class BoundGameClientTest {
         }
     }
 
+    @Test fun hostOverlayFocusPreservesOnlyTheLastObservedIdentity() {
+        for (app in listOf("com.ma9.host", host)) {
+            var current = accessibilityWindowIdentity("", app, false, game, ".MainActivity")
+            assertEquals(game, current)
+            for (view in listOf("android.widget.EditText", "android.widget.FrameLayout", "android.app.Dialog", null)) {
+                current = accessibilityWindowIdentity(current, app, false, app, view)
+                assertEquals(game, current)
+            }
+            val companion = accessibilityWindowIdentity(current, app, false, "com.huawei.hwid", ".TransparentActivity")
+            val retained = accessibilityWindowIdentity(companion, app, false, app, "android.widget.EditText")
+            assertEquals("com.huawei.hwid", retained)
+            assertEquals("", BoundGameClient.gameForWindow(retained, game))
+            assertEquals(BoundGameClient.HUAWEI_GAME, BoundGameClient.gameForWindow(retained, BoundGameClient.HUAWEI_GAME))
+        }
+    }
+
+    @Test fun hostActivityClearsTheGameEvenIfLifecycleAndWindowEventsArriveOutOfOrder() {
+        for (name in listOf("com.ma9.host.ui.MainActivity", ".ui.MainActivity", ".MainActivity", "MainActivity")) {
+            assertEquals("", accessibilityWindowIdentity(game, host, false, host, name))
+        }
+        assertEquals("", accessibilityWindowIdentity(game, host, true, host, "android.widget.EditText"))
+        assertEquals("", accessibilityWindowIdentity(game, host, true, host, null))
+    }
+
+    @Test fun foreignWindowsClearIdentityAndLaterOverlayFocusCannotResurrectIt() {
+        for (pkg in listOf("com.android.launcher3", "com.android.settings", "com.android.systemui",
+                "com.eg.android.AlipayGphone", "com.tencent.mm", "com.android.inputmethod.latin",
+                "com.ma9.host", "other.app", null)) {
+            val cleared = accessibilityWindowIdentity(game, host, false, pkg, "android.widget.FrameLayout")
+            assertEquals(pkg, "", cleared)
+            assertEquals("", accessibilityWindowIdentity(cleared, host, false, host, "android.widget.EditText"))
+        }
+        assertEquals("", accessibilityWindowIdentity(game, host, false, game, ".UnknownActivity"))
+        val next = BoundGameClient.HUAWEI_GAME
+        assertEquals(next, accessibilityWindowIdentity(game, host, false, next, ".MainActivity"))
+    }
+
     @Test fun companionsRequireVerifiedHuaweiInstallAndCurrentRunBinding() {
         val vivo = game
         game = BoundGameClient.HUAWEI_GAME

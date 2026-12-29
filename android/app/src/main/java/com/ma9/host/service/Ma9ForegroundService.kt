@@ -988,6 +988,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
         updateRaceInFlight(false)
+        // Restore ball visibility and touchability inside the same barrier as the launch collapse.
         overlayController.prepareRun()
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
@@ -1292,6 +1293,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
+                // Do not let a failed journal or cycle cleanup leave the ball untouchable.
+                runCatching { overlayController.setCaptureStealth(false) }
                 if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
                     RunningMarker.clear(File(dataRootPath()))
                 }
@@ -1301,7 +1304,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     finalDetail = "轮转记录未保存，请核对战绩"
                     broadcastLog("[轮转] $finalDetail")
                 }
-                runCatching { overlayController.setCaptureStealth(false) }
                 runCatching { inputBackend.releaseAll() }
                 cycleFinish = null
                 activeHotQueue = null

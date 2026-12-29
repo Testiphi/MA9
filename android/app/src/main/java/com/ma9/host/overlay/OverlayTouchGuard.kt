@@ -30,6 +30,29 @@ internal object OverlayWindowTouchPolicy {
     }
 }
 
+/** Reserve one composition barrier for both restoring interaction and collapsing the console. */
+internal class OverlayCaptureStealth(
+    private val compose: (() -> Unit) -> Unit,
+    private val render: (Boolean) -> Unit,
+) {
+    @Volatile private var requested = false
+
+    fun prepareRun(collapse: () -> Unit) = setCaptureStealth(false, collapse)
+
+    @Synchronized
+    fun setCaptureStealth(stealth: Boolean, prepare: (() -> Unit)? = null) {
+        // An interrupted run can leave the window out of sync with the cached request.
+        if (requested == stealth && prepare == null) return
+        requested = stealth
+        compose {
+            render(stealth)
+            prepare?.invoke()
+        }
+    }
+
+    fun onDismiss() { requested = false }
+}
+
 /**
  * Prevents accidental restarts when a manual tap aimed at the Stop button arrives right
  * as a task transitions from active/stopping to IDLE/STOPPED and the Stop slot morphs to Start.

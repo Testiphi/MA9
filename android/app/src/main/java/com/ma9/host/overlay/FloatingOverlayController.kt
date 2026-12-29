@@ -265,7 +265,7 @@ class FloatingOverlayController(
         }
     }
 
-    internal fun prepareRun() = compose {
+    internal fun prepareRun() = stealthControl.prepareRun {
         if (!inspecting || EmergencyStopBus.currentState() != HostRunState.PAUSED) {
             clearInspection()
             setMode(OverlayMode.BALL)
@@ -404,19 +404,14 @@ class FloatingOverlayController(
      * Zero-flicker transparent stealth used during post-race settlement / pack reveal where
      * top-center banners span the upper band; keeps window VISIBLE so emergency stop stays alive.
      */
-    @Volatile private var requestedStealth = false
-
-    @Synchronized
-    fun setCaptureStealth(stealth: Boolean) {
-        if (requestedStealth == stealth) return
-        requestedStealth = stealth
-        compose {
-            captureStealth = stealth
-            if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
-            applyCollapsedAlpha()
-            syncWindowTouchFlags()
-        }
+    private val stealthControl = OverlayCaptureStealth(::compose) { stealth ->
+        captureStealth = stealth
+        if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
+        applyCollapsedAlpha()
+        syncWindowTouchFlags()
     }
+
+    fun setCaptureStealth(stealth: Boolean) = stealthControl.setCaptureStealth(stealth)
 
     /**
      * Trigger a visually imperceptible 1/255 alpha nudge on the attached overlay window so
@@ -735,10 +730,10 @@ class FloatingOverlayController(
             }
             primaryDisplayReader.resetCachedWindowManager()
             hangupGuard.stopMonitoring()
+            captureStealth = false
+            stealthControl.onDismiss()
             val view = rootFrame ?: return@post
             hiddenForDialog = false
-            captureStealth = false
-            requestedStealth = false
             peekCard = null
             setImeFocusable(false)
             layoutParams?.let { lp ->
@@ -1752,10 +1747,9 @@ class FloatingOverlayController(
             focusableForIme = isFocusableForIme,
             captureStealthCollapsed = captureStealth && !isExpanded,
         )
-        if (lp.flags != desired) {
-            lp.flags = desired
-            runCatching { windowManager.updateViewLayout(root, lp) }
-        }
+        // Re-submit even when a previous update changed LayoutParams but failed in WindowManager.
+        lp.flags = desired
+        runCatching { windowManager.updateViewLayout(root, lp) }
     }
 
     private fun setImeFocusable(focusable: Boolean, targetInput: View? = null) {
