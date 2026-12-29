@@ -40,6 +40,39 @@ def modal():
 
 
 class Arbitration(TestCase):
+    def test_notice_title_requires_a_verified_body_before_any_action(self):
+        frame = modal()
+        for title in ("提示", "系统提示"):
+            header = word(title, 268, 245)
+            idle = [header, word("您已长时间挂机，是否继续游玩？", 640, 350, 420)]
+            for label in ("继续游戏", "继续游玩"):
+                button = word(label, 640, 510, 150, 44)
+                seen = read(frame, [*idle, button])
+                self.assertEqual((seen.page, seen.facts.get("kind")), ("notice", "continue_playing"))
+                self.assertEqual(list(seen.read.controls), ["关闭"])
+                self.assertEqual(seen.read.controls["关闭"].label, label)
+                self.assertEqual(review(seen, "关闭"), Verdict.SENT)
+                wrapped = read(frame, [header, *split("是否继续游玩", 2, 540, 340), button])
+                self.assertEqual(review(wrapped, "关闭"), Verdict.SENT)
+                self.assertFalse(read(frame, [header, button]).read.controls)
+                for cue in ("价格", "¥6", "50蓝币", "充值", "礼包"):
+                    bad = read(frame, [*idle, dict(word(cue, 620, 405), confidence=.05), button])
+                    self.assertNotEqual(review(bad, "关闭"), Verdict.SENT, cue)
+
+            for body, label, kind in (("确定退出游戏？", "再玩一会", "exit_confirm_stay"),
+                                      ("目前没有更多可获得奖励", "仍然挑战", "no_more_rewards")):
+                prompt = read(frame, [header, word(body, 640, 350, 350), word(label, 640, 510, 160)])
+                self.assertEqual((prompt.page, prompt.facts.get("kind")), ("notice", kind))
+
+            conflict = read(frame, [header, *split("该账号从另一台设备登录", 6, 480, 350)])
+            self.assertEqual(conflict.page, "conflict")
+            self.assertFalse(conflict.read.controls)
+            network = read(frame, [header, *split("网络波动", 2, 480, 350)])
+            self.assertEqual(network.facts.get("kind"), "network")
+            self.assertEqual([c.label for c in network.read.controls.values()], ["X"])
+            self.assertEqual(review(network, "关闭"), Verdict.SENT)
+            self.assertFalse(read(frame, [header, word("请稍候", 640, 360)]).read.controls)
+
     def test_identical_dialogs_arbitrated_by_body(self):
         f = modal()
         for body, expected in (("该账号从另一台设备登录", "conflict"), ("网络波动", "notice"),

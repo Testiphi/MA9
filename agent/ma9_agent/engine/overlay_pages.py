@@ -35,7 +35,7 @@ _EXIT_CONFIRM = re.compile(r"退出游戏|确定退出|是否退出|离开游戏
 _NO_MORE_REWARDS = re.compile(r"(?:目前)?没有更多可获得(?:的)?奖励")
 _CONTINUE_FORBID = re.compile(
     r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
-    r"广告|观看|花费|消耗|刷新|开包|抽奖|售价|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
+    r"广告|观看|花费|消耗|刷新|开包|抽奖|价格|售价|付费|消费|PRICE|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
 )
 REVEAL_PROMPTS = frozenset({"点击任意位置跳过", "点击任意位置继续", "点按任意位置继续"})
 _REVEAL_FORBID = re.compile(
@@ -418,6 +418,10 @@ def _continue_play_notice(obs: Observation) -> PageRead | None:
     btn = obs.button({"继续游戏", "继续游玩"}, (320, 420, 960, 620), anchor="center", v_anchor="center", threshold=0.80)
     if btn is None or (obs.frame is not None and not _safe_close_point(obs.frame, btn.point)):
         return None
+    # A lone 继续游玩 button cannot supply the question it answers.
+    body = "".join(w.text for w in obs.evidence.words if w.score >= .80 and w.y < btn.point[1] - btn.size[1] / 2)
+    if not _CONTINUE_PLAY.search(body):
+        return None
     return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"),
                     {"关闭": Control(btn.label, btn.point, btn.size)})
 
@@ -517,7 +521,7 @@ def notice(obs: Observation):
         return None
     if network := obs.once(channel.network_notice):
         return network
-    if obs.once(channel.system_message) or (obs.frame is not None and obs.once(channel.system_title)):
+    if obs.once(channel.system_message):
         return None
     if "补充票券" in obs.text:
         return None
@@ -529,6 +533,8 @@ def notice(obs: Observation):
         for reader in (_continue_play_notice, _exit_confirm_notice, _no_more_rewards_notice):
             if hit := reader(obs):
                 return hit
+    if obs.frame is not None and obs.once(channel.system_title):
+        return None
     if not popup or popup.kind not in _NOTICES or league_change(obs) or _ELSEWHERE.search(obs.text):
         return None
     control = _icon("X", popup.target) if (popup.action == Action.CLICK_CLOSE_X and popup.target) else _labelled(
