@@ -2,6 +2,7 @@ package com.ma9.host.overlay
 
 import android.content.Context
 import android.graphics.Typeface
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -20,7 +21,9 @@ internal class DockBallView(
     private val orbView: FrameLayout
     private val labelView: TextView
     private val subDot: View
-    private var lastBallDpi = 0
+    private var ballDisplay = context.resources.displayMetrics.let {
+        OverlayDisplayGeometry.DisplayBounds(it.widthPixels, it.heightPixels, it.densityDpi)
+    }
 
     init {
         root = FrameLayout(context).apply {
@@ -36,7 +39,6 @@ internal class DockBallView(
         }
         labelView = TextView(context).apply {
             text = "M9"
-            textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
             gravity = Gravity.CENTER
@@ -48,25 +50,32 @@ internal class DockBallView(
         subDot = View(context).apply {
             background = OverlayTheme.circleBg(context, OverlayTheme.STATE_IDLE, OverlayTheme.BG_BALL, 1f)
         }
+        applySize(ballDisplay.dp(40f))
         orbView.addView(labelView)
         root.addView(orbView)
         root.addView(subDot)
     }
 
     fun resize(display: OverlayDisplayGeometry.DisplayBounds, sizePx: Int) {
-        if (lastBallDpi == display.densityDpi) return
-        lastBallDpi = display.densityDpi
+        if (ballDisplay.densityDpi == display.densityDpi && root.layoutParams.width == sizePx) return
+        ballDisplay = display
+        applySize(sizePx)
+    }
+
+    private fun applySize(sizePx: Int) {
         root.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
-        val dot = display.dp(8f)
+        orbView.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        val dot = ballDisplay.dp(8f)
         subDot.layoutParams = FrameLayout.LayoutParams(dot, dot, Gravity.TOP or Gravity.END).apply {
-            topMargin = display.dp(2f)
+            topMargin = ballDisplay.dp(2f)
             marginEnd = topMargin
         }
         updateLabelSize()
     }
 
     private fun updateLabelSize() {
-        labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f
+        val sizePx = ballDisplay.dp(if (labelView.text.length >= 3) 10f else 11.5f)
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx.toFloat())
     }
 
     fun render(state: HostRunState, queueIndex: Int, queueTotal: Int) {
