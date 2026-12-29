@@ -20,6 +20,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+// null means no external event since binding. Never retain unrelated application names.
+internal fun startupEventPackage(previous: String?, host: String, hostVisible: Boolean, pkg: String?, cls: String?): String? =
+    when {
+        pkg.isNullOrBlank() -> previous
+        pkg == host && (previous == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> previous
+        pkg in BoundGameClient.MAINLAND_CHANNELS -> pkg
+        else -> "<other>"
+    }
+
 // The host's focusable overlay can emit a window change when opening or closing the IME.
 // A real keyboard/system package still goes through the normal foreground check.
 internal fun accessibilityWindowIdentity(
@@ -82,24 +91,28 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
+        observedPkg = null
         runCatching {
             serviceInfo = serviceInfo?.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             }
         }
+        instance = this
         notifyConnectionChanged(true)
     }
 
     @Volatile internal var foregroundWindow = ""
         private set
+    @Volatile internal var observedPkg: String? = null
+        private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        // Only window identity. Never request the view tree or retain other package names.
+        val pkg = event.packageName?.toString()
+        val cls = event.className?.toString()
+        observedPkg = startupEventPackage(observedPkg, packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(
-            foregroundWindow, packageName, MainActivity.isForeground,
-            event.packageName?.toString(), event.className?.toString(),
+            foregroundWindow, packageName, MainActivity.isForeground, pkg, cls,
         )
         if (foregroundWindow in BoundGameClient.MAINLAND_CHANNELS) lastObservedTargetPackage = foregroundWindow
     }
@@ -120,6 +133,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        observedPkg = null
         foregroundWindow = ""
         releaseAllTouches()
         if (instance === this) {

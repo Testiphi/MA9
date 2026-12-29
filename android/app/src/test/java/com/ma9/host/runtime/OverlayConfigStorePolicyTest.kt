@@ -1,12 +1,68 @@
 package com.ma9.host.runtime
 
 import android.content.SharedPreferences
+import com.ma9.host.runtime.OverlayConfigStore.HomePreset
+import com.ma9.host.service.Ma9ForegroundService.StatusSnapshot
+import com.ma9.host.ui.HomeTrialLimit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayConfigStorePolicyTest {
+    @Test
+    fun trialTimerArmsOnceAndNeverFollowsTheNextRunOrACustomQueue() {
+        val run = StatusSnapshot(HostRunState.RUNNING, "multiplayer", "trial", null, "", "", true, 1, 1)
+        var starts = 0
+        var closes = 0
+        fun timer() = HomeTrialLimit("trial", { starts++ }, { closes++ })
+        val limit = timer()
+        limit(run.copy(state = HostRunState.STOPPED))
+        assertEquals(0, starts)
+        limit(run)
+        limit(run.copy(state = HostRunState.PAUSED))
+        limit(run)
+        assertEquals(1, starts)
+        assertEquals(0, closes)
+        limit(run.copy(state = HostRunState.STOPPED))
+        limit(run)
+        assertFalse(limit.close())
+        timer()(run.copy(queueTotal = 2))
+        timer()(run.copy(activeTaskLabel = "classic"))
+        assertEquals(1, starts)
+        assertEquals(3, closes)
+    }
+
+    @Test
+    fun homeShortcutsIgnoreSavedLootAndCustomRoundsWithoutChangingOverlayOrder() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.applyPreset("clear")
+        val order = listOf("daily_loot", "mp_trial", "mp_classic")
+        order.forEach { store.setTaskChecked(it, true) }
+        store.setBusinessTaskOrder(order)
+        store.setMpMode("mp_trial", "race")
+        store.setMpRoundsMode("mp_trial", "custom")
+        store.setMpCustomRounds("mp_trial", 17)
+        store.accountConflictPolicy = "stop"
+        val saved = OverlayConfigStore.serializeQueue(store.buildCheckedQueue())
+        fun checkTask(preset: HomePreset, id: String, event: String?, rounds: Int, limit: Long = 0) {
+            val task = store.homeTask(preset)
+            assertEquals(id, task.taskId)
+            assertEquals("race", task.params.getString("mode"))
+            assertEquals(event, task.params.opt("event"))
+            assertEquals(rounds, task.params.getInt("rounds"))
+            assertEquals(limit, preset.limitMs)
+            assertEquals("stop", task.params.getString("account_conflict_policy"))
+            assertFalse(task.params.has("custom_rounds"))
+            assertFalse(task.params.has("scope"))
+        }
+        checkTask(HomePreset.TRIAL_TWO_HOURS, "multiplayer", "trial", -1, 7_200_000L)
+        checkTask(HomePreset.LOOT_ONE, "daily_loot", null, 1)
+        checkTask(HomePreset.TRIAL_ONE, "multiplayer", "trial", 1)
+        checkTask(HomePreset.CLASSIC_ONE, "multiplayer", "classic", 1)
+        assertEquals(saved, OverlayConfigStore.serializeQueue(store.buildCheckedQueue()))
+    }
+
     @Test
     fun experienceModeRequiresExplicitLocalOptInAndUsesTheSavedChoice() {
         val prefs = InMemorySharedPreferences()

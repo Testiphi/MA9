@@ -16,6 +16,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.View
@@ -38,14 +40,13 @@ import com.ma9.host.input.InputMode
 import com.ma9.host.overlay.InputModeSelector
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
-import com.ma9.host.overlay.FloatingOverlayController
-import com.ma9.host.overlay.OverlayCycleHelper
 import com.ma9.host.overlay.OverlayPrefs
 import com.ma9.host.overlay.OverlayTheme
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.OverlayConfigStore.HomePreset
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.service.Ma9ForegroundService
@@ -382,30 +383,10 @@ class MainActivity : AppCompatActivity() {
                     .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
             )
         }
-        btnLootRaceOne.setOnClickListener {
-            launchTaskWithFeedback(
-                "daily_loot",
-                JSONObject().put("mode", "race").put("rounds", 1)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
-        }
-        btnMpTrialContinuous.setOnClickListener {
-            launchTrialContinuousCycle()
-        }
-        btnMpTrialLive.setOnClickListener {
-            launchTaskWithFeedback(
-                "multiplayer",
-                JSONObject().put("mode", "race").put("event", "trial").put("rounds", 1)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
-        }
-        btnMpClassicLive.setOnClickListener {
-            launchTaskWithFeedback(
-                "multiplayer",
-                JSONObject().put("mode", "race").put("event", "classic").put("rounds", 1)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
-        }
+        btnLootRaceOne.setOnClickListener { launchHomeTask(HomePreset.LOOT_ONE) }
+        btnMpTrialContinuous.setOnClickListener { launchHomeTask(HomePreset.TRIAL_TWO_HOURS) }
+        btnMpTrialLive.setOnClickListener { launchHomeTask(HomePreset.TRIAL_ONE) }
+        btnMpClassicLive.setOnClickListener { launchHomeTask(HomePreset.CLASSIC_ONE) }
 
         // Rule Pack Dual-Channel Hot-Update Controls
         findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener { button ->
@@ -885,40 +866,12 @@ class MainActivity : AppCompatActivity() {
         rootScroll.smoothScrollTo(0, cardPermissions.top)
     }
 
-    private fun launchTrialContinuousCycle() {
-        val snap = Ma9ForegroundService.currentSnapshot
-        if (!snap.projectionReady) {
-            Toast.makeText(this, "请先点「授权屏幕捕获」", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!Ma9Application.inputRouter.isReady()) {
-            showMissingInput()
-            return
-        }
-        if (snap.state == HostRunState.RUNNING ||
-            snap.state == HostRunState.PAUSED ||
-            snap.state == HostRunState.WAITING_INPUT
-        ) {
-            Toast.makeText(this, "请先点「■ 停止」结束当前任务", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (snap.state == HostRunState.STOPPING) {
-            Toast.makeText(this, "正在收尾，请稍候 1 秒", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val payload = OverlayCycleHelper.buildTrialContinuousPayload(OverlayConfigStore(this))
-        if (FloatingOverlayController.dispatchInteractiveBasicCycle(payload)) {
-            Toast.makeText(
-                this,
-                "▶ 已启动：${OverlayCycleHelper.LABEL_TRIAL_CONTINUOUS}（请切回游戏查看）",
-                Toast.LENGTH_SHORT,
-            ).show()
-        } else {
-            Toast.makeText(this, "悬浮窗初始化中，请稍候 1 秒重试", Toast.LENGTH_SHORT).show()
-        }
+    private fun launchHomeTask(preset: HomePreset) {
+        val task = OverlayConfigStore(this).homeTask(preset)
+        launchTaskWithFeedback(task.taskId, task.params, preset.limitMs)
     }
 
-    private fun launchTaskWithFeedback(taskId: String, params: JSONObject) {
+    private fun launchTaskWithFeedback(taskId: String, params: JSONObject, limitMs: Long = 0) {
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
         if (taskId != "webhook_test" && !snap.projectionReady) {
@@ -943,12 +896,14 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "正在收尾，请稍候 1 秒", Toast.LENGTH_SHORT).show()
             return
         }
-        Toast.makeText(this, "▶ 已启动：$label（请切回游戏查看）", Toast.LENGTH_SHORT).show()
+        val title = if (limitMs > 0) "连续挂多人中（2 小时）" else label
+        Toast.makeText(this, "▶ 已启动：$title（请切回游戏查看）", Toast.LENGTH_SHORT).show()
         startService(Intent(this, Ma9ForegroundService::class.java).apply {
             action = Ma9ForegroundService.ACTION_RUN_TASK
             putExtra(Ma9ForegroundService.EXTRA_TASK_ID, taskId)
             putExtra(Ma9ForegroundService.EXTRA_PARAMS_JSON, params.toString())
         })
+        if (limitMs > 0) watchHomeTrial(label, limitMs)
     }
 
     private fun renderStatusBanner(snap: Ma9ForegroundService.StatusSnapshot) {
@@ -1137,5 +1092,57 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdownNow()
         updateExecutor.shutdownNow()
         super.onDestroy()
+    }
+}
+
+// The standalone engine's available-fuel budget can last six hours. Keep this cap
+// independent of the Activity lifecycle and cancel it when the accepted run ends.
+private fun watchHomeTrial(label: String, limitMs: Long) {
+    val handler = Handler(Looper.getMainLooper())
+    lateinit var limit: HomeTrialLimit
+    limit = HomeTrialLimit(label, onStart = {
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            if (limit.close() && Ma9ForegroundService.isTaskRunning) {
+                EmergencyStopBus.triggerStop("多人中已到 2 小时上限")
+            }
+        }, limitMs)
+    }, onClose = {
+        Ma9ForegroundService.removeStatusListener(limit)
+        handler.removeCallbacksAndMessages(null)
+    })
+    handler.postDelayed({ limit.close() }, 5_000L) // Disarm if the service rejects the request.
+    Ma9ForegroundService.addStatusListener(limit)
+}
+
+internal class HomeTrialLimit(
+    private val label: String,
+    private val onStart: () -> Unit,
+    private val onClose: () -> Unit,
+) : (Ma9ForegroundService.StatusSnapshot) -> Unit {
+    private var started = false
+    private var closed = false
+
+    @Synchronized override fun invoke(snap: Ma9ForegroundService.StatusSnapshot) {
+        if (closed) return
+        if (snap.state == HostRunState.IDLE || snap.state == HostRunState.STOPPED) {
+            if (started) close()
+            return
+        }
+        if (snap.state == HostRunState.STOPPING || snap.queueTotal != 1 ||
+            snap.activeTaskId != "multiplayer" || snap.activeTaskLabel != label) {
+            close()
+            return
+        }
+        if (started) return
+        started = true
+        onStart()
+    }
+
+    @Synchronized fun close(): Boolean {
+        if (closed) return false
+        closed = true
+        onClose()
+        return true
     }
 }
