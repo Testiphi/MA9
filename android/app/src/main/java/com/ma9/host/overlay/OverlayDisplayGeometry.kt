@@ -154,7 +154,7 @@ internal object OverlayDisplayGeometry {
 
     fun computeBallRect(display: DisplayBounds, onRightEdge: Boolean, yRatio: Float?): PanelRect {
         val size = display.dp(40f)
-        val (x, y) = computeBallPosition(display, onRightEdge, yRatio, size)
+        val (x, y) = OverlayDisplayGeometry.computeBallPosition(display, onRightEdge, yRatio, ballSizePx = size)
         val (cx, cy) = clampToScreen(display, x, y, size, size)
         return PanelRect(cx, cy, size, size, display.isLandscape, false)
     }
