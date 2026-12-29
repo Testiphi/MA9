@@ -87,12 +87,14 @@ def pulsed_detail_ticket_digit(patch, template, bounds) -> bool:
     original, expected = patch[b:d, a:r], template[b:d, a:r]
     if original.size == 0 or int(original.max()) - int(original.min()) < 24:
         return False
-    if (cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED).item() < 0.985
-            or cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() < 0.98):
+    if cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED).item() < 0.985:
         return False
     pb, pg, pr = (patch[:, :, i].astype(float) for i in range(3))
     pulse_bg = (pb >= 18) & (pg >= 235) & (abs(pr - 195 - (pb - 18) * 60 / 237) <= 18)
-    return bool(pulse_bg.size and float(pulse_bg.mean()) >= 0.45)
+    # Only a bright, neutralising lime pulse can soften the numeral edges.
+    minimum = .97 if (pulse_bg & (pb >= 110)).mean() >= .45 else .98
+    return bool(pulse_bg.mean() >= .45 and not ((pb > 155) & (pb - pr > 90)).any()
+                and cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() >= minimum)
 
 
 
@@ -102,9 +104,9 @@ def ticket_start_bounds(layout):
     return layout.bounds_ltrb_to_canvas(bounds, "right", v_anchor="bottom")
 
 
-def ticket_start_scales(frame, layout, detail, uniform):
+def ticket_start_scales(frame, layout, detail, uniform, *, single=False):
     """Measure additional X/Y scales from the anchored Start button surface."""
-    if not (detail and layout.is_ultrawide and (layout.safe_inset_left or layout.safe_inset_right)):
+    if not (detail and layout.is_ultrawide):
         return uniform
 
     import cv2
@@ -125,7 +127,10 @@ def ticket_start_scales(frame, layout, detail, uniform):
     width, height = buttons[0]
     # Use the 720p Start button interior as the glyph scale reference.
     # Only geometry changes: the full template and its digit must still pass.
-    return uniform + ((int(width) / 255, int(height) / 79),)
+    # A pulse can light one extra antialiased column. Free starts still
+    # require one independently measured prefix scale.
+    widths = (int(width),) if single else (int(width), int(width) - 1)
+    return uniform + tuple((w / 255, int(height) / 79) for w in widths)
 
 
 def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
@@ -147,7 +152,7 @@ def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
     roi = canvas[ry0:ry1, rx0:rx1]
     matches = []
     uniform = screen._tall_scales(canvas)
-    candidates = ticket_start_scales(canvas, layout, True, uniform)
+    candidates = ticket_start_scales(canvas, layout, True, uniform, single=True)
     # A measured surface fixes the magnification independently of the numeral.
     for scale in candidates[len(uniform):] or uniform:
         sample = screen._scaled_template(directory, "start_one", scale)

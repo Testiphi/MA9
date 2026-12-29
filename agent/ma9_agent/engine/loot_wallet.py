@@ -153,11 +153,13 @@ def reconcile_loot_coins(memo, before, after, coins):
     base = memo.result.get("offer_base")
     if type(base) is int and 0 < base <= 20_000:
         return base
-    if (getattr(memo, "passive_awards", None) == (0, 0) and not getattr(memo, "awards_uncertain", True)
-            and before and after and all(type(n) is int for n in (coins, before[1], after[1]))):
+    awards = getattr(memo, "passive_awards", None)
+    if (awards and awards[1] == 0 and not getattr(memo, "awards_uncertain", True)
+            and before and after and all(type(n) is int and n >= 0 for n in (*before, *after))
+            and after[0] - before[0] == awards[0]):
         delta = after[1] - before[1]
-        # A rolling counter ends in a partial digit. A neat result, small
-        # rounding difference or multi-race balance jump is not an animation.
-        if coins % 10 and delta % 100 == 0 and 0 < coins < delta <= min(2 * coins, 20_000):
+        # A one-unit discrepancy can carry over from a prior uncertain wallet.
+        # It does not establish that the reward was still counting up.
+        if 0 < delta <= 20_000 and (coins is None or (type(coins) is int and 0 <= coins < delta - 1)):
             return delta
     return coins

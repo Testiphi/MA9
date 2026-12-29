@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import cv2
 import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import center, compact
-from ..viewport import layout_of_frame
+from ..viewport import capture_overlay, layout_of_frame
 from .evidence import Control, Observation
 
 _TRADE_CAPTION_RE = re.compile(r"^交易价格[:：]?$")
@@ -64,6 +65,41 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     dark_ink = (b <= 115) & (g <= 115) & (r <= 115) & (abs(r - b) <= 35)
     neutral = (abs(r - g) <= 25) & (abs(g - b) <= 25)
     return float(white.mean()) >= 0.42 and float((white | dark_ink | neutral).mean()) >= 0.88
+
+
+def recover_receipt_continue(obs, read_line):
+    """Recover a missed white caption without replacing any full-screen evidence."""
+    frame = obs.frame
+    if (frame is None or not read_line or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or not obs.has("获得了这些奖励", "图纸") or _FORBID_REAL_MONEY_RE.search(obs.text)
+            or re.search("蓝币|广告|花费|消耗|补充", obs.text)):
+        return obs
+    height, width = frame.shape[:2]
+    top = round(height * .83)
+    white = cv2.inRange(frame[top:], (205,)*3, (255,)*3)
+    # Fill the caption, then isolate the solid rectangle from decorative rays.
+    for op, h, w in ((cv2.MORPH_CLOSE, .004, .075), (cv2.MORPH_OPEN, .08, .16)):
+        kernel = np.ones((round(height*h) | 1, round(height*w) | 1), np.uint8)
+        white = cv2.morphologyEx(white, op, kernel)
+    faces = [(x, top+y, w, h) for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:].tolist()
+             if x > .6*width and .2*height < w < .5*height and h < .16*height and area > .96*w*h]
+    if len(faces) != 1:
+        return obs
+    x, y, w, h = faces[0]
+    cover = capture_overlay(frame)
+    if (cover and cover[0] < x+w and cover[2] > x and cover[1] < y+h and cover[3] > y
+            or any(obs.evidence.region((x, y, x+w, y+h), 0))
+            or has_blue_token_pixels(frame, faces[0], step_x=1, step_y=1, min_hits=5)[0]):
+        return obs
+    face = frame[y:y+h, x:x+w]
+    a, b, iw, ih = cv2.boundingRect(cv2.inRange(face, (0,)*3, (155,)*3))
+    if not (.17*w < iw < .48*w and .22*h < ih < .62*h
+            and abs(2*a+iw-w) < .1*w and abs(2*b+ih-h) < .16*h):
+        return obs
+    rows = read_line(cv2.bitwise_not(face), (0, 0, w, h))
+    if not rows or len(rows) != 1 or compact(rows[0]["text"]) != "继续" or rows[0]["confidence"] < .95:
+        return obs
+    return replace(obs, rows=(*obs.rows, dict(rows[0], box=(x+a, y+b, iw, ih))))
 
 
 def single_receipt_continue(obs: Observation, button: Control) -> bool:

@@ -231,6 +231,7 @@ class GallerySweep:
                 return self._unsettled()
             after = _gallery_strip(frame)
             if turn or capture_overlay(frame) != capture_overlay(seen.obs.frame):
+                shift = None  # No comparable single drag across a trim or overlay change.
                 break
             shift = horizontal_shift(before, after, p1[0] - p2[0])
             trim = correction(frame, p1, p2, shift)
@@ -251,7 +252,13 @@ class GallerySweep:
             p1, p2, duration_ms = trim
         host.observer.invalidate_cache()
         if before is not None and after is not None and before.shape == after.shape:
-            if float(cv2.absdiff(before, after).mean()) < 2.2:
+            # Align sub-slot jitter before measuring glow across the whole strip.
+            stationary = shift is not None and abs(shift) <= .003 * before.shape[1]
+            if stationary and shift:
+                width = before.shape[1] - abs(shift)
+                left, right = max(shift, 0), max(-shift, 0)
+                before, after = before[:, left:left+width], after[:, right:right+width]
+            if cv2.absdiff(before, after).mean() < (8 if stationary else 2.2):
                 self.direction *= -1
                 self.edges += 1
                 if self.edges >= 2:

@@ -43,7 +43,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_trade import receipt_stats, reveal_trade_pairs, single_receipt_continue
+from .receipt_trade import receipt_stats, recover_receipt_continue, reveal_trade_pairs, single_receipt_continue
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -428,6 +428,9 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
     button = _continue(obs, "继续", "领取", "下一步")
+    if not button:
+        obs = recover_receipt_continue(obs, read_line)
+        button = _continue(obs, "继续")
     if not button:
         return None
     titles = _token_titles(obs)
