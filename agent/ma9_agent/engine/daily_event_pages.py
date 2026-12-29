@@ -1,20 +1,7 @@
-"""Declarative ``PagePack("daily_events")`` for Condition Events, Daily Car Hunt & Class Cups.
-
-Pure engine page readers with zero legacy runner imports:
-1. ``condition_event_hub``: Long-title (``x<=980``) Daily Condition Event hub (e.g.
-   PS Dragon ``试驾赛事`` / ``惊艳亮相``) with dual-condition card parsing, repeat-arrow
-   normalization, physical blue/red lock badges, ticket balance/cost, and safe ``比赛`` CTA.
-2. ``daily_hunt_hub``: Daily Car Hunt hub (e.g. ``寻车赛事：Nissan Z GT4``) parsing
-   ``hunt_badges``, ticket cost, and strictly blocking Pass-gated ``购买赛季通行证`` hubs
-   (zero ``选车`` control, never explaining ``购买``).
-3. ``daily_cups_hub``: Daily Class Cup hub (``D/C/B/A/S级杯``) with template-verified
-   blue-token reward caption explanations, 3-car win goal parsing, ranking-tab switch,
-   and strict 1-ticket / zero-refill safety.
-4. ``daily_event_garage``: Event car-selection carousel distinct from MP and Loot garages.
-"""
+"""Daily condition, hunt and class cup readers, including gallery and garage controls."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 import re
@@ -45,20 +32,8 @@ from .resource_pack import ResourceResolver
 _PASS_LOCK_RE = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通行证")
 _REFILL_OVERLAY_RE = re.compile(r"补充票券|补满票券|购买票券|补充活动票")
 _CUP_TITLE_RE = re.compile(r"([DCBAS])级杯")
-_EVENT_GARAGE_MARKERS = (
-    *screen.HUNT_TITLES,
-    "试驾赛事",
-    "惊艳亮相",
-    "条件赛",
-    "每日条件",
-    "单人奖励",
-    "赛事门票",
-    "D级杯",
-    "C级杯",
-    "B级杯",
-    "A级杯",
-    "S级杯",
-)
+_EVENT_GARAGE_MARKERS = (*screen.HUNT_TITLES, "试驾赛事", "惊艳亮相", "条件赛", "每日条件",
+                         "单人奖励", "赛事门票", "D级杯", "C级杯", "B级杯", "A级杯", "S级杯")
 
 
 def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict, ...]) -> list[dict]:
@@ -455,6 +430,28 @@ class HuntEntry(Control):
                 and self.title == other.title and super().same(other))
 
 
+def _hunt_status_row(obs, layout, read_part):
+    """Prove the host's top-centre status text, never an in-game confirmation."""
+    status = "[寻车赛事]未能确认任务安全完成,请核对当前页面"
+    w, h = layout.canvas_width, layout.canvas_height
+    band = (w//4, round(.072*h), w//2, round(.065*h))
+    x, y, width, height = band
+    area = x, y, x+width, y+height
+    candidates = [r for r in obs.rows if screen.region([r], area, .95)]
+    if len(candidates) != 1 or positive_spend_modal(obs):
+        return None
+    row = candidates[0]
+    text = screen.compact(row["text"])
+    if text != status:
+        # The gallery atlas may clip the toast too. Never trust its prefix alone.
+        if not (text.startswith("[寻车赛事]未能确认任务") and status.startswith(text) and callable(read_part)):
+            return None
+        lines = read_part(obs.frame, band)
+        if not lines or len(lines) != 1 or screen.text_in(lines, area, .95) != status:
+            return None
+    return row if assess_risk(obs.rows, obs.frame, explained=(row,)).level == Risk.CLEAR else None
+
+
 def _trial_poster_entry(obs, btn, area):
     """Allow only navigation from the exact trial introduction, including a wrapped last character."""
     if not obs.complete or obs.ocr_reused or obs.reused_from is not None or positive_spend_modal(obs):
@@ -469,6 +466,10 @@ def _trial_poster_entry(obs, btn, area):
         first, last = sorted((r["box"] for r in copy), key=lambda b: b[1])
         if abs(first[0]-last[0]) > first[3]/2 or not .65*first[3] <= last[1]-first[1] <= 1.45*first[3]:
             return False
+    return _green_entry(obs, btn)
+
+
+def _green_entry(obs, btn):
     faces = footer_faces(obs.frame)
     if len(faces) != 1:
         return False
@@ -501,8 +502,21 @@ def match_gallery_daily_entry(
     trial_area = None
     title = None
     if ranking or car_name is not None or hunt_any:
-        title = hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
-                                   read_line=read_line, read_part=read_part)
+        def read_heading(frame, roi):
+            # Both the atlas and the standard retry can cut a wrapped model mid-word.
+            x, y, w, h = roi
+            right = layout.active_left + round(.72 * layout.active_width)
+            return read_part(frame, (x, y, max(w, right-x), h))
+
+        evidence = obs
+        if not ranking and "[寻车赛事]未能确认任务" in obs.text:
+            status = _hunt_status_row(obs, layout, read_part)
+            if status is None:
+                return None
+            evidence = replace(obs, rows=tuple(r for r in obs.rows if r is not status))
+        reader = read_heading if callable(read_part) and layout.is_ultrawide and not ranking else read_part
+        title = hunt_gallery_title(evidence, ranking=ranking, car_name=car_name, vehicles=vehicles,
+                                   read_line=read_line, read_part=reader)
         if not title:
             return None
     elif cup_grade is not None:
@@ -528,6 +542,8 @@ def match_gallery_daily_entry(
     if not btn or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
         return None
     if title:
+        if (evidence is not obs or any(t.text == "领取" for t in obs.evidence.words)) and not _green_entry(obs, btn):
+            return None
         if button_risk(obs, btn.point, label=btn.label):
             return None
         return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
@@ -543,34 +559,12 @@ def build_daily_events_page_pack(
     covers_loot: bool = True,
 ) -> PagePack:
     """Composable ``PagePack`` for Daily Condition Events, Daily Car Hunt & Class Cups."""
-    veh = _load_vehicles(root)
+    hub_args = dict(root=root, data_root=data_root, read_line=read_line, read_part=read_part, vehicles=_load_vehicles(root))
     garage_covers = frozenset({"menu", "loot_garage"}) if covers_loot else frozenset({"menu"})
     pages = (
-        PageSpec(
-            "condition_event_hub",
-            partial(condition_event_hub, root=root, data_root=data_root, read_line=read_line, read_part=read_part, vehicles=veh),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
-        PageSpec(
-            "daily_hunt_hub",
-            partial(daily_hunt_hub, root=root, data_root=data_root, read_line=read_line, read_part=read_part, vehicles=veh),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
-        PageSpec(
-            "daily_cups_hub",
-            partial(
-                daily_cups_hub,
-                root=root,
-                data_root=data_root,
-                read_line=read_line,
-                read_part=read_part,
-                vehicles=veh,
-            ),
-            covers=frozenset({"menu"}),
-            rotating=True,
-        ),
+        PageSpec("condition_event_hub", partial(condition_event_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
+        PageSpec("daily_hunt_hub", partial(daily_hunt_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
+        PageSpec("daily_cups_hub", partial(daily_cups_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
         PageSpec(
             "daily_event_garage",
             partial(daily_event_garage, root=root, read_line=read_line),
