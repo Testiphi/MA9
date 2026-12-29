@@ -76,6 +76,19 @@ def _home_rank(sample, target):
     return (badge.text if re.fullmatch(r"第[1-9][0-9]{0,5}名", badge.text) else None), cy
 
 
+def _same_unranked_badge(frames, box):
+    """Compare stationary lettering under a brightness sweep, only for a no-input stop."""
+    import cv2
+
+    y, x, w, h = box
+    if x < 0 or y < 0 or any(y+h > f.shape[0] or x+w > f.shape[1] for f in frames):
+        return False
+    patches = [cv2.cvtColor(f[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY) for f in frames]
+    # Normalized correlation is undefined for a flat template. Require visible contrast in both.
+    return (all(p.std() >= 40 for p in patches)
+            and cv2.matchTemplate(*patches, cv2.TM_CCOEFF_NORMED).item() >= .90)
+
+
 def _ranked_home_pair(first, before, second, after, *, qualification=False):
     """Accept a stable arena rank, or explicit non-participation, without entering a qualifier."""
     from .gauntlet_daily_fsm import GauntletScreenState
@@ -93,9 +106,13 @@ def _ranked_home_pair(first, before, second, after, *, qualification=False):
     rank, cy = _home_rank(first, target)
     x, y = target
     other, other_y = _home_rank(second, target)
+    frames = first.frame, second.frame
     if (not rank or other != rank or abs(other_y-cy) > 4
-            or not stable_control((first.frame, second.frame), (y-16, x-30, 60, 32))
-            or not stable_control((first.frame, second.frame), (cy-12, x-54, 108, 24))):
+            or not stable_control(frames, (y-16, x-30, 60, 32))):
+        raise Halt("未连续确认擂台排名，未进入或提交资格赛")
+    badge = (cy-12, x-54, 108, 24)
+    if not stable_control(frames, badge) and (
+            qualification or rank != "unranked" or not _same_unranked_badge(frames, badge)):
         raise Halt("未连续确认擂台排名，未进入或提交资格赛")
     return rank
 

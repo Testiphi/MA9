@@ -42,29 +42,84 @@ class MobileGauntlet(unittest.TestCase):
         self.frame = np.full((720, 1280, 3), 30, np.uint8)
         self.balance = Sample(self.frame, [], 1000, 2000)
 
-    def test_ranked_hub_android_onnx(self):
+    def _hub_fixtures(self):
         from tools.replay_android_ocr import AndroidReplayOcr
+
+        root = Path(__file__).resolve().parents[2]
+        with patch.object(sys, "path", [*sys.path, site.getusersitepackages()]):
+            ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or root.parents[2] / "assets/resource/model/ocr"))
+        return root.parents[1] / "v026_dual_qa_20261229", ocr
+
+    def _preview(self, *observations):
         from ma9_agent.gauntlet_daily_fsm import run_gauntlet_daily_loop
+
+        class Controller(DailyReplay):
+            def capture(self, context):
+                self.captures += 1
+                frame, self.rows = next(sequence)
+                return frame.copy()
+
+            def observe_ocr(self, image, roi):
+                return list(self.rows)
+
+        sequence = iter(observations)
+        controller = Controller([])
+        policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
+                                     inspect_only=True, allow_start_race=False, max_steps=1, claim_daily_chests=False)
+        summary = run_gauntlet_daily_loop(controller, policy, capture_fn=controller.capture, ocr_fn=ranked_ocr,
+                                          sleep=controller.sleep, evidence_dir=None, budget_root=self.config)
+        return summary, controller.clicks
+
+    def _assert_unranked(self, summary, clicks):
+        self.assertEqual((summary.last_screen, summary.status, clicks), ("home_duel_card", "stop_unranked", []))
+        self.assertIsNotNone(summary.blue_tokens_baseline)
+        self.assertEqual(summary.blue_tokens_baseline, summary.blue_tokens_latest)
+        record = dict(mode="preview", completed_challenges=0, pending_challenge=False)
+        self.assertEqual(_ranked_outcome(record, summary), (True, "skipped", "尚未取得擂台排名，未扣券。"))
+
+    def test_unranked_badge_light_sweep_android_onnx(self):
+        from ma9_agent.gauntlet_mobile_ranked import _ranked_home_pair
+        from ma9_agent.viewport import capture_canvas, full_frame_roi
+
+        qa, ocr = self._hub_fixtures()
+        frames = []
+        for name in ("g_launch", "g_hub", "g_end", "gauntlet_result"):
+            frame, _ = capture_canvas(cv2.imread(str(qa / "v3_mumu_5e2ee592" / (name + ".png"))))
+            frames.append((frame, ocr(frame)))
+        for first, second in zip(frames, frames[1:]):
+            self._assert_unranked(*self._preview(first, second))
+
+        def ranked(item):
+            return item[0], [dict(r, text="第63名") if r["text"] == "未取得排名" else r for r in item[1]]
+
+        a, b = frames[1:3]
+        obscured = b[0].copy()
+        x, y, w, h = next(r["box"] for r in b[1] if r["text"] == "未取得排名")
+        obscured[y:y+h, x:x+w] = 0
+        for pair in ((ranked(a), ranked(b)), (a, ranked(b)), (ranked(a), b),
+                     (a, (obscured, b[1])),
+                     (a, (b[0], [r for r in b[1] if r["text"] != "未取得排名"])),
+                     (a, (b[0], b[1] + [word("购买蓝币")]))):
+            summary, clicks = self._preview(*pair)
+            self.assertEqual((summary.status, clicks), ("stop_safety_blocked", []))
+
+        # Qualification would click an unranked card, so it must still require stable pixels.
+        def observed(frame, rows):
+            with patch("ma9_agent.gauntlet_mobile_ranked.ocr_roi", return_value=rows):
+                words = ranked_ocr(None, frame, full_frame_roi(frame))
+            return replace(self.balance, frame=frame, words=words), observe_gauntlet_screen(words, frame=frame)
+
+        pair = (*observed(*a), *observed(*b))
+        self.assertEqual(_ranked_home_pair(*pair), "unranked")
+        with self.assertRaises(Halt):
+            _ranked_home_pair(*pair, qualification=True)
+
+    def test_ranked_hub_android_onnx(self):
         from ma9_agent.mp_hub import read_hub
         from ma9_agent.viewport import capture_canvas
 
-        root = Path(__file__).resolve().parents[2]
-        qa = root.parents[1] / "v026_dual_qa_20261229"
+        qa, ocr = self._hub_fixtures()
         folder = qa / "v2_proactive_matrix_mumu/repro_samples/gauntlet"
-        with patch.object(sys, "path", [*sys.path, site.getusersitepackages()]):
-            ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or root.parents[2] / "assets/resource/model/ocr"))
-        policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
-                                     inspect_only=True, allow_start_race=False, max_steps=1, claim_daily_chests=False)
-
-        def replay(frame, words):
-            class Controller(DailyReplay):
-                def observe_ocr(self, image, roi):
-                    return list(words)
-            controller = Controller([])
-            summary = run_gauntlet_daily_loop(controller, policy, capture_fn=lambda _: frame.copy(),
-                                              ocr_fn=ranked_ocr, sleep=controller.sleep, evidence_dir=None,
-                                              budget_root=self.config)
-            return summary, controller.clicks
 
         for path in (folder / "step6.png", folder / "boundary.png", qa / "w6_y700/hrun.png"):
             frame, _ = capture_canvas(cv2.imread(str(path)))
@@ -73,19 +128,14 @@ class MobileGauntlet(unittest.TestCase):
             for title in ("擂台", "对决"):
                 with self.subTest(frame=path.name, title=title):
                     words = [dict(r, text=title) if r["text"] == "对决" else r for r in rows]
-                    summary, clicks = replay(frame, words)
-                    self.assertEqual((summary.last_screen, summary.status, clicks), ("home_duel_card", "stop_unranked", []))
-                    self.assertIsNotNone(summary.blue_tokens_baseline)
-                    self.assertEqual(summary.blue_tokens_baseline, summary.blue_tokens_latest)
-                    record = dict(mode="preview", completed_challenges=0, pending_challenge=False)
-                    self.assertEqual(_ranked_outcome(record, summary), (True, "skipped", "尚未取得擂台排名，未扣券。"))
+                    self._assert_unranked(*self._preview((frame, words), (frame, words)))
                     ranked = [dict(r, text="第63名") if r["text"] == "未取得排名" else r for r in words]
-                    self.assertEqual(replay(frame, ranked)[1], [target])
+                    self.assertEqual(self._preview((frame, ranked), (frame, ranked), (frame, ranked))[1], [target])
             zone = next(r for r in rows if r["text"] == "赛区V")
             for unsafe in (ranked + [dict(zone, text="赛区IV")], ranked + [word("购买蓝币")],
                            [r for r in ranked if r["text"] != "第63名"],
                            [r for r in ranked if r["text"] != "赛区V"]):
-                summary, clicks = replay(frame, unsafe)
+                summary, clicks = self._preview((frame, unsafe), (frame, unsafe))
                 self.assertEqual(clicks, [])
                 self.assertNotEqual(summary.status, "stop_unranked")
 
