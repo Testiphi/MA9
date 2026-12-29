@@ -1,7 +1,7 @@
 """Unit tests for ``tools/emulator_resolution_matrix.py``.
 
 Covers:
-1. Exact 6-preset device replication matrix (including vivo V2507A 2800x1260@560dpi = 360dp
+1. Device replication matrix (including vivo V2507A 2800x1260@560dpi = 360dp
    landscape height and 19.5:9 cutout safe_inset_left=0/48/72);
 2. Offline verification of 720p normalized canvas, MediaProjection surface parity, DPI-aware
    floating pill / dock ball / expanded panel bounds, protected ROI non-occlusion, and
@@ -43,16 +43,21 @@ def _make_png_bytes(width: int, height: int) -> bytes:
 
 
 class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
-    def test_builtin_six_presets_match_specification(self):
-        self.assertEqual(len(erm.PRESET_MATRIX), 6)
+    def test_builtin_presets_match_specification(self):
         expected = {
             "vivo_1_5k_20_9": (2800, 1260, 560, (0,)),
             "fhd_plus_20_9": (2400, 1080, 480, (0,)),
+            "fhd_2408": (2408, 1080, 480, (0, 44)),
+            "fhd_2376": (2376, 1080, 480, (0,)),
+            "hd_720p_240": (1280, 720, 240, (0,)),
+            "hd_720p_255": (1280, 720, 255, (0, 35)),
+            "hd_720p_320": (1280, 720, 320, (0,)),
             "fhd_19_5_9": (2340, 1080, 480, (0, 48, 72)),
             "fhd_16_9": (1920, 1080, 480, (0,)),
             "qhd_16_9": (2560, 1440, 560, (0,)),
             "y700_16_10": (3040, 1904, 320, (0,)),
         }
+        self.assertEqual(len(erm.PRESET_MATRIX), len(expected))
         for key, (w, h, dpi, insets) in expected.items():
             preset = erm.PRESETS_BY_KEY[key]
             self.assertEqual((preset.width, preset.height, preset.dpi), (w, h, dpi))
@@ -62,18 +67,22 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
         self.assertAlmostEqual(vivo.height_dp, 360.0, places=2)
         self.assertAlmostEqual(vivo.width_dp, 800.0, places=2)
 
-    def test_offline_verify_passes_all_six_presets_and_cutout_insets(self):
+    def test_offline_verify_passes_all_presets_and_cutout_insets(self):
         report = erm.run_offline_verify()
         self.assertTrue(report["ok"], json.dumps(report, ensure_ascii=False, indent=2))
-        self.assertEqual(report["preset_count"], 6)
-        # 5 presets x 1 inset + fhd_19_5_9 x 3 insets (0, 48, 72) = 8 cases
-        self.assertEqual(report["case_count"], 8)
-        self.assertEqual(report["passed_count"], 8)
+        self.assertEqual(report["preset_count"], 11)
+        self.assertEqual(report["case_count"], 17)
+        self.assertEqual(report["passed_count"], 17)
         self.assertEqual(report["failed_count"], 0)
 
         expected_canvases = {
             "vivo_1_5k_20_9": [1600, 720],
             "fhd_plus_20_9": [1600, 720],
+            "fhd_2408": [1605, 720],
+            "fhd_2376": [1584, 720],
+            "hd_720p_240": [1280, 720],
+            "hd_720p_255": [1280, 720],
+            "hd_720p_320": [1280, 720],
             "fhd_19_5_9": [1560, 720],
             "fhd_16_9": [1280, 720],
             "qhd_16_9": [1280, 720],
@@ -90,6 +99,16 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
             if case["display"]["dp_size"][1] > erm.PANEL_LAND_SHORT_SCREEN_DP:
                 self.assertEqual(case["overlay"]["panel_top_collisions"], [])
             self.assertEqual(case["roi_pages"]["checked_count"], len(PAGE_ROI_TABLE))
+
+        for key, offset in (("fhd_2408", 44), ("hd_720p_255", 35)):
+            cases = [c for c in report["cases"] if c["preset"] == key]
+            self.assertEqual([(c["safe_inset_left"], c["safe_inset_right"]) for c in cases],
+                             [(0, 0), (offset, 0), (0, offset)])
+            base, left, right = [c["overlay"]["protected_rois_canvas"] for c in cases]
+            self.assertEqual(left["back_arrow"][0], offset)
+            self.assertEqual(right["back_arrow"], base["back_arrow"])
+            self.assertEqual(left["start_btn"], base["start_btn"])
+            self.assertEqual(right["start_btn"][0], base["start_btn"][0] - offset)
 
     def test_fhd_19_5_9_cutout_insets_shift_left_anchored_back_roi(self):
         preset = erm.PRESETS_BY_KEY["fhd_19_5_9"]
@@ -150,8 +169,8 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
         self.assertEqual(code, 0)
         parsed = json.loads(buf.getvalue())
         self.assertTrue(parsed["ok"])
-        self.assertEqual(parsed["preset_count"], 6)
-        self.assertEqual(parsed["case_count"], 8)
+        self.assertEqual(parsed["preset_count"], 11)
+        self.assertEqual(parsed["case_count"], 17)
 
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
             erm.main(["--live-adb"])
@@ -189,7 +208,7 @@ class EmulatorResolutionMatrixLiveAdbMockTests(unittest.TestCase):
             out_dir = Path(tmp) / "live_out"
             report = erm.run_live_adb_matrix(
                 "127.0.0.1:16384",
-                preset_keys=["vivo_1_5k_20_9", "fhd_19_5_9"],
+                preset_keys=["vivo_1_5k_20_9", "fhd_19_5_9", "fhd_2408"],
                 out_dir=out_dir,
                 settle_seconds=0.25,
                 adb_runner=fake_runner,
@@ -198,15 +217,14 @@ class EmulatorResolutionMatrixLiveAdbMockTests(unittest.TestCase):
             )
 
             self.assertTrue(report["ok"])
-            self.assertEqual(report["completed_presets"], 2)
+            self.assertEqual(report["completed_presets"], 3)
             self.assertEqual(report["diagnose_source"], "injected")
             self.assertTrue(report["reset"]["ok"])
-            self.assertEqual(sleeps, [0.25, 0.25])
-            # 1 inset for vivo_1_5k_20_9 + 3 insets (0/48/72) for fhd_19_5_9 = 4 diagnose calls
-            self.assertEqual(len(diagnose_calls), 4)
+            self.assertEqual(sleeps, [0.25] * 3)
+            self.assertEqual(len({c["out_vis"] for c in diagnose_calls}), 7)
             self.assertEqual(
-                [c["safe_inset_left"] for c in diagnose_calls],
-                [0, 0, 48, 72],
+                [(c["safe_inset_left"], c["safe_inset_right"]) for c in diagnose_calls],
+                [(0, 0), (0, 0), (48, 0), (72, 0), (0, 0), (44, 0), (0, 44)],
             )
             # Final command MUST be wm size reset; wm density reset
             self.assertEqual(
