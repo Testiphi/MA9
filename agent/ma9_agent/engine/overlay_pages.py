@@ -13,6 +13,7 @@ from ..mp_interruptions import (
     QUEUE_EMPTY, _blocked_control, _explicit_control, _match_error_x, empty_queue_notice, server_error_code,
 )
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
+from ..popup_marks import activity_notice
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
 from ..screen_evidence import center, compact, merged, only
@@ -471,6 +472,9 @@ def notice(obs: Observation):
     if "补充票券" in obs.text:
         return None
     popup = obs.once(_popup)
+    if popup and popup.reason == "unresolved_spend_overlay":
+        if hit := activity_notice(obs):
+            return hit
     if not (popup and popup.kind in _PURCHASE and popup.reason != "unresolved_spend_overlay"):
         for reader in (_continue_play_notice, _exit_confirm_notice, _no_more_rewards_notice):
             if hit := reader(obs):
