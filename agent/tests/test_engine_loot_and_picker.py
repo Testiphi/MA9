@@ -348,7 +348,7 @@ class ScrollDriverAndPickerSafetyTests(unittest.TestCase):
         )
         res = picker.pick()
         self.assertEqual(res.status, PickerStatus.READY, res)
-        self.assertEqual(taps, [(320, 310)])  # Only the card body tap, NEVER Start (1110, 650)!
+        self.assertEqual(taps, [(334, 333)])  # Only the card body tap, NEVER Start (1110, 650)!
         self.assertEqual(state["td_switches"], 1)
         self.assertEqual(len(ledger.entries), 0)
         self.assertIsNotNone(res.car)
