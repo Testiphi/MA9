@@ -973,10 +973,27 @@ class SpecialEventSession(DynamicSeasonBase):
     tape_name = "season_special"
     default_hub_price = 0
 
+    def _overview_progress(self) -> bool:
+        if "进程" in screen.text_in(self.rows, self.overview_area((65, 80, 175, 132)), .78):
+            return True
+        # A clipped progress caption needs independent stage and progress evidence.
+        # The featured vehicle and complete condition counter are still mandatory.
+        cards = stage_cards(self.rows, frame=self.frame)
+        if not any(cards.get(n + 1, 0) > x for n, x in cards.items()):
+            return False
+        pct = screen.text_in(self.rows, self.overview_area((50, 115, 185, 168)), .85)
+        count = screen.text_in(self.rows, self.overview_area((180, 140, 475, 192)), .85)
+        m = re.fullmatch(r"[>》]?(\d{1,3})/(\d{2,4})条件", count)
+        if not m or not re.fullmatch(r"\d{1,3}(?:\.\d{1,2})?%", pct):
+            return False
+        done, total = map(int, m.groups())
+        return (0 <= done <= total and 20 <= total <= 999
+                and abs(float(pct[:-1]) - 100 * done / total) <= .08)
+
     def is_overview(self) -> bool:
         if self._car_detail_open() or self._in_car_list():
             return False
-        if "进程" not in screen.text_in(self.rows, self.overview_area((65, 80, 175, 132)), 0.78):
+        if not self._overview_progress():
             return False
         counter_txt = screen.text_in(self.rows, self.overview_area((180, 140, 475, 192)), 0.78)
         if not re.search(r"\d{1,3}/\d{2,4}条件", counter_txt):
@@ -985,7 +1002,7 @@ class SpecialEventSession(DynamicSeasonBase):
 
     def overview(self):
         self.safe()
-        require(self.featured_header(overview=True) and "进程" in self.text, "特殊赛事总览未确认")
+        require(self._overview_progress() and self.featured_header(overview=True), "特殊赛事总览未确认")
         parts = screen.region(self.rows, self.overview_area((180, 140, 475, 192)), 0.85)
         counter = r"[>》]?(\d{1,3})/(\d{2,4})条件"
         pct = re.fullmatch(

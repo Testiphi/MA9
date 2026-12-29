@@ -2091,6 +2091,15 @@ def review_attack_headers(io, sample, obs, strategy_data):
     return obs
 
 
+def _unranked_intro(obs):
+    """An unranked skip needs readable lobby evidence, never just a screen enum."""
+    text = _norm_upper(" ".join(obs.observed_text))
+    return (obs.screen is GauntletScreenState.QUALIFICATION_INTRO
+            and ("未取得排名" in text or "UNRANKED" in text)
+            and ("资格赛" in text or "QUALIFICATION" in text)
+            and not ("防御" in text and "挑战" in text))
+
+
 def _ended_home_pair(io, sample, classify):
     """Wait out the gold button's periodic shine. No target, claim or other input."""
     from .mp_closed import ended_right_card
@@ -2604,7 +2613,8 @@ def run_gauntlet_daily_loop(
                     history.append(dict(step=step_idx, action="inspect_ended_card", reason=stop_reason,
                                         screen=last_screen, starts_race=False, cards=count, reads=reads))
                     break
-                if obs.popup or (obs.screen not in (
+                intro = _unranked_intro(obs)
+                if obs.popup or (not intro and obs.screen not in (
                         GauntletScreenState.HOME_DUEL_CARD, GauntletScreenState.RANKED_LOBBY,
                         GauntletScreenState.CHALLENGE_OPPONENTS, GauntletScreenState.OPPONENT_INFO_MODAL,
                         GauntletScreenState.ATTACK_SQUAD) and not (mobile_ranked and mobile_ranked.accepts_screen(obs))):
@@ -2615,12 +2625,23 @@ def run_gauntlet_daily_loop(
                     raise Halt("对手详情未绑定本轮检查")
                 if review_pending or resume_proof or io.decrease:
                     raise Halt("存在待核对的进度、操控或余额变化")
-                if obs.screen is GauntletScreenState.HOME_DUEL_CARD:
+                if intro or obs.screen is GauntletScreenState.HOME_DUEL_CARD:
                     reject_risk(sample)
                     io.wait(.25)
-                    fresh = io.read("ranked_home_recheck")
+                    fresh = io.read("qualification_recheck" if intro else "ranked_home_recheck")
                     follow = classify(fresh)
                     reject_risk(fresh, popup=follow.popup)
+                    if intro:
+                        if (not _unranked_intro(follow) or follow.popup or io.decrease
+                                or getattr(io, "challenge_debit", None)
+                                or (sample.blue, sample.coins) != (fresh.blue, fresh.coins)
+                                or (obs.selected_zone, obs.tickets_cur, obs.tickets_max)
+                                != (follow.selected_zone, follow.tickets_cur, follow.tickets_max)):
+                            raise Halt("擂台资格赛入口二次核对不一致")
+                        stop_status, stop_reason = "stop_unranked", "qualification_unranked"
+                        history.append(dict(step=step_idx, action="inspect_qualification", reason=stop_reason,
+                                            screen=last_screen, starts_race=False, reads=2))
+                        break
                     rank = _ranked_home_pair(sample, obs, fresh, follow)
                     if io.decrease:
                         raise Halt("擂台入口存在余额变化")
