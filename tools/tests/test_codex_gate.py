@@ -1,7 +1,7 @@
 """Exercise the gate on disposable repositories, without touching the user's index."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import shlex
@@ -109,6 +109,99 @@ class Ownership(Repository):
         self.gate(error="empty")
         self.gate("--base-ref", "HEAD~1", "--max-net-added", "2")
         self.gate("--base-ref", "HEAD~1", "--max-net-added", "1", error="net added 2")
+
+
+class Architecture(Repository):
+    manifest = "android/app/src/main/AndroidManifest.xml"
+
+    def xml(self, body):
+        return ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                + body + '</manifest>')
+
+    def test_head_runtime_sources(self):
+        root = Path(gate.__file__).resolve().parents[1]
+        paths = gate.git(root, "ls-tree", "-rz", "--name-only", "HEAD", "--", "agent/ma9_agent", "android")
+        targets = [p for p in paths.decode().split("\0") if p and gate.architecture_target(p)]
+        self.assertIn(self.manifest, targets)
+        self.assertIn("android/app/build.gradle.kts", targets)
+        self.assertIn("agent/ma9_agent/screen_risk.py", targets)
+        # Read only the selected HEAD blobs, independent of local edits.
+        request = "".join(f"HEAD:{p}\n" for p in targets).encode()
+        blobs = BytesIO(subprocess.check_output(["git", "cat-file", "--batch"], cwd=root, input=request))
+        for path in targets:
+            size = int(blobs.readline().split()[2])
+            gate.check_architecture(path, blobs.read(size).decode("utf-8-sig"))
+            self.assertEqual(blobs.read(1), b"\n")
+
+    def test_runtime_bans(self):
+        for code, reason in (
+            ('["su", "-c", "mkfifo /data/local/tmp/control"]', "daemon FIFO"),
+            ('"app_process"\n"mkfifo /data/local/tmp/pipe"', "daemon FIFO"),
+            ('"screencap /data/local/tmp/frame.png"\n"chmod 666 /data/local/tmp/frame.png"', "screenshot"),
+            ('os.chmod("/data/local/tmp/capture.raw", 0o666)', "screenshot"),
+            ('"chmod 0666 /data/local/tmp/frame.jpg"', "screenshot"),
+            ('open("/dev/input/event2", "wb")', "raw input"),
+            ('FileOutputStream("/dev/input/event0")', "raw input"),
+            ('node = "/dev/input/event3"\nos.open(node, mode)', "raw input"),
+            ('Path("/dev/input/event4").write_bytes(data)', "raw input"),
+            ('"echo data > /dev/input/event1"', "raw input"),
+            ('"wm size 1080x2400"', "wm size"),
+            ('listOf("wm", "size", "reset")', "wm size"),
+            ('listOf("wm", "size", resolution)', "wm size"),
+        ):
+            with self.subTest(code=code):
+                path = "android/src/main/A.kt" if code.startswith(("File", "listOf")) else "agent/ma9_agent/a.py"
+                target = self.write(path, code)
+                self.gate(error=reason)
+                target.unlink()
+
+    def test_gradle_variants(self):
+        for ext, flavors in (("", "root {} nonRoot {}"), (".kts", 'create("root")\ncreate("noRoot")')):
+            with self.subTest(ext=ext):
+                path = "android/app/build.gradle" + ext
+                self.write(path, "android { productFlavors { " + flavors + " } }")
+                self.gate(error="productFlavors")
+                self.write(path, "android { productFlavors { demo {} full {} } }")
+        self.gate()
+
+    def test_manifest_components(self):
+        self.write(self.manifest, self.xml('<uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>'))
+        self.gate(error="KILL_BACKGROUND_PROCESSES")
+        for tag in ("receiver", "service"):
+            with self.subTest(tag=tag):
+                component = f'<{tag} android:exported="true"\n android:name=".Control" />'
+                protected = '<service android:exported="true" android:permission="app.INTERNAL"/>'
+                self.write(self.manifest, self.xml("<application>" + protected + component + "</application>"))
+                self.gate(error="unprotected exported " + tag)
+
+    def test_staged_manifest_cannot_be_hidden(self):
+        self.write(self.manifest, self.xml('<receiver android:exported="true" android:permission=""/>'))
+        self.git("add", self.manifest)
+        self.write(self.manifest, self.xml('<receiver android:exported="false"/>'))
+        self.gate(error="unprotected exported receiver")
+
+    def test_manifest_permission_deleted(self):
+        component = '<receiver android:exported="true"\n{} android:name=".Control"/>'
+        self.write(self.manifest, self.xml(component.format(' android:permission="app.INTERNAL"\n')))
+        self.gate()
+        self.commit()
+        self.write(self.manifest, self.xml(component.format("")))
+        self.gate(error="unprotected exported receiver")
+
+    def test_legal_commands_entries_and_fixtures(self):
+        for path in ("tools/lint.py", "agent/tests/a.py", "agent/ma9_agent/fixtures/a.py",
+                     "android/app/src/androidTest/Test.kt", "android/app/src/test/A.kt"):
+            self.write(path, '"wm size reset"')
+        self.write("agent/ma9_agent/a.py", '# wm size reset\nquery = "wm size"\npath = "/dev/input/event0"\n'
+                   'log = open("diagnostics.txt")\nread_size = ["wm", "size"]')
+        self.write("android/app/src/test/AndroidManifest.xml", self.xml('<receiver android:exported="true"/>'))
+        self.write("android/app/Main.kt", '// wm size 720x1280\nval cmd = "su -c id"\n'
+                   'val file = "chmod 600 /data/local/tmp/screenshot.png"')
+        self.write(self.manifest, self.xml('<application><receiver android:exported="false"/>'
+                   '<service android:exported="true"><intent-filter>'
+                   '<action android:name="android.accessibilityservice.AccessibilityService"/>'
+                   '</intent-filter></service></application>'))
+        self.gate()
 
 
 class StaticScan(Repository):

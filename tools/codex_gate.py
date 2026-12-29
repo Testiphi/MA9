@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 
 MODELS = r"E:\hzz\work\MA9\assets\resource\model\ocr"
@@ -64,9 +65,12 @@ def vision(path):
 
 
 def business(path):
+    return path.startswith(("agent/", "android/")) and non_test(path)
+
+
+def non_test(path):
     name = Path(path)
-    return (path.startswith(("agent/", "android/"))
-            and not {"tests", "test", "androidtest", "testfixtures"}.intersection(path.lower().split("/"))
+    return (not {"tests", "test", "androidtest", "testfixtures"}.intersection(path.lower().split("/"))
             and not name.stem.startswith("test_")
             and not name.stem.endswith(("_test", "Test", "Tests")))
 
@@ -202,7 +206,77 @@ def python_expressions(path, source, lines, added):
     return True
 
 
+def architecture_target(path):
+    name = Path(path)
+    if not non_test(path) or path.startswith("tools/"):
+        return False
+    if {"fixtures", "fixture", "testdata"}.intersection(path.lower().split("/")):
+        return False
+    if name.name == "AndroidManifest.xml" or name.name.startswith("build.gradle"):
+        return True
+    return (path.startswith(("agent/ma9_agent/", "android/"))
+            and name.suffix.lower() in SOURCE | {".aidl", ".cc", ".cxx", ".bash"})
+
+
+def check_manifest(path, source):
+    android = "{http://schemas.android.com/apk/res/android}"
+    try:
+        root = ET.fromstring(source)
+    except ET.ParseError as exc:
+        raise ValueError(f"{path}: invalid manifest: {exc}") from exc
+    for component in root.iter():
+        name = component.get(android + "name", "")
+        if component.tag.startswith("uses-permission") and name == "android.permission.KILL_BACKGROUND_PROCESSES":
+            raise ValueError(f"{path}: KILL_BACKGROUND_PROCESSES")
+        if component.tag not in {"receiver", "service"} or component.get(android + "exported") != "true":
+            continue
+        if component.get(android + "permission", "").strip() not in {"", "@null"}:
+            continue
+        actions = {a.get(android + "name") for a in component.findall("intent-filter/action")}
+        if component.tag == "service" and "android.accessibilityservice.AccessibilityService" in actions:
+            continue
+        raise ValueError(f"{path}: unprotected exported {component.tag} {name}")
+
+
+def check_architecture(path, source):
+    """Inspect the resulting file, including commands split across lines and removed permissions."""
+    if not source or not architecture_target(path):
+        return
+    if Path(path).name == "AndroidManifest.xml":
+        return check_manifest(path, source)
+    raw = re.sub(r"(?m)(?:^|[ \t])(?:#|//).*|/\*[\s\S]*?\*/", " ", source)
+    # Normalize shell strings and argv-style commands without executing anything.
+    code = re.sub(r"""['",]+""", " ", raw).lower()
+
+    def has(pattern):
+        return re.search(pattern, code)
+
+    if Path(path).name.startswith("build.gradle"):
+        if (has(r"\bproductflavors\b") and has(r"\broot(?:ed)?\b")
+                and has(r"\b(?:non?[-_]?root(?:ed)?|unrooted|normal|standard|regular|stock)\b")):
+            raise ValueError(f"{path}: split root productFlavors")
+        return
+    if "/data/local/tmp" in code:
+        if has(r"\b(?:mkfifo|mknod)\b") and has(r"\bsu\s+-c\b|\bapp_process(?:32|64)?\b"):
+            raise ValueError(f"{path}: private root daemon FIFO")
+        if (has(r"\b(?:0o?666|chmod\s+666)\b")
+                and has(r"screencap|screenshot|capture|bitmap|\.png\b|\.jpe?g\b|\.raw\b")):
+            raise ValueError(f"{path}: world-readable screenshot")
+    if "/dev/input/event" in code:
+        # A device path used for enumeration and an unrelated file open are legal.
+        names = re.findall(r"\b(\w+)\s*=\s*(?:(?:file|path)\s*\(\s*)?/dev/input/event", code)
+        device = r"(?:/dev/input/event" + "".join(r"|\b" + n + r"\b" for n in names) + ")"
+        access = r"\b(?:open|openat|fopen|file(?:input|output)stream|randomaccessfile|write\w*)\s*\("
+        if (has(access + r"[^;)]*" + device) or has(device + r"[^;\n]*\.\s*" + access)
+                or has(r"(?:\bsendevent\b|>|of=|\btee\b)\s*" + device)):
+            raise ValueError(f"{path}: raw input event access")
+    wm_args = r"""['"]wm['"]\s*,\s*['"]size['"]\s*,\s*['"$\w]"""
+    if has(r"\bwm\s+size\s+(?:reset\b|\d|[-$%{+])") or re.search(wm_args, raw):
+        raise ValueError(f"{path}: wm size override")
+
+
 def scan(path, source, added, removed):
+    check_architecture(path, source)
     if Path(path).suffix.lower() not in SOURCE:
         return
     lines = source.split("\n")
@@ -271,13 +345,13 @@ def inspect_file(repo, base, path, new=False, tracked=True, cached=False):
     else:
         data = target.read_bytes() if target.is_file() else b""
     if b"\0" in data or "\nBinary files " in patch:
-        if Path(path).suffix.lower() in SOURCE:
+        if Path(path).suffix.lower() in SOURCE or architecture_target(path):
             raise ValueError(f"{path}: binary source")
         return 0
     source = data.decode("utf-8-sig", errors="replace")
     if new:
         count = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
-        if Path(path).suffix.lower() not in SOURCE:
+        if Path(path).suffix.lower() not in SOURCE and not architecture_target(path):
             return count - len(removed)
         added = set(range(1, count + 1))
     scan(path, source, added, removed)
