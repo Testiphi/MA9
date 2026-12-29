@@ -1049,7 +1049,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 )
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
                 val hostForeground = { MainActivity.isForeground }
-                val landscape = { captureManager.captureWidth > captureManager.captureHeight }
+                val landscape = captureManager::refreshGeometryAndCheckLandscape
                 if (needsScreen) {
                     GameRunStart.bringToFront(boundGame, hostForeground, landscape, EmergencyStopBus::isStopping, launch = ::launchGame)
                 }

@@ -1,5 +1,6 @@
 package com.ma9.host.service
 
+import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.input.BoundGameClient
 import org.junit.Assert.*
 import org.junit.Rule
@@ -10,6 +11,52 @@ class GameRunStartTest {
     @get:Rule val temp = TemporaryFolder()
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
+
+    private fun tablet(rotation: Int) = DisplayGeometryResolver.resolve(
+        DisplayGeometryResolver.RawDisplaySnapshot(
+            rotation = rotation, modeWidth = 1904, modeHeight = 3040,
+            realWidth = 1904, realHeight = 3040, // Real size can lag the live rotation.
+        ),
+    )
+
+    @Test fun portraitGrantRefreshesOnceBeforeFirstFrameInEitherStartupWait() {
+        val portrait = tablet(DisplayGeometryResolver.ROTATION_0)
+        val landscape = tablet(DisplayGeometryResolver.ROTATION_90)
+        assertEquals(720 to 1150, portrait.captureWidth to portrait.captureHeight)
+        for (rotateAt in listOf(450L, 3300L)) {
+            var elapsed = 0L
+            var cached = portrait
+            var changes = 0
+            fun poll(): Boolean {
+                val live = if (elapsed < rotateAt) portrait else landscape
+                return live.refreshLandscape(true, cached) {
+                    cached = it
+                    changes++
+                }
+            }
+            val host = { elapsed < 150L }
+            GameRunStart.bringToFront(game, host, ::poll, { false }, { elapsed += it }) { true }
+            assertEquals(minOf(3000L, rotateAt), elapsed)
+            assertTrue(GameRunStart.awaitScreenReady(host, { !poll() }, { false }) { elapsed += it })
+            assertEquals(rotateAt, elapsed)
+            assertEquals(landscape, cached)
+            assertEquals(1280 to 802, cached.captureWidth to cached.captureHeight)
+            assertTrue(poll())
+            assertEquals(1, changes)
+        }
+    }
+
+    @Test fun inactiveCaptureUsesLiveDisplayAndActivePortraitNeverResizes() {
+        val portrait = tablet(DisplayGeometryResolver.ROTATION_0)
+        val landscape = tablet(DisplayGeometryResolver.ROTATION_90)
+        assertTrue(landscape.refreshLandscape(false, null) { fail() })
+        assertFalse(portrait.refreshLandscape(false, null) { fail() })
+        assertFalse(portrait.refreshLandscape(true, landscape) { fail() })
+        val changed = landscape.copy(displayDpi = 480)
+        var applied = landscape
+        assertTrue(changed.refreshLandscape(true, applied) { applied = it })
+        assertEquals(changed, applied)
+    }
 
     @Test fun preferInstalledSelectionThenRecentThenOnlyInstalledChannel() {
         val root = temp.root

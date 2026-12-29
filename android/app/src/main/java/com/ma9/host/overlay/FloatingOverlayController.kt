@@ -3,6 +3,7 @@ package com.ma9.host.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
@@ -449,6 +450,11 @@ class FloatingOverlayController(
             panelY = expandedRect.y
 
             val root = object : FrameLayout(themedContext) {
+                override fun onConfigurationChanged(newConfig: Configuration) {
+                    super.onConfigurationChanged(newConfig)
+                    post(displaySettleRunnable)
+                }
+
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                     if (inspecting) {
                         touchingPanel = event.actionMasked != MotionEvent.ACTION_UP &&
@@ -472,20 +478,13 @@ class FloatingOverlayController(
             val expanded = buildExpandedConsole(tabs, expandedRect.isLandscape, expandedRect.compactChrome)
             expanded.alpha = config.panelAlpha
 
-            root.addView(
-                ball.root,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
+            root.addView(ball.root)
             peekCard = buildRacePeek().also { root.addView(it) }
             root.addView(expanded, FrameLayout.LayoutParams(expandedRect.width, expandedRect.height))
 
             mode = OverlayMode.BALL
             expanded.visibility = View.GONE
 
-            val (initX, initY) = computeBallPosition(display)
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -497,8 +496,7 @@ class FloatingOverlayController(
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = initX
-                y = initY
+                applyBallLayout(this, ball, display)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -777,13 +775,7 @@ class FloatingOverlayController(
                 runCatching { windowManager.updateViewLayout(root, lp) }.onFailure { collapse() }
             }
             OverlayMode.BALL -> {
-                val ballSize = dockBall?.root?.width?.takeIf { it > 0 } ?: display.dp(40f)
-                val (bx, by) = computeBallPosition(display, ballSize)
-                val clamped = clampToScreen(bx, by, ballSize, ballSize, display)
-                lp.width = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.x = clamped.first
-                lp.y = clamped.second
+                applyBallLayout(lp, dockBall ?: return, display)
                 runCatching { windowManager.updateViewLayout(root, lp) }
             }
 
@@ -818,6 +810,11 @@ class FloatingOverlayController(
         val ball = dockBall ?: return
         val expanded = expandedContainer ?: return
 
+        if (nextMode == mode && mode == OverlayMode.BALL) {
+            syncDisplayGeometryIfChanged()
+            applyWindowBrightness()
+            return
+        }
         val display = readDisplayBounds()
         lastDisplay = display
 
@@ -895,12 +892,7 @@ class FloatingOverlayController(
                 activeExpanded.visibility = View.GONE
                 ball.root.visibility = View.VISIBLE
                 applyCollapsedAlpha()
-                val ballSize = ball.root.width.takeIf { it > 0 } ?: display.dp(40f)
-                val (bx, by) = computeBallPosition(display, ballSize)
-                lp.width = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.x = bx
-                lp.y = by
+                applyBallLayout(lp, ball, display)
             }
         }
 
@@ -964,16 +956,18 @@ class FloatingOverlayController(
         }
     }
 
-    private fun computeBallPosition(
-        display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds(),
-        ballPx: Int = display.dp(40f),
-    ): Pair<Int, Int> =
-        OverlayDisplayGeometry.computeBallPosition(
-            display = display,
-            onRightEdge = prefs.ballOnRightEdge,
-            yRatio = prefs.ballYRatio,
-            ballSizePx = ballPx,
-        )
+    private fun applyBallLayout(
+        lp: WindowManager.LayoutParams,
+        ball: DockBallView,
+        display: OverlayDisplayGeometry.DisplayBounds,
+    ) {
+        val rect = OverlayDisplayGeometry.computeBallRect(display, prefs.ballOnRightEdge, prefs.ballYRatio)
+        ball.resize(display, rect.width)
+        lp.width = rect.width
+        lp.height = rect.height
+        lp.x = rect.x
+        lp.y = rect.y
+    }
 
     private fun clampToScreen(
         x: Int,

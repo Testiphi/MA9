@@ -51,6 +51,17 @@ internal object DisplayGeometryResolver {
         val safeInsetLeft720p: Int,
         val safeInsetRight720p: Int,
     ) {
+        fun refreshLandscape(
+            active: Boolean,
+            current: ResolvedDisplayGeometry?,
+            reconfigure: (ResolvedDisplayGeometry) -> Unit,
+        ): Boolean {
+            if (displayWidth <= displayHeight) return false
+            if (!active) return true
+            if (current != this) reconfigure(this)
+            return captureWidth > captureHeight
+        }
+
         /** Reject coordinates from another frame before any conversion can clamp them to the edge. */
         fun containsInput(x: Int, y: Int): Boolean =
             displayWidth > displayHeight && captureWidth > captureHeight &&

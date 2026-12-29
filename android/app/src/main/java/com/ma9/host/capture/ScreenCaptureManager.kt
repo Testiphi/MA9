@@ -110,6 +110,11 @@ class ScreenCaptureManager(
 
     fun isActive(): Boolean = projection != null && imageReader != null
 
+    // Startup polls before the first frame. Use the same lifecycle lock as captureFrame and stop.
+    @Synchronized
+    fun refreshGeometryAndCheckLandscape(): Boolean =
+        readResolvedGeometry().refreshLandscape(isActive(), frameGeometry, ::reconfigureVirtualDisplay)
+
     fun scaleXToDisplay(canvasX: Int): Int =
         CaptureGeometry.toDisplay(canvasX, captureWidth, displayWidth)
 
@@ -239,7 +244,6 @@ class ScreenCaptureManager(
             geometry = readResolvedGeometry()
             if (frameGeometry != geometry && projection != null) {
                 reconfigureVirtualDisplay(geometry)
-                onGeometryChanged()
             }
             reader = imageReader ?: error("录屏未就绪")
             check(!stopping()) { "录屏等待已停止" }
@@ -270,7 +274,6 @@ class ScreenCaptureManager(
             val live = readResolvedGeometry()
             if (reader === imageReader && geometry != live) {
                 reconfigureVirtualDisplay(live)
-                onGeometryChanged()
             }
             check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
                 geometry == frameGeometry && !stopping() && EmergencyStopBus.acceptsFrame(frame.timestampNs)) {
@@ -341,6 +344,7 @@ class ScreenCaptureManager(
             )
         }
         runCatching { oldReader?.close() }
+        onGeometryChanged()
     }
 
     private fun applyGeometry(

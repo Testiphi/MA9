@@ -20,15 +20,13 @@ internal class DockBallView(
     private val orbView: FrameLayout
     private val labelView: TextView
     private val subDot: View
+    private var lastBallDpi = 0
 
     init {
-        val sizePx = OverlayTheme.dp(context, 40f)
         root = FrameLayout(context).apply {
-            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
             setOnTouchListener(touchListener)
         }
         orbView = FrameLayout(context).apply {
-            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
             background = OverlayTheme.circleBg(
                 context,
                 OverlayTheme.BG_BALL,
@@ -48,16 +46,27 @@ internal class DockBallView(
             )
         }
         subDot = View(context).apply {
-            val d = OverlayTheme.dp(context, 8f)
-            layoutParams = FrameLayout.LayoutParams(d, d, Gravity.TOP or Gravity.END).apply {
-                topMargin = OverlayTheme.dp(context, 2f)
-                marginEnd = OverlayTheme.dp(context, 2f)
-            }
             background = OverlayTheme.circleBg(context, OverlayTheme.STATE_IDLE, OverlayTheme.BG_BALL, 1f)
         }
         orbView.addView(labelView)
         root.addView(orbView)
         root.addView(subDot)
+    }
+
+    fun resize(display: OverlayDisplayGeometry.DisplayBounds, sizePx: Int) {
+        if (lastBallDpi == display.densityDpi) return
+        lastBallDpi = display.densityDpi
+        root.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        val dot = display.dp(8f)
+        subDot.layoutParams = FrameLayout.LayoutParams(dot, dot, Gravity.TOP or Gravity.END).apply {
+            topMargin = display.dp(2f)
+            marginEnd = topMargin
+        }
+        updateLabelSize()
+    }
+
+    private fun updateLabelSize() {
+        labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f
     }
 
     fun render(state: HostRunState, queueIndex: Int, queueTotal: Int) {
@@ -76,6 +85,6 @@ internal class DockBallView(
             state == HostRunState.WAITING_INPUT -> if (Ma9ForegroundService.inputReadyForTask()) "待续" else "断连"
             else -> "M9"
         }
-        labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f
+        updateLabelSize()
     }
 }

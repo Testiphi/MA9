@@ -152,6 +152,13 @@ internal object OverlayDisplayGeometry {
     fun legacySavedBallYRatio(onRightEdge: Boolean, yRatio: Float): Float? =
         yRatio.takeUnless { onRightEdge && it == PORTRAIT_BALL_Y_RATIO }
 
+    fun computeBallRect(display: DisplayBounds, onRightEdge: Boolean, yRatio: Float?): PanelRect {
+        val size = display.dp(40f)
+        val (x, y) = computeBallPosition(display, onRightEdge, yRatio, size)
+        val (cx, cy) = clampToScreen(display, x, y, size, size)
+        return PanelRect(cx, cy, size, size, display.isLandscape, false)
+    }
+
     fun computeBallPosition(
         display: DisplayBounds,
         onRightEdge: Boolean,

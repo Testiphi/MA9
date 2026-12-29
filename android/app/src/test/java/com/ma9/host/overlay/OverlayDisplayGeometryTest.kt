@@ -9,6 +9,19 @@ import org.junit.Test
 class OverlayDisplayGeometryTest {
 
     @Test
+    fun dockBallTracksLiveDpiInBothDirectionsWithoutMovingOffTheSavedEdge() {
+        val screen = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 240, safeRight = 32)
+        for ((dpi, px) in listOf(240 to 60, 480 to 120, 440 to 110, 240 to 60)) {
+            val display = screen.copy(densityDpi = dpi)
+            val rect = OverlayDisplayGeometry.computeBallRect(display, onRightEdge = true, yRatio = 0.5f)
+            assertEquals(px, rect.width)
+            assertEquals(px, rect.height)
+            assertEquals(3040 - 32 - display.dp(6f), rect.x + rect.width)
+            assertEquals(952, rect.y)
+        }
+    }
+
+    @Test
     fun bannerFitsTheCenterStripAcrossAspectRatiosAndInsets() {
         for (d in listOf(
             OverlayDisplayGeometry.DisplayBounds(1600, 900, 240),
