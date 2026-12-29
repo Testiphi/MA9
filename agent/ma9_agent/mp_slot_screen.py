@@ -16,6 +16,10 @@ from .screen_evidence import Evidence, center, compact, only
 from .screen_risk import SPEND, price_near, risk_words, spend_text, store_grid
 
 
+# The owned tile changes fill independently of the selected league underline.
+owned_filter_active = is_owned_filter_enabled_visual
+
+
 def _photo_cards(view):
     """Bind the tap and the stationary-patch proof to the same measured car body."""
     cards = []
@@ -66,7 +70,7 @@ def grid_reference(frame, rows, *, suspect=False):
                 x + .68*w < mark.x < x + .80*w and y + .06*h < mark.y < y + .22*h
                 for x, y, w, h in (card.box for card in cards)):
             return None
-    return tier, is_owned_filter_enabled_visual(frame), wallet["blue_tokens"], wallet["coins"]
+    return tier, owned_filter_active(frame), wallet["blue_tokens"], wallet["coins"]
 
 
 _LEAGUE_ICONS_DIGEST = "f04223a551dd6fe9c4f8e0d5e81784f23c8c7ffe06c8e99466c0c62303208293"
@@ -121,7 +125,7 @@ def _elite_shield(frame, rows, *, owned: bool = True, image_root=None):
     tier = selected_league(frame)
     title_area = layout.bounds_ltrb_to_canvas((80, 60, 330, 124), "left", v_anchor="top")
     bar_area = layout.bounds_ltrb_to_canvas((765, 68, 1015, 146), "center", v_anchor="top")
-    if (tier is None or tier == League.ELITE or is_owned_filter_enabled_visual(frame) != owned
+    if (tier is None or tier == League.ELITE or owned_filter_active(frame) != owned
             or not evidence.unique(title_area, {"车辆选择"}, .90)
             or "选择参与此赛事的车辆" not in evidence.all_text
             or any(re.search("[0-9]", w.text) for w in evidence.region(bar_area, 0))
@@ -171,7 +175,7 @@ def league_markers(frame, rows):
 
 def classic_origin(frame, view, rows, tier):
     """Read the current divider, not the first car from the preceding league."""
-    if not is_owned_filter_enabled_visual(frame) or selected_league(frame) != tier:
+    if not owned_filter_active(frame) or selected_league(frame) != tier:
         return None
     x = only(x for t, x in league_markers(frame, rows) if t == tier and 74 <= x <= 720)
     if x is None:

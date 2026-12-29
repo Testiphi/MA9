@@ -20,7 +20,9 @@ from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import risk_words
 from ...vehicle_screen import (
     car_row_tops,
+    card_region,
     card_roi,
+    current_score,
     detect_cards,
     filter_catalog_for_lego,
     is_lego_technic_card,
@@ -382,6 +384,45 @@ def trial_swipe_points(
     return (start_x, y_mid), (end_x, y_mid), 340 if wide else 390
 
 
+def _read_trial_score(
+    ev: Evidence, box: tuple[int, int, int, int], max_score: int | None,
+    read_num: Callable[[tuple[int, int, int, int]], str], regulated: bool,
+) -> tuple[int | None, bool]:
+    local: list[str] = []
+
+    def read_pill(roi):
+        text = read_num(roi) or ""
+        local.append(text)
+        return text
+
+    limit = max_score if type(max_score) is int else None
+    score, bad = _read_card_score(ev, box, limit, read_pill)
+    if bad:
+        return None, True
+    if score is None or score < 1000:
+        # Widen the shared reader's crop slightly to recover clipped leading digits.
+        reread = current_score(read_pill(card_roi(box, 22, 33, 73, 33)))
+        if reread is not None:
+            if (score is not None and score != reread) or (limit and reread > limit):
+                return None, True
+            score = reread
+    badge = card_region(box, 370, 180, 454, 227)
+    if not (regulated and limit is not None and limit >= 1000
+            and any(w.text in ("最高", "MAX") for w in ev.region(badge))):
+        return score, False
+    if score is not None and score != limit:
+        return None, True
+    # Missing leading white digits on gold are recoverable only with matching evidence.
+    texts = [w.text for w in ev.region(card_region(box, 10, 28, 201, 86), 0.0)]
+    for text in texts + local:
+        digits = "".join(c for c in text if c.isdecimal())
+        if len(digits) == 4 and digits != str(limit):
+            return None, True
+        if score is None and digits and not (2 <= len(digits) <= 3 and str(limit).endswith(digits)):
+            return None, True
+    return limit, False
+
+
 class TrialCardReader(CardReader):
     """Multi-column Trial Challenge card reader with tier-divider binding and orange-ribbon support."""
 
@@ -494,14 +535,14 @@ class TrialCardReader(CardReader):
                 tier=tier, regulated=regulated,
             )
         fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
-        score, score_bad = _read_card_score(ev, box, max_score, read_num)
-        if fuel_bad or fuel_pair is None or score_bad or score is None:
+        score, score_bad = _read_trial_score(ev, box, max_score, read_num, regulated)
+        fuel_cur, fuel_cap = fuel_pair if not fuel_bad and fuel_pair is not None else (None, None)
+        if fuel_cur is None or score_bad or score is None:
             why = "score_conflict" if (score_bad or score is None) else "fuel_unverified"
             return CarCandidate(
-                vid, title, score, max_score, None, None, None, max_stars, tap_pt, box,
+                vid, title, score, max_score, fuel_cur, fuel_cap, None, max_stars, tap_pt, box,
                 playable=False, uncertain=True, reason=why, slot=slot, tier=tier, regulated=regulated,
             )
-        fuel_cur, fuel_cap = fuel_pair
         return CarCandidate(
             vid, title, score, max_score, fuel_cur, fuel_cap, None, max_stars, tap_pt, box,
             playable=(fuel_cur > 0), uncertain=False,
