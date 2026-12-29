@@ -26,7 +26,7 @@ from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Ris
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
-    passive_reward_row, safe_card_body, stacked_preview,
+    passive_reward_row, safe_card_body, stacked_preview, unlabelled_carousel,
 )
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
@@ -187,9 +187,8 @@ def _resolve_loot_tile(obs: Observation, images: Path | None, promo_explained: l
 
 def _art_preview(obs, images):
     """Try a single peak first, then scan overlapping windows for stacked loot."""
-    frame = obs.frame
+    frame, layout = obs.frame, layout_of_frame(obs.frame)
     w = frame.shape[1]
-    layout = layout_of_frame(frame)
     area = (40, round(layout.y_to_canvas(470 if not layout.is_ultrawide else 435, "bottom")),
             w-40, round(layout.y_to_canvas(654, "bottom")))
     peak = partial(template_peak, frame, images / "daily_events", "promo_loot_card", smooth=True)
@@ -321,7 +320,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     images, layout = _loot_images(root, data_root), layout_of_frame(obs.frame)
     title = loot_heading(obs)
-    slots = () if title else carousel_slots(obs)
+    slots = () if title else obs.once(carousel_slots)
     semantic = gallery_context(obs, title, slots)
     if not semantic and controls and len(slots) >= 2:
         semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
@@ -339,7 +338,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
                                          nav_node="daily.gallery", guide=True), controls, (caption,) if caption else ())
     if not semantic and not (controls and (gallery(obs.frame, obs.text, images / "daily_events")
                                           if images is not None else obs.has("精选奖励", "每日赛事"))):
-        return None
+        if _gallery_prompt(obs) or not unlabelled_carousel(obs, slots, images):
+            return None
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
     if not caption and images is not None and read_line is not None:
         caption = gallery_reward_caption(obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi))

@@ -175,18 +175,17 @@ def at_daily_gallery(run: Run, now) -> Any:
     if preview := next_preview(run, now):
         name, remember = preview
         return Press(name, Effect.OPEN, on_dispatch=remember)
-    if run.streak >= 3:
-        return Go("gallery_seek")
-    return Wait("gallery_settling")
+    return Go("gallery_seek") if run.streak >= 3 else Wait("gallery_settling")
 
 
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     if memo.recenter:
         memo.recenter, memo.recentered = False, True
-        if not memo.port.recenter_gallery():
-            return Fail(Fault.HOST, "loot_selection_unconfirmed")
-        return Go("approach")
+        return Go("approach") if memo.port.recenter_gallery() else Fail(Fault.HOST, "loot_selection_unconfirmed")
+    sweep = getattr(memo.port, "_sweep", None)
+    if not memo.gallery_sweeps and sweep is not None and not sweep.edges:
+        sweep.direction = 1  # Search right first. Only the sweep can reverse at a measured edge.
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > 10:
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
@@ -199,7 +198,7 @@ def seek_gallery(run: Run) -> Any:
             return Go("approach")
         if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, blocked)
-        if getattr(getattr(memo.port, "_sweep", None), "unconfirmed", False) is True:
+        if getattr(sweep, "unconfirmed", False) is True:
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         return Fail(Fault.TRANSIENT, "loot_card_not_found")
     return Go("approach")

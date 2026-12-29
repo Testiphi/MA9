@@ -45,6 +45,8 @@ def _fixture(viewport, page, *, paid=False):
     rows = []
     if page in ("browse", "selected"):
         _stamp_template(frame, "daily_events/tickets.png", width - 174, 109)
+    if page == "empty":
+        return frame, [_row(width-185, 125, 80, 28, "10/10+")], None
     if page == "browse":
         card_y = height - (160 if inset else 150)
         _stamp_template(frame, "daily_events/promo_loot_card.png", center_x, card_y, scale)
@@ -87,6 +89,28 @@ class LootDegradedGalleryTests(unittest.TestCase):
         gateway = Gateway(None, self.fail, None)
         gateway.tracker.push(seen)
         return gateway.review(control, Effect.OPEN).verdict
+
+    def test_untitled_carousel_needs_hud_and_cards_and_starts_right(self):
+        from unittest.mock import Mock
+        from ma9_agent.engine.gallery_navigation import GallerySweep
+        from ma9_agent.engine.loot_flow import Go, LootRound, at_daily_gallery, seek_gallery
+
+        for viewport in ((1570, 720, 81), (1584, 720, 71)):
+            frame, rows, _ = _fixture(viewport, "empty")
+            self.assertNotEqual(self.see(frame, rows).page, "daily_gallery")
+            timers = [_row(x, 482, 116, 25, "08天22小时") for x in (240, 428, 616)]
+            self.assertEqual(self.see(frame, rows+timers).page, "daily_gallery")
+            for x in range(220, 1350, 188):
+                frame[475:690, x:x+176] = (190, 115, 60)
+            for bad in ([], rows+[_row(720, 360, 145, 35, "确认购买")]):
+                self.assertNotEqual(self.see(frame, bad).page, "daily_gallery")
+            seen = self.see(frame, rows)
+            self.assertEqual((seen.page, seen.facts["loot_selected"]), ("daily_gallery", False))
+            port = Mock(searching_art=True, _sweep=GallerySweep())
+            run = Mock(memo=LootRound(port), inputs=0, streak=2)
+            self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
+            self.assertEqual(seek_gallery(run), Go("approach"))
+            self.assertEqual(port._sweep.direction, 1)
 
     def test_gallery_recovers_a_missing_enter_box_from_only_one_unpriced_button_face(self):
         from ma9_agent.engine.loot_pages import daily_gallery
