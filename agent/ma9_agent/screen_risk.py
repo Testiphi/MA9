@@ -781,6 +781,10 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
     The original OCR remains intact. Missing anchors, additional warnings,
     readable strokes or a changed control always retain the full veto.
     """
+    if bgr and frame is not None and any("做好购买准备" in compact(r.get("text")) for r in rows):
+        from .engine.menu_evidence import trial_poster_tail
+        if (tail := trial_poster_tail(rows, frame)) is not None:
+            return [r for r in rows if r is not tail]
     if frame is None or not any(re.search("[元円]", str(w.get("text", ""))) for w in rows):
         return rows
     canvas, layout = try_to_height_720p(frame)
