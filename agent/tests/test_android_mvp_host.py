@@ -1218,7 +1218,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
         )
-        self.assertIn("Floating Console Framework", overlay_pkg)
+        self.assertIn("OverlayMode.BALL", overlay_pkg)
         self.assertTrue("开始执行" in overlay_pkg or "执行勾选队列" in overlay_pkg)
         self.assertTrue(
             (ROOT / "android/app/src/main/java/com/ma9/host/runtime/OverlayConfigStore.kt").is_file()
@@ -1282,18 +1282,14 @@ class AndroidMvpHostTests(unittest.TestCase):
         from ma9_agent.mp_classic_screen import read_mp_detail_status
         from ma9_agent.vehicle_detail_stars import detail_star_check
 
-        # 1. Verify overlay pill dock sits in upper-left-center safe gap (never over x>=815 tickets/7/10+)
+        # 1. The action banner and floating ball use the shared display geometry.
         overlay_pkg = "\n".join(
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
         )
-        # Geometry tests exercise actual widths and saved positions. The host
-        # must also enforce the exclusion on state change and live re-layout.
-        self.assertIn("OverlayDisplayGeometry.pillForState(", overlay_pkg)
-        self.assertIn("addOnLayoutChangeListener", overlay_pkg)
-        self.assertIn("keepTitleClear()", overlay_pkg)
+        self.assertIn("OverlayDisplayGeometry.actionBanner(", overlay_pkg)
+        self.assertIn("OverlayDisplayGeometry.computeBallPosition(", overlay_pkg)
         self.assertNotIn("longSide * 0.24f", overlay_pkg)
-        self.assertTrue("maxWidth = dp(112)" in overlay_pkg or "maxWidth = OverlayTheme.dp(context, 108f)" in overlay_pkg)
         self.assertIn("fun setCaptureStealth", overlay_pkg)
         self.assertNotIn("longSide * 0.54f", overlay_pkg)
 

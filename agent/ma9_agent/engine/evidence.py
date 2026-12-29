@@ -313,7 +313,7 @@ class Tracker:
         self.streak = 0      # Distinct captures of this page, whatever else was on them.
         self.danger = 0      # Consecutive sightings that look like a purchase dialog.
         self.since = 0.0     # When the first of these captures was taken.
-        self._seen: deque[Sighting] = deque(maxlen=12)
+        self._seen: deque[Sighting] = deque(maxlen=48)
 
     def push(self, sighting: Sighting) -> int:
         last = self.last
@@ -324,6 +324,10 @@ class Tracker:
             self._seen.append(sighting)
             self.streak, self.since = 1, sighting.obs.at
         elif sighting.obs.seq > last.obs.seq:
+            if sighting.obs.ocr_reused and len(self._seen) == self._seen.maxlen:
+                # Keep the first real reading and its timestamp even at very high poll rates.
+                oldest_reuse = next((i for i, s in enumerate(self._seen) if s.obs.ocr_reused), 1)
+                del self._seen[oldest_reuse]
             self._seen.append(sighting)
             self.streak += 1
         self.danger = self.danger + 1 if sighting.risk.level >= Risk.DIALOG else 0

@@ -4,8 +4,7 @@ L1 reads the hinted page or a bounded set of expected pages with a shared
 center modal guard. An unconfirmed probe falls back to full OCR on the same
 capture. Ordinary page hints allow two consecutive misses before relocation.
 
-Contains zero page names, zero hardcoded UI coordinates, and zero pixel-diff
-or optical-flow dependencies.
+Only identical captures can share a full OCR reading for up to two seconds.
 """
 from __future__ import annotations
 
@@ -13,6 +12,9 @@ from dataclasses import replace
 import math
 from typing import Any, Callable, Sequence
 
+import numpy as np
+
+from ..viewport import action_layout, capture_overlay, snapshot_canvas
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
 from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
 from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
@@ -32,6 +34,7 @@ class Observer:
 
     SLOW = .5
     ROI_MISS_LIMIT = 2
+    STATIC_REUSE_LIMIT = 2.0
 
     def __init__(
         self,
@@ -66,7 +69,8 @@ class Observer:
         self._probe_pages = tuple(dict.fromkeys(pages or ()))
 
     def invalidate_cache(self) -> None:
-        """Reset current-page ROI hint after input or foreign interaction."""
+        """Drop both the full reading and ROI hint after input or foreign interaction."""
+        self._last_full: Observation | None = None
         self._roi_hint: str | None = None
         self._roi_misses = 0
         self._full_only: str | None = None
@@ -118,6 +122,7 @@ class Observer:
         return tuple(read_roi_list(self._roi, frame, rects))
 
     def _read_regions(self, shot: Observation, rects: Sequence[Rect]) -> Sighting | None:
+        self._last_full = None
         began = self.clock.monotonic()
         try:
             rows = self._run_roi_ocr(shot.frame, rects)
@@ -199,7 +204,19 @@ class Observer:
             self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
         return seen
 
-    def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+    def _reuse_static(self, shot: Observation) -> Sighting | None:
+        seed = self._last_full
+        if (seed is None or shot.seq <= seed.seq or not 0 <= shot.at - seed.at < self.STATIC_REUSE_LIMIT
+                or capture_overlay(shot.frame) != capture_overlay(seed.frame)
+                or action_layout(shot.frame) != action_layout(seed.frame)
+                or not np.array_equal(shot.frame, seed.frame)):
+            return None
+        self.check()
+        self.ocr_skips += 1
+        self.reading = 0.0
+        return self.catalog.read(replace(shot, rows=seed.rows, ocr_reused=True, reused_from=seed.seq))
+
+    def read(self, shot: Observation, *, force_full: bool = False, force_ocr: bool = False) -> Sighting:
         if shot.frame is None:
             return Sighting(shot, note="unknown")
         if not force_full:
@@ -207,6 +224,9 @@ class Observer:
                 return roi_seen
             if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
                 return probe_seen
+            if not force_ocr and (reused := self._reuse_static(shot)) is not None:
+                return reused
+        self._last_full = None
         began = self.clock.monotonic()
         rows = tuple(self._recognize(shot.frame))
         finished = self.clock.monotonic()
@@ -219,6 +239,8 @@ class Observer:
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
         if seen.read.prefer_full_ocr or seen.read.incomplete_fields():
             self._full_only = seen.page
+        elif seen.page and (snapshot := snapshot_canvas(shot.frame)) is not None:
+            self._last_full = replace(seen.obs, frame=snapshot)
         # A full scan may see a passive offer outside the probe. Clearing a latched
         # same-page fallback here would alternate partial/full identities forever.
         keep_full = self._full_only == seen.page
@@ -226,14 +248,14 @@ class Observer:
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
-        del force_ocr  # Every look runs fresh OCR (L1 anchor ROI when hinted, L2 full-frame on fallback).
-        return self.read(self.glance(), force_full=force_full)
+        return self.read(self.glance(), force_full=force_full, force_ocr=force_ocr)
 
     def identify_after_hud_gap(
         self, frame: Any, *, fallback: Callable[[Any], Sighting] | None = None,
     ) -> Sighting:
         """Try a read-only result candidate and fall back to unrestricted identification."""
         identify = self.identify if fallback is None else fallback
+        self._last_full = None
         self.check()
         provider = self._roi_provider
         if provider is not None and self._batch_roi is not None:
@@ -261,6 +283,7 @@ class Observer:
         return identify(frame)
 
     def identify(self, frame: Any) -> Sighting:
+        self._last_full = None
         began = self.clock.monotonic()
         rows = tuple(self._recognize(frame))
         finished = self.clock.monotonic()
