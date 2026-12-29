@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
+import time
 from typing import Any
 
 import cv2
@@ -456,7 +457,26 @@ class FreeRewardsSession:
         return False
 
     def run(self) -> FreeRewardsReport:
-        _f, _r, start_obs = self.explorer.observe()
+        from .engine.evidence import Observation
+        from .engine.menu_evidence import positive_spend_modal
+
+        # Switching foreground apps can briefly return the assistant or a blank
+        # frame. Never navigate during this interval or spend a target retry.
+        deadline = time.monotonic() + 2.5
+        for poll in range(11):
+            if self.explorer.stop_check():
+                raise RuntimeError("stopped")
+            frame, rows, start_obs = self.explorer.observe()
+            if positive_spend_modal(Observation(0, 0., frame, tuple(rows))):
+                self.report.status = "nav_stalled"
+                return self.report
+            if start_obs.node_id != "unknown":
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or poll == 10:
+                self.report.status = "nav_stalled"
+                return self.report
+            self.explorer.sleep(min(.25, remaining))
         start_obs = finish_reward_handoff(self.explorer, start_obs)
         if start_obs.node_id == "reward.reveal":
             self.report.status = "nav_stalled"
