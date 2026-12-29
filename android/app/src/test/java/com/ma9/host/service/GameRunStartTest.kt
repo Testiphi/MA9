@@ -19,11 +19,11 @@ class GameRunStartTest {
         ),
     )
 
-    @Test fun portraitGrantRefreshesOnceBeforeFirstFrameInEitherStartupWait() {
+    @Test fun portraitGrantRefreshesOnceBeforeFirstFrameEvenAfterLongSdkSplash() {
         val portrait = tablet(DisplayGeometryResolver.ROTATION_0)
         val landscape = tablet(DisplayGeometryResolver.ROTATION_90)
         assertEquals(720 to 1150, portrait.captureWidth to portrait.captureHeight)
-        for (rotateAt in listOf(450L, 3300L)) {
+        for (rotateAt in listOf(450L, 3300L, 12300L)) {
             var elapsed = 0L
             var cached = portrait
             var changes = 0
@@ -35,9 +35,8 @@ class GameRunStartTest {
                 }
             }
             val host = { elapsed < 150L }
-            GameRunStart.bringToFront(game, host, ::poll, { false }, { elapsed += it }) { true }
-            assertEquals(minOf(3000L, rotateAt), elapsed)
-            assertTrue(GameRunStart.awaitScreenReady(host, { !poll() }, { false }) { elapsed += it })
+            assertTrue(GameRunStart.awaitScreenReady(vivo, host, ::poll, { false }, { false },
+                { true }, { error("must not relaunch during SDK rotation") }) { elapsed += it })
             assertEquals(rotateAt, elapsed)
             assertEquals(landscape, cached)
             assertEquals(1280 to 802, cached.captureWidth to cached.captureHeight)
@@ -78,46 +77,55 @@ class GameRunStartTest {
         assertEquals(vivo, GameRunStart.target(root, both, vivo))
     }
 
-    @Test fun onlyForegroundHostLaunchesAndOnlySuccessfulLaunchWaits() {
-        val launches = mutableListOf<String>()
-        val waits = mutableListOf<Long>()
-        fun start(target: String = game, foreground: Boolean = true, success: Boolean = true) {
-            GameRunStart.bringToFront(target, { foreground }, { true }, { false }, { waits.add(it) }) {
-                launches.add(it)
-                success
-            }
+    private var elapsed = 0L
+    private val calls = mutableListOf<String>()
+    private fun start(
+        target: String = game,
+        hostUntil: Long = Long.MAX_VALUE,
+        portraitUntil: Long = Long.MAX_VALUE,
+        stopAt: Long = Long.MAX_VALUE,
+        observed: Boolean = false,
+        observedAt: Long = Long.MAX_VALUE,
+        accepted: Boolean = true,
+        authorized: Boolean = false,
+    ): Boolean {
+        elapsed = 0L
+        calls.clear()
+        return GameRunStart.awaitScreenReady(
+            target, { elapsed < hostUntil }, { elapsed >= portraitUntil }, { elapsed >= stopAt },
+            { observed || elapsed >= observedAt },
+            { calls.add("host $it"); accepted }, { calls.add("fallback $it"); authorized },
+        ) {
+            assertEquals(150L, it)
+            elapsed += it
         }
-        start(foreground = false)
-        start("")
-        start("com.tencent.mm")
-        assertTrue(launches.isEmpty())
-        start(success = false)
-        assertTrue(waits.isEmpty())
-        start()
-        assertEquals(listOf(game, game), launches)
-        assertEquals(List(20) { 150L }, waits)
+    }
+
+    @Test fun invalidPackageNeverReachesEitherLauncher() {
+        for (pkg in listOf("", "com.tencent.mm")) {
+            assertFalse(start(pkg, authorized = true))
+            assertTrue(calls.isEmpty())
+            assertEquals(0L, elapsed)
+        }
     }
 
     @Test fun launchWaitEndsOnceBothHostIsGoneAndCaptureIsLandscape() {
         for ((hostUntil, portraitUntil) in listOf(150L to 450L, 450L to 150L)) {
-            var elapsed = 0L
-            GameRunStart.bringToFront(game, { elapsed < hostUntil }, { elapsed >= portraitUntil },
-                { false }, { elapsed += it }) { true }
+            assertTrue(start(hostUntil = hostUntil, portraitUntil = portraitUntil))
+            assertEquals(listOf("host $game"), calls)
             assertEquals(450L, elapsed)
         }
     }
 
     @Test fun stoppingPreventsLaunchAndInterruptsStartupWait() {
-        var elapsed = 0L
-        var launches = 0
-        repeat(2) {
-            GameRunStart.bringToFront(game, { true }, { false }, { elapsed >= 300L }, { elapsed += it }) {
-                launches++
-                true
-            }
+        assertFalse(start(stopAt = 0L))
+        assertTrue(calls.isEmpty())
+        for (stop in listOf(300L, 3000L, 7500L)) {
+            assertFalse(start(hostUntil = 3150L, stopAt = stop))
+            assertEquals(stop, elapsed)
+            assertEquals(1, calls.count { it.startsWith("host") })
+            if (stop <= 3000L) assertEquals(1, calls.size)
         }
-        assertEquals(1, launches)
-        assertEquals(300L, elapsed)
     }
 
     @Test fun onlyNonScreenTasksSkipTheGuard() {
@@ -128,25 +136,61 @@ class GameRunStartTest {
         }
     }
 
-    @Test fun screenGuardRejectsHostAndWaitsAtMostTenTicksForRotation() {
-        var elapsed = 0L
-        fun ready(host: Boolean, portraitUntil: Long, stopAt: Long = Long.MAX_VALUE): Boolean {
-            elapsed = 0L
-            return GameRunStart.awaitScreenReady({ host }, { elapsed < portraitUntil }, { elapsed >= stopAt }) {
-                assertEquals(150L, it)
-                elapsed += it
-            }
+    @Test fun explicitFailureFallsBackOnceAndWaitsForRotation() {
+        assertTrue(start(vivo, 300L, 8100L, accepted = false, authorized = true))
+        assertEquals(listOf("host $vivo", "fallback $vivo"), calls)
+        assertEquals(8100L, elapsed)
+        assertFalse(start(accepted = false))
+        assertEquals(0L, elapsed)
+    }
+
+    @Test fun silentFailureRetriesOnlyWhileHostRemainsResumed() {
+        assertTrue(start(hostUntil = 3600L, portraitUntil = 4500L, authorized = true))
+        assertEquals(listOf("host $game", "fallback $game"), calls)
+        assertEquals(4500L, elapsed)
+    }
+
+    @Test fun observedGameWithoutHostGetsFullRotationWindowWithoutRelaunch() {
+        for (delay in listOf(0L, 9000L, 15000L)) {
+            assertTrue(start(hostUntil = 0, portraitUntil = delay, observed = true))
+            assertTrue(calls.isEmpty())
+            assertEquals(delay, elapsed)
         }
-        assertFalse(ready(true, 0))
-        assertEquals(0L, elapsed)
-        assertTrue(ready(false, 0))
-        assertEquals(0L, elapsed)
-        assertTrue(ready(false, 300))
-        assertEquals(300L, elapsed)
-        assertTrue(ready(false, 1500))
-        assertFalse(ready(false, 1501))
+    }
+
+    @Test fun temporarySdkWindowDoesNotCauseSecondLaunchOrCountAsGame() {
+        val ready = GameRunStart.awaitScreenReady(
+            vivo, { false }, { elapsed >= 4500L }, { false },
+            gameForeground = { elapsed == 0L || elapsed >= 5250L },
+            launch = { error("already outside MA9") },
+            fallback = { error("game observed before SDK window") },
+        ) { elapsed += it }
+        assertTrue(ready)
+        assertEquals(5250L, elapsed)
+    }
+
+    @Test fun desktopNeedsAuthorizedFallbackEvenWhenAlreadyLandscape() {
+        assertFalse(start(hostUntil = 0, portraitUntil = 0))
         assertEquals(1500L, elapsed)
-        assertFalse(ready(false, 1500, stopAt = 450))
-        assertEquals(450L, elapsed)
+        assertEquals(listOf("fallback $game"), calls)
+        assertTrue(start(hostUntil = 0, portraitUntil = 6600L, observedAt = 6550L, authorized = true))
+        assertEquals(listOf("fallback $game"), calls)
+        assertEquals(6600L, elapsed)
+    }
+
+    @Test fun acceptedFallbackDoesNotMakeLandscapeDesktopReady() {
+        assertFalse(start(hostUntil = 0, portraitUntil = 0, authorized = true))
+        assertEquals(listOf("fallback $game"), calls)
+        assertEquals(15000L, elapsed)
+        assertTrue(start(hostUntil = 0, portraitUntil = 0, observedAt = 2200L, authorized = true))
+        assertEquals(2250L, elapsed)
+    }
+
+    @Test fun stuckHostOrPortraitTimesOutWithoutStartingTasks() {
+        assertFalse(start(portraitUntil = 0))
+        assertEquals(15000L, elapsed)
+        assertFalse(start(hostUntil = 300L, portraitUntil = 15001L))
+        assertEquals(15000L, elapsed)
+        assertEquals(listOf("host $game"), calls)
     }
 }

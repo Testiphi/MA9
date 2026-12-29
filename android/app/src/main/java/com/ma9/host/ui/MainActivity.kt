@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -53,6 +54,8 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * Open-Beta dual-theme Android host main screen:
@@ -69,9 +72,33 @@ class MainActivity : AppCompatActivity() {
 
         fun startExternalActivityIfForeground(intent: Intent): Boolean {
             val activity = startedActivity?.get() ?: return false
-            if (!isForeground) return false
-            activity.startActivity(intent)
-            return true
+            val epoch = EmergencyStopBus.captureEpoch()
+            val launch = FutureTask {
+                if (!isForeground || startedActivity?.get() !== activity || activity.isFinishing ||
+                    activity.isDestroyed || !EmergencyStopBus.inputStillCurrent(epoch)) return@FutureTask false
+                try {
+                    activity.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    val launcher = activity.getSystemService(LauncherApps::class.java) ?: return@FutureTask false
+                    if (!EmergencyStopBus.inputStillCurrent(epoch)) return@FutureTask false
+                    launcher.startMainActivity(requireNotNull(intent.component), android.os.Process.myUserHandle(), null, null)
+                }
+                true
+            }
+            // The overlay can lose focus a frame after its collapse is committed.
+            activity.runOnUiThread(object : Runnable {
+                override fun run() {
+                    if (launch.isDone) return
+                    if (isForeground && !activity.hasWindowFocus() && EmergencyStopBus.inputStillCurrent(epoch)) {
+                        activity.window.decorView.postDelayed(this, 40L)
+                    } else launch.run()
+                }
+            })
+            return try {
+                launch.get(1, TimeUnit.SECONDS)
+            } finally {
+                launch.cancel(false)
+            }
         }
     }
 

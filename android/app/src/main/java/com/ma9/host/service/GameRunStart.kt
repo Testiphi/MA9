@@ -5,7 +5,9 @@ import org.json.JSONObject
 import java.io.File
 
 internal object GameRunStart {
-    const val LANDSCAPE_REQUIRED = "请先切回目标横屏画面后再开始"
+    const val LANDSCAPE_REQUIRED = "未进入横屏游戏，请手动打开目标游戏，横屏后从悬浮窗重新开始"
+    private const val POLL_MS = 150L
+    private const val MAX_TICKS = 100
 
     // The caller supplies the installed mainland channels.
     fun target(dataRoot: File, installed: List<String>, recentTarget: String? = null): String {
@@ -17,35 +19,50 @@ internal object GameRunStart {
             ?: installed.singleOrNull().orEmpty()
     }
 
-    fun bringToFront(
+    fun requiresScreen(taskId: String) = taskId != "webhook_test" && taskId != "clear_interrupted"
+
+    fun awaitScreenReady(
         target: String,
         hostForeground: () -> Boolean,
         landscape: () -> Boolean,
         stopping: () -> Boolean,
-        sleep: (Long) -> Unit = Thread::sleep,
+        gameForeground: () -> Boolean,
         launch: (String) -> Boolean,
-    ) {
-        if (stopping() || !hostForeground() || target !in BoundGameClient.MAINLAND_CHANNELS) return
-        if (!launch(target)) return
-        repeat(20) {
-            if (stopping() || (!hostForeground() && landscape())) return
-            sleep(150L)
-        }
-    }
-
-    fun requiresScreen(taskId: String) = taskId != "webhook_test" && taskId != "clear_interrupted"
-
-    fun awaitScreenReady(
-        hostForeground: () -> Boolean,
-        activePortrait: () -> Boolean,
-        stopping: () -> Boolean,
+        fallback: (String) -> Boolean,
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
-        repeat(10) {
-            if (stopping() || hostForeground()) return false
-            if (!activePortrait()) return true
-            sleep(150L)
+        if (stopping()) return false
+        val fromHost = hostForeground()
+        val allowed = target in BoundGameClient.MAINLAND_CHANNELS
+        var requested = fromHost && allowed && launch(target)
+        var observed = false
+        var wasWide = false
+        // An accepted start may leave MA9 resumed. Retry once, never over a rotating SDK.
+        val retryAt = when {
+            !fromHost -> 10
+            requested -> 20
+            else -> 0
         }
-        return !stopping() && !hostForeground() && !activePortrait()
+        for (tick in 0..MAX_TICKS) {
+            if (stopping()) return false
+            val host = hostForeground()
+            val wide = landscape()
+            if (!host && wide && fromHost && requested) return !stopping()
+            // A landscape desktop can remain unchanged after am start. Check the game
+            // on rotation and occasionally thereafter, not via shell on every frame.
+            val checkWindow = tick == 0 || (tick == retryAt && !observed) || (wide && (!wasWide || tick % 5 == 0))
+            if (!host && !fromHost && checkWindow && gameForeground()) {
+                observed = true
+                if (wide) return !stopping() && !hostForeground()
+            }
+            wasWide = wide
+            if (tick == retryAt && !observed && (!requested || host)) {
+                if (allowed && !stopping() && fallback(target)) requested = true
+                if (!requested) return false
+            }
+            if (tick == MAX_TICKS) break
+            sleep(POLL_MS)
+        }
+        return false
     }
 }

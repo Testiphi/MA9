@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -17,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.capture.ScreenCaptureManager
+import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
@@ -851,32 +851,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         return "队列（${items.size}项）"
     }
 
-    private fun gameLaunchIntent(pkg: String): Intent? {
-        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
-        }
-        val activities = info.activities
-        if (activities.isNullOrEmpty()) return packageManager.getLaunchIntentForPackage(pkg)
-        val act = activities.firstOrNull { it.exported && (it.name.endsWith("MainActivity") || it.name.contains("UnityPlayer")) }
-            ?: activities.firstOrNull { it.exported } ?: return null
-        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, act.name)
-    }
-
-    private fun launchGame(pkg: String): Boolean {
-        val intent = runCatching { gameLaunchIntent(pkg) }.getOrNull()
-        if (intent == null || intent.component?.packageName != pkg) {
-            broadcastLog("[启动] 未找到游戏入口，请手动切换到游戏")
-            return false
-        }
-        if (EmergencyStopBus.captureEpoch() < 0L) return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return runCatching {
-            if (!MainActivity.startExternalActivityIfForeground(intent)) startActivity(intent)
-        }.onFailure { broadcastLog("[启动] 无法切换到游戏，请手动打开游戏") }.isSuccess
-    }
+    private fun launchGame(pkg: String): Boolean = runCatching {
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+        val entry = packageManager.resolveActivity(query, 0)?.activityInfo ?: return false
+        if (!entry.exported || entry.packageName != pkg) return false
+        MainActivity.startExternalActivityIfForeground(
+            Intent.makeMainActivity(android.content.ComponentName(pkg, entry.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        )
+    }.getOrDefault(false)
 
     private fun enqueueQueue(
         items: List<OverlayConfigStore.QueuedTask>,
@@ -1048,20 +1031,24 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     Ma9AccessibilityService.lastObservedTargetPackage,
                 )
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
-                val hostForeground = { MainActivity.isForeground }
-                val landscape = captureManager::refreshGeometryAndCheckLandscape
-                if (needsScreen) {
-                    GameRunStart.bringToFront(boundGame, hostForeground, landscape, EmergencyStopBus::isStopping, launch = ::launchGame)
-                }
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
-                    hostForeground, { captureManager.isActive() && !landscape() }, EmergencyStopBus::isStopping,
+                    boundGame, { MainActivity.isForeground }, captureManager::refreshGeometryAndCheckLandscape,
+                    EmergencyStopBus::isStopping,
+                    gameForeground = {
+                        val window = Ma9AccessibilityService.instance?.foregroundWindow.orEmpty()
+                        val game = BoundGameClient.gameForWindow(window, boundGame).ifEmpty {
+                            Ma9Application.shizukuBackend.inspectCurrentGame(boundGame)
+                        }
+                        game.isNotEmpty() && (boundGame.isEmpty() || game == boundGame)
+                    },
+                    launch = ::launchGame, fallback = Ma9Application.shizukuBackend::launchGame,
                 )
                 if (EmergencyStopBus.isStopping()) {
                     finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
                     return@execute
                 }
                 if (!ready) {
-                    broadcastLog("[启动] 当前仍在助手界面或竖屏状态，请先切至横屏目标界面后再开始")
+                    broadcastLog("[启动] ${GameRunStart.LANDSCAPE_REQUIRED}")
                     finalDetail = GameRunStart.LANDSCAPE_REQUIRED
                     return@execute
                 }

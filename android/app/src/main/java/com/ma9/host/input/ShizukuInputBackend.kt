@@ -12,6 +12,7 @@ import android.os.Process
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.GameLifecyclePort
+import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 import java.util.concurrent.CopyOnWriteArrayList
@@ -501,6 +502,33 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             check(it.asBinder().pingBinder() && it.ping())
             true
         }
+    }
+
+    internal fun launchGame(pkg: String): Boolean {
+        val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return false
+        val bound = session.get() ?: return false
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (!enabled || bound.uid != 2000 || epoch < 0L ||
+            Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return false
+        return runCatching {
+            BinderDeadline.call(2000L) {
+                val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+                val info = appContext.packageManager.resolveActivity(query, 0)?.activityInfo ?: return@call false
+                if (!info.exported || "${info.packageName}/${info.name}" != entry.launcherComponent) return@call false
+                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call false
+                if (server.uid != 2000 || !server.checkSelfPermission() || !bound.remote.ping() ||
+                    !enabled || session.get() !== bound || Thread.currentThread().isInterrupted ||
+                    !EmergencyStopBus.inputStillCurrent(epoch)) return@call false
+                val args = arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
+                    "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
+                val process = server.newProcess(args, null, null) ?: return@call false
+                if (!process.waitForTimeout(1500L, "MILLISECONDS")) {
+                    process.destroy()
+                    return@call false
+                }
+                process.exitValue() == 0
+            }
+        }.getOrDefault(false)
     }
 
     override fun inspectCurrentGame(boundGame: String): String {
