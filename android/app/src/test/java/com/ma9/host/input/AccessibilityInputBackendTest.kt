@@ -5,11 +5,28 @@ import com.ma9.host.capture.CaptureGeometry
 import com.ma9.host.capture.DisplayGeometryResolver
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 class AccessibilityInputBackendTest {
     private val game = BoundGameClient.HUAWEI_GAME
     private val host = "com.ma9.host"
     private val app = AccessibilityWindowInfo.TYPE_APPLICATION
+
+    @Test fun serviceConfigEnablesWindowLookupAndPreservesGestureAndStopCapabilities() {
+        val config = listOf(".", "app", "android/app")
+            .map { File(it, "src/main/res/xml/accessibility_service_config.xml") }.first { it.isFile }
+        val service = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(config).documentElement
+        fun attr(name: String) = service.getAttributeNS("http://schemas.android.com/apk/res/android", name)
+        assertEquals("accessibility-service", service.tagName)
+        assertEquals(setOf("flagRequestFilterKeyEvents", "flagRetrieveInteractiveWindows"),
+            attr("accessibilityFlags").split('|').toSet())
+        assertEquals("typeWindowStateChanged", attr("accessibilityEventTypes"))
+        val enabled = (0 until service.attributes.length).map { service.attributes.item(it).localName }
+            .filter { it.startsWith("can") && attr(it) == "true" }.toSet()
+        assertEquals(setOf("canPerformGestures", "canRequestFilterKeyEvents", "canRetrieveWindowContent"), enabled)
+    }
 
     @Test fun topApplicationWinsOverOverlayImeAndStaleEvents() {
         val layers = listOf(
