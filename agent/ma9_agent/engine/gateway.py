@@ -24,7 +24,7 @@ from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
 from .evidence import Control, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
-from .menu_evidence import complete_hub_crops, navigation_risk, positive_spend_modal
+from .menu_evidence import complete_hub_crops, navigation_risk, positive_spend_modal, resolve_menu
 from .solo_finish import CheckedResult
 from .observer import Observer as _Observer, Outdated, Stopped
 from .purse import Purse, balance_of
@@ -71,7 +71,7 @@ class _OcrCatalog(PageCatalog):
         if self._expired is not None:
             error, self._expired = self._expired, None
             raise error
-        return seen
+        return resolve_menu(seen, self)
 
 
 def _prepare_observer(observer):

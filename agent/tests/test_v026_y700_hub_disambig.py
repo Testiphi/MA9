@@ -23,6 +23,8 @@ QA = ROOT.parents[1] / "v026_dual_qa_20261229"
 if str(ROOT / "agent/tests") not in sys.path:
     sys.path.append(str(ROOT / "agent/tests"))
 
+from engine_kit import VirtualClock
+
 
 class TrialHubReplay(TestCase):
     @classmethod
@@ -77,8 +79,6 @@ class TrialHubReplay(TestCase):
         self.assertTrue(seen.facts["trial_garage"])
 
     def test_ranked_hub_dispatch_after_full_and_batch_reads(self):
-        from engine_kit import VirtualClock
-
         token = cv2.imdecode(np.fromfile(ROOT / "assets/resource/image/daily_events/award_token.png", np.uint8), 1)
         samples = QA / "v2_y700_4947106e/repro_samples"
         paths = [samples / f"{name}.png" for name in ("07_trial", "13_check", "18_retry_check", "19_retry")]
@@ -92,6 +92,13 @@ class TrialHubReplay(TestCase):
                 gate = Gateway(observer, lambda *pt: taps.append(pt) or True, None)
                 first = gate.look()
                 self.assertEqual(first.page, "hub")
+                if path.stem == "07_trial":
+                    for title in ("新年挑战赛", "试驾挑战特殊多人赛", "特殊多人赛"):
+                        rows = [dict(r, text=title) if r["text"] == "试驾挑战" else r for r in first.obs.rows]
+                        self.assertIn(title, [r["text"] for r in rows])
+                        renamed = Observer(lambda: first.obs.frame, lambda _: rows, self.catalog,
+                                           VirtualClock(), lambda: False)
+                        self.assertEqual(Gateway(renamed, None, None).look().page, "hub", title)
                 self.assertEqual(gate.review("试驾挑战", Effect.OPEN).verdict, Verdict.SENT)
                 seen = gate.look()
                 self.assertEqual((observer.full_ocr_calls, observer.roi_ocr_calls), (1, 1))
@@ -142,6 +149,9 @@ class TrialHubReplay(TestCase):
                 obs = self.observe(QA / f"w3_mumu/{name}.png", cutout=True)
                 top = tuple(r for r in obs.rows if r["box"][1] < 60)
                 self.check_exit(self.catalog.read(replace(obs, rows=top)), Verdict.HOLD)
+                if name == "84_gallery":
+                    observer = Observer(lambda: obs.frame, lambda _: top, self.catalog, VirtualClock(), lambda: False)
+                    self.check_exit(Gateway(observer, None, None).look(), Verdict.HOLD)
                 for r in obs.rows:
                     if "试驾挑战" in r["text"] or "选择参与" in r["text"]:
                         self.check_exit(self.catalog.read(replace(obs, rows=(*top, r))), Verdict.HOLD)
@@ -149,6 +159,24 @@ class TrialHubReplay(TestCase):
         settings = ROOT / "captures/设置_语言_中文.png"
         for cutout in (False, True):
             self.check_exit(self.catalog.read(self.observe(settings, cutout=cutout)), Verdict.SENT)
+
+    def test_oneplus_claim_carousel_without_green_entry(self):
+        path = QA.parent / "beta_group_feedback_20261229/Thumb_14cc7c90d1cb07691f29b3272033770e_0.jpg"
+        raw = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        scaled = cv2.resize(raw, (1570, 720), interpolation=cv2.INTER_AREA)
+        catalog = DEFAULT_REGISTRY.catalog_for(["daily.loot"], root=ROOT)
+        for frame in (raw, capture_canvas(raw, safe_inset_left=81)[0], capture_canvas(scaled, safe_inset_left=81)[0]):
+            with self.subTest(shape=frame.shape):
+                observer = Observer(lambda: frame, self.ocr, catalog, VirtualClock(), lambda: False)
+                gate = Gateway(observer, self.fail, None)
+                seen = gate.look()
+                self.assertEqual((seen.page, seen.raw.level), ("daily_gallery", Risk.CLEAR), seen.note)
+                self.assertEqual(gate.review("返回", Effect.BACK).verdict, Verdict.HOLD)
+                rows = tuple(r for r in seen.obs.rows if r["text"] != "每日车辆战利品")
+                degraded = observer.catalog.read(replace(seen.obs, rows=rows))
+                self.assertEqual(degraded.page, "daily_gallery")
+                self.assertFalse(degraded.read.controls)
+                self.assertFalse(can_scroll_gallery(degraded))
 
     def test_gallery_copy_keeps_original_offer_and_every_extra_warning(self):
         path = QA.parent / "mumu-v02-20261227/sprint1600/rc2-accept/P0-1/ps-rear-card.png"

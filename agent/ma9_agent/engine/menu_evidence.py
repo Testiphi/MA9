@@ -10,8 +10,8 @@ import numpy as np
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
-from ..viewport import action_layout, bind_capture, capture_overlay
-from .evidence import Observation, Risk, RiskReport, purchase_visual
+from ..viewport import action_layout, bind_capture, capture_canvas, capture_overlay
+from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purchase_visual
 from .page_rois import MODAL_GUARD_ROIS, PAGE_ROI_TABLE
 
 
@@ -197,7 +197,6 @@ navigation_modal = positive_spend_modal
 def trial_poster_tail(rows, frame):
     """Explain only the wrapped narrative verb. Keep the token noun and all raw evidence."""
     from ..popup_vision import modal_close_evidence
-    from .evidence import assess_risk
     from .gallery_semantics import carousel_slots
     from .gallery_ticket import _TRIAL_INTRO
 
@@ -309,12 +308,53 @@ def modal_token_price(obs: Observation) -> bool:
     return bool(_TOKEN_PRICE.search(spend_text(rows, frame=obs.frame)))
 
 
+def resolve_menu(seen, catalog):
+    """A dim claim carousel can lose both its heading and the bright navigation bar."""
+    obs = seen.obs
+    gallery = catalog.pages.get("daily_gallery")
+    if (not gallery or not (seen.page == "menu" or seen.note == "unknown")
+            or seen.spec and (seen.spec.modal or seen.spec.hazard)
+            or seen.risk.level != Risk.CLEAR or seen.raw.level != Risk.CLEAR
+            or not obs.complete or obs.ocr_reused or obs.reused_from is not None or obs.frame is None
+            or "活动" not in obs.text
+            or re.search("TOUCHDRIVE|车辆选择|单人奖励|俱乐部奖励", obs.text)):
+        return seen
+    h, w = obs.frame.shape[:2]
+    words = obs.evidence.words
+    if not any(t.score >= .85 and .25*h < t.y < .55*h and t.x < w/2
+               and re.search("活动规则|活动奖励", t.text) for t in words):
+        return seen
+    layout = action_layout(obs.frame)
+    right = layout.active_right-layout.safe_inset_right if layout else w
+    if not any(t.score >= .8 and right-.4*h < t.x < right-.05*h and .10*h < t.y < .25*h
+               and re.fullmatch(r"\d{1,2}/10[+十]?", t.text) for t in words):
+        return seen
+    from .gallery_semantics import footer_faces
+
+    # Measure the footers on the reference canvas only. Never rescale OCR or infer a tap.
+    frame = obs.frame if layout else capture_canvas(obs.frame)[0]
+    # Same card pitch as unlabelled_carousel, even when every timer has disappeared.
+    height = frame.shape[0]
+    faces = sorted((x, y) for x, y, _, _ in footer_faces(frame, gold=True))
+    if not any(max(y1, y2, y3)-min(y1, y2, y3) < .04*height and .22*height < b-a < .31*height
+               and abs(c-b-(b-a)) < .04*height
+               for (a, y1), (b, y2), (c, y3) in zip(faces, faces[1:], faces[2:])):
+        return seen
+    raw = seen.raw if seen.page else assess_risk(obs.rows, obs.frame, visual=catalog.visual)
+    if raw.level != Risk.CLEAR or navigation_modal(obs):
+        return seen
+    facts = dict(nav_node="daily.gallery", guide="可领取" in obs.text, loot_selected=False)
+    read = PageRead(("claim_carousel",), facts, provisional=not layout, prefer_full_ocr=True)
+    return replace(seen, page=gallery.name, spec=gallery, read=read, raw=raw, risk=raw, note="")
+
+
 def _pending_menu(obs):
     """Shared chrome, including the free-pack banner, survives a page change."""
     layout = action_layout(obs.frame)
     if not layout.is_ultrawide:
         return False
-    if re.search("试驾挑战|大师系列赛|系列赛分数|我的评级分|每日车辆战利品|精选奖励|选择参与此赛事", obs.text):
+    if re.search("新年挑战赛|试驾挑战特殊多人赛|特殊多人赛|试驾挑战|大师系列赛|系列赛分数|我的评级分|"
+                 "每日车辆战利品|精选奖励|选择参与此赛事", obs.text):
         return True
     top = layout.y_to_canvas(80, "top")
     return not any(w.score >= .80 and w.y >= top and re.search(r"[一-龥A-Z]{2}", w.text.upper())
