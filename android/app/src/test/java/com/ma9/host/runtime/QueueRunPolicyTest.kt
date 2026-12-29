@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueRunPolicyTest {
+    @Test fun skipJoinRemovesOnlyTrailingFullStopsFromSubtaskSummary() {
+        assertEquals("已核对。燃油不足，跳过本车", QueueRunPolicy.displaySummary("已核对。燃油不足。，跳过本车"))
+        assertEquals("未开放，跳过", QueueRunPolicy.displaySummary("未开放。 ，跳过"))
+        assertEquals("已完成。", QueueRunPolicy.displaySummary("已完成。"))
+        assertEquals("已跳过，继续", QueueRunPolicy.displaySummary("已跳过，继续"))
+    }
+
     @Test fun stopHintsIdentifyTheNextSafeStepWithoutChangingReplayPolicy() {
         val policy = QueueRunPolicy()
         policy.begin("multiplayer", "race")

@@ -13,6 +13,9 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
     companion object {
         private val processWindow = ConflictWindow()
+        private val skipJoin = Regex("。+\\s*，跳过")
+        fun displaySummary(raw: String): String = raw.replace(skipJoin, "，跳过")
+
         const val MULTIPLE_CHANNELS = "检测到多个渠道服，请先点击选择要运行的游戏版本"
         const val LANDSCAPE = "未识别到横屏游戏，请手动打开所选游戏，等大厅横屏后从悬浮窗重新开始"
         const val ACCESSIBILITY_LOST = "无障碍触控已断开，可能被系统省电策略回收。请重新开启 MA9 无障碍服务，将电池策略设为无限制"

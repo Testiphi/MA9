@@ -20,15 +20,22 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-// null means no external event since binding. Never retain unrelated application names.
-internal fun startupEventPackage(previous: String?, host: String, hostVisible: Boolean, pkg: String?, cls: String?): String? =
-    when {
-        pkg.isNullOrBlank() -> previous
-        pkg == host && (previous == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> previous
-        pkg != host && BoundGameClient.transientWindow(pkg, cls) -> previous
-        pkg in BoundGameClient.MAINLAND_CHANNELS -> pkg
-        else -> "<other>"
+// Identity distinguishes two real events even when both packages are redacted to "<other>".
+internal class StartupObservation(val pkg: String? = null) {
+    fun next(host: String, hostVisible: Boolean, app: String?, cls: String?): StartupObservation = when {
+        app.isNullOrBlank() -> this
+        app == host && (pkg == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> this
+        app != host && BoundGameClient.transientWindow(app, cls) -> this
+        else -> StartupObservation(if (app in BoundGameClient.MAINLAND_CHANNELS) app else "<other>")
     }
+
+    // Ignore stale history only for this overlay attempt. Never erase a newer service event.
+    fun packageSince(click: StartupObservation?, host: String): String? =
+        if (this === click && (pkg == "<other>" || pkg == host)) null else pkg
+}
+
+internal fun startupEventPackage(previous: String?, host: String, hostVisible: Boolean, pkg: String?, cls: String?): String? =
+    StartupObservation(previous).next(host, hostVisible, pkg, cls).pkg
 
 // The host's focusable overlay can emit a window change when opening or closing the IME.
 internal fun accessibilityWindowIdentity(
@@ -93,7 +100,7 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        observedPkg = null
+        startupObservation = StartupObservation()
         foregroundWindow = ""
         homePackage = runCatching {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -111,19 +118,19 @@ class Ma9AccessibilityService : AccessibilityService() {
     private var homePackage: String? = null
     @Volatile internal var foregroundWindow = ""
         private set
-    @Volatile internal var observedPkg: String? = null
+    @Volatile internal var startupObservation = StartupObservation()
         private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()
         if (pkg != null && pkg == homePackage) {
-            observedPkg = "<other>"
+            startupObservation = StartupObservation("<other>")
             foregroundWindow = ""
             return
         }
         val cls = event.className?.toString()
-        observedPkg = startupEventPackage(observedPkg, packageName, MainActivity.isForeground, pkg, cls)
+        startupObservation = startupObservation.next(packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(
             foregroundWindow, packageName, MainActivity.isForeground, pkg, cls,
         )
@@ -146,7 +153,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
-        observedPkg = null
+        startupObservation = StartupObservation()
         foregroundWindow = ""
         releaseAllTouches()
         if (instance === this) {

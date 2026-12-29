@@ -118,7 +118,11 @@ internal object GameRunStart {
                 if (focused == true) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
-                    if (wide && !hostForeground() && landscape()) return !windowBlocked() && !stopping()
+                    if (wide && !hostForeground() && landscape()) {
+                        // A launcher/settings event may arrive during geometry refresh.
+                        if (usesAccessibility && gameForeground() != true) conflictingWindow = true
+                        else return !windowBlocked() && !stopping()
+                    }
                 }
             }
             wasWide = wide

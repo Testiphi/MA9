@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.text.TextUtils
 import android.view.ContextThemeWrapper
 import android.view.Display
 import android.view.Gravity
@@ -310,8 +309,8 @@ class FloatingOverlayController(
         mainHandler.post {
             if (rootFrame == null || hiddenForDialog || !banner.accept(message, currentState, isExpanded)) return@post
             val view = bannerView ?: TextView(themedContext).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                isSingleLine = false
+                maxLines = 2
                 textSize = 11f
                 includeFontPadding = false
                 gravity = Gravity.CENTER
@@ -321,9 +320,7 @@ class FloatingOverlayController(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             view.text = message
-            if (view !== bannerView || view.visibility != View.VISIBLE) {
-                if (!placeActionBanner(view, readDisplayBounds())) return@post
-            }
+            if (!placeActionBanner(view, readDisplayBounds())) return@post
             mainHandler.removeCallbacks(bannerTimeout)
             mainHandler.postDelayed(bannerTimeout, ActionBanner.DURATION_MS)
         }
@@ -331,8 +328,10 @@ class FloatingOverlayController(
 
     private fun placeActionBanner(view: TextView, display: OverlayDisplayGeometry.DisplayBounds): Boolean {
         val rect = OverlayDisplayGeometry.actionBanner(display)
+        view.measure(View.MeasureSpec.makeMeasureSpec(rect.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val lp = WindowManager.LayoutParams(
-            rect.width, rect.height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            rect.width, maxOf(rect.height, view.measuredHeight), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             OverlayWindowTouchPolicy.BANNER_FLAGS,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -353,7 +352,7 @@ class FloatingOverlayController(
         bannerBounds = intArrayOf(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)
         try {
             if (bannerView == null) windowManager.addView(view, lp)
-            else if (bannerDisplay != display) windowManager.updateViewLayout(view, lp)
+            else if (bannerDisplay != display || view.layoutParams.height != lp.height) windowManager.updateViewLayout(view, lp)
             bannerView = view
             bannerDisplay = display
         } catch (_: RuntimeException) {
@@ -557,7 +556,10 @@ class FloatingOverlayController(
             if (state == HostRunState.WAITING_INPUT && mode == OverlayMode.RACE_PEEK) setMode(OverlayMode.BALL)
             val prevState = currentState
             currentState = state
-            if (detail != null) currentDetail = detail
+            if (detail != null) {
+                currentDetail = detail
+                updateFooterTicker(detail)
+            }
             this.canRestart = canRestart
             this.queueIndex = queueIndex
             this.queueTotal = queueTotal
@@ -1252,8 +1254,8 @@ class FloatingOverlayController(
             text = currentDetail
             textSize = 10.5f
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            isSingleLine = false
+            maxLines = 2
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         tickerBox.addView(tickerTv)

@@ -5,6 +5,7 @@ import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
 import com.ma9.host.input.startupEventPackage
+import com.ma9.host.input.StartupObservation
 import com.ma9.host.overlay.DiagnosticEnvironmentHealth
 import com.ma9.host.ui.HostChannelAndRulesHelper
 import org.junit.Assert.*
@@ -52,6 +53,48 @@ class GameRunStartTest {
             accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
             targetInstalled = installed, fromOverlay = fromOverlay,
         ) { elapsed += it }
+    }
+
+    @Test fun staleOtherAtOverlayClickNeedsNoRebindEvenWhenLaunchIsRejected() {
+        val host = "com.ma9.host"
+        for (mode in listOf(InputMode.AUTO, InputMode.ACCESSIBILITY)) {
+            for (accepted in listOf(true, false)) {
+                val click = StartupObservation().next(host, false, "com.android.settings", ".Settings")
+                assertEquals("<other>", click.pkg)
+                assertEquals("<other>", click.packageSince(null, host))
+                val after = click.next(host, false, host, "android.widget.FrameLayout")
+                    .next(host, false, "com.zui.gameassistant", ".Banner")
+                assertNull(after.packageSince(click, host))
+                assertTrue(landscapeStart(mode = mode, fromOverlay = true, accepted = accepted) {
+                    after.packageSince(click, host).orEmpty()
+                })
+                assertEquals(750L, elapsed)
+                assertEquals(listOf(game), calls)
+                assertFalse(landscapeStart(mode = mode, fromOverlay = true, accepted = accepted, wide = { false }) {
+                    after.packageSince(click, host).orEmpty()
+                })
+            }
+        }
+        val current = StartupObservation(game)
+        assertEquals(game, current.packageSince(current, host))
+        val self = StartupObservation(host)
+        assertNull(self.packageSince(self, host))
+    }
+
+    @Test fun freshOtherDuringPreflightOrAtLastPollCannotBeClearedByOldClick() {
+        val host = "com.ma9.host"
+        val click = StartupObservation("<other>")
+        for (app in listOf("com.zui.launcher", "com.android.settings", "other.app")) {
+            val fresh = click.next(host, false, app, ".MainActivity")
+            assertEquals("<other>", fresh.packageSince(click, host))
+            for (at in listOf(0L, 300L, 750L)) {
+                assertFalse(landscapeStart(mode = InputMode.AUTO, fromOverlay = true) {
+                    (if (elapsed >= at) fresh else click).packageSince(click, host).orEmpty()
+                })
+            }
+        }
+        var reads = 0
+        assertFalse(landscapeStart(fromOverlay = true) { if (++reads == 1) game else "<other>" })
     }
 
     @Test fun autoWithOnlyAccessibilityUsesTheSameFastEventsAndStableWindow() {
