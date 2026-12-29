@@ -56,7 +56,7 @@ class FuelPopupTests(TestCase):
 
 class NavigationBudgetTests(TestCase):
     def test_only_enter_transfers_gallery_to_an_independent_hub_read(self):
-        run = NS(purse=Mock(), watched=0, streak=1)
+        run = NS(purse=Mock(), watched=0, streak=1, memo=NS(claim_attempts=0))
         for label, dest in (("进入", "entry_wait"), ("领取", None)):
             page = NS(facts={}, read=NS(controls={"战利品入口": NS(label=label)}))
             decision = at_daily_gallery(run, page)

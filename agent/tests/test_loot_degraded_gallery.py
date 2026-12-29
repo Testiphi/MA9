@@ -131,9 +131,11 @@ class LootDegradedGalleryTests(unittest.TestCase):
                     self.assertEqual(seen.facts["entry_state"], "expired")
                     self.assertNotIn("战利品入口", seen.read.controls)
                 frame, rows, (x, _) = _fixture(viewport, "browse")
-                self.assertIn("战利品卡片", self.see(frame, rows[:1]+rows[2:]).read.controls)
+                neighbour_only = rows[:1] + rows[2:]
+                self.assertIn("战利品卡片", self.see(frame, neighbour_only).read.controls)
                 frame[y-16:y+16, x-80:x+80] = (5, 205, 250)
-                self.assertNotIn("战利品卡片", self.see(frame, rows).read.controls)
+                self.assertNotIn("战利品卡片", self.see(frame, neighbour_only).read.controls)
+                self.assertIn("战利品卡片", self.see(frame, rows).read.controls)
 
     def test_gallery_recovers_a_missing_enter_box_from_only_one_unpriced_button_face(self):
         from ma9_agent.engine.loot_pages import daily_gallery

@@ -41,7 +41,8 @@ class GalleryTests(unittest.TestCase):
             frame[650:684, x-83:x+83] = GOLD
             rows.append(_row(x-24, 656, 48, 24, "领取"))
         frame[570:574, 260:264] = 30
-        expired = observation(frame, rows)
+        self.assertEqual(_art_preview(observation(frame, rows), IMAGES), (640, 570))
+        expired = observation(frame, rows[:1] + rows[2:])  # Keep only the neighbouring timer.
         self.assertIsNone(_art_preview(expired, IMAGES))
         self.assertFalse(daily_gallery(expired, root=ROOT).facts["has_loot_tile"])
         frame[650:684] = 40
