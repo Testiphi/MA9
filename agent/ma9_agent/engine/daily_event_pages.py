@@ -12,6 +12,7 @@ from ..mp_classic_screen import selected_league
 from ..screen_risk import PRICE_OR_CONFIRMATION, auto_claim_footnote_rows, garage_logo_rows
 from ..viewport import layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
+from .cups_rotation import aligned_cup_goals, cup_panels, safe_cup_entry
 from .loot_wallet import page_wallet
 from .daily_condition_parser import (
     ConditionCard,
@@ -275,8 +276,11 @@ def _cup_reward_explained(
         return _removed_rows(obs.rows, screen.ranked_reward_labels(row_list, layout, read_line=line_fn))
     dy = int(round(layout.y_to_canvas(295, "center") - 295))
     columns = []
-    for ref_center in (224, 523, 822):
+    panels = obs.once(cup_panels)
+    for i, ref_center in enumerate((224, 523, 822)):
         center, _, body_dy = screen.cup_column(layout, ref_center)
+        if panels:
+            center = panels[i].cx
         earned = screen.earned_card(canvas, row_list, ev_dir, center)
         has_token = False if earned else bool(
             screen.match(canvas, ev_dir, "token", (center - 78, 277 + body_dy, center + 78, 430 + body_dy), 0.91)
@@ -355,6 +359,8 @@ def daily_cups_hub(
     if not ranking_tab and ev_dir is not None and ev_dir.is_dir() and veh:
         part_fn = (lambda roi: read_part(obs.frame, roi)) if read_part is not None else None
         goals = screen.cup_goals(obs.frame, list(obs.rows), ev_dir, veh, grade, reread=part_fn)
+        if not goals:
+            goals = aligned_cup_goals(obs, ev_dir, veh, grade, part_fn)
 
     tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained_rows: list[dict] = []
@@ -540,6 +546,8 @@ def match_gallery_daily_entry(
             return None
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
     if not btn or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
+        return None
+    if cup_grade and not safe_cup_entry(obs, btn):
         return None
     if title:
         if (evidence is not obs or any(t.text == "领取" for t in obs.evidence.words)) and not _green_entry(obs, btn):

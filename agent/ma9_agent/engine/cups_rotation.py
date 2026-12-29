@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Callable, Mapping
 
 from .chart import Fail, Finish, Outcome
@@ -9,6 +10,99 @@ from .recovery import Fault
 
 ALL_CUP_GRADES: tuple[str, ...] = ("D", "C", "B", "A", "S")
 _GLOBAL_STOP_REASONS = frozenset({"insufficient_tickets", "refill_unavailable"})
+
+
+def cup_preview(frame, directory, grade, inspected, allow_slots, rows):
+    """Generic timer hits can land on the selected poster. Only preview shield-like bodies."""
+    from .. import daily_event_screen as screen
+    from .evidence import Observation
+    from .gallery_semantics import footer_faces, loot_clock
+
+    obs = Observation(0, 0., frame, tuple(rows))
+    for choice in screen.gallery_choices(frame, directory, grade, inspected, allow_slots=allow_slots, rows=rows):
+        x, matched, tile = choice
+        if any(l <= x < l+w for gold in (False, True) for l, _, w, _ in footer_faces(frame, gold=gold)):
+            continue
+        if matched:
+            return choice
+        # Faded class shields still have a silver field on both sides of the letter.
+        silver = (tile.min(axis=2) > 140) & (tile.max(axis=2)-tile.min(axis=2) < 40)
+        mid = silver.shape[1]//2
+        if loot_clock(obs, x) and min(silver[:, :mid].mean(), silver[:, mid:].mean()) > .32:
+            return choice
+    return None
+
+
+def safe_cup_entry(obs, button):
+    """A neighbouring gold claim can glow green. Bind the face to the actual Enter word."""
+    from .gallery_semantics import footer_faces
+    from .menu_evidence import button_risk
+
+    face = None
+    if "领取" in obs.text:
+        x, y = button.point
+        matches = [box for box in footer_faces(obs.frame)
+                   if box[0] <= x < box[0]+box[2] and box[1] <= y < box[1]+box[3]]
+        if len(matches) != 1:
+            return False
+        face = matches[0]
+    return not button_risk(obs, button.point, label=button.label, button_rect=face)
+
+
+def cup_panels(obs):
+    """Bind each of the three win conditions to a complete physical reward card."""
+    from ..viewport import action_layout
+    from .hunt_objectives_geometry import locate_panels
+
+    layout = action_layout(obs.frame)
+    if not layout or not layout.is_ultrawide:
+        return ()
+    panels, _, _ = locate_panels(obs.frame, layout)
+    if len(panels) < 3 or panels[0].left - max(layout.active_left, layout.safe_inset_left) > .75*panels[0].width:
+        return ()
+    return panels[:3]
+
+
+def aligned_cup_goals(obs, directory, vehicles, grade, reread):
+    """Keep prize, counter and rule in the same column even when card pitch changes."""
+    from .. import daily_event_screen as screen
+    from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND
+    from .daily_condition_parser import read_header_text
+
+    def model(rows, area):
+        raw = screen.text_in(rows, area, 0).upper()
+        if CRITICAL.search(raw) or PRICE_OR_CONFIRMATION.search(raw) or SPEND.search(raw):
+            return None
+        rule = re.fullmatch(r"使用该车辆赢得比赛:?(.+)", read_header_text(rows, area, .75))
+        return rule[1] if rule else None
+
+    goals = []
+    for panel in obs.once(cup_panels):
+        area = panel.rect(.005, .78, .995, .98)
+        name = model(obs.rows, area)
+        car = screen.identify(name, vehicles, grade) if name else None
+        if name and not car and reread and not screen.identify(name, vehicles):
+            x, y, right, bottom = area
+            local = model(reread((x, y, right-x, bottom-y)), area)
+            if local and screen.vehicle_key(local) == screen.vehicle_key(re.sub(r"[\u3400-\u9fff]", "", name)):
+                car = screen.identify(local, vehicles, grade)
+        if not car or any(g.car == car for g in goals):
+            return ()
+        earned = screen.earned_card(obs.frame, obs.rows, directory, panel.cx)
+        if earned:
+            goals.append(screen.Goal(car, earned[0], earned[0], earned[1]))
+            continue
+        if not screen.match(obs.frame, directory, "token", panel.rect(.2, .06, .8, .55), .91):
+            return ()
+        counter = panel.rect(.22, .62, .78, .79)
+        pair = screen.fraction(obs.rows, counter)
+        amount = screen.text_in(obs.rows, panel.rect(.28, .48, .72, .62), .83)
+        if (not pair or pair[0] == pair[1] or not re.fullmatch(r"[1-9]\d{0,2}", amount)
+                or any(re.search(r"\d", t) and t != f"{pair[0]}/{pair[1]}"
+                       for _, _, t in screen.region(obs.rows, counter, 0))):
+            return ()
+        goals.append(screen.Goal(car, *pair, int(amount)))
+    return tuple(goals)
 
 
 @dataclass
@@ -91,15 +185,13 @@ class CupsRotation:
         self, frame: Any, ev_dir: Any, inspected: list[Any], *, allow_slots: bool, rows: list[Any],
     ) -> Any:
         """Scan un-retired D/C/B/A/S cup templates directly; never query a nonexistent ``cup_cups`` template."""
-        from .. import daily_event_screen as screen
-
         active = [g for g in ALL_CUP_GRADES if self.accepts(g)]
         for grade in active:
-            hit = next(screen.gallery_choices(frame, ev_dir, grade, inspected, allow_slots=False, rows=rows), None)
+            hit = cup_preview(frame, ev_dir, grade, inspected, False, rows)
             if hit is not None:
                 return hit
         if allow_slots and active:
-            return next(screen.gallery_choices(frame, ev_dir, active[0], inspected, allow_slots=True, rows=rows), None)
+            return cup_preview(frame, ev_dir, active[0], inspected, True, rows)
         return None
 
     def exhausted_search(self, *, confirmed=False) -> Finish | Fail:

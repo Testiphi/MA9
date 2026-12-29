@@ -136,10 +136,17 @@ def _caption_text(rows, rect):
         text = screen.compact(word["text"])
         for other in unique:
             a, b, width, height = other["box"]
-            if (min(x + w, a + width) - max(x, a) >= .82 * w
-                    and abs((y + h / 2) - (b + height / 2)) <= .38 * height
-                    and text in screen.compact(other["text"])):
+            if abs((y + h / 2) - (b + height / 2)) > .38 * height:
+                continue
+            overlap = min(x + w, a + width) - max(x, a)
+            line = screen.compact(other["text"])
+            if overlap >= .82 * w and text in line:
                 break
+            if (overlap >= .4*w and x+w > a+width and text.isdecimal() and line.endswith(text)
+                    and not any(SPEND.search(r["text"]) or PRICE_OR_CONFIRMATION.search(r["text"]) for r in words)):
+                # A second ROI cuts across the last glyph. Only an independent whole-card
+                # read can distinguish a duplicated suffix from a genuine repeated digit.
+                return ""
         else:
             unique.append(word)
     return read_header_text(unique, rect, .75)

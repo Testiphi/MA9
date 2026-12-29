@@ -27,7 +27,7 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
-from .cups_rotation import CupsRotation
+from .cups_rotation import CupsRotation, cup_preview
 from .live_events import load_live_events
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
@@ -292,15 +292,15 @@ class DailyEventHost:
         if self.cups_rotation is not None:
             choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
                                                      allow_slots=allow, rows=rows)
+        elif self.mode_key == "daily.cups":
+            choice = cup_preview(seen.obs.frame, self._ev_dir, self.cup_grade, self._inspected_tiles, allow, rows)
         else:
-            kind = ("condition" if self.mode_key == "daily.condition" else
-                    "hunt" if self.mode_key in ("daily.hunt", "daily.hunt_native") else (self.cup_grade or "D"))
+            kind = "condition" if self.mode_key == "daily.condition" else "hunt"
             choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
                                                  allow_slots=allow, rows=rows), None)
         if choice is None:
             return False
         return self._sweep.preview(self, seen, choice)
-
 
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
@@ -564,7 +564,7 @@ def run_android_daily_event_task(
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
                   else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
                   else "没有可用车辆或燃油"))
-        reason = payload.get("hunt_advice") or reason
+        reason = str(payload.get("hunt_advice") or reason).rstrip("。，")
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)
     if clean and not live and term == "preview" and summary.starts_sent == 0:
         return result_cls(True, task_id, "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
