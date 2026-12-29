@@ -23,6 +23,7 @@ from .closeup import add_rows
 from . import common_pages
 from .menu_evidence import menu_observation
 from .start_button_readiness import start_lit
+from .portal_pages import build_portal_page_pack, duel_controls
 from .common_pages import (
     CONTINUE_AREA,
     RIGHT_BOTTOM,
@@ -127,6 +128,7 @@ def hub(obs: Observation):
     cards.update({event.value: _rotating_card(obs, event) for event in Event})
     shut = tuple(name for name, card in cards.items() if card == "closed")
     controls = {
+        **duel_controls(obs),
         **_home_tab_controls(obs, exclude=("多人",)),
         **{name: card for name, card in cards.items() if isinstance(card, Control)},
     }
@@ -492,6 +494,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     facts["start_lit"] = offered and start_lit(original, start)
+    facts["pulse"] |= offered and not facts["start_lit"] and assess_risk(original.rows, original.frame).level == Risk.CLEAR
     ticket_offered = playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY")
     controls = {**_back(obs)}
     if offered and (zero_verified or facts["start_lit"]):
@@ -518,8 +521,8 @@ def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_pa
 
 
 def build_multiplayer_page_pack(root: Path | None = None) -> PagePack:
-    """Multiplayer hub, lobbies, and car-selection garage pages."""
     pages = (
+        *build_portal_page_pack(root).pages,
         PageSpec("hub", hub, covers=frozenset({"home", "menu"}), rotating=True),
         PageSpec("garage", partial(garage, root=root), covers=frozenset({"menu"}), rotating=True),
         PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"}), rotating=True),
@@ -537,9 +540,8 @@ _CANONICAL_MP_ORDER: tuple[str, ...] = (
 
 
 def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) -> tuple[PageSpec, ...]:
-    """Assemble the complete page tuple while preserving exact PageCatalog evaluation order."""
+    """Keep canonical ordering when appending optional portal readers."""
     from .weekend_pages import build_weekend_rewards_page_pack
-
     merged = {spec.name: spec for spec in merge_page_specs((
         build_common_page_pack(root=root, read_line=read_line),
         build_car_detail_page_pack(root=root, read_line=read_line, read_part=read_part),

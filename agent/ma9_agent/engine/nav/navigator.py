@@ -6,10 +6,13 @@ same-node stall + round-trip oscillation circuit breakers.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping
 
 from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Handler, Interrupt, Outcome, Press, State, Wait
-from ..evidence import Sighting
+from ..evidence import Risk, Sighting
+from ..menu_evidence import navigation_risk, positive_spend_modal
+from ..portal_pages import PORTALS
 from ..gateway import Effect
 from ..overlay_pages import handle_notice
 from ..recovery import Fault
@@ -142,6 +145,8 @@ def make_navigate_state(
     daily = any(goal.startswith("daily.") for goal in goals)
 
     def step(run, now: Sighting) -> Decision:
+        if getattr(run, "launched", False) or getattr(run, "permit", None):
+            return Wait("nav_start_pending")
         if "blue_tokens" in now.facts or "coins" in now.facts:
             run.purse.read(now.facts)
         tracker = _tracker_for(run, name)
@@ -159,6 +164,11 @@ def make_navigate_state(
         if not route:
             return Wait("nav_control_unavailable")
         first = route[0]
+        if (node_id in PORTALS.values() or first.control == "对决"
+                or first.effect is Effect.BACK and node_id.startswith(("daily.", "loot."))):
+            if (not now.complete or now.obs.ocr_reused or now.read.provisional or now.risk.level != Risk.CLEAR
+                    or navigation_risk(now, controls[first.control]).level != Risk.CLEAR):
+                return Wait("portal_unverified")
         if first.effect is Effect.BACK:
             if hold := menu_exit_wait(run, now, multiplayer=multiplayer, daily=daily, node=node_id):
                 return hold
@@ -169,7 +179,10 @@ def make_navigate_state(
 
     graph_pages = {node.page for node in graph.nodes.values()}
     if pages is not None:
-        graph_pages &= set(pages)
+        allowed = set(pages)
+        if name == "approach" and "menu" in allowed:
+            allowed.update(PORTALS)
+        graph_pages &= allowed
     handlers: dict[str, Handler] = {page: step for page in sorted(graph_pages)}
     handlers.update(extra_on)
     return State(
@@ -181,6 +194,39 @@ def make_navigate_state(
         budget=budget,
         exhausted=exhausted,
     )
+
+
+def reset_portal(host, *, duel=False):
+    """Preflight only. Native runners keep rewards, rank checks and any existing duel progress."""
+    gateway = host.gateway
+    if gateway.ledger.in_flight:
+        return False
+    seen = gateway.look(force_ocr=True, force_full=True)
+    if positive_spend_modal(seen) or seen.page == "purchase" or seen.spec and seen.spec.hazard:
+        return False
+    node = DEFAULT_NAV_GRAPH.resolve_node(seen)
+    if node is None or (duel and node == "duel.lobby"):
+        return True
+    if seen.risk.level != Risk.CLEAR:
+        return False
+    target = "mp.hub" if duel else "home.*"
+    if DEFAULT_NAV_GRAPH.matches_target(node, seen, target):
+        return True
+    if node == "menu.subpage":
+        return True
+    # No purchase dismissals, result clears, claim buttons or start effects in this chart.
+    state = make_navigate_state("reset", target, on_target=Finish("ready"),
+                                pages=gateway.observer.catalog.pages, budget=Budget(30, inputs=6))
+
+    def safe(run, now):
+        if (gateway.ledger.in_flight or now.risk.level != Risk.CLEAR or positive_spend_modal(now)
+                or now.read.provisional or now.page == "menu" and now.facts.get("subpage") == "menu.subpage"):
+            return Fail(Fault.SPENDING, "portal_unverified")
+        return state.on[now.page](run, now)
+
+    guarded = replace(state, on=dict.fromkeys(state.on, safe))
+    chart = Chart("portal", "reset", {"reset": guarded}, relocations=0)
+    return Engine(chart, gateway, host.clock, preview=True).run("portal").result == "ready"
 
 
 def build_navigate_chart(
@@ -234,6 +280,8 @@ def run_navigate_to(
 ) -> Outcome:
     """Navigate ``host`` to ``target`` strictly via ``Gateway`` + ``OVERLAY_PAGES`` + ``Purse``."""
     gateway = host.gateway
+    if gateway.ledger.in_flight:
+        return Outcome("failed", "nav_start_pending", "navigate", Fault.START_UNKNOWN)
     known_pages = set(gateway.observer.catalog.pages)
     chart = build_navigate_chart(
         target,

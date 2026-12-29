@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping
 
 from ..evidence import Sighting
 from ..gateway import Effect
+from ..portal_pages import PORTALS
 
 NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
 
@@ -25,7 +26,8 @@ NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
 # absent from its source page's set is rejected statically as a phantom edge.
 PAGE_NAV_CONTROLS: Mapping[str, frozenset[str]] = {
     "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人", "探索赛事"}),
-    "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决"}),
+    "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决", "对决"}),
+    **dict.fromkeys(PORTALS, frozenset({"返回", "主页"})),
     "lobby": frozenset({"选车", "返回"}),
     "series": frozenset({"返回", "主页"}),
     "garage": frozenset({"返回", "主页"}),
@@ -232,7 +234,8 @@ class NavGraph:
         if edge.src != edge.dst:
             in_degree[edge.dst] += 1
         pair = (edge.src, edge.control)
-        if pair in seen_pairs:
+        bound = pair in seen_pairs
+        if bound:
             issues.append(f"duplicate nondeterministic control edge {edge.src!r} via {edge.control!r}")
         seen_pairs.add(pair)
         if edge.effect not in NAV_SAFE_EFFECTS:
@@ -245,10 +248,12 @@ class NavGraph:
         if edge.kind is EdgeKind.HOME_ICON and not src_node.has_home_icon:
             issues.append(f"HOME_ICON edge declared on non-home-icon node {edge.src!r}")
         if self.page_controls is not None and src_node.page in self.page_controls:
-            if edge.control not in self.page_controls[src_node.page]:
+            # A PageRead maps each label to one control. A second binding has no live counterpart.
+            if bound or edge.control not in self.page_controls[src_node.page]:
+                reason = "already bound on" if bound else "not emitted by"
                 issues.append(
                     f"edge {edge.src}->{edge.dst} uses phantom control {edge.control!r} "
-                    f"not emitted by page {src_node.page!r}"
+                    f"{reason} page {src_node.page!r}"
                 )
         if edge.cost <= 0:
             issues.append(f"edge {edge.src}->{edge.dst} must have positive cost")
@@ -297,7 +302,6 @@ class NavGraph:
 
 
 def build_default_nav_graph() -> NavGraph:
-    """Construct the canonical MA9 global navigation graph with zero phantom controls."""
     nodes: list[NavNode] = [
         *(NavNode(nid, "home", title, has_home_icon=False, is_home_tab=True) for nid, _, title in HOME_TABS),
         NavNode("mp.hub", "hub", "多人游戏·模式大厅", has_home_icon=False, is_home_tab=True),
@@ -314,15 +318,15 @@ def build_default_nav_graph() -> NavGraph:
         NavNode("daily.cups_hub", "daily_cups_hub", "每日赛事·杯赛入口", has_home_icon=True, exit_only=True),
         NavNode("daily.event_garage", "daily_event_garage", "每日赛事·事件选车列表", has_home_icon=True, exit_only=True),
         NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False, exit_only=True),
-        NavNode("duel.lobby", "menu", "擂台·对决大厅", has_home_icon=True, exit_only=True),
+        NavNode("duel.lobby", "duel_lobby", "擂台·对决大厅", has_home_icon=True),
         NavNode("daily.event_hub", "menu", "每日赛事·单项详情", has_home_icon=True, exit_only=True),
         NavNode("season.overview", "menu", "赛季赛事·阶段总览", has_home_icon=True, exit_only=True),
         NavNode("season.stage", "menu", "赛季赛事·阶段条件页", has_home_icon=True, exit_only=True),
-        NavNode("pass.rewards", "menu", "传奇通行证·奖励页", has_home_icon=True, exit_only=True),
-        NavNode("club.hub", "menu", "我的俱乐部·详情页", has_home_icon=True, exit_only=True),
+        NavNode("pass.rewards", "pass_rewards", "传奇通行证·奖励页", has_home_icon=True, exit_only=True),
+        NavNode("club.hub", "club_hub", "我的俱乐部·详情页", has_home_icon=True, exit_only=True),
         NavNode("career.hub", "menu", "单人模式·生涯章节页", has_home_icon=True, exit_only=True),
         NavNode("garage.hub", "menu", "顶栏·全局车库列表", has_home_icon=True, exit_only=True),
-        NavNode("shop.packs", "menu", "顶栏·商城免费包与卡包", has_home_icon=True, exit_only=True),
+        NavNode("shop.packs", "shop_packs", "顶栏·商城免费包与卡包", has_home_icon=True, exit_only=True),
         NavNode("profile.hub", "menu", "顶栏·玩家档案", has_home_icon=True, exit_only=True),
         NavNode("menu.subpage", "menu", "通用带返回子页面", has_home_icon=True, exit_only=True),
     ]
@@ -343,6 +347,7 @@ def build_default_nav_graph() -> NavGraph:
         ("mp.hub", "mp.classic_lobby", "经典系列赛"),
         ("mp.hub", "mp.trial_lobby", "试驾挑战"),
         ("mp.hub", "mp.weekend_lobby", "周末对决"),
+        ("mp.hub", "duel.lobby", "对决"),
         ("mp.classic_lobby", "car.list", "选车"),
         ("home.daily", "daily.gallery", "探索赛事"),
         ("daily.gallery", "daily.loot_hub", "战利品入口"),

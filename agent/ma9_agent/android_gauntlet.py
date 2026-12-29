@@ -260,6 +260,11 @@ def run_android_gauntlet(host, opts, started):
                           qualification_times_ms=times)
             ok, status, text = True, "completed", "五场资格赛成绩已保留在结果页，请自行决定何时进组。"
         else:
+            from .engine.host import Host
+            from .engine.nav.navigator import reset_portal
+
+            if not reset_portal(Host(host.context, bundle), duel=True):
+                raise Halt("未核验擂台导航或仍有未结算发车，已保留当前画面")
             policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
                                           inspect_only=not live, allow_start_race=live, max_steps=32*limit,
                                           daily_coin_refresh_limit=0, max_coin_refresh_cost=0,

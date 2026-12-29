@@ -537,13 +537,19 @@ def free_rewards_options(_context, raw, *, entry=None):
 def run_free_rewards_task(context, root, log, args) -> bool:
     import json
     from .device_port import as_device_port
+    from .engine.host import Host
+    from .engine.nav.navigator import reset_portal
     from .player_workflow import current, gui_line
 
     port = as_device_port(context)
     storage = getattr(context, "storage", None)
     explorer = NavExplorer(port, root, storage=storage)
     session = FreeRewardsSession(explorer, mode=args.mode, targets=args.targets)
-    rep = session.run()
+    if reset_portal(Host(context, root)):
+        rep = session.run()
+    else:
+        rep = session.report
+        rep.status = "nav_stalled"
     if not port.stopping() and rep.status == "completed":
         cur_obs = finish_reward_handoff(explorer, explorer.observe(reuse_if_unchanged=True)[2])
         if cur_obs.node_id == "reward.reveal":
