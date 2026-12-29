@@ -41,7 +41,10 @@ from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec
 from .loot_wallet import page_wallet
-from .gallery_semantics import carousel_slots, entry_control, footer_faces, gallery_context, loot_heading, passive_reward_row, safe_card_body
+from .gallery_semantics import (
+    carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
+    passive_reward_row, safe_card_body, stacked_preview,
+)
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
 from ..vision import AmbiguousTemplate
@@ -215,20 +218,21 @@ def _resolve_loot_tile(
 
 
 def _art_preview(obs, images):
-    """Select only the unique blue loot artwork in the card strip. No CTA or ticket is read here."""
+    """Try a single peak first, then scan overlapping windows for stacked loot."""
     frame = obs.frame
-    h, w = frame.shape[:2]
+    w = frame.shape[1]
     layout = layout_of_frame(frame)
     area = (40, round(layout.y_to_canvas(470 if not layout.is_ultrawide else 435, "bottom")),
             w-40, round(layout.y_to_canvas(654, "bottom")))
+    peak = partial(template_peak, frame, images / "daily_events", "promo_loot_card", smooth=True)
     try:
-        art = template_peak(frame, images / "daily_events", "promo_loot_card", area, smooth=True, unique_above=.88)
+        art = peak(area, unique_above=.88)
     except AmbiguousTemplate:
-        return None
-    if not art or art.score < .88:
-        return None
-    cx, cy = art.center
-    return (cx, cy) if safe_card_body(obs, (cx, cy)) else None
+        left, top, right, bottom = area
+        # A window covers one card, with enough overlap for a scaled logo across a seam.
+        peaks = (peak((x, top, min(x+180, right), bottom)) for x in range(left, right, 72))
+        return stacked_preview(obs, peaks)
+    return art.center if art and art.score >= .88 and safe_card_body(obs, art.center) else None
 
 
 def _gallery_prompt(obs):
@@ -271,6 +275,8 @@ def _gallery_entry(obs, images, read_line):
     matches = []
     if gold and images:
         try:
+            if hub_ticket_conflict(obs, images):
+                return None, "claim_not_matched"
             badge = selected_loot(frame, obs.text, images, minimum=.90)
             matches = [box for box in gold if selected_claim_tile(
                 frame, obs.rows, images / "daily_events", (box[0]+box[2]//2, box[1]+box[3]//2),
@@ -375,9 +381,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if title:
         facts["entry_state"] = state
     if tile_diag:
-        facts["tile_diag"] = {
-            k: tile_diag.get(k) for k in ("card_hit", "zero_badge", "cost_text", "zero_review") if k in tile_diag
-        }
+        facts["tile_diag"] = tile_diag
     ident = ("selected" if title else ("tile" if "战利品卡片" in controls else "browse"),)
     return PageRead((*ident, controls["战利品卡片"].point) if "战利品卡片" in controls else ident,
                     facts, controls, tuple(explained), prefer_full_ocr=bool(title and "战利品入口" not in controls))

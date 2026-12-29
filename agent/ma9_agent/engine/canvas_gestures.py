@@ -9,13 +9,31 @@ from ..popup_vision import is_modal_top_bar_dimmed, modal_close_evidence
 from ..screen_risk import CRITICAL, spend_text
 from ..viewport import action_layout, canvas_point_to_controller, capture_overlay
 from .evidence import purchase_visual
-from .menu_evidence import _DECISION, _two_buttons
+from .menu_evidence import _DECISION, _button_face, _two_buttons
 
 
 _PAYMENT = re.compile(
     r"订单金额|支付金额|立即支付|立即付款|应付金额|微信支付|支付宝支付|"
     r"PAYNOW|CONFIRMPURCHASE|PAYMENTMETHOD"
 )
+
+
+def gallery_purchase_button(obs, layout):
+    """A split poster sentence has no button face behind its purchase verb."""
+    for word in obs.evidence.words:
+        if (word.text not in {"购买", "确认购买", "立即购买", "买票", "补充票券", "购买票券", "支付", "付款"}
+                or word.width > 180 or abs(word.x-layout.canvas_width/2) > .16*layout.active_width
+                or not .32*layout.canvas_height <= word.y <= .68*layout.canvas_height):
+            continue
+        if _button_face(obs.frame, *word.point):
+            return True
+        # A dimmed dialog can lose its fill. Require an isolated central caption.
+        if (is_modal_top_bar_dimmed(obs.frame) and abs(word.x-layout.canvas_width/2) <= word.width
+                and not any(other is not word and abs(other.y-word.y) < word.height/2
+                            and abs(other.x-word.x) < (other.width+word.width)/2+word.height
+                            for other in obs.evidence.words)):
+            return True
+    return False
 
 
 def swipe_veto(seen):
@@ -33,6 +51,8 @@ def swipe_veto(seen):
     # Do not join a distant confirmation caption to an unrelated purchase badge.
     lines = spend_text(getattr(seen.obs, "rows", ()), frame=frame) or text
     if _DECISION.search(lines) or _PAYMENT.search(lines):
+        return "payment"
+    if seen.page == "daily_gallery" and gallery_purchase_button(seen.obs, layout):
         return "payment"
     # Bright artwork can contain both colours. A real modal dims the surroundings.
     if is_modal_top_bar_dimmed(frame) and (

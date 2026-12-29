@@ -64,7 +64,7 @@ def _visual_clocks(frame, layout):
     return result if len(result) >= 3 else ()
 
 
-def safe_card_body(obs, point):
+def safe_card_body(obs, point, *, allow_footer=True):
     layout = action_layout(obs.frame)
     if not layout:
         return False
@@ -74,9 +74,46 @@ def safe_card_body(obs, point):
             or not layout.canvas_height-235 <= y <= layout.canvas_height-98
             or _covered(obs.frame, x, y, 55, 45)):
         return False
-    return not any(_CTA.search(w.text) and abs(w.x-x) <= 80+w.width/2 and
-                   (abs(w.y-y) <= 40+w.height/2 or w.y >= layout.canvas_height-96)
-                   for w in obs.evidence.words)
+    for word in obs.evidence.words:
+        if abs(word.x-x) > 80+word.width/2:
+            continue
+        # The poster above the carousel is unrelated to the price on a card.
+        text = word.text
+        if (word.y < layout.canvas_height-96 and not re.search(r"\d", text)
+                and (text == "蓝币" or text.startswith("奖励:"))):
+            text = text.replace("蓝币", "")
+        if word.y-word.height/2 >= layout.y_to_canvas(455, "bottom") and (
+                SPEND.search(text) or re.search("解锁|价格|售价|兑换|补充", text)):
+            return False
+        if not _CTA.search(word.text):
+            continue
+        if abs(word.y-y) <= 40+word.height/2:
+            return False
+        if word.y >= layout.canvas_height-96 and not (
+                allow_footer and word.text in {"领取", "进入"} and word.y-y >= 48):
+            return False
+    return True
+
+
+def stacked_preview(obs, peaks):
+    """Bind repeated logos to the carousel by their footer or adjacent card spacing."""
+    h = obs.frame.shape[0]
+    footers = [w.x for w in obs.evidence.words if w.text in {"领取", "进入"} and w.y >= h-96]
+    footers.extend(l+width/2 for l, _, width, _ in footer_faces(obs.frame, gold=True))
+    previous = None
+    for hit in peaks:
+        if not hit or hit.score < .88:
+            continue
+        x, y = hit.center
+        if previous and abs(x-previous[0]) < 90:
+            continue
+        adjacent = (previous and 115*h/720 <= x-previous[0] <= 250*h/720 and abs(y-previous[1]) <= 60)
+        if adjacent and safe_card_body(obs, previous):
+            return previous
+        if (adjacent or any(abs(cx-x) <= 55 for cx in footers)) and safe_card_body(obs, hit.center):
+            return hit.center
+        previous = hit.center
+    return None
 
 
 def carousel_slots(obs):
@@ -98,7 +135,8 @@ def carousel_slots(obs):
         x = round(clock.x + clock.width*.15)
         if 60 <= h-145-clock.y <= 165 and not any(abs(x-old) < 100 for old in candidates):
             candidates.append(x)
-    slots = [(x, h-145) for x in sorted(candidates) if safe_card_body(obs, (x, h-145))]
+    # Timers alone cannot distinguish a selected card from a neighbouring reward.
+    slots = [(x, h-145) for x in sorted(candidates) if safe_card_body(obs, (x, h-145), allow_footer=False)]
 
     def blue_area(point):
         # Prioritize a blue body when its artwork was unreadable. Color grants no authority.

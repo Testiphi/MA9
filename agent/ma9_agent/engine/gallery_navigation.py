@@ -5,21 +5,15 @@ import cv2
 import numpy as np
 
 from ..viewport import action_layout, capture_overlay, layout_of_frame
-from .canvas_gestures import correction, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto
+from .canvas_gestures import (
+    correction, gallery_purchase_button, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto,
+)
 
 
 def gallery_blocked(seen):
     from . import menu_evidence
-    modal = getattr(menu_evidence, "positive_spend_modal", None)
-    if menu_evidence.navigation_blocked(seen) or (callable(modal) and modal(seen)):
-        return True
-    # Some clients paint the purchase button before dimming the rest of
-    # the page. Ignore sidebar advertisements and the inactive tile row.
-    layout = layout_of_frame(seen.obs.frame)
-    return any(word.text in {"购买", "确认购买", "立即购买", "买票", "补充票券", "购买票券", "支付", "付款"}
-               and abs(word.x - layout.canvas_width / 2) <= .16 * layout.active_width
-               and .32 * layout.canvas_height <= word.y <= .68 * layout.canvas_height
-               for word in seen.obs.evidence.words)
+    return (menu_evidence.navigation_blocked(seen)
+            or gallery_purchase_button(seen.obs, layout_of_frame(seen.obs.frame)))
 
 
 def gallery_failure(seen, sweep):
