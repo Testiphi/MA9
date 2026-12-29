@@ -19,7 +19,7 @@ from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, navigation_template, only
-from ..screen_risk import PRICE_OR_CONFIRMATION
+from ..screen_risk import PRICE_OR_CONFIRMATION, receipt_control_veto
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
 from ..viewport import layout_of_frame
@@ -411,12 +411,17 @@ def _token_titles(obs: Observation) -> tuple:
     scale = layout.active_width / 1280.0 if layout.is_ultrawide else layout.canvas_height / 720.0
     adj_y, adj_x, y_max = round(16 * scale), round(60 * scale), round(260 * scale)
     x_lo, x_hi = (round(-110 * scale), round(20 * scale)) if layout.is_ultrawide else (-110, 20)
-    proven = [t for t in words if t.text == "蓝币" and t.score >= .85
-              and not any(w is not t and abs(w.y - t.y) <= adj_y
-                          and abs(w.x - t.x) < (w.width + t.width) / 2 + adj_x for w in words)
-              and only(w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,2}", w.text)
-                       and x_lo <= w.x - t.x <= x_hi and 190 <= w.y - t.y <= y_max)]
-    return _rows_of(obs, proven)
+    amounts = [w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,4}|[1-9]\d{0,2}(?:,\d{3})+", w.text)]
+    pairs = []
+    for t in words:
+        if t.text != "蓝币" or t.score < .85 or any(
+                w is not t and w.text != "M9" and abs(w.y - t.y) <= adj_y
+                and abs(w.x - t.x) < (w.width + t.width) / 2 + adj_x for w in words):
+            continue
+        value = only(w for w in amounts if x_lo <= w.x-t.x <= x_hi and 190 <= w.y-t.y <= y_max)
+        if value:
+            pairs.append((t, value))
+    return _rows_of(obs, (t for t, value in pairs if sum(v is value for _, v in pairs) == 1))
 
 
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
@@ -426,13 +431,20 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if not button:
         return None
     titles = _token_titles(obs)
-    if not single_receipt_continue(obs, button):
+    # Ignore passive labels only for counting footer actions. Risk checks retain the raw observation.
+    footer = tuple(r for r in obs.rows if not re.fullmatch(r"M9|.*已恢复\d+个燃料槽", compact(r.get("text")))
+                   or receipt_control_veto([r], obs.frame))
+    if not single_receipt_continue(replace(obs, rows=footer), button):
         return PageRead((button.label,), explained=titles)
     identity, facts, pairs = (), {}, ()
     try:
         identity, facts, pairs = receipt_stats(obs, _storage(root) if root else None, read_line, button)
     except (OSError, ValueError, RuntimeError):
         pass  # A missing optional asset cannot invalidate the observed receipt.
+    if "蓝币" in obs.text:
+        from .screen_risk import token_receipt_veto
+        if token_receipt_veto(obs, button, (*titles, *pairs)):
+            return PageRead((button.label,), explained=titles)
     return PageRead((button.label, *identity), facts, {"继续": button}, (*titles, *pairs))
 
 

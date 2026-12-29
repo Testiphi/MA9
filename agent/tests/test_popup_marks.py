@@ -94,6 +94,36 @@ class DefaultReplay(TestCase):
             cv2.circle(priced, (x+dx, y), 10, color, -1)
             blocked(priced, rows, (dx, color))
 
+    def test_reward_amounts_cards_and_passive_overlays(self):
+        path = _fixture("beta_group_feedback_20261229/Ori_89dd94aba6b7da7e70259ce8f4ca2e33.jpg")
+        obs = self.replay(path).obs
+        h, width = obs.frame.shape[:2]
+        x, y = next(w.point for w in obs.evidence.words if w.text == "继续")
+        base = [r for r in obs.rows if r["text"] not in {"蓝币", "38", "M9"}]
+
+        def check(cards, overlay):
+            rows = base + [overlay]
+            for i, (title, value) in enumerate(cards):
+                cx = round(width/2 + (i-(len(cards)-1)/2)*.42*h)
+                rows += [word(title, cx+round(.13*h), round(.31*h)), word(value, cx, round(.69*h))]
+            clock, taps = VirtualClock(), []
+            observer = Observer(lambda: obs.frame, lambda _: rows, CATALOG, clock, lambda: False)
+            gate = Gateway(observer, lambda a, b: taps.append((a, b)) or True, StartLedger(None, clock.wall))
+            seen = gate.look(force_ocr=True)
+            self.assertEqual((seen.page, seen.risk.level), ("receipt", Risk.CLEAR), (cards, overlay))
+            self.assertEqual(len(seen.read.explained), sum(t == "蓝币" for t, _ in cards))
+            self.assertEqual(gate.press("继续", Effect.CONTINUE).verdict, Verdict.SENT)
+            self.assertEqual(taps, [(x, y)])
+
+        amounts = ("38", "1000", "1,250")
+        overlays = [word("M9", round(.04*width), round(pos*h)) for pos in (.08, .50, .88)]
+        overlays.append(word("Hennessey VENOM GT已恢复1个燃料槽", width//2, round(.88*h), width//3))
+        for overlay in overlays:
+            for amount in amounts:
+                check([("蓝币", amount)], overlay)
+            check([("金币", "88,000"), ("蓝币", "1,250"), ("卡包", "×1")], overlay)
+            check([("蓝币", amount) for amount in amounts], overlay)
+
     def test_server_three_with_fuel_toast(self):
         from types import SimpleNamespace
         from ma9_agent.engine.mp_flow import MULTIPLAYER
