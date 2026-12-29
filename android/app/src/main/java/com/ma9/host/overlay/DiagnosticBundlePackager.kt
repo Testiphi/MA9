@@ -12,6 +12,8 @@ import com.ma9.host.BuildConfig
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.runtime.RunningMarker
+import org.json.JSONObject
+import java.io.RandomAccessFile
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -33,6 +35,7 @@ import java.util.zip.ZipOutputStream
  *   - `summary.txt`: strictly sanitized diagnostic summary card;
  *   - `recent_logs.txt`: recent service logs with every line sanitized;
  *   - `engine_journal.jsonl`: bounded, allowlisted engine events and canvas geometry;
+ *   - `starts.jsonl`: optional bounded start transitions, no original session or device identifiers;
  *   - `frame_note.txt` by default. Only an explicit local export can include a masked PNG.
  */
 internal object DiagnosticBundlePackager {
@@ -40,6 +43,7 @@ internal object DiagnosticBundlePackager {
     const val ENTRY_SUMMARY = "summary.txt"
     const val ENTRY_RECENT_LOGS = "recent_logs.txt"
     const val ENTRY_ENGINE_JOURNAL = "engine_journal.jsonl"
+    const val ENTRY_STARTS = "starts.jsonl"
     const val ENTRY_LATEST_FRAME = "latest_frame.png"
     const val ENTRY_FRAME_NOTE = "frame_note.txt"
     const val MAX_RETAINED_BUNDLES = 5
@@ -162,6 +166,55 @@ internal object DiagnosticBundlePackager {
         .filter { line -> line in DiagnosticEnvironmentHealth.allowedLines || shareableLines.any { it.matches(line) } }
         .distinct().take(9).joinToString("\n")
 
+    private val phases = setOf("reserved", "armed", "pressed", "accepted", "entered", "finished", "verified",
+        "booked", "cancelled", "rejected", "uncredited", "unresolved", "released", "sent", "settled")
+    private val modes = setOf("classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",
+        "daily.cups", "daily.hunt", "daily.condition", "loot", "free_rewards", "multiplayer", "gauntlet",
+        "preview", "race", "daily.loot", "daily.hunt_native", "series.trial", "series.weekend")
+
+    // Project committed rows in file order. Repeated phases matter for auditing, never deduplicate.
+    private fun startLedger(root: File): ByteArray? = runCatching {
+        val base = root.canonicalFile
+        val file = listOf("debug/engine/$ENTRY_STARTS", "engine/$ENTRY_STARTS", ENTRY_STARTS)
+            .map { File(base, it) }.firstOrNull { it.isFile && it.canonicalFile == it } ?: return null
+        val tail = RandomAccessFile(file, "r").use { input ->
+            val end = input.length()
+            val offset = (end - 512 * 1024).coerceAtLeast(0L)
+            input.seek((offset - 1).coerceAtLeast(0L))
+            val partial = offset > 0 && input.read() != '\n'.code
+            val text = ByteArray((end - offset).toInt()).also(input::readFully).toString(Charsets.UTF_8)
+            if (partial) text.substringAfter('\n', "") else text
+        }
+        val ids = mutableMapOf<Long, Int>()
+        val output = StringBuilder()
+        for (line in tail.substringBeforeLast('\n', "").lines().takeLast(512)) {
+            val row = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            val phase = (row.opt("phase") ?: row.opt("state")) as? String ?: continue
+            val key = phase.lowercase()
+            if (key !in phases) continue
+            val state = when (key) { "pressed" -> "SENT"; "booked" -> "SETTLED"; else -> key.uppercase() }
+            val clean = JSONObject().put("phase", key).put("state", state)
+            val id = row.opt("id")
+            if (id is Int || id is Long) clean.put("start_seq", ids.getOrPut((id as Number).toLong()) { ids.size + 1 })
+            val facts = row.optJSONObject("facts")
+            for (name in listOf("job", "mode")) {
+                val value = (row.opt(name) ?: facts?.opt(name)) as? String
+                if (value in modes) clean.put(name, value)
+            }
+            for (name in listOf("opened", "updated", "ts", "timestamp")) {
+                val seconds = (row.opt(name) as? Number)?.toDouble() ?: continue
+                if (seconds in 0.0..4102444800.0) clean.put(name, (seconds * 1000).toLong() / 1000.0)
+            }
+            for (name in listOf("count", "starts_sent", "rounds_settled")) {
+                val n = row.opt(name) ?: facts?.opt(name)
+                if (n is Int && n in 0..1_000_000) clean.put(name, n)
+            }
+            (facts?.opt("delivered") as? Boolean)?.let { clean.put("delivered", it) }
+            output.appendLine(clean)
+        }
+        output.toString().toByteArray(Charsets.UTF_8)
+    }.getOrNull()
+
     /** The normal export deliberately does not take a frame. */
     fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas) =
         writeDiagnosticZip(
@@ -204,6 +257,7 @@ internal object DiagnosticBundlePackager {
         val sanitizedLogs = sanitizeLogsForBundle(rawLogs)
         val logsBody = if (sanitizedLogs.isEmpty()) "暂无运行日志" else sanitizedLogs.joinToString("\n")
         val hasPng = pngBytes != null && pngBytes.isNotEmpty()
+        val starts = engineDataRoot?.let(::startLedger)
         val engineBody = if (engineDataRoot != null && engineCanvas != null) {
             runCatching { DiagnosticEngineJournal.collect(engineDataRoot, engineCanvas) }.getOrNull()
         } else {
@@ -218,6 +272,9 @@ internal object DiagnosticBundlePackager {
         val sanitizedSummary = buildString {
             append(OverlayDiagnosticSummary.sanitizeDiagnosticText(summaryText))
             if (engineDataRoot != null) {
+                if (starts == null || starts.isEmpty()) append("\n暂无可导出的发车记录")
+                else append("\n发车记录见 starts.jsonl（最近 512 行，最多读取末尾 512 KiB，同一序号表示同一次发车）。" +
+                    "pressed 对应 SENT，booked 对应 SETTLED。历史压缩或追加备注可能影响行数，请按序号和阶段核对。")
                 RunningMarker.previousExitSummary(engineDataRoot)?.let { append("\n$it") }
                 val recent = DiagnosticEnvironmentHealth.transitions(engineBody.orEmpty())
                 append("\n最近状态变化（由早到晚，最多 6 次）")
@@ -230,6 +287,7 @@ internal object DiagnosticBundlePackager {
             writeEntry(zos, ENTRY_SUMMARY, sanitizedSummary.toByteArray(Charsets.UTF_8))
             writeEntry(zos, ENTRY_RECENT_LOGS, logsBody.toByteArray(Charsets.UTF_8))
             if (engineBody != null) writeEntry(zos, ENTRY_ENGINE_JOURNAL, engineBody.toByteArray(Charsets.UTF_8))
+            if (starts != null) writeEntry(zos, ENTRY_STARTS, starts)
             if (hasPng) {
                 writeEntry(zos, ENTRY_LATEST_FRAME, pngBytes!!)
             } else {

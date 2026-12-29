@@ -14,15 +14,29 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
     companion object {
         private val processWindow = ConflictWindow()
         private val skipJoin = Regex("。+\\s*，跳过")
-        fun displaySummary(raw: String): String = raw.replace(skipJoin, "，跳过")
+        const val CAPTURE_STALE = "屏幕画面暂停后未及时刷新，请直接点击重新开始继续运行"
+        private val technical = Regex(
+            """(?i)traceback|exception|stacktrace|error\b|caused by:|unknown source|native method|\.(?:py|java|kt)\b|""" +
+                """\bat\s+[\w.$]+[.(]|\b(?:raise|return|throw|import|File)\s+|[\r\n]|\b[a-z]+_[a-z_]+"""
+        )
+        fun displaySummary(raw: String, fallback: String = UNVERIFIED): String = when {
+            raw.contains("capture_stale", true) -> CAPTURE_STALE
+            raw == "completed" || raw == "ok" -> "任务已完成"
+            raw == "skipped" -> "已跳过此项任务"
+            raw == "sent" -> "已发送"
+            raw == "dry_run_ok" || raw == "simulated" -> "模拟检查已完成"
+            technical.containsMatchIn(raw) || raw.none { it in '一'..'鿿' } -> fallback
+            else -> raw.replace(skipJoin, "，跳过")
+        }
 
         const val MULTIPLE_CHANNELS = "检测到多个渠道服，请先点击选择要运行的游戏版本"
         const val LANDSCAPE = "未识别到横屏游戏，请手动打开所选游戏，等大厅横屏后从悬浮窗重新开始"
-        const val ACCESSIBILITY_LOST = "无障碍触控已断开，可能被系统省电策略回收。请重新开启 MA9 无障碍服务，将电池策略设为无限制"
+        const val ACCESSIBILITY_LOST = "请重新开启「MA9 无障碍触控服务」，并将后台省电策略设为「无限制」"
         private const val UNVERIFIED = "无法确认本次任务是否完成，已停止后续操作。请先核对游戏内的比赛结果和剩余票油，再决定是否重试"
 
         fun stopHint(code: String, summary: String = "", unverified: Boolean = false,
                      cause: String = "", accessibility: Boolean = false): String {
+            if (listOf(code, cause, summary).any { it.contains("capture_stale", true) }) return CAPTURE_STALE
             val reason = if (cause.isNotBlank() && code in setOf("", "failed", "error", "safety_stopped", "fault"))
                 cause.lowercase() else code.lowercase()
             return when {
@@ -38,7 +52,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
                     "无法确认当前页面，可能有活动弹窗或悬浮窗遮挡。请查看游戏，手动处理弹窗并回到大厅后重试"
                 unverified || summary.isBlank() || "任务返回信息不完整" in summary ||
                     "状态异常" in summary || summary.none { it in '一'..'鿿' } -> UNVERIFIED
-                else -> summary
+                else -> displaySummary(summary)
             }
         }
     }

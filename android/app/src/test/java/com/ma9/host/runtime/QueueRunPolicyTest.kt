@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueRunPolicyTest {
+    @Test fun staleCaptureWinsOverStackAndGenericStopReason() {
+        val hint = "屏幕画面暂停后未及时刷新，请直接点击重新开始继续运行"
+        val stack = "[MA9] 安全停机：capture_stale\n at com.ma9.host.PythonBridge.run(Unknown Source:63)"
+        assertEquals(hint, QueueRunPolicy.displaySummary(stack))
+        assertEquals(hint, QueueRunPolicy.stopHint("capture_stale"))
+        assertEquals(hint, QueueRunPolicy.stopHint("failed", stack, true))
+        assertEquals(hint, QueueRunPolicy.stopHint("fault", cause = "capture_stale"))
+    }
+
+    @Test fun technicalFailuresNeverReachStatusOrStopSummary() {
+        assertEquals("任务已完成", QueueRunPolicy.displaySummary("completed"))
+        assertEquals("已跳过此项任务", QueueRunPolicy.displaySummary("skipped"))
+        val safe = QueueRunPolicy.stopHint("fault")
+        for (trace in listOf("Traceback (most recent call last)", "File /data/user/a.py:27",
+            "java.lang.IllegalStateException", "at Q0.p.run(Unknown Source:47)", "失败\n    raise ValueError()")) {
+            assertEquals(safe, QueueRunPolicy.displaySummary("任务异常：$trace"))
+            assertEquals(safe, QueueRunPolicy.stopHint("failed", "任务异常：$trace"))
+        }
+    }
+
     @Test fun skipJoinRemovesOnlyTrailingFullStopsFromSubtaskSummary() {
         assertEquals("已核对。燃油不足，跳过本车", QueueRunPolicy.displaySummary("已核对。燃油不足。，跳过本车"))
         assertEquals("未开放，跳过", QueueRunPolicy.displaySummary("未开放。 ，跳过"))

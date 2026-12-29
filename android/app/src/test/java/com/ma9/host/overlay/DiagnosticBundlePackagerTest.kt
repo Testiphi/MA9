@@ -15,6 +15,51 @@ class DiagnosticBundlePackagerTest {
 
     private val canvas = DiagnosticEngineJournal.Canvas(1600, 720, 48, 20, "0.1.0-beta-debug", 102)
 
+    @Test fun shareableStartLedgerPreservesTransitionsAndDuplicatesWithoutPrivateFields() {
+        val root = Files.createTempDirectory("ma9-starts").toFile()
+        try {
+            val file = File(root, "debug/engine/starts.jsonl")
+            file.parentFile!!.mkdirs()
+            val rows = listOf("armed", "pressed", "pressed", "booked").map {
+                """{"id":987654321,"job":"daily.loot","phase":"$it","updated":1798568900.5,"facts":{"session":"private","mode":"race","path":"/data/user/secret","starts_sent":1}}"""
+            }
+            file.writeText("bad\n" + rows.joinToString("\n", postfix = "\n") +
+                """{"state":"ARMED","mode":"C:/secret","id":13800138000,"count":13800138000,"ts":"private"}""" +
+                "\n" + """{"phase":"sent"}""") // unterminated write
+            val out = File(root, "out.zip")
+            DiagnosticBundlePackager.writeShareableZip(out, "", root, canvas)
+            ZipFile(out).use { zip ->
+                val text = zip.getInputStream(zip.getEntry("starts.jsonl")).bufferedReader().use { it.readText() }
+                for (secret in listOf("987654321", "13800138000", "secret", "private", "session", "/data"))
+                    assertFalse(secret in text)
+                val records = text.trim().lines().map { org.json.JSONObject(it) }
+                assertEquals(listOf("ARMED", "SENT", "SENT", "SETTLED", "ARMED"), records.map { it.getString("state") })
+                assertEquals(listOf(1, 1, 1, 1, 2), records.map { it.getInt("start_seq") })
+                assertEquals("race", records.first().getString("mode"))
+                assertEquals(1, records.first().getInt("starts_sent"))
+                assertEquals(1798568900.5, records.first().getDouble("updated"), 0.0)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun oversizedLedgerOnlyExportsTheCommittedTailAndKeepsRepeatedStates() {
+        val root = Files.createTempDirectory("ma9-tail").toFile()
+        try {
+            val file = File(root, "engine/starts.jsonl")
+            file.parentFile!!.mkdirs()
+            file.bufferedWriter().use { writer ->
+                writer.appendLine("x".repeat(530000))
+                repeat(520) { writer.appendLine("""{"state":"SENT","count":$it}""") }
+            }
+            val out = File(root, "tail.zip")
+            DiagnosticBundlePackager.writeShareableZip(out, "", root, canvas)
+            ZipFile(out).use { zip ->
+                val lines = zip.getInputStream(zip.getEntry("starts.jsonl")).bufferedReader().use { it.readLines() }
+                assertEquals((8..519).toList(), lines.map { org.json.JSONObject(it).getInt("count") })
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun everyMainlandLabelIsShareableOnlyAsAnExactMatch() {
         for (channel in com.ma9.host.input.BoundGameClient.MAINLAND_CHANNELS.values) {
             val line = "游戏渠道 ${channel.labelZh}"
@@ -46,6 +91,7 @@ class DiagnosticBundlePackagerTest {
             DiagnosticBundlePackager.writeShareableZip(file, summary, root, canvas)
             ZipFile(file).use { zip ->
                 val body = zip.getInputStream(zip.getEntry("summary.txt")).bufferedReader().use { it.readText() }
+                assertTrue("暂无可导出的发车记录" in body)
                 assertTrue(health.all { it in body })
                 assertTrue("异常退出补记" in body && "无限制" in body)
                 assertFalse("13800138000" in body || "private" in body)

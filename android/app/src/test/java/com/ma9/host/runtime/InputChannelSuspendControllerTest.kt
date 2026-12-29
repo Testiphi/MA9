@@ -206,6 +206,14 @@ class InputChannelSuspendControllerTest {
         assertEquals(listOf("release"), a11y.releases)
         assertEquals(listOf("release"), shizuku.releases)
         assertTrue(logs.any { it.contains(InputChannelSuspendController.CAPSULE_PROMPT_ZH) })
+        val text = logs.joinToString() + controller.waitingPrompt()
+        assertTrue("MA9 无障碍触控服务" in text && "省电" in text)
+        assertFalse("Shizuku" in text || "Stellar" in text)
+    }
+
+    @Test fun explicitMultitouchConnectionKeepsItsOwnGuidance() {
+        val pinned = InputChannelSuspendController({ false }, usesAccessibility = { false })
+        assertEquals(InputChannelSuspendController.MULTITOUCH_PROMPT_ZH, pinned.waitingPrompt())
     }
 
     @Test

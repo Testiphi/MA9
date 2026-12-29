@@ -259,9 +259,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             statusListeners.remove(listener)
         }
 
+        private fun diagnostic(raw: String) {
+            android.util.Log.w("MA9-Task", OverlayDiagnosticSummary.sanitizeDiagnosticText(raw))
+        }
+
+        private fun userText(raw: String) = QueueRunPolicy.displaySummary(raw, "运行详情已记录，请查看任务结果").also {
+            if (it != raw) diagnostic(raw)
+        }
+
         private fun broadcastLog(msg: String) {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            val line = "[$ts] ${QueueRunPolicy.displaySummary(msg)}"
+            val line = "[$ts] ${userText(msg)}"
             synchronized(logLock) {
                 recentLogs.addLast(line)
                 while (recentLogs.size > MAX_LOG_LINES) {
@@ -500,8 +508,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
     private val a11yConnectionListener: (Boolean) -> Unit = { channelChanged() }
 
+    private fun usesAccessibility() = with(Ma9Application.inputRouter) {
+        mode == InputMode.ACCESSIBILITY || mode == InputMode.AUTO &&
+            (isDegradedToAccessibility || Ma9Application.shizukuBackend.remoteUid() < 0)
+    }
     private val shizukuDiagListener: (String) -> Unit = { line ->
-        if (Ma9Application.shizukuBackend.allowStartup(Ma9Application.inputRouter.mode)) broadcastLog(line)
+        if (!usesAccessibility() && Ma9Application.shizukuBackend.allowStartup(Ma9Application.inputRouter.mode)) broadcastLog(line)
     }
 
     private val overlayLogListener: (String) -> Unit = { line ->
@@ -521,6 +533,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         application.registerActivityLifecycleCallbacks(hostWindows)
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
+            usesAccessibility = ::usesAccessibility,
             isInputReady = Ma9Application.inputRouter::isReady,
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
@@ -630,11 +643,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                 .put("secret", secret)
                             PythonBridge.saveWebhookConfig(dataRootPath(), payload)
                         }.onSuccess { res ->
-                            val msg = "已保存推送配置（渠道：${res.optString("provider", "auto")}）"
+                            val msg = userText("已保存推送配置（渠道：${res.optString("provider", "auto")}）")
                             broadcastLog("[推送] $msg")
                             callback(true, msg)
                         }.onFailure { err ->
-                            val msg = "保存失败：${err.message}"
+                            android.util.Log.e("MA9-Task", "Save failed: ${err.javaClass.simpleName}")
+                            val msg = "保存失败，请检查推送设置后重试"
                             broadcastLog("[推送] $msg")
                             callback(false, msg)
                         }
@@ -669,7 +683,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             )
                         }.onSuccess { res ->
                             val ok = res.optBoolean("ok", false)
-                            val msg = res.optString("message_zh", if (ok) "已导入路线" else "导入失败")
+                            val msg = userText(res.optString("message_zh", if (ok) "已导入路线" else "导入失败"))
                             broadcastLog("[路线] $msg")
                             callback(ok, msg, res.optJSONObject("status"))
                         }.onFailure {
@@ -689,7 +703,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             PythonBridge.resetRouteShare(dataRootPath())
                         }.onSuccess { res ->
                             val ok = res.optBoolean("ok", false)
-                            val msg = res.optString("message_zh", "已还原内置默认路线")
+                            val msg = userText(res.optString("message_zh", "已还原内置默认路线"))
                             broadcastLog("[路线] $msg")
                             callback(ok, msg, res.optJSONObject("status"))
                         }.onFailure {
@@ -822,7 +836,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             broadcastLog("[宿主] 悬浮控制台已就绪（$readyMsg），请手动切至游戏后在悬浮窗内操作")
                         }.onFailure { err ->
                             isProjectionReady = false
-                            val errMsg = "初始化失败：${err.message}"
+                            diagnostic(err.stackTraceToString())
+                            val errMsg = "启动失败，请重新授权录制整个屏幕后再试"
                             publishState(HostRunState.IDLE, errMsg)
                             broadcastLog("[宿主] $errMsg")
                         }
@@ -1313,7 +1328,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             }
                             val next = JSONObject(cycle.callAttr("take_json").toString())
                             if (next.optBoolean("done")) {
-                                finalDetail = QueueRunPolicy.displaySummary(next.getString("summary"))
+                                finalDetail = userText(next.getString("summary"))
                                 broadcastLog("[轮转] $finalDetail")
                                 break
                             }
@@ -1400,7 +1415,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             routeRecorder.record(progress, action, durationMs.toLong())
                         },
                         onLogMessage = { raw ->
-                            val line = QueueRunPolicy.displaySummary(raw)
+                            val line = userText(raw)
                             if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
                                 overlayController.updateStatusLine(line)
                                 broadcastSnapshot(currentSnapshot.copy(detail = line))
@@ -1439,7 +1454,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         report?.optInt("conflict_detections", 0) ?: 0,
                         report?.opt("race_in_flight"), report?.opt("rounds_settled"),
                     )
-                    val summary = QueueRunPolicy.displaySummary(when {
+                    if (!ok) diagnostic(result.optString("summary"))
+                    val summary = userText(when {
                         !ok && result.opt("ok") != false && defenseStep -> "防守结果未通过核对，请在游戏内查看，未自动重试"
                         !ok -> QueueRunPolicy.stopHint(result.optString("stop_reason").ifBlank { status },
                             result.optString("summary"), result.opt("ok") != false,
@@ -1527,6 +1543,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
             } catch (exc: Exception) {
+                diagnostic(exc.stackTraceToString())
                 val msg = exc.message ?: exc.javaClass.simpleName
                 rotationEmergency = true
                 rotationStopReason = if (EmergencyStopBus.isStopping()) {
@@ -1678,7 +1695,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             row.opt("event") == "race_receipt" && used in 1..2
     }
 
-    private fun publishState(state: HostRunState, detail: String) {
+    private fun publishState(state: HostRunState, rawDetail: String) {
+        val detail = userText(rawDetail)
         val activeLbl = currentActiveLabel()
         val snap = StatusSnapshot(
             state = state,

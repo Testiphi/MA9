@@ -12,13 +12,14 @@ class InputChannelSuspendController(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val onLog: (String) -> Unit = {},
     private val isMultitouchReady: () -> Boolean = { false },
+    private val usesAccessibility: () -> Boolean = { true },
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 300_000L
         const val REASON_DISCONNECTED = "input_channel_disconnected"
         const val REASON_RECOVERED = "input_channel_recovered"
         const val REASON_TIMEOUT = "input_channel_timeout"
-        const val CAPSULE_PROMPT_ZH = "输入通道已断开，请重新连接 Shizuku 或开启无障碍"
+        const val CAPSULE_PROMPT_ZH = QueueRunPolicy.ACCESSIBILITY_LOST
         const val CAPSULE_READY_ZH = "触控已恢复，点击继续运行"
         const val RETURN_TO_GAME = "触控已恢复，请回到主屏全屏横屏游戏"
         const val TIMEOUT_STOP_ZH = "输入通道断开超时，已安全停机"
@@ -96,7 +97,7 @@ class InputChannelSuspendController(
     }.getOrDefault(false)
 
     private fun disconnectedPrompt(): String =
-        if (activeRunRequiresMultitouch) MULTITOUCH_PROMPT_ZH else CAPSULE_PROMPT_ZH
+        if (activeRunRequiresMultitouch || !usesAccessibility()) MULTITOUCH_PROMPT_ZH else CAPSULE_PROMPT_ZH
 
     fun waitingPrompt(): String =
         if (!isCurrentlyReady()) disconnectedPrompt() else if (canContinue()) CAPSULE_READY_ZH else RETURN_TO_GAME
