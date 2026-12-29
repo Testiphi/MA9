@@ -20,6 +20,7 @@ from .picker import pick_car, resume_trial
 from .recovery import DAY, Fault, FaultError, next_game_day
 from .result_candidates import complete_result_probe
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
+from .start_button_readiness import LitWindow, stable_start
 
 F = frozenset
 
@@ -118,8 +119,6 @@ def rating_loss(kind: str, before: Mapping, after: Mapping) -> str | None:
 
 @dataclass
 class Round:
-    """The explicit working memory of one round. Everything durable is in the ledger."""
-
     port: MultiplayerPort
     goal: Goal
     guard: str | None = None    # Whose rule protects the rating: classic, trial or weekend.
@@ -131,6 +130,7 @@ class Round:
     shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
+    lit_window: LitWindow | None = field(default=None, init=False)
     rejected_trial: dict[str, bool] = field(default_factory=dict)  # Vehicle key -> confirmed dry.
     detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
@@ -156,8 +156,9 @@ def at_introduction(run, now):
 
 def at_lobby(run, now):
     memo, facts = run.memo, now.facts
-    # A delayed hub tap may open the garage before the standing and goal were checked.
     if now.page == "garage":
+        if memo.series == CLASSIC and facts.get("view_pending"):
+            return Wait("garage_view_settling")
         return Go("choose") if memo.lobby and run.inputs else Press("返回", Effect.BACK)
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
@@ -230,7 +231,6 @@ def reselect(run, trial_key=None):
 
 
 def at_detail(run, now):
-    """The car page proves the start by itself. Nothing was pressed since the car was chosen."""
     memo, facts, picked = run.memo, now.facts, run.memo.selection
     if picked is None and getattr(memo, "reselected", False):
         return Wait("returning_to_garage")
@@ -252,7 +252,7 @@ def at_detail(run, now):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     if doubt == "another_car":
         return reselect(run)
-    if not facts["playable"]:
+    if not facts["playable"] or (not memo.preview and not facts.get("start_lit")) or facts.get("price") not in (None, 0):
         return Wait("start_not_lit")
     if doubt:
         return Wait(doubt)
@@ -529,7 +529,7 @@ STATES = {s.name: s for s in (
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
-    State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE, Effect.BACK}),
+    State("launch", on=dict(detail=stable_start(at_detail)), exits=F({"matching"}), effects=F({Effect.START_RACE, Effect.BACK}),
           budget=Budget(25, inputs=1), exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
     State("matching", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"),
                               server_error=refused),

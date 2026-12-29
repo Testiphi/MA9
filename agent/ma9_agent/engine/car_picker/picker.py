@@ -19,7 +19,7 @@ from ..recovery import Fault, FaultError
 from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns
 from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys
-from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance
+from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance, main_card_point, owned_view
 from .slot_ranges import SlotIndexTracker
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary, SwipeOpenedDetail
 
@@ -123,7 +123,8 @@ class CarPicker:
         fresh, reused = self._landing_frame(before, discovery=discovery)
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
                 or not fresh.complete or fresh.obs.ocr_reused or fresh.obs.reused_from is not None or fresh.read.provisional
-                or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0):
+                or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0
+                or owned_view(before.obs.frame) != owned_view(fresh.obs.frame)):
             return False
         scope = {"recheck": candidate} if isinstance(self.policy, LootCarPolicy) else {}
         rechecked = self.reader.read_visible(
@@ -150,9 +151,14 @@ class CarPicker:
         )
         if same is None or max(abs(same.point[0] - candidate.point[0]), abs(same.point[1] - candidate.point[1])) > 14:
             return False
-        if button_risk(fresh.obs, same.point, size=(90, 56), artwork=True):
+        grid = any(c is not same and c.box == same.box for c in rechecked)
+        point = main_card_point(fresh.obs.frame, same, grid=grid)
+        previous = main_card_point(before.obs.frame, candidate, grid=grid)
+        if not point or not previous or max(abs(a-b) for a, b in zip(previous, point)) > 14:
             return False
-        ok = bool(self.tap_fn(*same.point))
+        if button_risk(fresh.obs, point, size=(90, 56), artwork=True):
+            return False
+        ok = bool(self.tap_fn(*point))
         self.gateway.foreign_input()
         return ok
 

@@ -16,7 +16,7 @@ from .types import CarCandidate, PolicyAction, ScanSummary
 DEFAULT_MAX_PER_RANGE = 200
 DEFAULT_MAX_TOTAL = 500
 
-_DASH_RE = re.compile(r"\s*[-－–—~～]\s*")
+_DASH_RE = re.compile(r"\s*[-－‐‑‒–—−~～]\s*")
 _SEP_RE = re.compile(r"[,，、;；\s]+")
 _POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
 
@@ -32,7 +32,7 @@ class SlotSpecParseResult:
 def _normalize_text(text: str) -> str:
     # Convert fullwidth digits and separators into clean ASCII while keeping dash intent.
     norm = unicodedata.normalize("NFKC", str(text or ""))
-    norm = _DASH_RE.sub("-", norm.strip())
+    norm = _DASH_RE.sub("-", " ".join(norm.split()))
     return norm
 
 
@@ -102,6 +102,7 @@ def parse_car_slot_spec_detailed(
     if not norm:
         return SlotSpecParseResult((), (), False, empty_hint)
     upper = max_total if max_slot is None else max_slot
+    digits = len(str(upper))
     out = []
     seen = set()
     ignored = []
@@ -115,7 +116,11 @@ def parse_car_slot_spec_detailed(
             if len(pieces) != 2 or not _POS_INT_RE.fullmatch(pieces[0]) or not _POS_INT_RE.fullmatch(pieces[1]):
                 ignored.append(tok)
                 continue
-            lo, hi = int(pieces[0]), int(pieces[1])
+            if len(pieces[0]) > digits:
+                ignored.append(tok)
+                continue
+            lo = int(pieces[0])
+            hi = upper + 1 if len(pieces[1]) > digits else int(pieces[1])
             if lo > hi or lo > upper:
                 ignored.append(tok)
                 continue
@@ -129,7 +134,7 @@ def parse_car_slot_spec_detailed(
                         break
                     seen.add(val)
                     out.append(val)
-        elif _POS_INT_RE.fullmatch(tok):
+        elif len(tok) <= digits and _POS_INT_RE.fullmatch(tok):
             val = int(tok)
             if val > upper:
                 ignored.append(tok)

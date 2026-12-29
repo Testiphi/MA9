@@ -22,6 +22,7 @@ from ..viewport import layout_of_frame
 from .closeup import add_rows
 from . import common_pages
 from .menu_evidence import menu_observation
+from .start_button_readiness import start_lit
 from .common_pages import (
     CONTINUE_AREA,
     RIGHT_BOTTOM,
@@ -183,7 +184,8 @@ def garage(obs: Observation, root: Path | None = None):
     league = selected_league(obs.frame)
     if league is None:
         return None
-    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label),
+    from .car_picker.scroll_driver import view_pending
+    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label, view_pending=view_pending(obs.frame)),
                     {**_back(obs), **_home(obs, root)})
 
 
@@ -489,12 +491,10 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
                  zero_ticket_verified=zero_verified,
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
-    ticket_offered = (
-        playable and price in (1, 2)
-        and start.label in ("开始", "开始比赛", "PLAY")
-    )
+    facts["start_lit"] = offered and start_lit(original, start)
+    ticket_offered = playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY")
     controls = {**_back(obs)}
-    if offered:
+    if offered and (zero_verified or facts["start_lit"]):
         controls["发车"] = start
     elif ticket_offered:
         controls["票券发车"] = start

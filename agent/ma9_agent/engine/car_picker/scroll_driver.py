@@ -15,13 +15,80 @@ from typing import Any, Callable, Literal, Sequence
 import cv2
 import numpy as np
 
-from ...viewport import capture_overlay, layout_of_frame, template_scales, try_to_height_720p
+from ...viewport import action_layout, capture_overlay, layout_of_frame, template_scales, try_to_height_720p
 from ..canvas_gestures import garage_gutter, correction, horizontal_drag, horizontal_shift, settled_frame, swipe_veto
 from ..evidence import Sighting
 from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
 from .types import CarCandidate, SwipeOpenedDetail
+
+
+def owned_view(frame) -> bool | None:
+    """Read the car tile between the heart and funnel, even when the funnel is inverted."""
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    height = layout.canvas_height
+    right = layout.active_right
+    left = right - round(.55 * height)
+    top = round(.09 * height)
+    strip = frame[top:round(.29 * height), left:right]
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    # Use the two flanking square tiles as the ruler. The middle tile can be
+    # disabled (grey car on navy), selected (white outline) or white.
+    contours, _ = cv2.findContours((gray >= 100).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    tiles = [(x, y, w, h) for x, y, w, h in map(cv2.boundingRect, contours)
+             if .055 * height <= h <= .105 * height and .90 <= w/h <= 1.10]
+    pairs = [(a, b) for a in tiles for b in tiles
+             if abs(a[1]-b[1]) <= .08*a[3] and abs(a[2]-b[2]) <= .1*a[2]
+             and 2.0 <= (b[0]-a[0])/a[2] <= 2.25]
+    if len(pairs) != 1:
+        return None
+    (x, y, w, h), (end, _, _, _) = pairs[0]
+    x = round((x + end)/2)
+    cover = capture_overlay(frame)
+    if cover and cover[0] < left+x+w and cover[2] > left+x and cover[1] < top+y+h and cover[3] > top+y:
+        return None
+    inner = gray[y+h//8:y+h-h//8, x+w//8:x+w-w//8]
+    light, dark = (inner > 180).mean(), (inner < 75).mean()
+    border = gray[y:y+h, x:x+w]
+    if dark > .48 and ((inner > 100).mean() > .08 or (border > 180).mean() > .12):
+        return True
+    if light > .48 and dark > .08:
+        return False
+    return None
+
+
+def view_pending(frame) -> bool:
+    """Hold classic selection if its toggle would undo the visible active filter."""
+    from ...mp_card_screen import is_owned_filter_enabled_visual
+    return owned_view(frame) is True and not is_owned_filter_enabled_visual(frame)
+
+
+def main_card_point(frame, card, *, grid=False):
+    """Check a projected vehicle point against the active canvas and the physical card."""
+    layout = action_layout(frame)
+    x, y, w, h = card.box
+    if not layout or h <= 0 or not 1.70 <= w/h <= 2.25:
+        return None
+    px, py = card.point
+    if grid:
+        # A repeated cell template describes the grid origin. Only accept
+        # already centred taps in neighbouring cells, never remap a stray tap.
+        x += max(0, (px-x)//w)*w
+        y += max(0, (py-y)//h)*h
+    if not x <= px < x+w or not y <= py < y+h:
+        return None
+    if not (.30 <= (px-x)/w <= .38 and .54 <= (py-y)/h <= .68):
+        if grid:
+            return None
+        px, py = x + round(.34*w), y + round(.61*h)
+    left = max(layout.active_left, layout.safe_inset_left)
+    right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    if left+.1*w <= px < right-.1*w and .15*h <= py < layout.canvas_height-.15*h:
+        return px, py
+    return None
 
 
 def is_loot_left_origin(frame: np.ndarray) -> bool:
@@ -200,7 +267,7 @@ class GarageScrollDriver:
             if seen.page is None:
                 continue
             self._validate_sighting(seen)
-            if carousel_distance(frame, seen.obs.frame) < 2.8:
+            if carousel_distance(frame, seen.obs.frame) < 2.8 and owned_view(frame) == owned_view(seen.obs.frame):
                 self.last_settled = seen
                 return seen
         raise FaultError(Fault.TRANSIENT, "garage_not_stationary")

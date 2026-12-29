@@ -308,7 +308,7 @@ class CardReader:
         grade_filter: str | None = None,
         use_loot_templates: bool = False,
         event_grid: bool = False,
-        tap_offset: tuple[int, int] = (180, 118),
+        tap_offset: tuple[int, int] = (154, 138),
     ):
         self.root = Path(root)
         self.images = image_folder(self.root)
@@ -320,7 +320,10 @@ class CardReader:
         self._by_norm_title = {canonical_car_key(info["title"]): info for info in self.catalog.values()}
         self.use_loot_templates = use_loot_templates
         self.event_grid = event_grid
-        self.tap_offset = tap_offset
+        # card_roi scales these local offsets by the measured card height.
+        # Keep even a custom reader on the car body, away from the blueprint and fuel pill.
+        tx, ty = tap_offset
+        self.tap_offset = (min(168, max(140, tx)), min(150, max(125, ty)))
 
     def _template_hits(self, frame: np.ndarray, boxes=(), *, focus=None) -> dict[str, tuple[tuple[int, int], float]] | None:
         if not self.use_loot_templates:
@@ -400,7 +403,7 @@ class CardReader:
             return None
         box = (max(0, cx - round(384 * scale)), max(0, cy - round(95 * scale)), round(454 * scale), round(227 * scale))
         stars = _count_card_stars(frame, box, max_stars)
-        tap_pt = (cx - round(200 * scale), cy)
+        tap_pt = card_roi(box, *self.tap_offset, 0, 0)[:2]
         labels = "".join(t for t, _, _ in words_in(ev, (box[0], box[1], box[0] + box[2], box[1] + box[3]), 0.0))
         if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
             return CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
