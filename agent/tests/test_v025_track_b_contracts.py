@@ -172,7 +172,7 @@ class PickerTests(unittest.TestCase):
         gw.press.assert_called_once()
         self.assertEqual(gw.press.call_args.args[0], "返回")
         swipe.assert_called_once()
-        tap.assert_called_once_with(220, 310)
+        tap.assert_called_once_with(234, 333)
         self.assertFalse(swipe.call_args.kwargs.get("end_hold_ms"))
 
     def test_self_heal_cannot_tap_when_return_lands_in_menu(self):

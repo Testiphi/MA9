@@ -24,6 +24,7 @@ class FrozenPublicContractTest(unittest.TestCase):
                        lambda match: match[0] if match[0].startswith('"') else "", source)
         tasks = json.loads(clean)["task"]
         expected = [
+            ('开始唤醒', '国服_开始唤醒'),
             ('多人运行时数据自检（Agent）', '多人运行时_数据自检'),
             ('识别当前选车或车辆详情状态（只读）', '多人运行时_选车状态诊断'),
             ('账号被其他设备登录：立即顶回并重进擂台', '通用_账号被顶_立即重进'),
@@ -85,7 +86,7 @@ class FrozenPublicContractTest(unittest.TestCase):
             ('N74称霸', '赛季_N74入口'),
         ]
         self.assertEqual([(task["name"], task["entry"]) for task in tasks], expected)
-        self.assertEqual(len(tasks), 59)
+        self.assertEqual(len(tasks), 60)
 
     def test_garage_remainder_action_requires_only_completed_bcd(self):
         from types import SimpleNamespace

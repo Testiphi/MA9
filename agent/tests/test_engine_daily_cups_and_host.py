@@ -626,7 +626,7 @@ class DailyEventHostAndBridgeIntegrationTests(unittest.TestCase):
                  mock.patch("ma9_agent.engine.daily_event_host.GarageScrollDriver.at_origin", return_value=True):
                 picked = dh.choose(None, "D", ("Glickenhaus 004C", "Ginetta G60"))
             self.assertEqual(picked.status, PickerStatus.READY, picked)
-            self.assertEqual(taps, [(320, 310)])  # Opens ONLY the pending cup car card, NEVER Start!
+            self.assertEqual(taps, [(334, 333)])  # Opens ONLY the pending cup car card, NEVER Start!
             self.assertEqual(len(gw.ledger.entries), 0)
             self.assertEqual(picked.facts["vehicle_title"], "Glickenhaus 004C")
 

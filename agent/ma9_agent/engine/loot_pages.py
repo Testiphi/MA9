@@ -570,10 +570,21 @@ class LootDetailCatalog(PageCatalog):
                 or not obs.complete or obs.ocr_reused or obs.reused_from is not None
                 or facts.get("zero_ticket_verified") is not False or facts.get("price") is not None
                 or conflicting_cost(facts) or facts.get("cost_unconfirmed")
-                or facts.get("blocked") or facts.get("playable") is not True or "发车" not in seen.read.controls
+                or facts.get("blocked") or facts.get("playable") is not True
                 or not self.read_line or not self._aligned_zero(obs)):
             return seen
-        return replace(seen, read=replace(seen.read, facts=dict(facts, zero_ticket_verified=True)))
+        controls = seen.read.controls
+        if "发车" not in controls:
+            # Only after both badge positions prove zero, recheck the lit face without the ticket digit.
+            from .mp_pages import _start
+            from .start_button_readiness import start_lit
+
+            start, price, rows, _ = _start(obs, self.images, self.read_line)
+            if not facts.get("pulse") or price is not None or not start or not start_lit(replace(obs, rows=rows), start):
+                return seen
+            controls = {**controls, "发车": start}
+            facts = dict(facts, start_lit=True, pulse=False)
+        return replace(seen, read=replace(seen.read, controls=controls, facts=dict(facts, zero_ticket_verified=True)))
 
     def _aligned_zero(self, obs):
         """Fractional scaling can round the ticket icon and its digit to adjacent pixel offsets."""

@@ -69,8 +69,8 @@ class LootRoundTests(unittest.TestCase):
         for fuel in (2, 1):
             self.assertEqual(self.choose((replace(self.ds, fuel=fuel),)), ("ds", []))
         self.assertIn("ds", self.port._drained)
-        self.assertEqual(self.choose((replace(self.ds, fuel=0), _cand("zl1", stars=2))), ("zl1", []))
-        self.assertEqual(self.choose((self.ds, _cand("ktm", score=1560))), ("ktm", []))
+        self.assertEqual(self.choose((replace(self.ds, fuel=0), _cand("zl1", stars=2, x=700))), ("zl1", []))
+        self.assertEqual(self.choose((self.ds, _cand("ktm", score=1560, x=700))), ("ktm", []))
         self.assertNotIn("ktm", self.port._absent_priority)
         self.assertNotIn("ds", self.port._drained)
 

@@ -64,7 +64,7 @@ class PageTests(unittest.TestCase):
         seen = see(frame, rows)
         self.assertEqual(
             (set(seen.read.controls), seen.facts["closed"]),
-            ({"经典系列赛", TRIAL, "通行证", "赛季", "每日", "俱乐部", "单人"}, (WEEKEND,)),
+            ({"经典系列赛", TRIAL, "对决", "通行证", "赛季", "每日", "俱乐部", "单人"}, (WEEKEND,)),
         )
         self.assertEqual(seen.read.controls[TRIAL].point, (640, 418))
         for change in (dict(confidence=.3), dict(text="试驾")):
@@ -75,7 +75,7 @@ class PageTests(unittest.TestCase):
         seen = see(*weekend_hub())
         self.assertEqual(
             (set(seen.read.controls), seen.facts["closed"]),
-            ({"经典系列赛", TRIAL, WEEKEND, "赛季", "每日", "俱乐部", "单人"}, ()),
+            ({"经典系列赛", TRIAL, WEEKEND, "对决", "赛季", "每日", "俱乐部", "单人"}, ()),
         )
         self.assertEqual([seen.read.controls[n].point[0] for n in ("经典系列赛", TRIAL, WEEKEND)], [211, 497, 782])
 

@@ -472,10 +472,12 @@ class MobileRacingTests(IsolatedMPTest):
             self.assertFalse(ctx.tasker.controller.actions)
             host = AndroidHostSession(ROOT,base,supports_multitouch=True)
             with patch("ma9_agent.navigation.recover_navigation",return_value=True), \
+                 patch("ma9_agent.engine.nav.navigator.reset_portal", return_value=True) as portal, \
                  patch("ma9_agent.gauntlet_daily_fsm.run_gauntlet_daily_loop",return_value=summary), \
                  patch.object(host,"_probe_live_account_conflict",side_effect=[True,False,False]), \
                  patch("ma9_agent.android_host.handle_account_conflict_reconnect",return_value=(True,"reconnected")) as retry:
                 result = host.run_task("gauntlet", {"mode":"preview","event":"ranked","account_conflict_policy":"30m"})
+            self.assertTrue(portal.call_args.kwargs["duel"])
             self.assertEqual(result.status,"skipped",result)
             self.assertEqual(retry.call_args.args[2],"30m")
             self.assertEqual(result.report["conflict_policy"],"30m")
@@ -509,10 +511,12 @@ class MobileRacingTests(IsolatedMPTest):
                 self.assertEqual(ctx.tasker.controller.actions, [])
         host = AndroidHostSession(ROOT, base, supports_multitouch=True)
         with (patch("ma9_agent.navigation.recover_navigation") as nav,
+              patch("ma9_agent.engine.nav.navigator.reset_portal", return_value=True) as portal,
               patch("ma9_agent.android_gauntlet._position_index",
                     return_value=(DuelPositionIndex({}), "visible"))):
             result = host._run_gauntlet({"mode":"race"}, time.monotonic())
             self.assertEqual(result.status, "safety_stopped")
+            self.assertTrue(portal.call_args.kwargs["duel"])
             self.assertEqual(result.report["garage_source"], "visible")
             self.assertEqual(result.report["ticket_debits"], [])
             for key in ("refill", "refresh", "allow_auto_select_fallback", "allow_submit_qualification"):

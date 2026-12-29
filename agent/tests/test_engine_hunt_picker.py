@@ -131,7 +131,7 @@ class HuntSelectionEvidenceTests(unittest.TestCase):
             self.assertEqual(result.status, PickerStatus.READY)
             self.assertEqual(result.facts["vehicle_title"], candidate.title)
             self.assertIs(result.facts["hunt_fallback"], general)
-            self.assertEqual(tapped, [candidate.point])
+            self.assertEqual(tapped, [(candidate.box[0] + 154, 334)])
 
     def test_replaced_card_at_same_position_does_not_receive_a_tap(self):
         for changed in (SARTHE, replace(VIPER, score=2200), replace(VIPER, fuel=0)):
@@ -142,5 +142,5 @@ class HuntSelectionEvidenceTests(unittest.TestCase):
     def test_detail_rank_must_match_the_card(self):
         result, tapped = self.pick(VIPER, detail_score=3575)
         self.assertEqual((result.status, result.reason), (PickerStatus.UNSURE, "detail_identity_mismatch"))
-        self.assertEqual(tapped, [VIPER.point])
+        self.assertEqual(tapped, [(204, 334)])
         self.assertIsNone(policy().detail_facts(VIPER, Car(FIGURES, 2827, 5, 1)))

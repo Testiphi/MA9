@@ -28,7 +28,7 @@ def _cand(vid: str, title: str, x: int, y: int = 300, *, fuel: int = 4, score: i
         stars=5,
         max_stars=5,
         point=(x, y),
-        box=(x - 110, y - 90, x + 110, y + 90),
+        box=(x - 75, y - 67, 220, 110),
         playable=fuel > 0,
         uncertain=False,
         reason="ready" if fuel > 0 else "empty",
