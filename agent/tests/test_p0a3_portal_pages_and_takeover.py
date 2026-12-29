@@ -13,6 +13,8 @@ import cv2
 import numpy as np
 
 from engine_kit import Rig, Screen, VirtualClock, spec
+from ma9_agent.android_gauntlet import _prepare_ranked
+from ma9_agent.gauntlet_guard import Halt
 from ma9_agent.engine.chart import Finish, Wait
 from ma9_agent.engine.evidence import Observation, Risk, RiskReport
 from ma9_agent.engine.gateway import Effect, Gateway, Observer
@@ -47,18 +49,21 @@ def portal(title, caption, width=1280, height=720, pos=.5, cut=1):
     return Observation(1, 0., frame, rows)
 
 
-def replay(*samples):
+def replay(*samples, first=None):
     clock, taps = VirtualClock(), []
     ledger = StartLedger(None, clock.wall)
+    current = None
 
-    def current():
-        return samples[min(len(taps), len(samples)-1)]
+    def capture():
+        nonlocal current
+        current = first if first is not None and current is None else samples[min(len(taps), len(samples)-1)]
+        return current.frame
 
     def tap(x, y):
         taps.append((x, y))
         return True
 
-    observer = Observer(lambda: current().frame, lambda _: list(current().rows), CAT, clock, lambda: False)
+    observer = Observer(capture, lambda _: list(current.rows), CAT, clock, lambda: False)
     return SimpleNamespace(gateway=Gateway(observer, tap, ledger), clock=clock), taps
 
 
@@ -144,11 +149,39 @@ class PortalNavigation(TestCase):
         permit = ledger.reserve("classic")
         ledger.arm(permit)
         self.assertFalse(reset_portal(host))
+        with self.assertRaisesRegex(Halt, "上一场比赛还没结算"):
+            _prepare_ranked(host)
         self.assertEqual(run_navigate_to(host, "home.*").result, "nav_start_pending")
         self.assertTrue(ledger.in_flight)
         self.assertEqual(taps, [])
 
-    def test_onnx_takeover_and_duel(self):
+    def test_pack_shelf_variants(self):
+        for w, h in ((1280, 720), (1280, 802), (1600, 720)):
+            for cut, pos in enumerate((.15, .5, .85), 1):
+                obs = portal("卡牌包详情", "精选", w, h, pos, cut)
+                rows = [*obs.rows, *(word(s, w//7, round(y*h)) for s, y in
+                                     (("热销", .3), ("新手专属", .4), ("卡牌包", .6)))]
+                for x, n in ((.38, "15"), (.61, "1,280"), (.84, "3")):
+                    rows.extend((word(f"最多可获得{n}张卡牌", round(x*w), round(.45*h)),
+                                 word("立刻获取", round(x*w), round(.76*h))))
+                with self.subTest(width=w, height=h, cut=cut):
+                    shelf = replace(obs, rows=tuple(rows))
+                    seen = CAT.read(shelf)
+                    self.assertEqual((seen.page, set(seen.read.controls)), ("shop_packs", {"主页"}))
+                    for cue in ("确认购买", "蓝币", "¥128.00"):
+                        paid = replace(shelf, rows=(*rows, word(cue, w//2, h//2)))
+                        self.assertEqual(CAT.read(paid).page, "purchase")
+                        self.assert_blocked(paid)
+
+    def assert_blocked(self, obs):
+        host, taps = replay(obs)
+        with self.assertRaisesRegex(Halt, "无法安全进入擂台") as error:
+            _prepare_ranked(host)
+        self.assertNotIn("结算", error.exception.reason)
+        self.assertEqual(taps, [])
+
+    @staticmethod
+    def reader():
         with patch.object(sys, "path", [*sys.path, site.getusersitepackages()]):
             ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT.parents[2]/"assets/resource/model/ocr"))
 
@@ -156,6 +189,52 @@ class PortalNavigation(TestCase):
             frame = capture_canvas(cv2.imread(str(QA/path)))[0]
             return Observation(1, 0., frame, tuple(ocr(frame)))
 
+        return read
+
+    def test_onnx_mumu_store_to_gauntlet(self):
+        read = self.reader()
+        base = Path("v5_v029_117_1c97276a/mumu/repro_samples")
+        blocked = read(base/"store_check/store_failed.png")
+        self.assert_blocked(blocked)
+        home = read("v2_proactive_matrix_mumu/repro_samples/free_readonly/manual_shop.png")
+        hub = read("v3_mumu_5e2ee592/g_hub.png")
+        multiplayer = CAT.read(home).read.controls["多人"].point
+        duel = CAT.read(hub).read.controls["对决"].point
+        for source in ("store_retry_20261230-022726-037924_gauntlet/store_retry_003.png",
+                       "store_check/store_004.png"):
+            store = read(base/source)
+            grid = CAT.read(store)
+            self.assertEqual((grid.page, grid.risk.level), ("shop_packs", Risk.CLEAR))
+            self.assertEqual(set(grid.read.controls), {"返回", "主页"})
+            missing = replace(store, rows=tuple(r for r in store.rows if "卡牌包详情" not in r["text"]))
+            variants = [(store, "主页"), (missing, "主页")]
+            for lost, other in (("主页", "返回"), ("返回", "主页")):
+                frame = store.frame.copy()
+                x, y, w, h = grid.read.controls[lost].box
+                frame[y:y+h, x:x+w] = 0
+                single = replace(store, frame=frame)
+                self.assertEqual(set(CAT.read(single).read.controls), {other})
+                transient = replace(missing, frame=frame)
+                self.assertEqual(CAT.read(transient).page, "purchase")
+                self.assert_blocked(transient)
+                variants.append((single, other))
+            host, taps = replay(store, home, hub, first=transient)
+            _prepare_ranked(host)
+            self.assertEqual(taps, [grid.read.controls["主页"].point, multiplayer])
+            host, taps = replay(blocked, first=transient)
+            self.assertFalse(reset_portal(host, duel=True))
+            self.assertEqual(taps, [])
+            for obs, label in variants:
+                with self.subTest(source=source, exit=label):
+                    host, taps = replay(obs, home, hub, portal("擂台", "防守阵容"))
+                    _prepare_ranked(host)
+                    self.assertEqual(taps, [grid.read.controls[label].point, multiplayer])
+                    self.assertEqual(run_navigate_to(host, "duel.lobby").result, "arrived")
+                    self.assertEqual(taps, [grid.read.controls[label].point, multiplayer, duel])
+                    self.assertFalse(host.gateway.ledger.in_flight)
+
+    def test_onnx_takeover_and_duel(self):
+        read = self.reader()
         for hall, shop in (("v3_mumu_5e2ee592/g_hub.png", "v2_proactive_matrix_mumu/shop_now.png"),
                            ("w6_y700/hrun.png", "y700_hw_free_12s.png")):
             hub, store = read(hall), read(shop)

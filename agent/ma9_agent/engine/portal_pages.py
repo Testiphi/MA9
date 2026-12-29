@@ -7,7 +7,7 @@ import re
 from ..popup_vision import modal_close_evidence
 from ..screen_evidence import compact, only
 from ..screen_risk import store_grid
-from ..viewport import action_layout
+from ..viewport import action_layout, capture_overlay
 from .common_pages import _back, _home, _tabs, _wallet
 from .evidence import Control, PageRead, PageSpec, Risk, assess_risk
 from .menu_evidence import button_risk, positive_spend_modal
@@ -66,6 +66,25 @@ def _store_grid(obs):
     return store_grid(obs.rows, frame=obs.frame)
 
 
+def _pack_columns(obs):
+    """A shelf has separate pack descriptions above aligned acquisition captions."""
+    layout = action_layout(obs.frame)
+    h, left, width = layout.canvas_height, layout.active_left, layout.active_width
+    labels = obs.once(_labels)
+    descriptions = [x for s, x, y in labels if .32*h < y < .58*h
+                    and re.fullmatch(r"(?:最多)?可获得\d+(?:[,，]\d{3})*张卡牌", s)]
+    columns = [(x, y) for s, x, y in labels if s == "立刻获取" and .62*h < y < .88*h
+               and x > left+.27*width and any(abs(x-u) < .16*h for u in descriptions)]
+    return any(x-u > .32*h and abs(y-v) < .04*h for x, y in columns for u, v in columns)
+
+
+def _shop_titles(obs):
+    layout = action_layout(obs.frame)
+    return [y for s, x, y in obs.once(_labels) if y < .36*layout.canvas_height
+            and x > layout.active_left+.18*layout.active_width
+            and re.fullmatch("商城|(?:传奇)?商店|卡牌?包(?:详情)?", s)]
+
+
 def _shop_surface(obs):
     """Return only the explained navigation rail, or None if the shop is not safe to exit."""
     from .overlay_pages import purchase
@@ -75,9 +94,8 @@ def _shop_surface(obs):
     labels = obs.once(_labels)
     grid = obs.once(_store_grid)
     # A gallery description can mention both a limited offer and a pack in one sentence.
-    titles = [y for s, x, y in labels if y < .36*h and x > left+.18*width
-              and re.fullmatch("商城|(?:传奇)?商店|卡牌?包(?:详情)?", s)]
-    if not titles:
+    titles = obs.once(_shop_titles)
+    if not titles and not (grid and obs.once(_pack_columns)):
         return None
     below = .6*h if grid else min(titles)+.08*h
     if not any(x > left+.22*width and y > below and re.match("免费包|免费组合包|立刻获取|限时商品包|热销", s)
@@ -125,15 +143,20 @@ def portal_node(obs):
 def _read(node, obs, *, root):
     if obs.once(portal_node) != node or obs.once(positive_spend_modal):
         return None
-    controls = {**_back(obs), **_home(obs, root)}
-    controls = {k: c for k, c in controls.items()
+    icons = {**_back(obs), **_home(obs, root)}
+    controls = {k: c for k, c in icons.items()
                 if not button_risk(obs, c.point, size=c.size, label=c.label)}
     if not controls:
         return None
     explained = obs.once(_shop_surface) if node == "shop.packs" else ()
-    # Overriding a product-grid warning needs both independently verified navigation icons.
+    # A missing icon is tolerable on a corroborated shelf, never an obscured or risky exit.
     if explained and not {"返回", "主页"} <= controls.keys():
-        return None
+        layout = action_layout(obs.frame)
+        h, left, right = layout.canvas_height, layout.active_left, layout.active_right
+        cover = capture_overlay(obs.frame)
+        if (len(icons) != len(controls) or not obs.once(_shop_titles) or not obs.once(_pack_columns)
+                or cover and cover[1] < .10*h and (cover[0] < left+.16*h or cover[2] > right-.16*h)):
+            return None
     return PageRead((node,), dict(obs.once(_wallet), nav_node=node, subpage=node), controls, explained)
 
 

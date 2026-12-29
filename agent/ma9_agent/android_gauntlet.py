@@ -219,6 +219,15 @@ def _defense(host, opts, started):
                              None if ok else record["reason"], time.monotonic()-started, report=record)
 
 
+def _prepare_ranked(host):
+    from .engine.nav.navigator import reset_portal
+
+    if not reset_portal(host, duel=True):
+        if host.gateway.ledger.in_flight:
+            raise Halt("上一场比赛还没结算，请先完成结算再启动擂台。")
+        raise Halt("无法安全进入擂台，请关闭购买弹窗或回到游戏主页后重试。")
+
+
 def run_android_gauntlet(host, opts, started):
     from .account_conflict import AccountConflictInterruption
     from .android_host import AndroidTaskResult
@@ -261,10 +270,7 @@ def run_android_gauntlet(host, opts, started):
             ok, status, text = True, "completed", "五场资格赛成绩已保留在结果页，请自行决定何时进组。"
         else:
             from .engine.host import Host
-            from .engine.nav.navigator import reset_portal
-
-            if not reset_portal(Host(host.context, bundle), duel=True):
-                raise Halt("未核验擂台导航或仍有未结算发车，已保留当前画面")
+            _prepare_ranked(Host(host.context, bundle))
             policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
                                           inspect_only=not live, allow_start_race=live, max_steps=32*limit,
                                           daily_coin_refresh_limit=0, max_coin_refresh_cost=0,

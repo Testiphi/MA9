@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterable, Mapping
 from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Handler, Interrupt, Outcome, Press, State, Wait
 from ..evidence import Risk, Sighting
 from ..menu_evidence import navigation_risk, positive_spend_modal
-from ..portal_pages import PORTALS
+from ..portal_pages import PORTALS, portal_node
 from ..gateway import Effect
 from ..overlay_pages import handle_notice
 from ..recovery import Fault
@@ -202,6 +202,12 @@ def reset_portal(host, *, duel=False):
     if gateway.ledger.in_flight:
         return False
     seen = gateway.look(force_ocr=True, force_full=True)
+    # A verified shelf can lack a usable exit during a transition. Never act on that frame.
+    if (duel and seen.page == "purchase" and seen.facts.get("reason") == "store_product_grid"
+            and not seen.read.controls and seen.obs.once(portal_node) == "shop.packs"):
+        seen = gateway.look(force_ocr=True, force_full=True)
+        if gateway.ledger.in_flight or seen.page != "shop_packs" or seen.read.provisional:
+            return False
     if positive_spend_modal(seen) or seen.page == "purchase" or seen.spec and seen.spec.hazard:
         return False
     node = DEFAULT_NAV_GRAPH.resolve_node(seen)
