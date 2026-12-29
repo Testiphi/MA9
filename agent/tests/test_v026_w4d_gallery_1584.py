@@ -29,6 +29,55 @@ def gallery(width, height):
 
 
 class CupsGalleryTests(unittest.TestCase):
+    def test_selected_hunt_confirmed_by_fresh_gallery_roi(self):
+        import os
+        from types import SimpleNamespace
+        from ma9_agent.engine.daily_event_flow import HuntRound, _seek_gallery
+        from ma9_agent.engine.gallery_semantics import footer_faces
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+        from ma9_agent.viewport import capture_canvas
+        from tools.replay_android_ocr import AndroidReplayOcr, DEFAULT_MODELS
+
+        qa = ROOT.parents[1] / "v026_dual_qa_20261229/v3_mumu_5e2ee592"
+        ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", DEFAULT_MODELS)))
+        line = lambda f, box, **kw: ocr(f, box, only_rec=True, **kw)
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.hunt",), root=ROOT, read_line=line, read_part=ocr)
+        for name in ("view_5", "hunt_boundary"):
+            with self.subTest(name=name):
+                frame, _ = capture_canvas(cv2.imdecode(np.fromfile(qa / (name + ".png"), np.uint8), 1))
+                clock = VirtualClock()
+                host = Mock(root=ROOT, data_root=ROOT, clock=clock, read_line=line, read_part=ocr)
+                observer = Observer(lambda: frame, ocr, catalog, clock, lambda: False, roi=ocr,
+                                    batch_roi=lambda f, rects: read_roi_batch(ocr, f, rects),
+                                    roi_provider=DEFAULT_ROI_PROVIDER)
+                host.gateway = Gateway(observer, host.tap, StartLedger(None, clock.wall))
+                port = DailyEventHost(host, Mock(bundle={}), mode_key="daily.hunt", event_arg="hunt", preview=True)
+                run = SimpleNamespace(memo=HuntRound(port, preview=True))
+                self.assertEqual(_seek_gallery(run), Go("approach"))
+                self.assertEqual((observer.full_ocr_calls, observer.roi_ocr_calls), (1, 1))
+                self.assertEqual(port.hunt_session.title, "Lamborghini Miura Concept")
+                host.tap.assert_called_once()
+                px, py = host.tap.call_args.args
+                (x, y, w, h), = footer_faces(frame)
+                self.assertGreater(px, 1000)
+                self.assertTrue(x <= px < x+w and y <= py < y+h)
+                self.assertIsNone(port._sweep.pending_art)
+                obs = Observation(3, 2., frame, tuple(ocr(frame)))
+                self.assertTrue(any(t.text == "领取" and t.x > x+w for t in obs.evidence.words))
+                self.assertEqual(port._match_gallery_entry(obs).point, (px, py))
+                misplaced = tuple(dict(r, box=[x-w, y, 50, h]) if r["text"] == "进入" else r for r in obs.rows)
+                self.assertIsNone(port._match_gallery_entry(replace(obs, rows=misplaced)))
+                if name == "hunt_boundary":
+                    toast, = (r for r in obs.rows if "未能确认" in r["text"])
+                    for changed in (dict(toast, text=toast["text"] + "确认支付"), dict(toast, box=[x, y, w, h])):
+                        rows = tuple(changed if r is toast else r for r in obs.rows)
+                        self.assertIsNone(port._match_gallery_entry(replace(obs, rows=rows)))
+                for text in ("确认", "确认购买", "补充票券", "蓝币10", "¥6"):
+                    extra = dict(text=text, confidence=.99, box=[x, y, w, h])
+                    self.assertIsNone(port._match_gallery_entry(replace(obs, rows=(*obs.rows, extra))), text)
+
     def test_proactive_hunt_and_condition_entry_replay(self):
         import os
         from types import SimpleNamespace
