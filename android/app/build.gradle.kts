@@ -48,7 +48,7 @@ android {
         applicationId = "com.ma9.host"
         minSdk = 26
         targetSdk = 34
-        versionCode = 115
+        versionCode = 116
         versionName = "0.2.8-beta"
         buildConfigField("String", "SOURCE_REVISION", "\"$revision\"")
 
