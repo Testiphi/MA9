@@ -2170,15 +2170,25 @@ def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False, row
                 targets.add(target)
         if 96 <= target <= canvas_w - 96:
             active.add(target)
-    # Gallery order differs across rotations. Condition discovery works left
-    # to right, car hunt right to left. Neither route enters a card by slot.
-    for x in sorted(active, key=lambda p: (p in targets, -p if condition else p), reverse=True):
+    # A pair of trials alongside a sibling with the same timer is a stronger
+    # condition preview than an isolated banner. Never discard other candidates.
+    preferred = targets
+    if condition and rows and len(targets) >= 2:
+        from .screen_evidence import Evidence
+
+        groups = {}
+        for word in Evidence.for_frame(rows, canvas).words:
+            if (word.score >= .9 and 470+dy <= word.y <= 515+dy
+                    and re.fullmatch(r"\d+天\d+小时", word.text)):
+                groups.setdefault(word.text, set()).update(x for x in active if abs(x-word.x) < 56)
+        preferred = {x for g in groups.values() if len(g & targets) >= 2 and g - targets for x in g & targets} or targets
+    for x in sorted(active, key=lambda p: (p in preferred, p in targets, -p if condition else p), reverse=True):
         if x not in targets and not allow_slots:
             continue
         tile = canvas[542+dy:616+dy, x-56:x+56]
         if any(tile.shape == old.shape and cv2.absdiff(tile, old).mean() < 9 for old in inspected):
             continue
-        yield x, x in targets, tile
+        yield x, x in preferred, tile
 
 
 def hunt_pack_at(rows, x, y):

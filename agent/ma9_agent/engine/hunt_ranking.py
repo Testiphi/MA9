@@ -68,15 +68,16 @@ def _heading(ev, layout, *, gallery, ranking, vehicles, car_name):
     words = sorted(ev.region(area, .7), key=lambda w: w.y)
     if gallery:
         # A countdown and its ticket badge can share the top of the title crop.
-        words = [w for w in words if w.y >= top or not re.fullmatch(r"\d+天\d+小时|\d+小时\d+分|\d+分\d+秒|A?\d|A", w.text)]
+        words = [w for w in words if w.y >= top or not re.fullmatch(
+            r"\d+天\d+小时|\d+小时\d+分|\d+分\d+秒|A?\d|A|今[12]", w.text)]
     if not words:
         return None
     first = words[0]
     if gallery and vehicles:
         # A wrapped model suffix may sit just below the title band.
         tail = area[0], area[3], area[2], first.y + 1.55 * first.height
-        words.extend(w for w in ev.region(tail, .7) if .7 * first.height <= w.height <= 1.55 * first.height
-                     and re.fullmatch(r"[A-Za-z0-9 .'/&()-]+", w.text))
+        words.extend(sorted((w for w in ev.region(tail, .7) if .7 * first.height <= w.height <= 1.55 * first.height
+                             and re.fullmatch(r"[A-Za-z0-9 .'/&()-]+", w.text)), key=lambda w: w.y))
     if len(words) > 9 or any(w.score < .8 for w in words):
         return None
     lines = [[]]

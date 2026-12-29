@@ -29,6 +29,65 @@ def gallery(width, height):
 
 
 class CupsGalleryTests(unittest.TestCase):
+    def test_proactive_hunt_and_condition_entry_replay(self):
+        import os
+        from types import SimpleNamespace
+        from ma9_agent.daily_events import DailyEvents
+        from ma9_agent.engine.daily_event_flow import ConditionRound, HuntRound, _at_gallery, _seek_gallery
+        from ma9_agent.engine.daily_event_pages import match_gallery_daily_entry
+        from ma9_agent.engine.gallery_semantics import footer_faces
+        from ma9_agent.viewport import capture_canvas
+        from tools.replay_android_ocr import AndroidReplayOcr, DEFAULT_MODELS
+
+        qa = ROOT.parents[1] / "v026_dual_qa_20261229/v2_proactive_matrix_mumu/repro_samples"
+        ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", DEFAULT_MODELS)))
+        for kind, name, car in (("hunt", "hunt_current", "Lamborghini Miura Concept"),
+                                ("hunt", "hunt_next", "Nissan Z GT4"),
+                                ("condition", "swipe_1", None), ("condition", "boundary", None)):
+            with self.subTest(name=name):
+                raw = cv2.imdecode(np.fromfile(qa / kind / (name + ".png"), np.uint8), 1)
+                frame, _ = capture_canvas(raw)
+                obs = Observation(1, 0., frame, tuple(ocr(frame)))
+                mode = "daily." + kind
+                catalog = DEFAULT_REGISTRY.catalog_for((mode,), root=ROOT)
+                host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock(), read_line=None, read_part=None)
+                port = DailyEventHost(host, Mock(bundle={}), mode_key=mode, event_arg=kind, preview=True)
+                memo = (HuntRound if car else ConditionRound)(port, preview=True)
+                run = SimpleNamespace(memo=memo, inputs=0, streak=1, purse=Mock())
+                seen = catalog.read(obs)
+                self.assertEqual(seen.page, "daily_gallery")
+                self.assertNotEqual(_at_gallery(run, seen), Go("gallery_seek"))
+                run.streak = 3 if car else 2
+                self.assertEqual(_at_gallery(run, seen), Go("gallery_seek"))
+                fresh = Observation(2, 1., frame, tuple(ocr(frame)))
+                host.gateway.look.side_effect = [seen, catalog.read(fresh)]
+                self.assertEqual(_seek_gallery(run), Go("approach"))
+                host.tap.assert_called_once()
+                point = host.tap.call_args.args
+                if name == "swipe_1":
+                    self.assertTrue(any(w.text == "09天20小时" and abs(w.x-point[0]) < w.width/2
+                                        and w.y < point[1] for w in obs.evidence.words))
+                    continue
+                btn = port._match_gallery_entry(obs)
+                self.assertEqual((btn.label, btn.point), ("进入", point))
+                (x, y, w, h), = footer_faces(frame)
+                self.assertTrue(x <= point[0] < x+w and y <= point[1] < y+h)
+                self.assertTrue(any(t.text == "领取" and t.x > x+w for t in obs.evidence.words))
+                if car:
+                    self.assertEqual((btn.title, btn.ranked, port.hunt_session.title), (car, False, car))
+                    legacy = object.__new__(DailyEvents)
+                    legacy.frame, legacy.rows, legacy.vehicles = frame, obs.rows, port._vehicles
+                    legacy.hunt, legacy.event, legacy.hunt_car = True, None, None
+                    self.assertEqual(legacy.enter_point(), point)
+                    self.assertIsNone(match_gallery_daily_entry(obs, ranking=True, vehicles=port._vehicles))
+                    # The ticket icon may be read as 今 with much higher confidence on a fresh pass.
+                    rows = tuple(dict(r, confidence=.99) if r["text"] == "今2" else r for r in obs.rows)
+                    inset, _ = capture_canvas(raw, safe_inset_left=81)
+                    self.assertEqual(port._match_gallery_entry(replace(obs, rows=rows, frame=inset)), btn)
+                for label in ("确认购买", "补充票券", "¥6", "蓝币10"):
+                    offer = dict(text=label, confidence=.99, box=[x, y, w, h])
+                    self.assertIsNone(port._match_gallery_entry(replace(obs, rows=(*obs.rows, offer))))
+
     def test_recorded_gallery_and_upcoming_title_variants(self):
         import os
         from ma9_agent import daily_event_screen as screen

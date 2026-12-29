@@ -33,9 +33,12 @@ from .daily_condition_parser import (
     parse_daily_condition_cards,
     read_header_text,
 )
-from .evidence import Control, Observation, PageRead, PageSpec
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
+from .gallery_semantics import footer_faces
+from .gallery_ticket import _TRIAL_INTRO
 from .hunt_objectives import read_hunt_title
 from .hunt_ranking import hunt_gallery_title, hunt_rank_hub
+from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
@@ -91,8 +94,6 @@ def _non_footnote_pass_locked(obs: Observation) -> tuple[bool, list[dict]]:
     clean = auto_claim_footnote_rows(list(obs.rows), obs.frame)
     clean_text = "".join(screen.compact(str(r.get("text", ""))) for r in clean)
     if _PASS_LOCK_RE.search(clean_text):
-        from .menu_evidence import button_risk, positive_spend_modal
-
         play = _play_button(obs)
         if not play or obs.once(positive_spend_modal) or button_risk(obs, play.point, size=play.size):
             return True, clean
@@ -454,6 +455,28 @@ class HuntEntry(Control):
                 and self.title == other.title and super().same(other))
 
 
+def _trial_poster_entry(obs, btn, area):
+    """Allow only navigation from the exact trial introduction, including a wrapped last character."""
+    if not obs.complete or obs.ocr_reused or obs.reused_from is not None or positive_spend_modal(obs):
+        return False
+    # Retain all raw rows for the modal and contact checks. No other offer is explained.
+    copy = [r for r in obs.rows if screen.region([r], area, .97)
+            and screen.compact(r["text"]).rstrip("。.") in _TRIAL_INTRO]
+    if (not 1 <= len(copy) <= 2 or screen.text_in(copy, area).rstrip("。.") != _TRIAL_INTRO
+            or assess_risk(obs.rows, obs.frame, explained=copy).level != Risk.CLEAR):
+        return False
+    if len(copy) == 2:
+        first, last = sorted((r["box"] for r in copy), key=lambda b: b[1])
+        if abs(first[0]-last[0]) > first[3]/2 or not .65*first[3] <= last[1]-first[1] <= 1.45*first[3]:
+            return False
+    faces = footer_faces(obs.frame)
+    if len(faces) != 1:
+        return False
+    x, y, w, h = faces[0]
+    return (x <= btn.point[0] < x+w and y <= btn.point[1] < y+h
+            and not button_risk(obs, btn.point, button_rect=faces[0]))
+
+
 def match_gallery_daily_entry(
     obs: Observation,
     *,
@@ -468,12 +491,14 @@ def match_gallery_daily_entry(
     vehicles: tuple[dict[str, Any], ...] = (),
 ) -> Control | None:
     """Match the bottom ``进入`` button on ``daily_gallery`` for a target condition/hunt/cup event."""
-    if obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text):
+    if (obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text)
+            or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
     hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
     if not ranking and any(p in obs.text for p in ("寻车竞赛", "巅峰赛", "专属排名赛事")):
         return None
+    trial_area = None
     title = None
     if ranking or car_name is not None or hunt_any:
         title = hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
@@ -492,13 +517,21 @@ def match_gallery_daily_entry(
             return None
     else:
         left, top, right, _ = screen.event_heading_bounds(layout, True)
-        desc = screen.text_in(obs.rows, (left, top, right, layout.y_to_canvas(420, "center")))
+        area = left, top, right, layout.y_to_canvas(420, "center")
+        desc = screen.text_in(obs.rows, area).rstrip("。.")
+        if desc.endswith("试驾赛事" + _TRIAL_INTRO):
+            trial_area = area
+            desc = desc.removesuffix(_TRIAL_INTRO)
         if is_excluded_condition_title(hdr, desc) or (keyword is not None and screen.compact(keyword) not in hdr):
             return None
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
-    if btn is not None and title:
+    if not btn or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
+        return None
+    if title:
+        if button_risk(obs, btn.point, label=btn.label):
+            return None
         return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
-    return Control("进入", btn.point, btn.size) if btn is not None else None
+    return Control("进入", btn.point, btn.size)
 
 
 def build_daily_events_page_pack(
