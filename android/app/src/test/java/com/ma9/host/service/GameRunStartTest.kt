@@ -5,6 +5,7 @@ import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
 import com.ma9.host.input.startupEventPackage
+import com.ma9.host.ui.HostChannelAndRulesHelper
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -14,6 +15,24 @@ class GameRunStartTest {
     @get:Rule val temp = TemporaryFolder()
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
+
+    @Test fun multipleInstallsRequireAnExplicitCurrentChoiceBeforeForegroundHeuristics() {
+        val base = "com.aligames.kuang.kybc"
+        val samsung = "$base.samsung"
+        val config = temp.newFolder("config").resolve("game_channel.json")
+        val both = listOf(base, samsung)
+        fun doc(installed: List<String> = both) = HostChannelAndRulesHelper.channelDoc(temp.root, installed)
+        assertFalse(HostChannelAndRulesHelper.needsChoice(doc(listOf(base, base, "other.app"))))
+        for (content in listOf("{}", "{", """{"selected_package":"$game"}""")) {
+            config.writeText(content)
+            assertTrue(HostChannelAndRulesHelper.needsChoice(doc()))
+            assertEquals("检测到多个渠道服，请先点击选择要运行的游戏版本", HostChannelAndRulesHelper.formatChannelSummary(doc()))
+        }
+        config.writeText("""{"selected_package":"$samsung"}""")
+        assertFalse(HostChannelAndRulesHelper.needsChoice(doc()))
+        assertTrue("三星" in HostChannelAndRulesHelper.formatChannelSummary(doc()))
+        assertEquals(samsung, GameRunStart.target(temp.root, both, base, base))
+    }
 
     private fun landscapeStart(
         target: String = game, installed: Boolean = true, accepted: Boolean = true,
@@ -131,7 +150,7 @@ class GameRunStartTest {
 
     @Test fun onlySamePackageLaunchersPrecedeTheExplicitFallback() {
         val entries = BoundGameClient.MAINLAND_CHANNELS
-        assertEquals(12, entries.size)
+        assertEquals(14, entries.size)
         for ((pkg, entry) in entries) {
             val fallback = listOf(entry.launcherComponent)
             assertEquals(fallback, GameRunStart.launchers(pkg, null))

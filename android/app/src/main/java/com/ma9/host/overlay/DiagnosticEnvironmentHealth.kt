@@ -1,0 +1,86 @@
+package com.ma9.host.overlay
+
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.provider.Settings
+import android.view.Display
+import org.json.JSONObject
+
+/** Read-only signals. No display names, coordinates, identifiers or raw window text leave the device. */
+internal object DiagnosticEnvironmentHealth {
+    private val brightness = listOf(
+        "亮度：未能读取", "亮度：未见低亮度预警", "亮度：系统亮度过低，若屏幕发暗请调亮并关闭自动息屏",
+    )
+    private val screens = listOf(
+        "显示：未能读取", "显示：未发现额外屏幕", "显示：检测到副屏或额外虚拟屏，请检查投屏并确认游戏在主屏",
+    )
+    private val overlay = listOf(
+        "悬浮窗：未能检查", "悬浮窗：未见 MA9 遮挡中央区域", "悬浮窗：MA9 可能遮挡游戏，请收起面板并将悬浮球移到屏幕边缘",
+    )
+    val allowedLines = (brightness + screens + overlay).toSet()
+
+    fun read(context: Context, width: Int, height: Int, bounds: IntArray?): List<String> {
+        val level = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrNull()
+        val extra = runCatching {
+            context.getSystemService(DisplayManager::class.java).displays.any {
+                it.displayId != Display.DEFAULT_DISPLAY && it.state != Display.STATE_OFF && it.name != "MA9Capture"
+            }
+        }.getOrNull()
+        return describe(level, extra, width, height, bounds)
+    }
+
+    fun describe(level: Int?, extra: Boolean?, width: Int, height: Int, bounds: IntArray?): List<String> {
+        val covered = when {
+            width <= 0 || height <= 0 || bounds == null || bounds.size != 4 -> null
+            else -> {
+                val (x, y, w, h) = bounds
+                w > 0 && h > 0 && x < width * .75 && x + w > width * .25 &&
+                    y < height * .75 && y + h > height * .25
+            }
+        }
+        fun index(warning: Boolean?) = when (warning) { null -> 0; false -> 1; true -> 2 }
+        return listOf(brightness[index(level?.takeIf { it >= 0 }?.let { it <= 20 })],
+            screens[index(extra)], overlay[index(covered)])
+    }
+
+    // The sole input is DiagnosticEngineJournal.collect's bounded, allowlisted projection.
+    // Reconstruct from the rotated and current logs so the ring also survives a process kill.
+    fun transitions(projected: String): List<String> {
+        val ring = ArrayDeque<String>(6)
+        var page = "—"
+        var risk = "—"
+        var action = "—"
+        for (line in projected.lineSequence()) {
+            val item = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            val event = item.optString("event")
+            if (event == "job") {
+                page = "—"
+                risk = "—"
+                action = "—"
+            }
+            val nextPage = item.optString("page").ifBlank { item.optString("unexpected_page") }
+            val nextRisk = item.optString("risk")
+            val nextAction = when (event) {
+                "state" -> item.optString("name").ifBlank { item.optString("state") }
+                "press", "dispatch", "hold", "veto", "not_sent", "gallery_swipe" ->
+                    listOf(event, item.optString("effect"), item.optString("verdict")).filter { it.isNotBlank() }.joinToString("/")
+                "input_suspended", "input_resumed", "input_suspend_timeout", "recover", "race", "gallery_blocked" -> event
+                else -> ""
+            }
+            if (nextPage.isBlank() && nextRisk.isBlank() && nextAction.isBlank()) continue
+            if (nextPage.isNotBlank()) {
+                if (page != nextPage) { risk = "—"; action = "—" }
+                page = nextPage
+            }
+            if (nextRisk.isNotBlank()) risk = nextRisk
+            if (nextAction.isNotBlank()) action = nextAction
+            val snapshot = "页面 $page · 风险 $risk · 动作 $action"
+            if (ring.lastOrNull() == snapshot) continue
+            if (ring.size == 6) ring.removeFirst()
+            ring.addLast(snapshot)
+        }
+        return ring.toList()
+    }
+}

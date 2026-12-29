@@ -10,6 +10,8 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.ma9.host.BuildConfig
 import com.ma9.host.capture.ScreenCaptureManager
+import com.ma9.host.input.BoundGameClient
+import com.ma9.host.runtime.RunningMarker
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -151,11 +153,14 @@ internal object DiagnosticBundlePackager {
         Regex("""版本 \d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc))?(?:-debug)? \(\d{1,7}\) · Android API \d{1,3}"""),
         Regex("""屏幕 \d{1,5}×\d{1,5} / \d{1,4}dpi · 识别画布 \d{1,5}×\d{1,5}"""),
         Regex("""输入通道 (?:免 Root 无障碍(?:（主通道降级）)?|Shizuku 多指|未连接)"""),
-        Regex("""游戏渠道 (?:华为|九游|OPPO|TapTap|小米|未指定)"""),
+        Regex("游戏渠道 (?:" + BoundGameClient.MAINLAND_CHANNELS.values.joinToString("|") {
+            Regex.escape(it.labelZh)
+        } + "|未指定)"),
     )
 
     internal fun allowedSummary(summary: String) = summary.lineSequence()
-        .filter { line -> shareableLines.any { it.matches(line) } }.distinct().take(6).joinToString("\n")
+        .filter { line -> line in DiagnosticEnvironmentHealth.allowedLines || shareableLines.any { it.matches(line) } }
+        .distinct().take(9).joinToString("\n")
 
     /** The normal export deliberately does not take a frame. */
     fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas) =
@@ -196,7 +201,6 @@ internal object DiagnosticBundlePackager {
         includeFirstAnomaly: Boolean = false,
     ): BundleResult {
         outputFile.parentFile?.mkdirs()
-        val sanitizedSummary = OverlayDiagnosticSummary.sanitizeDiagnosticText(summaryText)
         val sanitizedLogs = sanitizeLogsForBundle(rawLogs)
         val logsBody = if (sanitizedLogs.isEmpty()) "暂无运行日志" else sanitizedLogs.joinToString("\n")
         val hasPng = pngBytes != null && pngBytes.isNotEmpty()
@@ -209,6 +213,17 @@ internal object DiagnosticBundlePackager {
             com.ma9.host.runtime.FirstAnomalyFreezer.readFrozen(engineDataRoot)
         } else {
             null
+        }
+
+        val sanitizedSummary = buildString {
+            append(OverlayDiagnosticSummary.sanitizeDiagnosticText(summaryText))
+            if (engineDataRoot != null) {
+                RunningMarker.previousExitSummary(engineDataRoot)?.let { append("\n$it") }
+                val recent = DiagnosticEnvironmentHealth.transitions(engineBody.orEmpty())
+                append("\n最近状态变化（由早到晚，最多 6 次）")
+                if (recent.isEmpty()) append("：暂无记录")
+                recent.forEachIndexed { i, row -> append("\n${i + 1}. $row") }
+            }
         }
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { zos ->
@@ -290,22 +305,24 @@ internal object DiagnosticBundleExporter {
         context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
-    ) = createBundle(context, captureManager, dataRoot, null)
+        overlayBounds: IntArray? = null,
+    ) = createBundle(context, captureManager, dataRoot, null, overlayBounds)
 
     fun createLocalBundleWithMaskedFrame(
         context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
+        overlayBounds: IntArray? = null,
     ): DiagnosticBundlePackager.BundleResult {
         val frame = checkNotNull(captureManager.latestCapturedFrameSnapshot())
         check(captureManager.isCaptureCurrent() && frame.width == captureManager.captureWidth &&
             frame.height == captureManager.captureHeight && frame.width > frame.height)
-        return createBundle(context, captureManager, dataRoot, frame)
+        return createBundle(context, captureManager, dataRoot, frame, overlayBounds)
     }
 
     private fun createBundle(
         context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
-        frame: ScreenCaptureManager.RgbaFrame?,
+        frame: ScreenCaptureManager.RgbaFrame?, overlayBounds: IntArray?,
     ): DiagnosticBundlePackager.BundleResult {
-        val summary = OverlayDiagnosticSummary.buildForAndroidHost(context, captureManager, dataRoot)
+        val summary = OverlayDiagnosticSummary.buildForAndroidHost(context, captureManager, dataRoot, overlayBounds)
         val captureWidth = captureManager.captureWidth
         val captureHeight = captureManager.captureHeight
         val (canvasWidth, canvasHeight) = OverlayDiagnosticSummary.normalizedCanvasSize(captureWidth, captureHeight)

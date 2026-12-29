@@ -11,8 +11,33 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
         fun use() { usedAt = now() }
     }
 
-    private companion object {
-        val processWindow = ConflictWindow()
+    companion object {
+        private val processWindow = ConflictWindow()
+        const val MULTIPLE_CHANNELS = "检测到多个渠道服，请先点击选择要运行的游戏版本"
+        const val LANDSCAPE = "未识别到横屏游戏，请手动打开所选游戏，等大厅横屏后从悬浮窗重新开始"
+        const val ACCESSIBILITY_LOST = "无障碍触控已断开，可能被系统省电策略回收。请重新开启 MA9 无障碍服务，将电池策略设为无限制"
+        private const val UNVERIFIED = "无法确认本次任务是否完成，已停止后续操作。请先核对游戏内的比赛结果和剩余票油，再决定是否重试"
+
+        fun stopHint(code: String, summary: String = "", unverified: Boolean = false,
+                     cause: String = "", accessibility: Boolean = false): String {
+            val reason = if (cause.isNotBlank() && code in setOf("", "failed", "error", "safety_stopped", "fault"))
+                cause.lowercase() else code.lowercase()
+            return when {
+                reason in setOf("multiple_channels", "channel_not_selected", "ambiguous_channel") -> MULTIPLE_CHANNELS
+                reason in setOf("not_landscape", "landscape_required", "game_not_ready", "portrait", "geometry_changed") -> LANDSCAPE
+                reason in setOf("accessibility_interrupted", "accessibility_disconnected") -> ACCESSIBILITY_LOST
+                reason in setOf("input_channel_disconnected", "input_channel_timeout", "shizuku_required") ->
+                    if (accessibility) ACCESSIBILITY_LOST else "触控连接已断开，请回到 MA9 检查所选触控服务，并将电池策略设为无限制后再试"
+                reason in setOf("frame_timeout", "no_picture", "projection_unavailable", "capture_unbound") ->
+                    "没有收到游戏画面，请重新授权捕获整个屏幕，再切回横屏游戏"
+                reason in setOf("unknown_page", "ambiguous_page", "unknown_popup", "screen_unreadable",
+                    "button_occluded_by_overlay", "gallery_risk", "risk_blocked", "hazard_page") ->
+                    "无法确认当前页面，可能有活动弹窗或悬浮窗遮挡。请查看游戏，手动处理弹窗并回到大厅后重试"
+                unverified || summary.isBlank() || "任务返回信息不完整" in summary ||
+                    "状态异常" in summary || summary.none { it in '一'..'鿿' } -> UNVERIFIED
+                else -> summary
+            }
+        }
     }
 
     private var immediate = false

@@ -12,6 +12,36 @@ import java.io.File
  */
 internal object RunningMarker {
     private const val REL_PATH = "debug/running.marker"
+    private const val RECOVERY = "debug/last_unclean_exit.json"
+    private val labels = mapOf(
+        "multiplayer" to "多人比赛", "daily_loot" to "车辆战利品", "daily_events" to "每日赛事",
+        "season_events" to "赛季赛事", "gauntlet" to "擂台", "free_rewards" to "免费福利",
+        "basic_cycle" to "轮转任务", "screen_probe" to "页面自检",
+    )
+
+    // Store only a task category and a local day. Never copy the marker or its free-form label.
+    private fun remember(root: File, task: String, started: Long) {
+        val target = File(root, RECOVERY)
+        val temp = File(target.parentFile, ".last_unclean_exit.tmp")
+        val day = java.time.Instant.ofEpochMilli(started).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val record = JSONObject().put("task", task.takeIf { it in labels } ?: "unknown")
+        if (started > 0) record.put("day", day.toEpochDay())
+        temp.writeText(record.toString())
+        if (!temp.renameTo(target)) temp.delete()
+    }
+
+    fun previousExitSummary(root: File): String? = runCatching {
+        val file = File(root, RECOVERY)
+        if (!file.isFile || file.length() !in 1..512) return null
+        val record = JSONObject(file.readText())
+        val label = labels[record.optString("task")] ?: "自动任务"
+        val whenStarted = when (java.time.LocalDate.now().toEpochDay() - record.optLong("day", -1)) {
+            0L -> "今天"
+            1L -> "昨天"
+            else -> "此前"
+        }
+        "异常退出补记：$whenStarted 启动的「$label」未正常结束，可能被系统回收。建议将 MA9 和游戏省电设为无限制，并在最近任务中加锁。"
+    }.getOrNull()
 
     data class UncleanExitNotice(
         val taskId: String,
@@ -67,7 +97,7 @@ internal object RunningMarker {
      * (or an OS-reclaimed service when no task is currently running).
      * Returns `null` if no marker exists or if it belongs to the current live PID while active.
      */
-    fun consumeUncleanExit(
+    @Synchronized fun consumeUncleanExit(
         dataRoot: File,
         currentPid: Int,
         allowSamePidWhenIdle: Boolean = false,
@@ -77,11 +107,12 @@ internal object RunningMarker {
         val parsed = runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
         val prevPid = parsed?.optInt("pid", -1) ?: -1
         if (!allowSamePidWhenIdle && prevPid == currentPid && currentPid > 0) return null
-        runCatching { file.delete() }
         val taskId = parsed?.optString("task_id", "").orEmpty().ifBlank { "unknown" }
-        val rawLabel = parsed?.optString("task_label", "").orEmpty().ifBlank { "自动任务" }
+        val rawLabel = labels[taskId] ?: "自动任务"
         val started = parsed?.optLong("started_epoch_ms", 0L) ?: 0L
-        val msg = "检测到上次运行「$rawLabel」期间应用被系统后台回收，已自动停止。请先核对游戏画面与余油，并建议在系统电池设置中将 MA9 与游戏设为无限制、在最近任务中加锁后再继续"
+        runCatching { remember(dataRoot, taskId, started) }
+        runCatching { file.delete() }
+        val msg = "上次「$rawLabel」未正常结束，可能被系统后台回收。请核对游戏画面与余油，在电池设置中将 MA9 与游戏设为无限制、在最近任务中加锁后再继续"
         return UncleanExitNotice(taskId, rawLabel, prevPid, started, msg)
     }
 }

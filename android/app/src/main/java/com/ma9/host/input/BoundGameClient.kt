@@ -45,10 +45,12 @@ internal class BoundGameClient(
         }
 
         /**
-         * Exact 9-channel (12 real packages) mainland whitelist verified on Y700 & MuMu.
+         * Exact mainland package and launcher allowlist.
          * International clients (GloftA9HM / GloftA9SS / GloftAKAS) are strictly excluded.
          */
         val MAINLAND_CHANNELS: Map<String, ChannelSpec> = linkedMapOf(
+            "com.aligames.kuang.kybc" to ChannelSpec("com.aligames.kuang.kybc", "灵犀官服", ".MainActivity"),
+            "com.aligames.kuang.kybc.samsung" to ChannelSpec("com.aligames.kuang.kybc.samsung", "三星", ".MainActivity"),
             HUAWEI_GAME to ChannelSpec(
                 pkg = HUAWEI_GAME,
                 labelZh = "华为",
@@ -81,7 +83,7 @@ internal class BoundGameClient(
             ),
             "com.aligames.kuang.kybc.aligames" to ChannelSpec(
                 pkg = "com.aligames.kuang.kybc.aligames",
-                labelZh = "九游官包",
+                labelZh = "灵犀/九游官服",
                 launcherActivity = ".MainActivity",
             ),
             "com.aligames.kuang.kybc.aligamet" to ChannelSpec(

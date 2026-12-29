@@ -7,12 +7,14 @@ import android.net.Uri
 import android.os.Build
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.QueueRunPolicy
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Helper for non-root 8-channel (9-package) mainland game detection & dual-channel pure-data rule updates.
+ * Targeted mainland game detection and rule updates.
  */
 internal object HostChannelAndRulesHelper {
 
@@ -31,20 +33,47 @@ internal object HostChannelAndRulesHelper {
                 }
                 true
             }.getOrDefault(false)
-            if (installed) found.add(pkg)
+            if (installed || runCatching {
+                val component = BoundGameClient.MAINLAND_CHANNELS.getValue(pkg).launcherComponent
+                @Suppress("DEPRECATION")
+                val info = pm.getActivityInfo(requireNotNull(android.content.ComponentName.unflattenFromString(component)), 0)
+                info.enabled && info.exported && info.applicationInfo.enabled
+            }.getOrDefault(false)) found.add(pkg)
         }
         return found
     }
 
     fun syncChannels(context: Context, dataRootPath: String): JSONObject {
         val installed = detectInstalledMainlandPackages(context)
-        return PythonBridge.syncDetectedChannels(dataRootPath, installed)
+        // The native picker remains available even while the engine is still initializing.
+        runCatching { PythonBridge.syncDetectedChannels(dataRootPath, installed) }
+        return channelDoc(File(dataRootPath), installed)
+    }
+
+    fun channelDoc(root: File, installed: Collection<String>): JSONObject {
+        val selected = runCatching {
+            JSONObject(File(root, "config/game_channel.json").readText()).optString("selected_package").trim()
+        }.getOrDefault("")
+        val rows = JSONArray()
+        for (spec in BoundGameClient.MAINLAND_CHANNELS.values) {
+            if (spec.pkg in installed) rows.put(JSONObject().put("package", spec.pkg).put("channel", spec.labelZh))
+        }
+        return JSONObject().put("installed", rows).put("selected_package",
+            selected.takeIf { it in installed && it in BoundGameClient.MAINLAND_CHANNELS }.orEmpty())
+    }
+
+    fun needsChoice(doc: JSONObject): Boolean {
+        val rows = doc.optJSONArray("installed") ?: return false
+        val packages = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optString("package") }
+            .filter { it in BoundGameClient.MAINLAND_CHANNELS }.toSet()
+        return packages.size >= 2 && doc.optString("selected_package") !in packages
     }
 
     fun formatChannelSummary(syncDoc: JSONObject): String {
         val arr = syncDoc.optJSONArray("installed")
         val count = arr?.length() ?: 0
         if (count == 0) return "游戏渠道：未检测到国服客户端"
+        if (needsChoice(syncDoc)) return QueueRunPolicy.MULTIPLE_CHANNELS
         val selPkg = syncDoc.optString("selected_package", "")
         val selLabel = BoundGameClient.MAINLAND_CHANNELS[selPkg]?.labelZh
             ?: syncDoc.optString("selected_channel", "自动")
@@ -64,17 +93,21 @@ internal object HostChannelAndRulesHelper {
     ) {
         val arr = syncDoc.optJSONArray("installed") ?: return
         if (arr.length() == 0) return
-        val labels = mutableListOf("自动（按当前前台游戏识别）")
-        val pkgs = mutableListOf("")
+        val labels = mutableListOf<String>()
+        val pkgs = mutableListOf<String>()
+        if (arr.length() == 1) {
+            labels.add("自动识别")
+            pkgs.add("")
+        }
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val ch = item.optString("channel")
             val pkg = item.optString("package")
+            val ch = BoundGameClient.MAINLAND_CHANNELS[pkg]?.labelZh ?: continue
             labels.add("$ch（$pkg）")
             pkgs.add(pkg)
         }
         val currentPkg = syncDoc.optString("selected_package", "")
-        val checkedIdx = pkgs.indexOf(currentPkg).coerceAtLeast(0)
+        val checkedIdx = pkgs.indexOf(currentPkg)
         AlertDialog.Builder(context)
             .setTitle("选择目标游戏渠道")
             .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dialog, which ->

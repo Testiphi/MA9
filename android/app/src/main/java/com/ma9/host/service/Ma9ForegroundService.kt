@@ -221,11 +221,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             "main_activity_stop" -> "主界面停止键"
             "notification_stop" -> "通知栏停止键"
             "queue_current_removed" -> "当前任务已从队列移除"
-            "accessibility_interrupted" -> "无障碍中断"
-            InputChannelSuspendController.REASON_TIMEOUT -> InputChannelSuspendController.TIMEOUT_STOP_ZH
+            "accessibility_interrupted", "input_channel_disconnected", InputChannelSuspendController.REASON_TIMEOUT ->
+                QueueRunPolicy.stopHint(reason)
             "service_shutdown", "service_destroyed" -> "服务关闭"
-            null, "" -> "用户停止"
-            else -> if (reason.startsWith("低电量保护(")) reason else reason
+            "projection_revoked" -> "屏幕捕获已关闭，请重新授权整个屏幕"
+            null, "", "user_stop", "manual_stop" -> "用户停止"
+            else -> QueueRunPolicy.stopHint(reason, reason)
         }
 
         fun getRecentLogs(): List<String> = synchronized(logLock) { recentLogs.toList() }
@@ -289,6 +290,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
     private var bindingForStart: Any? = null
+    private var checkingChannels = false
     private val refillConfirmation by lazy { TicketRefillConfirmation(this) }
     private val defenseConfirmation by lazy { DefenseConfirmation(this) }
     private val huntAdvice by lazy { HuntAdvice(this) }
@@ -635,6 +637,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         context = this@Ma9ForegroundService,
                         captureManager = captureManager,
                         dataRoot = File(dataRootPath()),
+                        overlayBounds = diagnosticBounds(),
                     )
 
                 override fun buildCompactDiagnosticCode(): String =
@@ -672,12 +675,18 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     override fun exportMaskedDiagnostic(done: (String) -> Unit) =
         exportDiagnostic(true) { _, message -> done(message) }
 
+    private fun diagnosticBounds(): IntArray? = runCatching {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        overlayController.getOverlayBoundsInDisplay() ?: IntArray(4)
+    }.getOrNull()
+
     private fun exportDiagnostic(withFrame: Boolean, callback: (Boolean, String) -> Unit) {
+        val bounds = diagnosticBounds()
         configExecutor.execute {
             val bundle = runCatching {
                 val data = File(dataRootPath())
-                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data)
-                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data)
+                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data, bounds)
+                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data, bounds)
             }.getOrElse {
                 val message = if (withFrame) "无法导出画面，请先在横屏游戏中运行页面自检，或改用无图导出"
                     else "生成诊断包失败，请检查可用空间"
@@ -888,12 +897,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         confirmed: List<TicketRefillPolicy.Request>? = null,
         confirmedDue: OffsetDateTime? = null,
         bindingAttempted: Boolean = false,
+        checkedPackages: List<String>? = null,
     ) {
         val mode = Ma9Application.inputRouter.mode
         val shell = Ma9Application.shizukuBackend
         if (bindingForStart != null && (!shell.allowStartup(mode) ||
                 (mode == InputMode.AUTO && Ma9AccessibilityService.isConnected()))) bindingForStart = null
-        if (bindingForStart != null) return
+        if (bindingForStart != null || checkingChannels) return
         if (!overlayController.allowLaunch()) return
         if (refillConfirmation.showing || defenseConfirmation.showing) return
         huntAdvice.cancel()
@@ -944,6 +954,47 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             broadcastLog("[擂台] 请从任务页单独启动资格赛，结束后停在结果页")
             return
         }
+        val needsScreen = items.any { GameRunStart.requiresScreen(it.taskId) }
+        // Resolve packages off the UI thread before any binding, confirmation or run is started.
+        if (needsScreen && checkedPackages == null) {
+            if (runningFlag.get()) {
+                broadcastLog("[宿主] 上一任务尚未结束，请先停止")
+                return
+            }
+            val snapshot = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+            checkingChannels = true
+            val state = EmergencyStopBus.currentState()
+            val stopping = EmergencyStopBus.isStopping()
+            worker.execute {
+                val selection = runCatching {
+                    val packages = HostChannelAndRulesHelper.detectInstalledMainlandPackages(this)
+                    val ambiguous = packages.size >= 2 && HostChannelAndRulesHelper.needsChoice(
+                        HostChannelAndRulesHelper.channelDoc(File(dataRootPath()), packages))
+                    packages to ambiguous
+                }.getOrNull()
+                mainHandler.post {
+                    checkingChannels = false
+                    if (worker.isShutdown || userShutdownRequested || runningFlag.get() || mode != Ma9Application.inputRouter.mode ||
+                        state != EmergencyStopBus.currentState() || stopping != EmergencyStopBus.isStopping()) return@post
+                    if (selection == null) {
+                        Toast.makeText(this, "无法核对游戏版本，请返回主界面检查游戏渠道", Toast.LENGTH_LONG).show()
+                        return@post
+                    }
+                    val (packages, ambiguous) = selection
+                    if (ambiguous) {
+                        broadcastLog("[启动] ${QueueRunPolicy.MULTIPLE_CHANNELS}")
+                        Toast.makeText(this, QueueRunPolicy.MULTIPLE_CHANNELS, Toast.LENGTH_LONG).show()
+                        overlayController.setExpanded(false)
+                        runCatching {
+                            startActivity(Intent(this, MainActivity::class.java).setAction(MainActivity.PICK_CHANNEL)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                        }
+                    } else enqueueQueue(snapshot, fromOverlay, fromTaskPicker, confirmed, confirmedDue, bindingAttempted, packages)
+                }
+            }
+            return
+        }
+        val installed = checkedPackages.orEmpty()
         // Pre-flight validation across the whole queue before claiming the worker slot.
         for (item in items) {
             val lbl = taskLabelOf(item.taskId, item.params)
@@ -1071,7 +1122,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             try {
                 firstAnomalyFreezer.beginRun(File(dataRootPath()))
                 EmergencyStopBus.awaitComposition()
-                val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
                 val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
                     if (Ma9Application.inputRouter.isDegradedToAccessibility || !shell.allowStartup(mode)) -1
                     else shell.remoteUid()
@@ -1084,19 +1134,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     // A rebind during launch loses history; require a fresh game event.
                     return service.observedPkg ?: if (service === initialService) "" else null
                 }
-                val installed = HostChannelAndRulesHelper.detectInstalledMainlandPackages(this).toMutableSet()
                 val boundGame = GameRunStart.target(
-                    File(dataRootPath()), installed.toList(),
+                    File(dataRootPath()), installed,
                     Ma9AccessibilityService.lastObservedTargetPackage,
                     startupWindow(),
-                ) { component ->
-                    val name = android.content.ComponentName.unflattenFromString(component) ?: return@target false
-                    @Suppress("DEPRECATION")
-                    val info = packageManager.getActivityInfo(name, 0)
-                    val enabled = info.enabled && info.exported && info.applicationInfo.enabled
-                    if (enabled) installed.add(name.packageName)
-                    enabled
-                }
+                )
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
@@ -1129,8 +1171,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     return@execute
                 }
                 if (!ready) {
-                    broadcastLog("[启动] ${GameRunStart.LANDSCAPE_REQUIRED}")
-                    finalDetail = GameRunStart.LANDSCAPE_REQUIRED
+                    finalDetail = if (channels.usesAccessibility && !Ma9AccessibilityService.isConnected())
+                        QueueRunPolicy.ACCESSIBILITY_LOST else QueueRunPolicy.LANDSCAPE
+                    broadcastLog("[启动] $finalDetail")
                     return@execute
                 }
                 if (!::sandbox.isInitialized) {
@@ -1292,7 +1335,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     )
                     val summary = when {
                         !ok && result.opt("ok") != false && defenseStep -> "防守结果未通过核对，请在游戏内查看，未自动重试"
-                        !ok && result.opt("ok") != false -> "任务返回信息不完整或状态异常，停止后续任务"
+                        !ok -> QueueRunPolicy.stopHint(result.optString("stop_reason").ifBlank { status },
+                            result.optString("summary"), result.opt("ok") != false,
+                            report?.optString("cause").orEmpty(), channels.usesAccessibility)
                         else -> result.optString("summary", status)
                     }
                     val wasStopped = EmergencyStopBus.isStopping() || status == "stopped"
@@ -1303,7 +1348,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
                     if (wasStopped) {
                         val stopWhy = EmergencyStopBus.lastReason
-                        val reasonZh = reasonLabelOf(stopWhy)
+                        val reasonZh = if (channels.usesAccessibility && stopWhy == InputChannelSuspendController.REASON_TIMEOUT)
+                            QueueRunPolicy.ACCESSIBILITY_LOST else reasonLabelOf(stopWhy)
                         lastStopReason = reasonZh
                         rotationEmergency = true
                         rotationStopReason = stopWhy ?: "user_stop"
@@ -1387,9 +1433,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     lastStopReason = reasonZh
                     "已停止（$reasonZh）· 点↻可重开"
                 } else {
-                    lastStopReason = "运行异常：$msg"
-                    freezeFirstAnomalySnapshot(activeTaskId ?: "unknown", "exception", exc.javaClass.simpleName, "运行异常：$msg")
-                    "运行异常：$msg"
+                    val hint = QueueRunPolicy.stopHint(msg, msg)
+                    lastStopReason = hint
+                    freezeFirstAnomalySnapshot(activeTaskId ?: "unknown", "exception", exc.javaClass.simpleName, hint)
+                    hint
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
@@ -1413,7 +1460,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!policy.canReplay || defense != null || cycleRequest != null || rankClaim || grants.isNotEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
-                    if (finalDetail != GameRunStart.LANDSCAPE_REQUIRED) {
+                    if (finalDetail != QueueRunPolicy.LANDSCAPE && finalDetail != QueueRunPolicy.ACCESSIBILITY_LOST) {
                         finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
                     }
                 }

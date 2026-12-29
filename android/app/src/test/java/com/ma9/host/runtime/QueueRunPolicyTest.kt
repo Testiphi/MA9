@@ -7,6 +7,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueRunPolicyTest {
+    @Test fun stopHintsIdentifyTheNextSafeStepWithoutChangingReplayPolicy() {
+        val policy = QueueRunPolicy()
+        policy.begin("multiplayer", "race")
+        assertTrue("弹窗" in QueueRunPolicy.stopHint("unknown_page"))
+        assertTrue("弹窗" in QueueRunPolicy.stopHint("safety_stopped", cause = "unknown_page"))
+        assertTrue("无障碍" in QueueRunPolicy.stopHint("input_channel_disconnected", accessibility = true))
+        assertTrue("省电" in QueueRunPolicy.stopHint("accessibility_interrupted"))
+        assertTrue("触控" in QueueRunPolicy.stopHint("input_channel_timeout"))
+        assertTrue("选择" in QueueRunPolicy.stopHint("channel_not_selected"))
+        assertTrue("横屏" in QueueRunPolicy.stopHint("not_landscape"))
+        assertTrue("核对" in QueueRunPolicy.stopHint("completed", "已完成", unverified = true))
+        assertTrue("核对" in QueueRunPolicy.stopHint("fault", "任务返回信息不完整或状态异常"))
+        assertEquals("燃油不足，请稍后再试", QueueRunPolicy.stopHint("exhausted", "燃油不足，请稍后再试"))
+        assertFalse(policy.canReplay)
+    }
+
     private var now = 120L
     private val window = QueueRunPolicy.ConflictWindow { now }
 

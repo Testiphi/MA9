@@ -8,6 +8,7 @@ import com.ma9.host.capture.CaptureGeometry
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.runtime.RunningMarker
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -90,6 +91,8 @@ internal object OverlayDiagnosticSummary {
     private val ANDROID_STORAGE_PATH_RE = Regex("""/(?:storage/emulated/\d+|sdcard)/[^\s,;，；"']+""")
     private val IPV4_PORT_RE = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{2,5})?\b""")
     private val SERIAL_TOKEN_RE = Regex("""(?<![A-Za-z0-9])[A-Z0-9]{8,20}(?![A-Za-z0-9])""")
+    private val LONG_NUMBER = Regex("""[+]?\d(?:[ -]?\d){9,}""")
+    private val PRIVATE_PATH = Regex("""(?:file://)?/(?:mnt|data|storage|private|tmp|var|sdcard)/[^\s,;，；"']+""")
 
     private val SAFE_UPPER_TOKENS = setOf(
         "CLEAR", "GLYPH", "PRICE", "CONFIRM", "TOUCHDRIVE", "START_RACE",
@@ -212,10 +215,12 @@ internal object OverlayDiagnosticSummary {
         out = CN_BALANCE_AFTER_RE.replace(out, "[已隐藏余额]")
         out = CN_BALANCE_BEFORE_RE.replace(out, "[已隐藏余额]")
         out = UID_SERIAL_KV_RE.replace(out, "[已隐藏编号]")
+        out = LONG_NUMBER.replace(out, "[已隐藏编号]")
         out = WIN_PATH_RE.replace(out, "[本地路径]")
         out = POSIX_USER_RE.replace(out, "[本地路径]/")
         out = ANDROID_DATA_PATH_RE.replace(out, "[应用目录]")
         out = ANDROID_STORAGE_PATH_RE.replace(out, "[存储路径]")
+        out = PRIVATE_PATH.replace(out, "[本地路径]")
         out = IPV4_PORT_RE.replace(out) { m ->
             if (m.value.startsWith("127.0.0.1")) "[本地回环]" else "[已隐藏地址]"
         }
@@ -365,9 +370,10 @@ internal object OverlayDiagnosticSummary {
     }
 
     fun buildForAndroidHost(
-        @Suppress("UNUSED_PARAMETER") context: Context,
+        context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
+        overlayBounds: IntArray? = null,
     ): String {
         val live = captureManager.readLiveDisplayGeometry()
         val dw = if (live.displayWidth > 0) live.displayWidth else captureManager.displayWidth
@@ -377,7 +383,7 @@ internal object OverlayDiagnosticSummary {
         val capH = if (captureManager.isCaptureCurrent()) captureManager.captureHeight else live.captureHeight
         val router = Ma9Application.inputRouter
         val inputLabel = resolveInputChannelLabel(
-            shizukuReady = Ma9Application.shizukuBackend.isReady(),
+            shizukuReady = Ma9Application.shizukuBackend.remoteUid() >= 0,
             accessibilityReady = router.mode != com.ma9.host.input.InputMode.SHIZUKU && Ma9AccessibilityService.isConnected(),
             degradedToAccessibility = router.isDegradedToAccessibility,
         )
@@ -391,6 +397,8 @@ internal object OverlayDiagnosticSummary {
             appendLine("屏幕 ${dw}×${dh} / ${dpi}dpi · 识别画布 ${width}×${height}")
             appendLine("输入通道 $inputLabel")
             append("游戏渠道 ${channel ?: "未指定"}")
+            DiagnosticEnvironmentHealth.read(context, dw, dh, overlayBounds).forEach { append("\n$it") }
+            RunningMarker.previousExitSummary(dataRoot)?.let { append("\n$it") }
         }
     }
 }

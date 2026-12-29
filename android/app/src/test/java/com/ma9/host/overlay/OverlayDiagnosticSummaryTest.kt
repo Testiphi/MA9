@@ -10,6 +10,18 @@ import java.io.File
 import java.nio.file.Files
 
 class OverlayDiagnosticSummaryTest {
+    @Test fun environmentChecksUseOnlyCoarseWarningsAndHandleUnavailableSignals() {
+        val warning = DiagnosticEnvironmentHealth.describe(5, true, 1600, 720, intArrayOf(200, 0, 800, 500))
+        assertTrue("过低" in warning[0] && "虚拟屏" in warning[1] && "可能遮挡" in warning[2])
+        val clear = DiagnosticEnvironmentHealth.describe(100, false, 1600, 720, intArrayOf(1500, 300, 64, 64))
+        assertTrue(clear.all { "未" in it })
+        val missing = DiagnosticEnvironmentHealth.describe(null, null, 0, 0, null)
+        assertTrue(missing.all { "未能" in it })
+        val sanitized = OverlayDiagnosticSummary.sanitizeDiagnosticText("138 0013 8000 123456789012345 /mnt/user/secret")
+        assertFalse("secret" in sanitized)
+        assertFalse(sanitized.any { it.isDigit() })
+    }
+
 
     private fun makeRgbaFrame(
         width: Int,

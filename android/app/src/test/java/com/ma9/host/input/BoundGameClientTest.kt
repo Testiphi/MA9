@@ -45,8 +45,16 @@ class BoundGameClientTest {
         assertEquals(game, client.inspect(user))
     }
 
-    @Test fun supportAllTwelveMainlandPackagesAndRejectInternational() {
-        assertEquals(12, BoundGameClient.MAINLAND_CHANNELS.size)
+    @Test fun supportAllFourteenMainlandPackagesAndRejectInternational() {
+        assertEquals(14, BoundGameClient.MAINLAND_CHANNELS.size)
+        val base = "com.aligames.kuang.kybc"
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText().substringAfter("<queries>").substringBefore("</queries>")
+        for ((suffix, label) in mapOf("" to "灵犀官服", ".samsung" to "三星", ".aligames" to "灵犀/九游官服")) {
+            val spec = BoundGameClient.MAINLAND_CHANNELS.getValue(base + suffix)
+            assertEquals(label, spec.labelZh)
+            assertEquals(".MainActivity", spec.launcherActivity)
+            assertTrue("android:name=\"${spec.pkg}\"" in manifest)
+        }
         assertTrue("com.aligames.kuang.kybc.bilibilj" in BoundGameClient.MAINLAND_CHANNELS)
         assertTrue("com.aligames.kuang.kybc.bilibili" in BoundGameClient.MAINLAND_CHANNELS)
         assertTrue("com.aligames.kuang.kybc.tap" in BoundGameClient.MAINLAND_CHANNELS)

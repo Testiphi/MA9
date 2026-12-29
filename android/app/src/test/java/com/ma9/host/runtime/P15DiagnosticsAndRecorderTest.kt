@@ -16,6 +16,27 @@ import java.nio.file.Files
 import java.util.zip.ZipFile
 
 class P15DiagnosticsAndRecorderTest {
+    @Test fun uncleanExitSurvivesMarkerConsumptionAndNormalRunsWithoutFreeText() {
+        val root = Files.createTempDirectory("ma9-recovery").toFile()
+        try {
+            val yesterday = java.time.LocalDate.now().minusDays(1).atStartOfDay(java.time.ZoneId.systemDefault())
+            RunningMarker.markRunning(root, "multiplayer", "13800138000 /sdcard/private", 12345,
+                yesterday.toInstant().toEpochMilli())
+            assertNull(RunningMarker.previousExitSummary(root))
+            assertNotNull(RunningMarker.consumeUncleanExit(root, 789))
+            RunningMarker.markRunning(root, "daily_loot", "test", 789)
+            RunningMarker.clear(root)
+            val note = RunningMarker.previousExitSummary(root)!!
+            assertTrue("昨天" in note && "多人比赛" in note && "无限制" in note)
+            val saved = File(root, "debug/last_unclean_exit.json")
+            for (unsafe in listOf("13800138000", "private", "12345")) assertFalse(unsafe in saved.readText() + note)
+            saved.writeText("""{"task":"imei=123456789012345 /sdcard/private"}""")
+            assertFalse("private" in RunningMarker.previousExitSummary(root)!!)
+            saved.writeText("{")
+            assertNull(RunningMarker.previousExitSummary(root))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test
     fun runningMarkerDetectsOsReclaimAcrossPidsAndClearsOnNormalExit() {
         val root = Files.createTempDirectory("ma9-marker").toFile()

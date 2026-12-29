@@ -15,6 +15,47 @@ class DiagnosticBundlePackagerTest {
 
     private val canvas = DiagnosticEngineJournal.Canvas(1600, 720, 48, 20, "0.1.0-beta-debug", 102)
 
+    @Test fun everyMainlandLabelIsShareableOnlyAsAnExactMatch() {
+        for (channel in com.ma9.host.input.BoundGameClient.MAINLAND_CHANNELS.values) {
+            val line = "游戏渠道 ${channel.labelZh}"
+            assertEquals(line, DiagnosticBundlePackager.allowedSummary("$line\n$line 13800138000"))
+        }
+    }
+
+    @Test fun shareableSummaryKeepsLastSixDistinctTransitionsAcrossRotationAndOnlyTrustedFacts() {
+        val root = Files.createTempDirectory("ma9-ring").toFile()
+        try {
+            val dir = File(root, "debug/engine").apply { mkdirs() }
+            File(dir, "journal.old.jsonl").writeText(listOf("home", "hub", "garage", "lobby").joinToString("\n") {
+                """{"event":"page","page":"$it","risk":"CLEAR"}"""
+            } + "\n")
+            val unsafe = "13800138000 /sdcard/private"
+            val press = """{"event":"press","page":"lobby","effect":"open","verdict":"unsure","nickname":"$unsafe"}"""
+            File(dir, "journal.jsonl").writeText("""
+                $press
+                $press
+                {"event":"page","page":"lobby","risk":"DIALOG"}
+                {"event":"press","page":"$unsafe","effect":"dismiss","verdict":"sent"}
+            """.trimIndent() + "\n")
+            val marker = com.ma9.host.runtime.RunningMarker
+            marker.markRunning(root, "multiplayer", unsafe, 100)
+            marker.consumeUncleanExit(root, 101)
+            val health = DiagnosticEnvironmentHealth.describe(5, true, 800, 400, intArrayOf(100, 0, 500, 380))
+            val summary = health.joinToString("\n") + "\n亮度：$unsafe\n异常退出补记：$unsafe"
+            val file = File(root, "diagnostic.zip")
+            DiagnosticBundlePackager.writeShareableZip(file, summary, root, canvas)
+            ZipFile(file).use { zip ->
+                val body = zip.getInputStream(zip.getEntry("summary.txt")).bufferedReader().use { it.readText() }
+                assertTrue(health.all { it in body })
+                assertTrue("异常退出补记" in body && "无限制" in body)
+                assertFalse("13800138000" in body || "private" in body)
+                val rows = body.lines().filter { " · 风险 " in it }
+                assertEquals(6, rows.size)
+                assertTrue("hub" in rows.first() && "DIALOG" in rows.last() && "dismiss" in rows.last())
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test
     fun packOpaqueTightRgbaStripsRowPaddingAndForcesOpaqueAlpha() {
         val width = 3

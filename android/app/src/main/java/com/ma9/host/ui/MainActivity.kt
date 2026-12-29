@@ -48,6 +48,7 @@ import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.OverlayConfigStore.HomePreset
 import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
@@ -60,13 +61,14 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Open-Beta dual-theme Android host main screen:
- *   - First-run permissions (overlay, either input backend, and screen capture) & 8-channel picker;
+ *   - First-run permissions (overlay, either input backend, and screen capture) & channel picker;
  *   - 3 flagship pure-engine entries on the primary screen + collapsible experimental fold;
  *   - Dual-channel pure-data rule-pack hot-updater + loopback-only LocalDashboardWebView.
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        internal const val PICK_CHANNEL = "com.ma9.host.action.PICK_CHANNEL"
         @Volatile internal var isForeground = false
             private set
         @Volatile private var startedActivity: WeakReference<MainActivity>? = null
@@ -319,8 +321,16 @@ class MainActivity : AppCompatActivity() {
         tvChannelSummary.setOnClickListener {
             HostChannelAndRulesHelper.showChannelPicker(this, latestChannelSync) { pkg ->
                 ioExecutor.execute {
-                    val updated = PythonBridge.selectTargetChannel(dataRootPath(), pkg)
+                    val updated = runCatching {
+                        PythonBridge.selectTargetChannel(dataRootPath(), pkg)
+                        HostChannelAndRulesHelper.channelDoc(File(dataRootPath()),
+                            HostChannelAndRulesHelper.detectInstalledMainlandPackages(this))
+                    }.getOrNull()
                     runOnUiThread {
+                        if (updated == null || updated.optString("selected_package") != pkg) {
+                            Toast.makeText(this, "未保存游戏版本，请检查安装情况后重新选择", Toast.LENGTH_LONG).show()
+                            return@runOnUiThread
+                        }
                         latestChannelSync = updated
                         tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(updated)
                         dashboardWebView?.reload()
@@ -485,7 +495,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
         btnRestartLast.setOnClickListener {
-            if (!requireTouch()) return@setOnClickListener
+            if (promptIfAmbiguous() || !requireTouch()) return@setOnClickListener
             if (Ma9ForegroundService.currentSnapshot.lastTaskLabel.isEmpty()) {
                 Toast.makeText(this, "暂无上次记录", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -664,6 +674,11 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         isForeground = true
@@ -676,7 +691,9 @@ class MainActivity : AppCompatActivity() {
         applyHostTheme()
         checkUncleanExitRecovery()
         refreshPermissions()
-        refreshChannelsAsync()
+        val pick = intent.action == PICK_CHANNEL
+        if (pick) intent.action = null
+        refreshChannelsAsync(pick)
         dashboardWebView?.reload()
     }
 
@@ -892,6 +909,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchTaskWithFeedback(taskId: String, params: JSONObject, limitMs: Long = 0) {
+        if (taskId != "webhook_test" && promptIfAmbiguous()) return
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
         if (taskId != "webhook_test" && !requireTouch()) return
@@ -1018,13 +1036,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun dataRootPath(): String = File(filesDir, "ma9_data").apply { mkdirs() }.absolutePath
 
-    private fun refreshChannelsAsync() {
+    private fun promptIfAmbiguous(): Boolean {
+        if (!HostChannelAndRulesHelper.needsChoice(latestChannelSync)) return false
+        Toast.makeText(this, QueueRunPolicy.MULTIPLE_CHANNELS, Toast.LENGTH_LONG).show()
+        tvChannelSummary.performClick()
+        return true
+    }
+
+    private fun refreshChannelsAsync(pick: Boolean) {
         ioExecutor.execute {
             runCatching {
                 val synced = HostChannelAndRulesHelper.syncChannels(this, dataRootPath())
                 runOnUiThread {
                     latestChannelSync = synced
                     tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(synced)
+                    if (pick && isForeground && !isFinishing && !isDestroyed) promptIfAmbiguous()
                 }
             }
         }
