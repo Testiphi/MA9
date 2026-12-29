@@ -33,6 +33,7 @@ from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, confirm_alig
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
+from .page_rois import DAILY_ROI_PROVIDER
 from .resource_pack import ResourceResolver
 
 def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict, ...]) -> list[dict]:
@@ -547,8 +548,7 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
                     controls, explained)
 
 
-def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
-                               data_root: Path | None = None) -> PagePack:
+def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *, data_root: Path | None = None) -> PagePack:
     """Composable ``PagePack`` for zero-ticket Daily Car Loot navigation and car selection."""
     readers = (("daily_gallery", daily_gallery), ("loot_hub", loot_hub), ("loot_garage", loot_garage))
     pages = tuple(PageSpec(name, partial(reader, root=root, data_root=data_root, read_line=read_line),
@@ -558,7 +558,7 @@ def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
 
 class LootDetailCatalog(PageCatalog):
     """Keep the host's guarded catalog and review only a fresh, otherwise playable loot start."""
-
+    roi_provider = DAILY_ROI_PROVIDER
     def __init__(self, catalog, root, read_line):
         super().__init__(catalog.pages.values(), visual=catalog.visual)
         self.base, self.images, self.read_line = catalog, image_folder(root), read_line

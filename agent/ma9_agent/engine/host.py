@@ -28,7 +28,7 @@ from .loot_flow import LootJob
 from .loot_host import LootHost
 from .mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
-from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+from .page_rois import provider_for_modes, read_roi_batch
 from .purse import Purse
 from .telemetry_channel import Trace
 from .recovery import HOUR, Fault, FaultError, ladders, storage_failed
@@ -85,7 +85,7 @@ class Host:
         self._last_client = None
         self.observer = Observer(
             lambda: capture_page(self.capture, None), self.read, self.catalog, self.clock, self.stopping,
-            roi=self.read_part, batch_roi=self.read_roi_batch, roi_provider=DEFAULT_ROI_PROVIDER,
+            roi=self.read_part, batch_roi=self.read_roi_batch, roi_provider=provider_for_modes(modes),
         )
         self.input_guard = InputChannelGuard(
             context, self.clock, journal=self.journal, on_resume=self.observer.invalidate_cache,

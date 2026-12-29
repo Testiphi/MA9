@@ -463,15 +463,16 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if start is None and read_part and (more_start := _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom")):
         start, price, rows, zero_verified = _start(
             replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images, read_line)
-    seen = read_mp_detail_status(obs.frame, rows, require_verified_fuel=True)
+    status = partial(read_mp_detail_status, obs.frame, require_verified_fuel=True, allow_pulse=price is None)
+    seen = status(rows)
     if seen.touchdrive_on is None and read_part and not seen.blocked_reason:
         if more_td := _local_detail_rows(obs.frame, read_part, (780, 606, 968, 700), "right", "bottom"):
             rows = tuple(add_rows(list(rows), more_td))
-            seen = read_mp_detail_status(obs.frame, rows, require_verified_fuel=True)
+            seen = status(rows)
     if seen.touchdrive_on is None:
         return None
     if seen.fuel_cur is None and not seen.blocked_reason and (more := _fuel(obs, seen, start, images, read_part)):
-        seen = read_mp_detail_status(obs.frame, [*rows, *more], require_verified_fuel=True)
+        seen = status([*rows, *more])
     score, figures = _score(obs, read_part), _figures(obs)
     usable = start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
     playable = bool(usable and seen.playable)
@@ -495,11 +496,10 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     facts["start_lit"] = offered and start_lit(original, start)
     facts["pulse"] |= offered and not facts["start_lit"] and assess_risk(original.rows, original.frame).level == Risk.CLEAR
-    ticket_offered = playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY")
     controls = {**_back(obs)}
     if offered and (zero_verified or facts["start_lit"]):
         controls["发车"] = start
-    elif ticket_offered:
+    elif playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY"):
         controls["票券发车"] = start
     # Cutout crops can turn the four stats into a truncated title between picker and launch.
     layout = layout_of_frame(obs.frame)

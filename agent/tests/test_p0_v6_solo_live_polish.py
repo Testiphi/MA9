@@ -16,7 +16,7 @@ from ma9_agent.engine.gateway import Effect, Verdict
 from ma9_agent.engine.loot_flow import LootRound
 from ma9_agent.engine.loot_wallet import reconcile_loot_coins
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
-from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+from ma9_agent.engine.page_rois import provider_for_modes, read_roi_batch
 from ma9_agent.viewport import action_layout, bind_capture, capture_canvas
 from test_v026_track2_risk_overlay import review, word
 from tools.replay_android_ocr import AndroidReplayOcr
@@ -29,8 +29,10 @@ class SoloReplay(TestCase):
     @classmethod
     def setUpClass(cls):
         ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", ROOT / "assets/resource/model/ocr")))
+        modes = ("daily.loot", "daily.hunt", "daily.cups")
+        cls.provider = provider_for_modes(modes)
         cls.catalog = DEFAULT_REGISTRY.catalog_for(
-            ("daily.loot", "daily.hunt", "daily.cups"), root=ROOT, read_part=ocr,
+            modes, root=ROOT, read_part=ocr,
             read_line=lambda f, r, *, model="": ocr(f, r, only_rec=True, model=model))
 
         def load(name):
@@ -51,7 +53,7 @@ class SoloReplay(TestCase):
             frame = obs.frame
             self.assertEqual(screen.ticket_cost(frame, directory, True), price)
             self.assertEqual(self.catalog.read(obs).facts["price"], price)
-            rows = read_roi_batch(self.ocr, frame, DEFAULT_ROI_PROVIDER.rois_for("detail", frame))
+            rows = read_roi_batch(self.ocr, frame, self.provider.rois_for("detail", frame))
             seen = self.catalog.read(replace(obs, rows=tuple(rows)))
             self.assertEqual((seen.page, seen.facts["price"], seen.facts["blocked"]), ("detail", price, None))
             self.assertTrue(seen.facts["pulse"])

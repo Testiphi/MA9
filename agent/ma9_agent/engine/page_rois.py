@@ -37,20 +37,21 @@ class AnchorRoi:
     ultrawide_pad: tuple[int, int, int, int] = (0, 0, 0, 0)  # (left, top, right, bottom) delta on ultrawide
     cutout_shift: float = 0.0  # horizontal shift fraction of safe_inset_left on ultrawide cutout screens
 
-    def project(self, layout: ViewportLayout, shape: tuple[int, ...]) -> Rect | None:
+    def project(self, layout: ViewportLayout, shape: tuple[int, ...], *, wide_stats=True) -> Rect | None:
         h, w = int(shape[0]), int(shape[1])
         if w <= 0 or h <= 0:
             return None
         l, t, r, b = layout.bounds_ltrb_to_canvas(self.bounds, self.anchor, v_anchor=self.v_anchor)
         if layout.is_ultrawide:
-            if self.ultrawide_stretch or self.name == "detail_title":
+            wide_stats = wide_stats and not layout.safe_inset_left
+            if self.ultrawide_stretch or (wide_stats and self.name == "detail_title"):
                 sl, _, sr, _ = layout.bounds_ltrb_to_canvas(self.bounds, "stretch", v_anchor=self.v_anchor)
                 l, r = min(l, sl), max(r, sr)
             pl, pt, pr, pb = self.ultrawide_pad
             # Wide cars move the whole stats column inward. Trade its outer gutter for the long name.
-            if self.name == "detail_title" or self.name.startswith(("detail_captions_", "detail_values_")):
+            if wide_stats and self.name.startswith(("detail_title", "detail_captions_", "detail_values_")):
                 l += min(24, layout.extra_width // 10)
-            if self.name == "detail_score":
+            if wide_stats and self.name == "detail_score":
                 pl = max(pl, round((r - l) * .60))  # Include current score before the cap.
             l, t, r, b = l - pl, t - pt, r + pr, b + pb
             if self.cutout_shift > 0 and layout.safe_inset_left > 0:
@@ -243,7 +244,8 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         # Include the entire left-anchored veto region used by hub_ticket_conflict, including its bottom edge.
         AnchorRoi("loot_hub_header", (48, 96, 482, 260), "left", "top", ultrawide_pad=(44, 0, 0, 0)),
         AnchorRoi("loot_hub_tabs", (780, 173, 1130, 244), "right", "top", ultrawide_stretch=True),
-        AnchorRoi("loot_trade_notice", (round(.12*1280), round(.74*720), round(.58*1280), round(.9*720)),
+        # Only the trade heading is needed. The scrolling amount is not wallet evidence.
+        AnchorRoi("loot_trade_notice", (round(.15*1280), round(.75*720), round(.21*1280), round(.82*720)),
                   "stretch", "bottom"),
         AnchorRoi("loot_hub_play", (955, 614, 1240, 708), "right", "bottom", ultrawide_stretch=True),
     )),
@@ -472,7 +474,8 @@ class DefaultRoiProvider:
     """Declarative anchor-ROI table provider with modal visual fast-escalation."""
 
     def __init__(self, table: Mapping[str, PageRoiSet] = PAGE_ROI_TABLE,
-                 modal_guard: tuple[AnchorRoi, ...] = MODAL_GUARD_ROIS):
+                 modal_guard: tuple[AnchorRoi, ...] = MODAL_GUARD_ROIS, *, wide_stats=True):
+        self._wide_stats = wide_stats
         self._table = table
         self._modal_guard = modal_guard
 
@@ -492,7 +495,7 @@ class DefaultRoiProvider:
                     if slot not in projected:
                         projected.append(slot)
                 continue
-            rect = item.project(layout, frame.shape)
+            rect = item.project(layout, frame.shape, wide_stats=self._wide_stats)
             if rect is not None and rect not in projected:
                 projected.append(rect)
         return tuple(
@@ -505,8 +508,10 @@ class DefaultRoiProvider:
 
     def retry_incomplete(self, page, frame):
         spec = self._table.get(page)
-        return (page == "detail" and spec == PAGE_ROI_TABLE[page] and self._modal_guard
-                and all(r.project(layout_of_frame(frame), frame.shape) for r in spec.rois+self._modal_guard))
+        layout = layout_of_frame(frame)
+        return (page == "detail" and self._wide_stats and layout.is_ultrawide
+                and spec == PAGE_ROI_TABLE[page] and self._modal_guard
+                and all(r.project(layout, frame.shape) for r in spec.rois+self._modal_guard))
 
     def needs_full_scan(self, frame: Any) -> bool:
         if (frame is None or getattr(frame, "ndim", 0) != 3
@@ -524,11 +529,19 @@ class DefaultRoiProvider:
 
 
 DEFAULT_ROI_PROVIDER = DefaultRoiProvider()
+DAILY_ROI_PROVIDER = DefaultRoiProvider(wide_stats=False)
+
+
+def provider_for_modes(modes):
+    """Keep the ticket and wallet atlas independent of multiplayer title expansion."""
+    return DAILY_ROI_PROVIDER if modes and all(k.startswith("daily.") for k in modes) else DEFAULT_ROI_PROVIDER
 
 __all__ = [
     "ATLAS_GAP",
     "AnchorRoi",
     "DEFAULT_ROI_PROVIDER",
+    "DAILY_ROI_PROVIDER",
+    "provider_for_modes",
     "DefaultRoiProvider",
     "MODAL_GUARD_ROIS",
     "PAGE_ROI_TABLE",

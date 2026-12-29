@@ -8,7 +8,7 @@ import numpy as np
 
 from ma9_agent import daily_event_screen as screen, navigation
 from ma9_agent.daily_loot import Loot
-from ma9_agent.viewport import capture_canvas, template_scales
+from ma9_agent.viewport import capture_canvas, layout_of_frame, template_scales
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = ROOT / "assets/resource/image"
@@ -510,7 +510,11 @@ class MultiControlTests(TestCase):
             extra = detail_fuel_rows(frame,rows,local)
             self.assertEqual(extra,[good])
             self.assertTrue(det(rows+extra).playable)
-            self.assertEqual(seen,[(478+dx,629+bottom,178,68),(501+dx,635+bottom,108,56)])
+            layout = layout_of_frame(frame)
+            expected = ([layout.roi_xywh_to_canvas(zone, "stretch", v_anchor="bottom")
+                         for zone in ((490,630,110,56),(494,634,106,54))] if layout.is_ultrawide
+                        else [(478+dx,629+bottom,178,68),(501+dx,635+bottom,108,56)])
+            self.assertEqual(seen, expected)
             self.assertEqual(rows[1]["text"],"575")
             for token in ("0/5","2/5","05","0","5/6","补油","是否","确定","99元","价格","购买"):
                 risk = [rows[0], word(token, x, y, .03)]

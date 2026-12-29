@@ -682,6 +682,7 @@ def read_mp_detail_status(
     *,
     bgr: bool = True,
     require_verified_fuel: bool = False,
+    allow_pulse: bool = True,
 ) -> MPDetailStatus:
     """Verify PLAY button, fuel, TouchDrive ON/OFF, and Star-Up/Unlock/Refill guards."""
     from .engine.start_button_readiness import pulse_start
@@ -692,7 +693,8 @@ def read_mp_detail_status(
         frame, raw, bgr, require_verified_fuel)
     px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
     fx, fy, fw, fh = _fuel_box(layout)
-    play_lit = play_lit or pulse_start(frame if bgr else frame[:, :, ::-1], raw)
+    if allow_pulse and layout.is_ultrawide and not play_lit:
+        play_lit = pulse_start(frame if bgr else frame[:, :, ::-1], raw)
     btn_joined = " ".join(btn_texts).strip()
     btn_upper = btn_joined.upper()
     all_upper = " ".join(all_texts).upper()

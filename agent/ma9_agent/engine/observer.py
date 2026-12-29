@@ -15,7 +15,7 @@ from typing import Any, Callable, Sequence
 
 from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
 from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
-from .page_rois import PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
+from .page_rois import DEFAULT_ROI_PROVIDER, PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
 from .result_candidates import pending_transition, read_only_result, result_regions
 
 
@@ -48,7 +48,7 @@ class Observer:
     ):
         del _legacy  # Legacy keyword compatibility only.
         self._capture, self._recognize = capture, recognize
-        self._roi, self._batch_roi, self._roi_provider = roi, batch_roi, roi_provider
+        self._roi, self._batch_roi, self._provider = roi, batch_roi, roi_provider
         self.catalog, self.clock, self.stopping = catalog, clock, stopping
         self.seq = 0
         self.reading = math.inf
@@ -61,6 +61,13 @@ class Observer:
         self.capture_ms = 0
         self._probe_pages: tuple[str, ...] = ()
         self.invalidate_cache()
+
+    @property
+    def _roi_provider(self):
+        # A shared observer follows temporary job catalogs, preserving explicit providers.
+        if self._provider is DEFAULT_ROI_PROVIDER:
+            return getattr(type(self.catalog), "roi_provider", self._provider)
+        return self._provider
 
     def set_probe_pages(self, pages: Sequence[str] | None) -> None:
         self._probe_pages = tuple(dict.fromkeys(pages or ()))
