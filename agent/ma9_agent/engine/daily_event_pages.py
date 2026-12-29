@@ -538,7 +538,7 @@ def match_gallery_daily_entry(
     else:
         left, top, right, _ = screen.event_heading_bounds(layout, True)
         area = left, top, right, layout.y_to_canvas(420, "center")
-        desc = screen.text_in(obs.rows, area).rstrip("。.")
+        desc = read_header_text(obs.rows, area, .70).rstrip("。.")
         if desc.endswith("试驾赛事" + _TRIAL_INTRO):
             trial_area = area
             desc = desc.removesuffix(_TRIAL_INTRO)

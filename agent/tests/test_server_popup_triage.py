@@ -292,6 +292,21 @@ class ServerPopupTriageTests(unittest.TestCase):
             seen = cat.read(Observation(1, 0.0, canvas, tuple(rows), complete=True))
             self.assertEqual(seen.page, "server_error", mode)
             self.assertEqual(seen.facts.get("code"), "server_7", mode)
+            # Background amounts make the full capture ambiguous under the system-dialog guard.
+            self.assertRegex(seen.obs.text, r"\d+[.,]\d+")
+            self.assertIs(seen.facts.get("dismissible"), False, mode)
+            self.assertFalse(seen.read.controls, mode)
+            guarded = Gateway(None, self.fail, None)
+            guarded.tracker.push(seen)
+            verdict = guarded.review("X", Effect.DISMISS)
+            self.assertEqual((verdict.verdict, verdict.reason), (Verdict.HOLD, "no_control:X"))
+            # Also exercise the same real X and text with only the unambiguous dialog visible.
+            canvas = canvas.copy()
+            canvas[:canvas.shape[0]//4] = 0
+            canvas[:, :canvas.shape[1]//8] = canvas[:, -canvas.shape[1]//8:] = 0
+            rows = ocr(canvas)
+            seen = cat.read(Observation(2, 0.2, canvas, tuple(rows), complete=True))
+            self.assertEqual((seen.page, seen.facts.get("code")), ("server_error", "server_7"))
             self.assertTrue(seen.facts.get("dismissible"), mode)
             self.assertIn("X", seen.read.controls, mode)
 

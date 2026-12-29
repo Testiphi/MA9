@@ -147,7 +147,8 @@ class RecordedLootChain(unittest.TestCase):
             ledger = StartLedger(Path(d)/"starts.jsonl", lambda: 0.)
             gate = Gateway(None, self.fail, ledger)
             def landing(**kwargs):
-                self.assertTrue(kwargs["force_full"])
+                self.assertEqual(kwargs, {})  # The initial read follows the observer's page hint.
+                self.assertTrue(first.complete and not first.obs.ocr_reused)
                 gate.tracker.push(first)
                 return first
             picker = CarPicker(gate, SimpleNamespace(sleep=lambda _: None), None, None, policy, tap_fn=self.fail)
