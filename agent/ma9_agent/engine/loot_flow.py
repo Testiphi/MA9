@@ -17,7 +17,8 @@ from .nav import make_navigate_state
 from .recovery import Fault, FaultError
 
 F = frozenset
-_APPROACH_BUDGET = Budget(260, inputs=40)
+_APPROACH_BUDGET = Budget(360, inputs=40)
+_MAX_SWEEPS = 16
 
 
 class LootPort(Protocol):
@@ -49,13 +50,13 @@ class LootRound:
     reveal_attempts: int = 0
     reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
+    leaving_club: bool = False
     recenter: bool = False
     recentered: bool = False
     gallery_since: float | None = None
     preview_requested: bool = False
     preview_target: Control | None = None
     entry_attempts: int = 0
-    claim_at: float | None = None
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
     preview_retries: int = 0
@@ -83,22 +84,6 @@ class LootRound:
             self.result["passive_awards"] = list(self.passive_awards)
 
 
-def _gallery_claim(run: Run, now: Sighting):
-    memo = getattr(run, "memo", None)
-    reports = [getattr(now, key) for key in ("risk", "raw") if hasattr(now, key)]
-    if (now.read.controls["战利品入口"].label != "领取" or (memo is not None and len(reports) != 2)
-            or any(getattr(report, "level", None) != Risk.CLEAR for report in reports)):
-        return Fail(Fault.SPENDING, "loot_claim_risk")
-    if memo is None:
-        return Press("战利品入口", Effect.OPEN)
-    if memo.claim_at is not None:
-        return Wait("loot_claim_pending") if run.clock.monotonic() - memo.claim_at < 10 else Fail(
-            Fault.HOST, "loot_claim_unconfirmed")
-    def claimed(_facts, _sent):
-        memo.claim_at = run.clock.monotonic()
-    return Press("战利品入口", Effect.OPEN, on_dispatch=claimed)
-
-
 def at_daily_gallery(run: Run, now) -> Any:
     memo = getattr(run, "memo", None)
     # Bound the whole search across swipes and confirmed returns from rewards.
@@ -111,7 +96,7 @@ def at_daily_gallery(run: Run, now) -> Any:
     if isinstance(memo, LootRound) and getattr(now, "page", None) == "daily_gallery":
         revealed = memo.reveal_attempts
         memo.reveal_attempts, memo.reveal_sample = 0, None
-        # Leave room for preview, claim, reveal and receipt on the next card.
+        # Leave room for the next preview and entry after a reward overlay.
         if revealed and run.inputs + 4 > _APPROACH_BUDGET.inputs:
             return Go("approach")
     if "blue_tokens" in now.facts or "coins" in now.facts:
@@ -119,13 +104,19 @@ def at_daily_gallery(run: Run, now) -> Any:
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
-    if "战利品入口" in controls:
-        if memo is not None:
-            memo.preview_requested = memo.preview_uncertain = False
+    expired = now.facts.get("entry_state") == "expired"
+    card = controls.get("战利品卡片")
+    if isinstance(memo, LootRound):
+        memo.leaving_club = False
+        if "战利品入口" in controls or (expired and (not card or card != memo.preview_target)):
+            memo.preview_requested = memo.preview_uncertain = memo.recenter = False
+            memo.preview_target = memo.preview_uncertain_at = None
             memo.preview_retries = 0
-            memo.preview_uncertain_at = None
+    if expired and not card:
+        return Go("gallery_seek")
+    if "战利品入口" in controls and not expired:
         if controls["战利品入口"].label != "进入":
-            return _gallery_claim(run, now)
+            return Go("gallery_seek")
         if getattr(memo, "entry_attempts", 0) >= 2:
             return Fail(Fault.HOST, "loot_entry_unconfirmed")
 
@@ -153,13 +144,12 @@ def at_daily_gallery(run: Run, now) -> Any:
         run.memo.preview_retries += 1
         run.memo.preview_uncertain = run.memo.preview_requested = False
         run.memo.preview_uncertain_at = None
-    card = controls.get("战利品卡片")
     requested = getattr(run.memo, "preview_requested", False)
     if requested and not retry_unchanged_preview(run, now, card):
         if run.watched >= 9 and run.streak >= 3:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
         return Wait("waiting_for_loot_title")
-    if "战利品卡片" in controls:
+    if card:
         def selected(_facts, sent):
             if requested:
                 run.memo.preview_retries += 1
@@ -171,7 +161,7 @@ def at_daily_gallery(run: Run, now) -> Any:
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")
     # Inspect other bodies on the return pass only.
-    if getattr(getattr(run.memo, "port", None), "searching_art", False) is True and run.memo.gallery_sweeps < 5:
+    if getattr(getattr(run.memo, "port", None), "searching_art", False) is True:
         return Go("gallery_seek") if run.streak >= 2 else Wait("gallery_settling")
     if preview := next_preview(run, now):
         name, remember = preview
@@ -188,7 +178,7 @@ def seek_gallery(run: Run) -> Any:
     if not memo.gallery_sweeps and sweep is not None and not sweep.edges:
         sweep.direction = 1  # Search right first. Only the sweep can reverse at a measured edge.
     memo.gallery_sweeps += 1
-    if memo.gallery_sweeps > 10:
+    if memo.gallery_sweeps > _MAX_SWEEPS:
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     if not memo.port.seek_gallery():
         error = getattr(memo.port, "last_error_facts", None) or {}
@@ -207,7 +197,7 @@ def seek_gallery(run: Run) -> Any:
 
 def at_loot_approach_hub(run: Run, now) -> Any:
     controls = now.read.controls if now.read else {}
-    if not now.facts.get("cost_unconfirmed") and "选车" in controls:
+    if now.facts.get("expired_club") or ("选车" in controls and not now.facts.get("cost_unconfirmed")):
         return at_loot_hub(run, now)
     return Go("hub")
 
@@ -226,6 +216,12 @@ def at_loot_approach_menu(base_handler):
 def at_loot_hub(run: Run, now) -> Any:
     if now.facts.get("cost_unconfirmed"):
         return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
+    if now.facts.get("expired_club"):
+        if run.memo.leaving_club or "返回" not in now.read.controls:
+            return Wait("leaving_expired_club")
+        def leaving(_facts, _sent):
+            run.memo.leaving_club = True
+        return Press("返回", Effect.BACK, then="approach", on_dispatch=leaving)
     run.purse.monitor(now.facts)
     controls = now.read.controls if now.read else {}
     # A slow recognizer may finish long after a pre-transition capture.
@@ -285,7 +281,7 @@ def at_loot_reveal(run: Run, now: Sighting) -> Any:
         return Fail(Fault.TRANSIENT, "loot_reveal_no_progress")
 
     def dispatched(_facts, _sent):
-        memo.claim_at = memo.reveal_sample = None
+        memo.reveal_sample = None
         memo.reveal_attempts += 1
         memo.reveal_at = run.clock.monotonic()
 
@@ -421,7 +417,6 @@ def drive_loot(run: Run) -> Any:
 
 def loot_receipt(run: Run, now) -> Press:
     """Only an acknowledged continuation on the final verified frame can explain wallet growth."""
-    run.memo.claim_at = None
     return Press("继续", Effect.CONTINUE, on_dispatch=run.memo.record_award if run.race else None)
 
 
@@ -465,15 +460,9 @@ LOOT_STATES = {
         ),
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
-            on=dict(
-                loot_hub=at_loot_hub,
-                loot_garage=arrived_at_garage,
-                reveal=at_loot_reveal,
-                receipt=at_hub_receipt,
-                detail=press("返回", Effect.BACK),
-                menu=at_hub_menu,
-            ),
-            exits=F({"choose"}),
+            on=dict(loot_hub=at_loot_hub, loot_garage=arrived_at_garage, reveal=at_loot_reveal,
+                    receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu),
+            exits=F({"choose", "approach"}),
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(90, inputs=12),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
