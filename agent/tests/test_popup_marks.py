@@ -53,6 +53,38 @@ class DefaultReplay(TestCase):
         frame, _ = to_height_720p(cv2.imdecode(np.fromfile(path, np.uint8), 1))
         return read(frame, self.ocr(frame))
 
+    def test_server_three_with_fuel_toast(self):
+        from types import SimpleNamespace
+        from ma9_agent.engine.mp_flow import MULTIPLAYER
+
+        path = _fixture("beta_group_feedback_20261229/Ori_b26d1e1301d8e07f8c1b9ffd67778976.jpg")
+        frame, _ = to_height_720p(cv2.imdecode(np.fromfile(path, np.uint8), 1))
+        clock, taps = VirtualClock(), []
+        observer = Observer(lambda: frame, self.ocr, CATALOG, clock, lambda: False)
+        gate = Gateway(observer, lambda x, y: taps.append((x, y)) or True, StartLedger(None, clock.wall))
+        interrupt = MULTIPLAYER.interrupts["server_error"]
+        for _ in range(interrupt.frames):
+            seen = gate.look(force_ocr=True)
+            self.assertEqual((seen.page, seen.facts["code"], seen.risk.level), ("server_error", "server_3", Risk.CLEAR))
+            self.assertTrue(seen.facts["dismissible"])
+            self.assertEqual(list(seen.read.controls), ["X"])
+        self.assertIn("已恢复1个燃料槽", seen.obs.text)
+        action = interrupt.handle(SimpleNamespace(race=None), seen)
+        self.assertEqual((action.control, action.effect), ("X", Effect.DISMISS))
+        self.assertEqual(gate.press(action.control, action.effect).verdict, Verdict.SENT)
+        (point,) = taps
+        (glyph,) = (w for w in seen.obs.evidence.words if w.text == "X")
+        self.assertLess(abs(point[0] - glyph.x), glyph.width / 2)
+        self.assertLess(abs(point[1] - glyph.y), glyph.height / 2)
+
+        for cue in ("该账号从另一台设备登录。", "确认购买", "¥6", "50蓝币"):
+            bad = read(frame, (*seen.obs.rows, word(cue, frame.shape[1] // 2, 480, 240, 30)))
+            self.assertNotEqual(bad.page, "server_error", cue)
+            self.assertNotEqual(review(bad, "X"), Verdict.SENT, cue)
+            if "登录" in cue:
+                self.assertEqual(bad.page, "conflict")
+                self.assertEqual(MULTIPLAYER.interrupts[bad.page].handle(None, bad).reason, "account_in_use")
+
     def test_notice(self):
         seen = self.replay(_fixture("upcoming_1231_events/notice_popup_1229.jpg"))
         self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("notice", Risk.OFFER, Risk.CLEAR))
