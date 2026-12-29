@@ -84,17 +84,18 @@ class LootRound:
 
 
 def _gallery_claim(run: Run, now: Sighting):
-    if (now.risk.level != Risk.CLEAR or now.raw.level != Risk.CLEAR
-            or now.read.controls["战利品入口"].label != "领取"):
+    memo = getattr(run, "memo", None)
+    reports = [getattr(now, key) for key in ("risk", "raw") if hasattr(now, key)]
+    if (now.read.controls["战利品入口"].label != "领取" or (memo is not None and len(reports) != 2)
+            or any(getattr(report, "level", None) != Risk.CLEAR for report in reports)):
         return Fail(Fault.SPENDING, "loot_claim_risk")
-    if run.memo.claim_at is not None:
-        if run.clock.monotonic() - run.memo.claim_at < 10:
-            return Wait("loot_claim_pending")
-        return Fail(Fault.HOST, "loot_claim_unconfirmed")
-
+    if memo is None:
+        return Press("战利品入口", Effect.OPEN)
+    if memo.claim_at is not None:
+        return Wait("loot_claim_pending") if run.clock.monotonic() - memo.claim_at < 10 else Fail(
+            Fault.HOST, "loot_claim_unconfirmed")
     def claimed(_facts, _sent):
-        run.memo.claim_at = run.clock.monotonic()
-
+        memo.claim_at = run.clock.monotonic()
     return Press("战利品入口", Effect.OPEN, on_dispatch=claimed)
 
 
