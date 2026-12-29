@@ -70,7 +70,7 @@ class MaskedDiagnosticFrameTest {
                     assertEquals(listOf("latest_frame.png"), zip.entries().asSequence()
                         .map { it.name }.filter { it.endsWith(".png") }.toList())
                     val text = zip.getInputStream(zip.getEntry("summary.txt")).bufferedReader().use { it.readText() }
-                    assertEquals("【MA9 诊断摘要】\n游戏渠道 华为\n最近状态变化（由早到晚，最多 6 次）：暂无记录", text)
+                    assertEquals("【MA9 诊断摘要】\n游戏渠道 华为\n暂无可导出的发车记录\n最近状态变化（由早到晚，最多 6 次）：暂无记录", text)
                 }
                 assertEquals(0x11, frame.rgbaBytes[(w - 1) * 4].toInt())
                 val plain = DiagnosticBundlePackager.writeShareableZip(File(root, "plain.zip"), summary, root, canvas)
