@@ -2,6 +2,7 @@ package com.ma9.host.service
 
 import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.ShizukuInputBackend
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -35,8 +36,8 @@ class GameRunStartTest {
                 }
             }
             val host = { elapsed < 150L }
-            assertTrue(GameRunStart.awaitScreenReady(vivo, host, ::poll, { false }, { false },
-                { true }, { error("must not relaunch during SDK rotation") }) { elapsed += it })
+            assertTrue(GameRunStart.awaitScreenReady(vivo, host, ::poll, { false }, { !host() },
+                { true }, { error("must not relaunch during SDK rotation") }, { elapsed }) { elapsed += it })
             assertEquals(rotateAt, elapsed)
             assertEquals(landscape, cached)
             assertEquals(1280 to 802, cached.captureWidth to cached.captureHeight)
@@ -94,7 +95,8 @@ class GameRunStartTest {
         return GameRunStart.awaitScreenReady(
             target, { elapsed < hostUntil }, { elapsed >= portraitUntil }, { elapsed >= stopAt },
             { observed || elapsed >= observedAt },
-            { calls.add("host $it"); accepted }, { calls.add("fallback $it"); authorized },
+            { calls.add(if (hostUntil > 0) "host $it" else "overlay $it"); accepted },
+            { calls.add("fallback $it"); authorized }, nowMs = { elapsed },
         ) {
             assertEquals(150L, it)
             elapsed += it
@@ -111,7 +113,7 @@ class GameRunStartTest {
 
     @Test fun launchWaitEndsOnceBothHostIsGoneAndCaptureIsLandscape() {
         for ((hostUntil, portraitUntil) in listOf(150L to 450L, 450L to 150L)) {
-            assertTrue(start(hostUntil = hostUntil, portraitUntil = portraitUntil))
+            assertTrue(start(hostUntil = hostUntil, portraitUntil = portraitUntil, observedAt = hostUntil))
             assertEquals(listOf("host $game"), calls)
             assertEquals(450L, elapsed)
         }
@@ -137,7 +139,7 @@ class GameRunStartTest {
     }
 
     @Test fun explicitFailureFallsBackOnceAndWaitsForRotation() {
-        assertTrue(start(vivo, 300L, 8100L, accepted = false, authorized = true))
+        assertTrue(start(vivo, 300L, 8100L, observedAt = 300L, accepted = false, authorized = true))
         assertEquals(listOf("host $vivo", "fallback $vivo"), calls)
         assertEquals(8100L, elapsed)
         assertFalse(start(accepted = false))
@@ -145,7 +147,7 @@ class GameRunStartTest {
     }
 
     @Test fun silentFailureRetriesOnlyWhileHostRemainsResumed() {
-        assertTrue(start(hostUntil = 3600L, portraitUntil = 4500L, authorized = true))
+        assertTrue(start(hostUntil = 3600L, portraitUntil = 4500L, observedAt = 3600L, authorized = true))
         assertEquals(listOf("host $game", "fallback $game"), calls)
         assertEquals(4500L, elapsed)
     }
@@ -164,23 +166,24 @@ class GameRunStartTest {
             gameForeground = { elapsed == 0L || elapsed >= 5250L },
             launch = { error("already outside MA9") },
             fallback = { error("game observed before SDK window") },
+            nowMs = { elapsed },
         ) { elapsed += it }
         assertTrue(ready)
         assertEquals(5250L, elapsed)
     }
 
     @Test fun desktopNeedsAuthorizedFallbackEvenWhenAlreadyLandscape() {
-        assertFalse(start(hostUntil = 0, portraitUntil = 0))
-        assertEquals(1500L, elapsed)
-        assertEquals(listOf("fallback $game"), calls)
+        assertFalse(start(hostUntil = 0, portraitUntil = 0, accepted = false))
+        assertEquals(0L, elapsed)
+        assertEquals(listOf("overlay $game", "fallback $game"), calls)
         assertTrue(start(hostUntil = 0, portraitUntil = 6600L, observedAt = 6550L, authorized = true))
-        assertEquals(listOf("fallback $game"), calls)
+        assertEquals(listOf("overlay $game", "fallback $game"), calls)
         assertEquals(6600L, elapsed)
     }
 
     @Test fun acceptedFallbackDoesNotMakeLandscapeDesktopReady() {
         assertFalse(start(hostUntil = 0, portraitUntil = 0, authorized = true))
-        assertEquals(listOf("fallback $game"), calls)
+        assertEquals(listOf("overlay $game", "fallback $game"), calls)
         assertEquals(15000L, elapsed)
         assertTrue(start(hostUntil = 0, portraitUntil = 0, observedAt = 2200L, authorized = true))
         assertEquals(2250L, elapsed)
@@ -189,8 +192,116 @@ class GameRunStartTest {
     @Test fun stuckHostOrPortraitTimesOutWithoutStartingTasks() {
         assertFalse(start(portraitUntil = 0))
         assertEquals(15000L, elapsed)
-        assertFalse(start(hostUntil = 300L, portraitUntil = 15001L))
+        assertFalse(start(hostUntil = 300L, portraitUntil = 15001L, observedAt = 300L))
         assertEquals(15000L, elapsed)
         assertEquals(listOf("host $game"), calls)
+    }
+
+    @Test fun zuiDeniedHostQueryCannotBlockWhitelistedShellCommand() {
+        assertArrayEquals(arrayOf("/system/bin/am", "start", "--user", "0", "-a",
+            "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-f",
+            "0x10200000", "-n", "$game/$game.MainActivity"), ShizukuInputBackend.launcherCommand(game))
+        assertEquals("com.aligames.kuang.kybd/com.aligames.kuang.kybc.tap.MainActivity",
+            ShizukuInputBackend.launcherCommand("com.aligames.kuang.kybd")!!.last())
+        assertNull(ShizukuInputBackend.launcherCommand("com.android.settings"))
+        assertNull(ShizukuInputBackend.launcherCommand("$game/.MainActivity"))
+    }
+
+    @Test fun portraitDesktopSilentDenialRetriesOnceThenWaitsForBothSignals() {
+        var retryAt: Long? = null
+        val ready = GameRunStart.awaitScreenReady(
+            game, { false }, { elapsed >= 12000L }, { false },
+            gameForeground = { retryAt != null && elapsed >= 5100L },
+            launch = { true },
+            fallback = { assertNull(retryAt); retryAt = elapsed; true },
+            nowMs = { elapsed },
+        ) { elapsed += it }
+        assertTrue(ready)
+        assertEquals(1500L, retryAt)
+        assertEquals(12000L, elapsed)
+    }
+
+    @Test fun overlayCanLaunchWithoutShizukuWhileRotationIsStillPending() {
+        assertTrue(start(hostUntil = 0, portraitUntil = 9300L, observedAt = 600L))
+        assertEquals(listOf("overlay $game"), calls)
+        assertEquals(9300L, elapsed)
+    }
+
+    @Test fun leavingHostForLandscapeLauncherNeverCountsAsGame() {
+        assertFalse(start(hostUntil = 150L, portraitUntil = 300L, authorized = true))
+        assertEquals(listOf("host $game", "fallback $game"), calls)
+        assertEquals(15000L, elapsed)
+    }
+
+    @Test fun stoppingOnDesktopBeforeRetrySuppressesShellLaunch() {
+        assertFalse(start(hostUntil = 0, stopAt = 1500L, authorized = true))
+        assertEquals(listOf("overlay $game"), calls)
+    }
+
+    @Test fun rotationDuringForegroundReadInvalidatesEarlierLandscape() {
+        var wide = true
+        val ready = GameRunStart.awaitScreenReady(
+            game, { false }, { wide }, { false },
+            gameForeground = { wide = elapsed >= 900L; true },
+            launch = { error("already in game") }, fallback = { error("already in game") },
+            nowMs = { elapsed },
+        ) { elapsed += it; wide = elapsed >= 900L }
+        assertTrue(ready)
+        assertEquals(900L, elapsed)
+    }
+
+    @Test fun foregroundLookupTimeCountsAgainstDeadline() {
+        assertFalse(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false },
+            gameForeground = { elapsed += 15001L; true },
+            launch = { error("deadline passed") }, fallback = { error("deadline passed") },
+            nowMs = { elapsed },
+        ) { error("deadline passed") })
+    }
+
+    private val huaweiFocus = "  mFocusedApp=ActivityRecord{233607036 u0 $game/.MainActivity t367, isEmbedded=false}"
+
+    @Test fun y700AlreadyFocusedGameRefreshesPortraitGrantAndStartsAgainWithoutAnyLaunch() {
+        var cached = tablet(DisplayGeometryResolver.ROTATION_0)
+        val live = tablet(DisplayGeometryResolver.ROTATION_90)
+        var resizes = 0
+        repeat(2) {
+            val ready = GameRunStart.awaitScreenReady(
+                game, { false }, { live.refreshLandscape(true, cached) { cached = it; resizes++ } },
+                { false }, {
+                    val lines = sequenceOf("mFocusedApp=null", huaweiFocus)
+                    ShizukuInputBackend.focusedGame(lines) == game
+                },
+                { error("already in Huawei lobby") }, { error("no shell launch") },
+            ) { error("no polling delay for confirmed game") }
+            assertTrue(ready)
+            assertEquals(1280 to 802, cached.captureWidth to cached.captureHeight)
+        }
+        assertEquals(1, resizes)
+    }
+
+    @Test fun missingFocusDuringCompositionIsNeitherDesktopNorPermissionToRun() {
+        var reads = 0
+        assertTrue(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { if (++reads == 1) null else true },
+            { error("no relaunch") }, { error("no fallback") }, { elapsed },
+        ) { elapsed += it })
+        assertEquals(2, reads)
+        assertEquals(750L, elapsed)
+        assertFalse(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { null },
+            { error("unverified focus") }, { error("unverified focus") }, { elapsed },
+        ) { elapsed += it })
+    }
+
+    @Test fun windowFocusRejectsDesktopOtherUsersAndAmbiguousDisplays() {
+        fun read(vararg lines: String) = ShizukuInputBackend.focusedGame(lines.asSequence())
+        val home = "mFocusedApp=ActivityRecord{150632174 u0 com.zui.launcher/.drawer.NormalLauncher t6, isEmbedded=false}"
+        assertEquals("", read(home))
+        assertNull(read("mFocusedApp=null"))
+        assertNull(read(home, huaweiFocus))
+        assertNull(read(huaweiFocus.replace("u0 ", "u10 ")))
+        assertEquals("", read(huaweiFocus.replace(".MainActivity", ".NotTheGame")))
+        assertEquals(game, read(huaweiFocus.replace("/.MainActivity", "/$game.MainActivity")))
     }
 }

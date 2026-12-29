@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.EmergencyStopBus
@@ -30,6 +31,22 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     companion object {
         const val REQUEST_CODE_SHIZUKU = 4109
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
+
+        // ZUI can deny the host's resolveActivity even for a visible installed package.
+        internal fun launcherCommand(pkg: String): Array<String>? {
+            val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return null
+            return arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
+                "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
+        }
+
+        private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{\S+\s+u(\d+)\s+([\w.]+)/([\w.$]+)\s""")
+
+        // Keep only a unique, user-0 game identity. Null is inconclusive, "" a known non-game.
+        internal fun focusedGame(lines: Sequence<String>): String? {
+            val record = lines.mapNotNull { focusedApp.find(it) }.singleOrNull() ?: return null
+            val (user, pkg, activity) = record.destructured
+            return if (user == "0") BoundGameClient.windowGame(pkg, activity) else null
+        }
     }
 
     private val appContext = context.applicationContext
@@ -80,7 +97,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
                 lastBindError = (failure.cause ?: failure).javaClass.simpleName
                 binding.set(false)
                 mainHandler.post {
-                    emitDiag("[Shizuku] 触控调用中断，正在重新检查连接")
+                    emitDiag("[Shizuku] 触控调用中断（$lastBindError），正在重新检查连接")
                     notifyStatusChanged()
                     scheduleRecheck()
                 }
@@ -505,41 +522,72 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     internal fun launchGame(pkg: String): Boolean {
-        val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return false
+        val args = launcherCommand(pkg) ?: return false
         val bound = session.get() ?: return false
         val epoch = EmergencyStopBus.captureEpoch()
         if (!enabled || bound.uid != 2000 || epoch < 0L ||
             Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return false
+        val dispatched = AtomicBoolean(false)
         return runCatching {
             BinderDeadline.call(2000L) {
-                val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
-                val info = appContext.packageManager.resolveActivity(query, 0)?.activityInfo ?: return@call false
-                if (!info.exported || "${info.packageName}/${info.name}" != entry.launcherComponent) return@call false
                 val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call false
                 if (server.uid != 2000 || !server.checkSelfPermission() || !bound.remote.ping() ||
                     !enabled || session.get() !== bound || Thread.currentThread().isInterrupted ||
                     !EmergencyStopBus.inputStillCurrent(epoch)) return@call false
-                val args = arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
-                    "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
                 val process = server.newProcess(args, null, null) ?: return@call false
+                dispatched.set(true)
                 if (!process.waitForTimeout(1500L, "MILLISECONDS")) {
                     process.destroy()
-                    return@call false
+                    // The system may already have accepted the request. Verify via foreground polling.
+                    return@call true
                 }
                 process.exitValue() == 0
             }
-        }.getOrDefault(false)
+        }.onFailure {
+            emitDiag("[启动] Shizuku 拉起异常：${(it.cause ?: it).javaClass.simpleName}")
+        }.getOrElse { dispatched.get() }
+    }
+
+    // Startup only needs focus. The full installation audit holds the injector lock across
+    // several subprocesses and can block releaseAll even after the host stops waiting.
+    internal fun startupWindow(): String? {
+        val bound = session.get() ?: return ""
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (!enabled || bound.uid != 2000 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return ""
+        if (epoch < 0L) return null
+        return runCatching {
+            BinderDeadline.call(900L) {
+                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call null
+                if (server.uid != 2000 || !server.checkSelfPermission() || session.get() !== bound ||
+                    !enabled || !EmergencyStopBus.inputStillCurrent(epoch)) return@call null
+                val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
+                val process = server.newProcess(args, null, null) ?: return@call null
+                try {
+                    val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+                        .bufferedReader().useLines { focusedGame(it) }
+                    if (process.waitFor() == 0 && enabled && session.get() === bound &&
+                        EmergencyStopBus.inputStillCurrent(epoch)) window else null
+                } finally {
+                    runCatching { process.destroy() }
+                }
+            }
+        }.getOrNull()
     }
 
     override fun inspectCurrentGame(boundGame: String): String {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L || bound.uid != 2000 || !enabled) return ""
-        return ipc(bound, "") {
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) ""
-            else BoundGameClient.gameForWindow(it.inspectCurrentGame().orEmpty(), boundGame)
-        }
+        // A read timeout is not a failed gesture. Keep the stricter runtime check independent.
+        return runCatching {
+            BinderDeadline.call(1800L) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                    Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
+                val window = bound.remote.inspectCurrentGame().orEmpty()
+                if (enabled && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch))
+                    BoundGameClient.gameForWindow(window, boundGame) else ""
+            }
+        }.getOrDefault("")
     }
 
     private fun send(timeoutMs: Long = 450L, action: (ITouchInjectorService) -> Boolean): Boolean {
