@@ -22,6 +22,22 @@ class OverlayConfigStore internal constructor(
         val params: JSONObject,
     )
 
+    enum class HomePreset(val taskId: String, val event: String? = null, val limitMs: Long = 0) {
+        LOOT_ONE("daily_loot"),
+        TRIAL_TWO_HOURS("multiplayer", "trial", 2 * 60 * 60 * 1000L),
+        TRIAL_ONE("multiplayer", "trial"),
+        CLASSIC_ONE("multiplayer", "classic"),
+    }
+
+    // Home shortcuts run one independent task. Never replace the saved overlay selection.
+    fun homeTask(preset: HomePreset): QueuedTask = QueuedTask(preset.taskId, JSONObject().apply {
+        put("mode", "race")
+        preset.event?.let { put("event", it) }
+        put("rounds", if (preset.limitMs > 0) -1 else 1)
+        put("account_conflict_policy", accountConflictPolicy)
+        if (preset.limitMs > 0) put("reward_choices", rewardChoices())
+    })
+
     data class TaskSlot(
         val taskId: String,
         val title: String,

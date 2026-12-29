@@ -276,7 +276,8 @@
             <Button
                 android:id="@+id/btnLootRaceOne"
                 android:layout_width="match_parent"
-                android:layout_height="42dp"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:layout_marginTop="8dp"
                 android:backgroundTint="#0F6CBD"
                 android:text="每日车辆战利品（实车 1 局）"
@@ -287,7 +288,8 @@
             <Button
                 android:id="@+id/btnMpTrialContinuous"
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:layout_marginTop="8dp"
                 android:backgroundTint="#0D9468"
                 android:text="连续挂多人中（2 小时）"
@@ -303,7 +305,10 @@
                 <Button
                     android:id="@+id/btnMpTrialLive"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:singleLine="false"
                     android:layout_weight="1"
                     android:text="单局试跑 · 中（1 局）"
                     android:textSize="12sp" />
@@ -311,7 +316,10 @@
                 <Button
                     android:id="@+id/btnMpClassicLive"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:singleLine="false"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:text="单局试跑 · 上（1 局）"
