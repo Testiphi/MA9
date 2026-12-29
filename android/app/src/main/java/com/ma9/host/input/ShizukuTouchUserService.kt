@@ -15,6 +15,24 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.system.exitProcess
 
+internal object StartupShell {
+    fun launch(pkg: String, query: (List<String>) -> String?): Boolean {
+        val args = ShizukuInputBackend.launcherCommand(pkg) ?: return false
+        val command = listOf("cmd", "activity", "start-activity") + args.drop(2)
+        val first = query(command) ?: return false
+        // Only retry a definite missing component, never an uncertain dispatch or a denial.
+        val output = if ("Error type 3" in first)
+            query(command.dropLast(2) + listOf("-p", pkg)) ?: return false
+        else first
+        return !output.contains("Error", ignoreCase = true) && !output.contains("Exception")
+    }
+
+    fun window(query: (List<String>) -> String?): String? {
+        val text = query(listOf("dumpsys", "-t", "1", "window", "displays")) ?: return null
+        return ShizukuInputBackend.focusedGame(text.lineSequence())
+    }
+}
+
 /**
  * Privileged Shizuku UserService (shell uid=2000 or root uid=0) synthesizing spec-compliant
  * Android multi-touch MotionEvents via InputManagerGlobal / InputManager.injectInputEvent.
@@ -53,8 +71,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     override fun getUid(): Int = Process.myUid()
 
     // Only the normally granted shell service, with an idle input stream.
-    // No command arguments or target identifiers are accepted over AIDL.
-    private val client = BoundGameClient(BuildConfig.APPLICATION_ID, ::localQuery)
+    private val client = BoundGameClient(BuildConfig.APPLICATION_ID) { localQuery(it) }
 
     override fun inspectCurrentGame(): String = synchronized(lock) {
         if (Process.myUid() != 2000 || activePointers.isNotEmpty()) ""
@@ -66,7 +83,32 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
 
     override fun reopenSameGame(): Boolean = false
 
-    private fun localQuery(args: List<String>): String? = runCatching {
+    // Startup never holds the contact lock and exposes no general-purpose shell transaction.
+    private fun checkStartupCaller() {
+        val uid = Binder.getCallingUid()
+        val pkg = BuildConfig.APPLICATION_ID
+        if (Process.myUid() !in listOf(0, 2000) || uid !in 10000..99999 ||
+            localQuery(listOf("cmd", "package", "list", "packages", "-U", "--user", "0", pkg), 400)
+                ?.lineSequence()?.any { it.trim() == "package:$pkg uid:$uid" } != true ||
+            localQuery(listOf("cmd", "activity", "get-current-user"), 400)?.trim() != "0")
+            throw SecurityException("Invalid startup caller or user")
+    }
+
+    override fun launchGame(pkg: String): Boolean {
+        checkStartupCaller()
+        val deadline = SystemClock.elapsedRealtime() + 1200
+        return StartupShell.launch(pkg) { args ->
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining > 0) localQuery(args, remaining) else null
+        }
+    }
+
+    override fun startupWindow(): String? {
+        checkStartupCaller()
+        return StartupShell.window { localQuery(it, 1000) }
+    }
+
+    private fun localQuery(args: List<String>, timeoutMs: Long = 2500L): String? = runCatching {
         val binary = when (args.first()) {
             "cmd" -> "/system/bin/cmd"
             "dumpsys" -> "/system/bin/dumpsys"
@@ -85,8 +127,8 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         }
         try {
             Thread(output, "ma9-client-state").apply { isDaemon = true }.start()
-            if (!proc.waitFor(2500L, TimeUnit.MILLISECONDS) || proc.exitValue() != 0) null
-            else output.get(500L, TimeUnit.MILLISECONDS)
+            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS) || proc.exitValue() != 0) null
+            else output.get(if (timeoutMs == 2500L) 500L else 100L, TimeUnit.MILLISECONDS)
         } finally {
             if (proc.isAlive) proc.destroyForcibly()
             output.cancel(true)

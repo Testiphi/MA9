@@ -18,6 +18,7 @@ import com.ma9.host.R
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.InputMode
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.ActionBanner
@@ -285,6 +286,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
+    private var bindingForStart: Any? = null
     private val refillConfirmation by lazy { TicketRefillConfirmation(this) }
     private val defenseConfirmation by lazy { DefenseConfirmation(this) }
     private val huntAdvice by lazy { HuntAdvice(this) }
@@ -410,13 +412,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     private val shizukuStatusListener: () -> Unit = {
-        channelChanged()
-        if (::overlayController.isInitialized) overlayController.restoreAfterDialog()
+        if (Ma9Application.inputRouter.mode != InputMode.ACCESSIBILITY) {
+            channelChanged()
+            if (::overlayController.isInitialized) overlayController.restoreAfterDialog()
+        }
     }
     private val a11yConnectionListener: (Boolean) -> Unit = { channelChanged() }
 
     private val shizukuDiagListener: (String) -> Unit = { line ->
-        broadcastLog(line)
+        if (Ma9Application.inputRouter.mode != InputMode.ACCESSIBILITY) broadcastLog(line)
     }
 
     private val overlayLogListener: (String) -> Unit = { line ->
@@ -853,19 +857,22 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private fun launchGame(pkg: String, overlay: Boolean): Boolean {
         val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return false
-        val component = android.content.ComponentName.unflattenFromString(entry.launcherComponent) ?: return false
-        val intent = Intent.makeMainActivity(component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val resolved = runCatching { packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToString() }.getOrNull()
         val host = MainActivity.isForeground
-        val sent = runCatching {
-            if (host) MainActivity.startExternalActivityIfForeground(intent)
-            else if (overlay && android.provider.Settings.canDrawOverlays(this) && EmergencyStopBus.captureEpoch() >= 0L) {
-                startActivity(intent)
-                true
-            } else false
-        }.onFailure {
-            android.util.Log.w("MA9-Start", "Launcher: ${(it.cause ?: it).javaClass.simpleName}")
-        }.getOrDefault(false)
+        val sent = GameRunStart.launchers(pkg, resolved).any { name ->
+            val component = android.content.ComponentName.unflattenFromString(name) ?: return@any false
+            val intent = Intent.makeMainActivity(component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            runCatching {
+                if (host) MainActivity.startExternalActivityIfForeground(intent)
+                else if (overlay && android.provider.Settings.canDrawOverlays(this) && EmergencyStopBus.captureEpoch() >= 0L) {
+                    startActivity(intent)
+                    true
+                } else false
+            }.onFailure {
+                android.util.Log.w("MA9-Start", "Launcher: ${(it.cause ?: it).javaClass.simpleName}")
+            }.getOrDefault(false)
+        }
         android.util.Log.i("MA9-Start", "target=$pkg host=$host overlay=$overlay requested=$sent")
         val source = if (host) "主界面" else "悬浮窗"
         broadcastLog("[启动] $source → ${entry.labelZh}：${if (sent) "已请求，等待前台" else "未发出"}")
@@ -878,7 +885,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         fromTaskPicker: Boolean = fromOverlay,
         confirmed: List<TicketRefillPolicy.Request>? = null,
         confirmedDue: OffsetDateTime? = null,
+        bindingAttempted: Boolean = false,
     ) {
+        val mode = Ma9Application.inputRouter.mode
+        if (mode == InputMode.ACCESSIBILITY) bindingForStart = null
+        if (bindingForStart != null) return
         if (!overlayController.allowLaunch()) return
         if (refillConfirmation.showing || defenseConfirmation.showing) return
         huntAdvice.cancel()
@@ -941,6 +952,24 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 return
             }
             if (taskRequiresInput(item.taskId, item.params) && !inputBackend.isReady()) {
+                if (mode != InputMode.ACCESSIBILITY && !bindingAttempted && !runningFlag.get() &&
+                    Ma9Application.shizukuBackend.remoteUid() < 0) {
+                    val request = Any()
+                    bindingForStart = request
+                    val state = EmergencyStopBus.currentState()
+                    val stopping = EmergencyStopBus.isStopping()
+                    configExecutor.execute {
+                        if (mode == Ma9Application.inputRouter.mode) Ma9Application.shizukuBackend.awaitStartupBinding()
+                        mainHandler.post {
+                            if (bindingForStart !== request) return@post
+                            bindingForStart = null
+                            if (mode == Ma9Application.inputRouter.mode && !worker.isShutdown && !userShutdownRequested && !runningFlag.get() &&
+                                state == EmergencyStopBus.currentState() && stopping == EmergencyStopBus.isStopping())
+                                enqueueQueue(items, fromOverlay, fromTaskPicker, confirmed, confirmedDue, true)
+                        }
+                    }
+                    return
+                }
                 broadcastLog("[宿主] 无法启动「$lbl」，${Ma9Application.inputRouter.mode.missing}")
                 return
             }
@@ -1040,8 +1069,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 val boundGame = GameRunStart.target(
                     File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
                     Ma9AccessibilityService.lastObservedTargetPackage,
-                )
+                    Ma9AccessibilityService.instance?.foregroundWindow,
+                ) { component ->
+                    val name = android.content.ComponentName.unflattenFromString(component) ?: return@target false
+                    @Suppress("DEPRECATION")
+                    val info = packageManager.getActivityInfo(name, 0)
+                    info.enabled && info.exported && info.applicationInfo.enabled
+                }
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
+                val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
+                    Ma9Application.shizukuBackend.remoteUid()
+                }
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
@@ -1049,16 +1087,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     },
                     EmergencyStopBus::isStopping,
                     gameForeground = {
-                        val window = Ma9AccessibilityService.instance?.foregroundWindow.orEmpty()
-                        fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
-                            (boundGame.isEmpty() || pkg == boundGame)
-                        if (matches(window)) true else Ma9Application.shizukuBackend.startupWindow()?.let(::matches)
+                        channels.foreground(boundGame, Ma9AccessibilityService.instance?.foregroundWindow) {
+                            Ma9Application.shizukuBackend.startupWindow()
+                        }
                     },
+                    accessibilityOnly = channels.accessibilityOnly,
+                    autoAccessibility = channels.autoAccessibility,
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = {
                         val sent = Ma9Application.shizukuBackend.launchGame(it)
                         android.util.Log.i("MA9-Start", "target=$it shizukuRequested=$sent")
-                        broadcastLog("[启动] Shizuku 补拉${if (sent) "已请求，等待前台" else "不可用或未发出"}")
+                        broadcastLog("[启动] Shizuku 补拉${if (sent) "已请求，等待前台" else "未确认，请检查授权或手动打开游戏"}")
                         sent
                     },
                 )

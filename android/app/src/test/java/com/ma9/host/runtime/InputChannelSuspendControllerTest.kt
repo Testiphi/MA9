@@ -2,6 +2,8 @@ package com.ma9.host.runtime
 
 import com.ma9.host.input.DualInputRouter
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.InputMode
+import com.ma9.host.input.finishAccessibilityGesture
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -16,11 +19,13 @@ class InputChannelSuspendControllerTest {
 
     private class FakeBackend(override val name: String) : InputBackend {
         @Volatile var ready = false
+        var swipeResult: () -> Boolean = { true }
         val releases = mutableListOf<String>()
         override val supportsMultitouch: Boolean = name == "shizuku"
         override fun isReady(): Boolean = ready
         override fun tap(x: Int, y: Int, contact: Int): Boolean = ready
-        override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int): Boolean = ready
+        override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) =
+            ready && swipeResult()
         override fun touchDown(x: Int, y: Int, contact: Int): Boolean = ready
         override fun touchMove(x: Int, y: Int, contact: Int): Boolean = ready
         override fun touchUp(contact: Int): Boolean = true
@@ -63,6 +68,88 @@ class InputChannelSuspendControllerTest {
         controller.endRun()
         EmergencyStopBus.markIdle()
         EmergencyStopBus.clockMs = { System.nanoTime() / 1_000_000L }
+    }
+
+    @Test
+    fun cancelledSwipeDoesNotDisconnectOrReplayButUnbindingImmediatelySuspends() {
+        EmergencyStopBus.markIdle()
+        assertTrue(router.selectMode(InputMode.ACCESSIBILITY))
+        EmergencyStopBus.resetForNewRun()
+        var attempts = 0
+        a11y.swipeResult = { finishAccessibilityGesture(++attempts == 2) { a11y.ready } }
+        fun swipe() = router.swipe(1145, 585, 425, 585, 320)
+        assertFalse(swipe())
+        assertEquals(1, attempts)
+        assertTrue(controller.evaluateNow())
+        assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
+        assertTrue(a11y.releases.isEmpty() && logs.isEmpty())
+        assertTrue(swipe())
+        assertEquals(2, attempts)
+
+        a11y.swipeResult = {
+            a11y.ready = false
+            controller.onChannelStateChanged()
+            finishAccessibilityGesture(false) { a11y.ready }
+        }
+        assertFalse(swipe())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertFalse(controller.isCurrentlyReady())
+        assertEquals(listOf("release"), a11y.releases)
+        assertFalse(controller.resumeByUser())
+    }
+
+    @Test
+    fun inspectionHoldsBothSwipeOutcomesUntilTheNextReadinessProbeIsSafe() {
+        for (completed in listOf(true, false)) {
+            val epoch = EmergencyStopBus.captureEpoch()
+            val callback = CountDownLatch(1)
+            val probed = CountDownLatch(1)
+            a11y.swipeResult = {
+                check(EmergencyStopBus.pause("overlay_inspect_hold"))
+                finishAccessibilityGesture(completed) { callback.countDown(); a11y.ready }
+            }
+            val worker = FutureTask {
+                val sent = router.swipe(1145, 585, 425, 585, 320)
+                EmergencyStopBus.awaitComposition()
+                val ready = controller.isCurrentlyReady() && EmergencyStopBus.captureEpoch() >= 0
+                probed.countDown()
+                sent to ready
+            }
+            Thread(worker).apply { isDaemon = true }.start()
+            try {
+                assertTrue(callback.await(2, TimeUnit.SECONDS))
+                assertFalse(probed.await(80, TimeUnit.MILLISECONDS))
+                assertEquals(-1L, EmergencyStopBus.captureEpoch())
+                assertTrue(controller.isCurrentlyReady())
+                controller.onChannelStateChanged()
+                assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+                assertTrue(logs.isEmpty())
+                assertTrue(controller.resumeByUser())
+                assertEquals(completed to true, worker.get(2, TimeUnit.SECONDS))
+                assertFalse(EmergencyStopBus.inputStillCurrent(epoch))
+            } finally {
+                worker.cancel(true)
+            }
+        }
+    }
+
+    @Test
+    fun unbindingDuringInspectionSuspendsImmediatelyAndStopWakesGestureWorker() {
+        assertTrue(EmergencyStopBus.pause("overlay_inspect_hold"))
+        val callback = CountDownLatch(1)
+        val worker = FutureTask { finishAccessibilityGesture(true) { callback.countDown(); a11y.ready } }
+        Thread(worker).apply { isDaemon = true }.start()
+        try {
+            assertTrue(callback.await(2, TimeUnit.SECONDS))
+            a11y.ready = false
+            controller.onChannelStateChanged()
+            assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+            assertFalse(controller.resumeByUser())
+            EmergencyStopBus.triggerStop("overlay_stop_button")
+            assertFalse(worker.get(2, TimeUnit.SECONDS))
+        } finally {
+            worker.cancel(true)
+        }
     }
 
     @Test

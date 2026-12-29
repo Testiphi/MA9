@@ -13,5 +13,7 @@ interface ITouchInjectorService {
     // Reserved for compatibility with earlier clients. Both return false.
     boolean closeCurrentGame() = 10;
     boolean reopenSameGame() = 11;
+    boolean launchGame(String pkg) = 12;
+    @nullable String startupWindow() = 13;
     void destroy() = 16777114;
 }

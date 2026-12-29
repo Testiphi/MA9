@@ -2,6 +2,7 @@ package com.ma9.host.service
 
 import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
 import org.junit.Assert.*
 import org.junit.Rule
@@ -12,6 +13,69 @@ class GameRunStartTest {
     @get:Rule val temp = TemporaryFolder()
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
+
+    @Test fun pinnedAccessibilityNeverReadsStellarOrRetriesThroughIt() {
+        val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
+        val channels = GameRunStart.Channels(InputMode.ACCESSIBILITY, true) { error("remote uid") }
+        fun ready(accepted: Boolean, window: () -> String?): Boolean {
+            elapsed = 0
+            calls.clear()
+            return GameRunStart.awaitScreenReady(
+                oppo, { false }, { elapsed >= 5100 }, { false },
+                { channels.foreground(oppo, window()) { error("shell probe") } },
+                { calls.add(it); accepted }, { error("shell launch") }, { elapsed },
+                accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
+            ) { elapsed += it }
+        }
+        assertTrue(ready(true) { if (elapsed >= 6000) oppo else vivo })
+        assertTrue(elapsed in 6000L..6750L)
+        assertEquals(listOf(oppo), calls)
+        assertTrue(ready(true) { "" }) // connected but missing the SDK window event
+        assertEquals(5100L, elapsed)
+        assertFalse(ready(true) { null }) // unbound is never evidence of foreground
+        assertFalse(ready(false) { "" })
+        assertEquals(listOf(oppo), calls)
+    }
+
+    @Test fun shizukuAndAutoCanStillRetryAndVerifyTheTarget() {
+        for (mode in listOf(InputMode.SHIZUKU, InputMode.AUTO)) {
+            val channels = GameRunStart.Channels(mode, true) { 2000 }
+            var launched = false
+            elapsed = 0
+            assertTrue(GameRunStart.awaitScreenReady(
+                game, { false }, { true }, { false },
+                { channels.foreground(game, "") { if (launched) game else "" } },
+                { true }, { check(!launched); launched = true; true }, { elapsed },
+                accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
+            ) { elapsed += it })
+            assertTrue(launched)
+        }
+    }
+
+    @Test fun oppoHiddenQueriesAndSilentOverlayDenialStillRequireMatchingLandscape() {
+        val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
+        temp.newFolder("config").resolve("game_channel.json").writeText("""{"selected_package":"$oppo"}""")
+        val target = GameRunStart.target(temp.root, emptyList()) { throw SecurityException() }
+        assertEquals(oppo, target)
+        assertTrue(start(target, hostUntil = 0, portraitUntil = 5100, observedAt = 3000, authorized = true))
+        assertEquals(listOf("overlay $oppo", "fallback $oppo"), calls)
+        assertEquals(5100L, elapsed)
+        assertTrue(start(target, hostUntil = 0, portraitUntil = 0, observed = true))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun onlySamePackageLaunchersPrecedeTheExplicitFallback() {
+        val entries = BoundGameClient.MAINLAND_CHANNELS
+        assertEquals(12, entries.size)
+        for ((pkg, entry) in entries) {
+            val fallback = listOf(entry.launcherComponent)
+            assertEquals(fallback, GameRunStart.launchers(pkg, null))
+            assertEquals(fallback, GameRunStart.launchers(pkg, "other/.Main"))
+            assertEquals(fallback, GameRunStart.launchers(pkg, entry.launcherComponent))
+            assertEquals(listOf("$pkg/.Launcher") + fallback, GameRunStart.launchers(pkg, "$pkg/.Launcher"))
+        }
+        assertTrue(GameRunStart.launchers("other", "other/.Main").isEmpty())
+    }
 
     private fun tablet(rotation: Int) = DisplayGeometryResolver.resolve(
         DisplayGeometryResolver.RawDisplaySnapshot(
@@ -79,6 +143,28 @@ class GameRunStartTest {
     }
 
     private var elapsed = 0L
+
+    @Test fun hiddenLauncherUsesOnlyUniqueComponentOrObservedGame() {
+        assertEquals(game, GameRunStart.target(temp.root, emptyList()) {
+            if (it == "$game/$game.MainActivity") true else throw SecurityException()
+        })
+        assertEquals("", GameRunStart.target(temp.root, listOf(vivo)) { it.startsWith("$game/") })
+        assertEquals(game, GameRunStart.target(temp.root, listOf(vivo), vivo, foreground = game))
+        assertTrue(start(target = "", hostUntil = 0, portraitUntil = 0, observedAt = 750))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun accessibilityNeedsActualRotationWhenWindowEventIsMissing() {
+        fun ready(rotateAt: Long): Boolean {
+            elapsed = 0
+            return GameRunStart.awaitScreenReady(game, { false }, { elapsed >= rotateAt }, { false },
+                { null }, { true }, { false }, { elapsed }, accessibilityOnly = true) { elapsed += it }
+        }
+        assertTrue(ready(12300L))
+        assertEquals(12300L, elapsed)
+        assertFalse(ready(0))
+        assertFalse(ready(Long.MAX_VALUE))
+    }
     private val calls = mutableListOf<String>()
     private fun start(
         target: String = game,
