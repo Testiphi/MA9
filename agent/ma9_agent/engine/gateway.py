@@ -24,7 +24,7 @@ from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
 from .evidence import Control, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
-from .menu_evidence import navigation_risk, positive_spend_modal
+from .menu_evidence import complete_hub_crops, navigation_risk, positive_spend_modal
 from .solo_finish import CheckedResult
 from .observer import Observer as _Observer, Outdated, Stopped
 from .purse import Purse, balance_of
@@ -117,7 +117,7 @@ class Observer(_Observer):
 
     def _run_roi_ocr(self, frame, rects):
         try:
-            return super()._run_roi_ocr(frame, rects)
+            return super()._run_roi_ocr(frame, complete_hub_crops(frame, rects))
         except Exception as exc:
             self._roi_expired = _stale(exc)
             raise
