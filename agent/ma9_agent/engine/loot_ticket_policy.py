@@ -1,6 +1,8 @@
 """Daily Car Loot consumes no event tickets. Never request a refill for this job."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .chart import Fail, Press, Wait
 from .gateway import Effect, Verdict
 from .recovery import Fault
@@ -15,6 +17,21 @@ def conflicting_cost(facts):
         if amount is not None and (type(amount) is not int or amount != TICKETS_PER_RACE):
             return True
     return False
+
+
+def confirm_aligned_zero(seen, images, read_line):
+    obs, facts = seen.obs, seen.facts
+    controls = seen.read.controls
+    if "发车" not in controls:
+        # Only after both badge positions prove zero, recheck the lit face without the ticket digit.
+        from .mp_pages import _start
+        from .start_button_readiness import start_lit
+        start, price, rows, _ = _start(obs, images, read_line)
+        if not facts.get("pulse") or price is not None or not start or not start_lit(replace(obs, rows=rows), start):
+            return seen
+        controls = {**controls, "发车": start}
+        facts = dict(facts, start_lit=True, pulse=False)
+    return replace(seen, read=replace(seen.read, controls=controls, facts=dict(facts, zero_ticket_verified=True)))
 
 
 def start_barrier(facts):

@@ -29,7 +29,7 @@ from .gallery_semantics import (
     loot_clock, passive_reward_row, safe_loot_preview, unlabelled_carousel,
 )
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
-from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost
+from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, confirm_aligned_zero
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
@@ -573,18 +573,7 @@ class LootDetailCatalog(PageCatalog):
                 or facts.get("blocked") or facts.get("playable") is not True
                 or not self.read_line or not self._aligned_zero(obs)):
             return seen
-        controls = seen.read.controls
-        if "发车" not in controls:
-            # Only after both badge positions prove zero, recheck the lit face without the ticket digit.
-            from .mp_pages import _start
-            from .start_button_readiness import start_lit
-
-            start, price, rows, _ = _start(obs, self.images, self.read_line)
-            if not facts.get("pulse") or price is not None or not start or not start_lit(replace(obs, rows=rows), start):
-                return seen
-            controls = {**controls, "发车": start}
-            facts = dict(facts, start_lit=True, pulse=False)
-        return replace(seen, read=replace(seen.read, controls=controls, facts=dict(facts, zero_ticket_verified=True)))
+        return confirm_aligned_zero(seen, self.images, self.read_line)
 
     def _aligned_zero(self, obs):
         """Fractional scaling can round the ticket icon and its digit to adjacent pixel offsets."""
