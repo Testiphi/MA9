@@ -51,6 +51,7 @@ class LootRound:
     reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
     leaving_club: bool = False
+    solo_at: float | None = None
     recenter: bool = False
     recentered: bool = False
     gallery_since: float | None = None
@@ -108,6 +109,7 @@ def at_daily_gallery(run: Run, now) -> Any:
     card = controls.get("战利品卡片")
     if isinstance(memo, LootRound):
         memo.leaving_club = False
+        memo.solo_at = None
         if "战利品入口" in controls or (expired and (not card or card != memo.preview_target)):
             memo.preview_requested = memo.preview_uncertain = memo.recenter = False
             memo.preview_target = memo.preview_uncertain_at = None
@@ -115,7 +117,8 @@ def at_daily_gallery(run: Run, now) -> Any:
     if expired and not card:
         return Go("gallery_seek")
     if "战利品入口" in controls and not expired:
-        if controls["战利品入口"].label != "进入":
+        label = controls["战利品入口"].label
+        if label != "进入" and not (label == "领取" and now.facts.get("entry_state") == "claim_ready"):
             return Go("gallery_seek")
         if getattr(memo, "entry_attempts", 0) >= 2:
             return Fail(Fault.HOST, "loot_entry_unconfirmed")
@@ -197,7 +200,7 @@ def seek_gallery(run: Run) -> Any:
 
 def at_loot_approach_hub(run: Run, now) -> Any:
     controls = now.read.controls if now.read else {}
-    if now.facts.get("expired_club") or ("选车" in controls and not now.facts.get("cost_unconfirmed")):
+    if now.facts.get("reward_tabs") or ("选车" in controls and not now.facts.get("cost_unconfirmed")):
         return at_loot_hub(run, now)
     return Go("hub")
 
@@ -216,8 +219,13 @@ def at_loot_approach_menu(base_handler):
 def at_loot_hub(run: Run, now) -> Any:
     if now.facts.get("cost_unconfirmed"):
         return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
-    if now.facts.get("expired_club"):
-        if run.memo.leaving_club or "返回" not in now.read.controls:
+    if now.facts.get("reward_tabs"):
+        if run.memo.solo_at is None and "单人奖励" in now.read.controls:
+            def switched(_facts, _sent):
+                run.memo.solo_at = run.clock.monotonic()
+            return Press("单人奖励", Effect.OPEN, on_dispatch=switched)
+        if (run.memo.solo_at is None or now.obs.at - run.memo.solo_at < 2.2 or run.streak < 2
+                or run.memo.leaving_club or "返回" not in now.read.controls):
             return Wait("leaving_expired_club")
         def leaving(_facts, _sent):
             run.memo.leaving_club = True

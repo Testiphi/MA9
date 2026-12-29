@@ -256,10 +256,16 @@ class RecordedLootTests(unittest.TestCase):
             run = Mock(memo=LootRound(LootHost(host, None)), inputs=0, streak=3)
         club = self.replay(feedback / "Ori_faf6fd2785ddc5b9b506b2a0063171fb.jpg", 71)
         self.assertEqual(club.page, "loot_hub")
-        self.assertEqual(set(club.read.controls), {"返回"})
+        self.assertEqual(set(club.read.controls), {"单人奖励", "返回"})
+        run.clock.monotonic.return_value = 0.
+        switch = at_loot_approach_hub(run, club)
+        self.review(club, switch, "单人奖励")
+        switch.on_dispatch({}, True)
+        self.assertIsInstance(at_loot_hub(run, club), Wait)
+        club = replace(club, obs=replace(club.obs, at=3.))
         x, y = club.read.controls["返回"].point
         self.assertLess(max(x, y), club.obs.frame.shape[0] / 5)
-        back = at_loot_approach_hub(run, club)
+        back = at_loot_hub(run, club)
         self.review(club, back, "返回", Effect.BACK)
         self.assertEqual(back.then, "approach")
         back.on_dispatch({}, True)
@@ -277,6 +283,25 @@ class RecordedLootTests(unittest.TestCase):
             swipe.assert_called_once()
             _, start, end, _ = swipe.call_args.args
             self.assertGreater(start[0], end[0])
+
+    def test_live_claim_opens_hub_and_solo_can_race(self):
+        debug = self.folder.parent.parent
+        run = Mock(memo=LootRound(None), inputs=0, last_input_at=0., streak=2)
+        run.clock.monotonic.return_value = 0.
+        gallery = self.replay(debug / "qa-v025-112-20261229/y700/32_vivo_loot_claim_selected.png")
+        self.assertEqual(gallery.facts["entry_state"], "claim_ready")
+        action = at_daily_gallery(run, gallery)
+        self.review(gallery, action, "战利品入口")
+        self.assertEqual(action.then, "entry_wait")
+        action.on_dispatch({}, True)
+        club = self.replay(debug / "beta_group_feedback_20261229/Ori_faf6fd2785ddc5b9b506b2a0063171fb.jpg", 71)
+        switch = at_loot_hub(run, club)
+        self.review(club, switch, "单人奖励")
+        switch.on_dispatch({}, True)
+        run.inputs = 1
+        solo = self.replay(self.folder.parent / "v2_proactive_y700_16x10/11_loot.png")
+        solo = replace(solo, obs=replace(solo.obs, at=3.))
+        self.review(solo, at_loot_hub(run, solo), "选车")
 
     def test_current_card_to_zero_ticket_hub(self):
         qa = self.folder.parent

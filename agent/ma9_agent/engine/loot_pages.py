@@ -450,10 +450,18 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     if unsafe:
         return PageRead(("unconfirmed_cost",), dict(nav_node="daily.loot_hub", cost_unconfirmed=True),
                         prefer_full_ocr=True)
-    if (heading and tab and not play and "比赛" not in obs.text and "活跃俱乐部成员" in obs.text
-            and "领取俱乐部奖励" in obs.text and "单人奖励" in obs.text):
-        return PageRead(("expired_club",), dict(nav_node="daily.loot_hub", expired_club=True),
-                        _back(obs), prefer_full_ocr=True)
+    if heading and tab and not play and "比赛" not in obs.text and not any(
+            w.text == "自动领取" and w.y > layout.canvas_height*.8 for w in obs.evidence.words):
+        h = layout.canvas_height
+        band = (layout.active_left + layout.active_width//2, h//5, layout.active_right, 2*h//5)
+        solo, club = (obs.evidence.unique(band, {name}, .9) for name in ("单人奖励", "俱乐部奖励"))
+        if solo and club and club.x < solo.x and abs(club.y-solo.y) < h/24:
+            controls = _back(obs)
+            target = Control(solo.text, solo.point, (round(solo.width), round(solo.height)), navigates=True)
+            if not button_risk(obs, solo.point, label=solo.text, button_rect=target.box):
+                controls["单人奖励"] = target
+            return PageRead(("reward_tabs",), dict(nav_node="daily.loot_hub", reward_tabs=True),
+                            controls, prefer_full_ocr=True)
     if not semantic and images is not None:
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2
