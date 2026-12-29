@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Multi-resolution & high-DPI 1:1 device-replication matrix verifier for MA9.
 
-Replicates 6 mainstream mobile / tablet screen profiles (including the 360dp-tall
+Replicates mobile / tablet screen profiles (including the 360dp-tall
 vivo V2507A 2800x1260@560dpi profile and 19.5:9 cutout safe-inset cases):
   - ``vivo_1_5k_20_9`` : 2800x1260 @ 560dpi (vivo V2507A 1:1, 360dp landscape height)
   - ``fhd_plus_20_9``  : 2400x1080 @ 480dpi (mainstream 20:9 phone)
+  - ``fhd_2408`` / ``fhd_2376``: 2408 / 2376 x 1080 @ 480dpi
+  - ``hd_720p_*``      : 1280x720 @ 240 / 255 / 320dpi
   - ``fhd_19_5_9``     : 2340x1080 @ 480dpi (mainstream 19.5:9 phone, safe_inset_left=0/48/72)
   - ``fhd_16_9``       : 1920x1080 @ 480dpi (standard 1080p 16:9)
   - ``qhd_16_9``       : 2560x1440 @ 560dpi (standard 2K 16:9)
@@ -117,6 +119,14 @@ class ResolutionPreset:
     height: int
     dpi: int
     safe_inset_left_cases: tuple[int, ...] = (0,)
+    safe_inset_right_cases: tuple[int, ...] = ()
+
+    @property
+    def safe_inset_cases(self) -> tuple[tuple[int, int], ...]:
+        """Synthetic canvas insets for opposite rotations, independent of display width."""
+        return tuple((left, 0) for left in self.safe_inset_left_cases) + tuple(
+            (0, right) for right in self.safe_inset_right_cases
+        )
 
     @property
     def density(self) -> float:
@@ -152,6 +162,17 @@ PRESET_MATRIX: tuple[ResolutionPreset, ...] = (
         dpi=480,
         safe_inset_left_cases=(0,),
     ),
+    ResolutionPreset(
+        key="fhd_2408", label="2408 FHD+ (90° / 270°)", width=2408, height=1080, dpi=480,
+        safe_inset_left_cases=(0, 44), safe_inset_right_cases=(44,),
+    ),
+    ResolutionPreset(key="fhd_2376", label="2376 FHD+", width=2376, height=1080, dpi=480),
+    ResolutionPreset(key="hd_720p_240", label="720p 240dpi", width=1280, height=720, dpi=240),
+    ResolutionPreset(
+        key="hd_720p_255", label="720p 255dpi (90° / 270°)", width=1280, height=720, dpi=255,
+        safe_inset_left_cases=(0, 35), safe_inset_right_cases=(35,),
+    ),
+    ResolutionPreset(key="hd_720p_320", label="720p 320dpi", width=1280, height=720, dpi=320),
     ResolutionPreset(
         key="fhd_19_5_9",
         label="主流 19.5:9 手机 (含挖孔安全黑边 0/48/72)",
@@ -347,7 +368,7 @@ def rects_intersect(a: Rect, b: Rect) -> bool:
 
 
 def resolve_presets(preset_keys: Sequence[str] | None = None) -> tuple[ResolutionPreset, ...]:
-    """Return validated presets in canonical order (all 6 when ``preset_keys`` is empty/None)."""
+    """Return validated presets in request order, defaulting to the entire matrix."""
     if not preset_keys:
         return PRESET_MATRIX
     resolved: list[ResolutionPreset] = []
@@ -370,22 +391,23 @@ def verify_case(
     preset: ResolutionPreset,
     *,
     safe_inset_left: int = 0,
+    safe_inset_right: int = 0,
     roi_provider: PageRoiProvider = DEFAULT_ROI_PROVIDER,
     pages: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Run full offline geometry, overlay DPI bounds, protected-ROI, and PageRoiProvider verification."""
     errors: list[str] = []
     sw, sh, dpi = preset.width, preset.height, preset.dpi
-    inset = int(safe_inset_left)
+    insets = dict(safe_inset_left=int(safe_inset_left), safe_inset_right=int(safe_inset_right))
 
     # 1. Surface & 720p normalized canvas geometry
     surf_w, surf_h = capture_surface_size(sw, sh)
     exp_cw, exp_ch = expected_canvas_size(sw, sh)
 
     raw_frame = np.full((sh, sw, 3), 32, dtype=np.uint8)
-    canvas, layout = capture_canvas(raw_frame, safe_inset_left=inset)
+    canvas, layout = capture_canvas(raw_frame, **insets)
     surf_frame = np.full((surf_h, surf_w, 3), 32, dtype=np.uint8)
-    _, surf_layout = capture_canvas(surf_frame, safe_inset_left=inset)
+    _, surf_layout = capture_canvas(surf_frame, **insets)
 
     if surf_w % 2 != 0 or surf_h % 2 != 0:
         errors.append(f"MediaProjection surface not even-aligned: {surf_w}x{surf_h}")
@@ -393,14 +415,16 @@ def verify_case(
         errors.append(
             f"canvas mismatch: got {layout.canvas_width}x{layout.canvas_height}, expected {exp_cw}x{exp_ch}"
         )
-    if (surf_layout.canvas_width, surf_layout.canvas_height) != (layout.canvas_width, layout.canvas_height):
+    # Android rounds the expanded axis up to even (e.g. 1605 -> 1606).
+    expected_surface = (exp_cw + exp_cw % 2, exp_ch + exp_ch % 2)
+    if (surf_layout.canvas_width, surf_layout.canvas_height) != expected_surface:
         errors.append(
             f"surface->canvas mismatch: surface={surf_layout.canvas_width}x{surf_layout.canvas_height} "
-            f"vs raw={layout.canvas_width}x{layout.canvas_height}"
+            f"vs expected={expected_surface}"
         )
     if action_layout(canvas) is None:
         errors.append(
-            f"action_layout rejected normalized canvas ({layout.canvas_width}x{layout.canvas_height}, inset={inset})"
+            f"action_layout rejected normalized canvas ({layout.canvas_width}x{layout.canvas_height}, {insets})"
         )
     aspect_err = abs((layout.canvas_width / max(1, layout.canvas_height)) - (sw / max(1, sh)))
     if aspect_err > 0.015:
@@ -499,7 +523,7 @@ def verify_case(
     return {
         "preset": preset.key,
         "label": preset.label,
-        "safe_inset_left": inset,
+        **insets,
         "ok": not errors,
         "errors": errors,
         "display": {
@@ -551,9 +575,11 @@ def run_offline_verify(
     presets = resolve_presets(preset_keys)
     results: list[dict[str, Any]] = []
     for preset in presets:
-        insets = tuple(safe_insets_override) if safe_insets_override is not None else preset.safe_inset_left_cases
-        for inset in insets:
-            results.append(verify_case(preset, safe_inset_left=int(inset), roi_provider=roi_provider))
+        insets = preset.safe_inset_cases if safe_insets_override is None else tuple(
+            (int(left), 0) for left in safe_insets_override
+        )
+        for left, right in insets:
+            results.append(verify_case(preset, safe_inset_left=left, safe_inset_right=right, roi_provider=roi_provider))
     passed = sum(1 for item in results if item["ok"])
     return {
         "mode": "offline_verify",
@@ -662,6 +688,7 @@ def _builtin_fallback_diagnose(
     image_path: Path,
     *,
     safe_inset_left: int = 0,
+    safe_inset_right: int = 0,
     out_vis: Path | None = None,
 ) -> dict[str, Any]:
     """Minimal fallback screenshot diagnosis used only if ``tools/diagnose_screenshot.py`` is absent."""
@@ -670,7 +697,7 @@ def _builtin_fallback_diagnose(
     if raw is None or raw.ndim != 3:
         raise ValueError(f"failed to decode PNG screenshot: {image_path}")
     raw_h, raw_w = int(raw.shape[0]), int(raw.shape[1])
-    canvas, layout = capture_canvas(raw, safe_inset_left=safe_inset_left)
+    canvas, layout = capture_canvas(raw, safe_inset_left=safe_inset_left, safe_inset_right=safe_inset_right)
     vis_saved: str | None = None
     if out_vis is not None:
         vis = canvas.copy()
@@ -739,23 +766,24 @@ def run_live_adb_matrix(
             cap_size = [int(arr.shape[1]), int(arr.shape[0])] if arr is not None else [0, 0]
 
             inset_reports: list[dict[str, Any]] = []
-            for inset in preset.safe_inset_left_cases:
-                vis_path = target_dir / f"{preset.key}_inset{inset}_vis.png"
+            for left, right in preset.safe_inset_cases:
+                insets = dict(safe_inset_left=left, safe_inset_right=right)
+                suffix = f"right{right}" if right else str(left)
+                vis_path = target_dir / f"{preset.key}_inset{suffix}_vis.png"
                 if resolved_diag is not None:
                     diag = resolved_diag(
                         raw_path,
                         root=REPO_ROOT,
-                        safe_inset_left=int(inset),
-                        safe_inset_right=0,
+                        **insets,
                         models_dir=models_dir,
                         out_vis=vis_path,
                     )
                 else:
-                    diag = _builtin_fallback_diagnose(raw_path, safe_inset_left=int(inset), out_vis=vis_path)
-                offline_check = verify_case(preset, safe_inset_left=int(inset))
+                    diag = _builtin_fallback_diagnose(raw_path, **insets, out_vis=vis_path)
+                offline_check = verify_case(preset, **insets)
                 inset_reports.append(
                     {
-                        "safe_inset_left": int(inset),
+                        **insets,
                         "vis_path": str(vis_path),
                         "offline_ok": offline_check["ok"],
                         "offline_errors": offline_check["errors"],
@@ -829,7 +857,7 @@ def format_offline_report(report: Mapping[str, Any]) -> str:
         ov = case["overlay"]
         tag = "PASS" if case["ok"] else "FAIL"
         lines.append(
-            f"[{tag}] {case['preset']} (inset={case['safe_inset_left']}) | "
+            f"[{tag}] {case['preset']} (insets={case['safe_inset_left']},{case['safe_inset_right']}) | "
             f"{disp['raw_size'][0]}x{disp['raw_size'][1]}@{disp['dpi']}dpi "
             f"({disp['dp_size'][0]:.0f}x{disp['dp_size'][1]:.0f}dp) -> "
             f"canvas {geom['canvas_size'][0]}x{geom['canvas_size'][1]} | "
@@ -861,7 +889,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adb", default="adb", help="Path to adb executable (default: adb)")
     parser.add_argument(
         "--presets",
-        help=f"Comma-separated preset keys (default all 6: {','.join(PRESETS_BY_KEY)})",
+        help=f"Comma-separated preset keys (default all: {','.join(PRESETS_BY_KEY)})",
     )
     parser.add_argument(
         "--safe-insets",

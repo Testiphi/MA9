@@ -5,19 +5,8 @@ Calibrated directly on MA9's real 1280x720 Multiplayer captures:
   - ``captures/多人游戏_赛道加载_神山垭口_坠落.png``
   - ``captures/多人游戏_赛道加载_沙漠高速_沙漠狂奔.png``
 
-Key capabilities:
-  1. Locate the aligned city, track and lap strips independently of title height.
-  2. Match/loading phase classifier ``detect_mp_match_phase`` distinguishing
-     ``searching_players``, ``track_banner_ready``, ``loading_race``, and
-     ``waiting_players``.
-  3. Three-layer bilingual track matching (``TrackRecognizer``):
-       - 40+ CN/EN non-track UI/league/timestamp/lap noise rejection
-       - 21 CN + 56 EN leading region header stripping & city mapping
-       - Exact, alias/hotfix, two-line OCR stitching, and ambiguity-guarded
-         fuzzy matching across all 83 Strategy v2 tracks + custom tracks
-       - Graceful recognition of valid Multiplayer-only tracks (known city +
-         clean track line not yet in the 83-track Gauntlet bundle) so the race
-         adapter can log them and smoothly activate ``smart_drive_fallback``.
+Aligned city, track and lap strips identify the loading phase. TrackRecognizer
+filters UI noise and matches stitched lines, aliases and unlisted MP tracks.
 """
 
 from __future__ import annotations
@@ -25,7 +14,7 @@ from __future__ import annotations
 from .mp_control import cancellable_sleep
 from .mp_stats import append_event
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
@@ -271,6 +260,20 @@ def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndar
     return arr[:, :, ::-1] if bgr else arr
 
 
+def stretch_dark_roi(roi: np.ndarray, *, bgr: bool = True) -> np.ndarray | None:
+    """After a miss, stretch only a dim crop with usable contrast. Preserve strip colours."""
+    if not roi.size:
+        return None
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
+    if not 4 <= gray.mean() < 48:
+        return None
+    low, signal, high = np.percentile(gray, (5, 98, 99))
+    if signal - low < 12:
+        return None
+    gain = 255.0 / float(high - low)
+    return cv2.addWeighted(roi, gain, roi, 0, -float(low) * gain)
+
+
 def locate_mp_banner(frame: np.ndarray, *, bgr: bool = True):
     """Return the lap strip (x, y, w, h) of a unique aligned banner in 720p-height space.
 
@@ -299,6 +302,14 @@ def locate_mp_banner(frame: np.ndarray, *, bgr: bool = True):
     if x_end - x_origin < 120:
         return None
     rgb = full_rgb[10:220, x_origin:x_end]
+    lap = _locate_banner_strips(rgb, x_origin, max_rel_x, is_wide)
+    if lap is not None:
+        return lap
+    retry = stretch_dark_roi(rgb, bgr=False)
+    return None if retry is None else _locate_banner_strips(retry, x_origin, max_rel_x, is_wide)
+
+
+def _locate_banner_strips(rgb, x_origin, max_rel_x, is_wide):
     pink = cv2.inRange(rgb, (195, 0, 45), (255, 95, 145))
     if cv2.countNonZero(pink) < (640 if is_wide else 800):
         return None
@@ -869,40 +880,23 @@ def recognize_mp_track_before_race(
 
     while True:
         if getattr(getattr(context, "tasker", None), "stopping", False):
-            return TrackRecognitionResult(
-                matched=last_result.matched,
-                city=last_result.city,
-                track=last_result.track,
-                method="stopped",
-                confidence=last_result.confidence,
-                raw_text=last_result.raw_text,
-                in_strategy_catalog=last_result.in_strategy_catalog,
-                strategy_status=last_result.strategy_status,
-                banner_lit=last_result.banner_lit,
-                observed_lines=last_result.observed_lines,
-            )
+            return replace(last_result, method="stopped")
         frame = capture_fn(context)
         if is_race_hud_alive(frame, bgr=True).alive:
-            return TrackRecognitionResult(
-                matched=last_result.matched,
-                city=last_result.city,
-                track=last_result.track,
-                method=last_result.method if last_result.matched else "race_hud_started",
-                confidence=last_result.confidence,
-                raw_text=last_result.raw_text,
-                in_strategy_catalog=last_result.in_strategy_catalog,
-                strategy_status=last_result.strategy_status,
-                banner_lit=False,
-                observed_lines=last_result.observed_lines,
-            )
+            method = last_result.method if last_result.matched else "race_hud_started"
+            return replace(last_result, method=method, banner_lit=False)
 
         lap = locate_mp_banner(frame)
         if lap:
-            words = ocr_fn(context, frame, mp_banner_ocr_roi(frame, lap))
-            res = detect_mp_track_from_ocr(words, recognizer, frame=frame, bgr=True)
-            last_result = res
-            if res.matched:
-                return res
+            x, y, w, h = roi = mp_banner_ocr_roi(frame, lap)
+            words = ocr_fn(context, frame, roi)
+            if not words:
+                retry = stretch_dark_roi(frame[y:y+h, x:x+w, :3])
+                if retry is not None:
+                    words = ocr_fn(context, retry, (0, 0, w, h))
+            last_result = replace(detect_mp_track_from_ocr(words, recognizer), banner_lit=True)
+            if last_result.matched:
+                return last_result
 
         if monotonic() >= deadline:
             return last_result

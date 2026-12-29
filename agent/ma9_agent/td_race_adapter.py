@@ -1,16 +1,4 @@
-"""MaaFramework multi-touch execution adapter for TouchDrive Strategy Format v2.
-
-Maps hardware-independent ``TDControlCommand`` ticks from
-``StrategyV2Controller`` onto MaaFramework ``Controller`` multi-touch calls
-using dedicated contact slots:
-  - ``contact=1``: brake / drift button ``(198, 545)``
-  - ``contact=2``: nitro button ``(1082, 545)``
-  - ``contact=3``: route swipe / icon tap
-
-All device calls, clock reads, sleeps, and screen classification hooks are
-injectable so the entire race loop is 100% testable offline without an
-emulator. Held touches are always released in a ``finally`` block.
-"""
+"""MaaFramework multi-touch execution adapter for TouchDrive Strategy Format v2."""
 
 from __future__ import annotations
 
@@ -24,23 +12,18 @@ import numpy as np
 from .huawei_overlay import candidate as huawei_candidate
 from .ma9_log import log as event_log
 from .mp_control import cancellable_sleep, stopping, touch_swipe
-from .race_controller import (
-    ActionKind,
-    ScreenState,
-    StrategyV2Controller,
-    TDControlCommand,
-    TD_TOUCH_COORDS_720P,
-)
+from .race_controller import ActionKind, ScreenState, StrategyV2Controller, TDControlCommand, TD_TOUCH_COORDS_720P
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
 from .settlement_watch import ResultConnection
 from .td_action_trace import compute_strategy_fingerprint
-from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
+from .td_hud_reader import TDHudFrameReading, TDHudReader, TDProgressReader, TDRouteIconDetector
 from .td_hud_ultrawide import project_td_coords_ultrawide, record_single_touch_exception
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
+from .track_recognizer import stretch_dark_roi
 from .training_tape import TrainingTape
 from .vision_nodes import has_recognizer, recognize
-from .viewport import Anchor, VAnchor, ViewportLayout, to_height_720p
+from .viewport import Anchor, VAnchor, ViewportLayout, bind_capture, to_height_720p
 
 CONTACT_BRAKE = 1
 CONTACT_NITRO = 2
@@ -472,6 +455,35 @@ def _emit_recorder_event(context: Any, op: str, progress: int, duration_ms: int 
         fn(max(0, min(100, int(progress))), action, max(0, int(duration_ms)))
 
 
+@dataclass
+class _ProgressWithContrast:
+    """Retry the percent band before the tracker consumes its one reading per tick."""
+    reader: TDProgressReader
+
+    def read_raw(self, frame, *, bgr=True):
+        r = self.reader
+        primary = r.read_raw(frame, bgr=bgr)
+        if primary.raw_progress is not None:
+            return primary
+        canvas, layout = to_height_720p(frame)
+        top, bottom = r.ROI_Y0, r.ROI_Y1
+        left, right = layout.active_left + r.ROI_X0, layout.active_left + r.ROI_X1
+        if layout.is_ultrawide or layout.safe_inset_left:
+            # Mirror td_progress_anchor.wide_anchor's scaled percent search window.
+            left, right = 140, min(canvas.shape[1] // 3, 360 + max(100, layout.safe_inset_left))
+            top, bottom = max(0, top + r.y_lo - 5), round(1.28 * (top + r.y_hi)) + 5
+        band = np.s_[top:bottom, left:right, :3]
+        roi = stretch_dark_roi(canvas[band], bgr=bgr)
+        if roi is None:
+            return primary
+        # The existing matcher uses absolute canvas coordinates. Populate only its crop.
+        scratch = np.zeros_like(canvas)
+        scratch[band] = roi
+        bind_capture(scratch, layout=layout)
+        retry = r._read_roi_band(scratch, r.ROI_Y0, r.ROI_Y1, bgr=bgr)
+        return retry if retry.raw_progress is not None else primary
+
+
 def run_td_strategy_race(
     context: Any,
     strategy_doc: Mapping[str, Any] | None = None,
@@ -504,12 +516,7 @@ def run_td_strategy_race(
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> TDRaceRunSummary:
-    """Execute one TouchDrive race using Strategy v2 + multi-touch MaaFramework adapter.
-
-    Never clicks post-race/ad settlement buttons directly; instead releases all
-    held contacts and exits cleanly so the caller's Pipeline handles settlement.
-    enable_route_retry overrides the per-task pipeline switch (default on).
-    """
+    """Run one race, release held contacts and leave settlement to the caller's Pipeline."""
     if join_in_progress and (strategy_doc is not None or manual_replay is not None
                              or not smart_drive_fallback or not verify_settlement or on_hud_gap is None):
         raise ValueError("mid-race entry requires unscripted smart driving and settlement checks")
@@ -527,13 +534,9 @@ def run_td_strategy_race(
     check_age = reject_stale_hud and strategy_doc is not None and manual_replay is None
     awaiting_progress = False
     outer_probe = TDRouteIconDetector(four_slots=True) if retry is not None else None
-    reader = (
-        hud_reader
-        if hud_reader is not None
-        else TDHudReader(
-            detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
-            detect_minimap=smart_drive_fallback,
-        )
+    reader = hud_reader if hud_reader is not None else TDHudReader(
+        detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
+        detect_minimap=smart_drive_fallback,
     )
     if controller.needs_route_icons and isinstance(reader, TDHudReader):
         reader.enable_route_icons(four_slots=controller.needs_four_slots)
@@ -600,6 +603,10 @@ def run_td_strategy_race(
             control_events.append([t_ms, p, op, nitro_pct, src, tag[:24]])
         _emit_recorder_event(context, op, p)
 
+    tracker = reader.progress_tracker if isinstance(reader, TDHudReader) else None
+    original = tracker.reader if tracker is not None and isinstance(tracker.reader, TDProgressReader) else None
+    if original is not None:
+        tracker.reader = _ProgressWithContrast(original)
     try:
         while True:
             now = monotonic()
@@ -638,8 +645,7 @@ def run_td_strategy_race(
             peak_streak = max(peak_streak, consecutive_pixel_hud)
             if first_hud is None and (strong or has_live_progress):
                 first_hud = round(elapsed, 3)
-            # A lone template, unaccepted glyph, minimap rim or brief countdown
-            # is observation only. A sustained HUD can still run without digits.
+            # A sustained HUD can run without digits. A lone glyph or brief countdown cannot.
             has_live_hud = positive or (race_started and (strong or has_live_progress)) or (
                 consecutive_pixel_hud >= 5 and reading.hud_liveness.pause_hit and reading.hud_liveness.pink_hits >= 3
             )
@@ -647,16 +653,12 @@ def run_td_strategy_race(
                 stop_status, stop_reason = "start_timeout", "race_hud_not_detected"
                 break
 
-            # Fast path during active racing when progress digits or pixel HUD are live;
-            # probe screen recognition before race start, whenever HUD vanishes,
-            # or periodically to catch sudden ads/connection popups.
             need_screen_probe = (
                 not race_started
                 or not has_live_hud
                 or (elapsed - last_screen_probe_t) >= interrupt_check_interval_s
             )
-            # Loading scenes have no driving inputs. Keep reading HUD every tick,
-            # throttle only the ten-template RPC chain before the first HUD.
+            # Before the first HUD, throttle only template RPCs. Read HUD every tick.
             if (not race_started and not has_live_hud and not pixel_hud_alive
                     and screen_classifier is default_race_screen_classifier
                     and elapsed - last_screen_probe_t < 0.35):
@@ -924,6 +926,8 @@ def run_td_strategy_race(
                 if remaining > 0:
                     sleep(remaining)
     finally:
+        if original is not None:
+            tracker.reader = original
         actuator.release_all()
 
     phase("result_confirmed" if stop_status == "finished_race" else
