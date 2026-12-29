@@ -182,6 +182,9 @@ def garage(obs: Observation, root: Path | None = None):
     if is_trial:
         return PageRead(("trial", active_tier), dict(obs.once(_wallet), league=active_tier, trial_garage=True),
                         {**_back(obs), **_home(obs, root)})
+    # Pink hub countdowns can hit a league probe. The garage has no home tab bar.
+    if obs.once(_tabs) >= 3:
+        return None
     league = selected_league(obs.frame)
     if league is None:
         return None
