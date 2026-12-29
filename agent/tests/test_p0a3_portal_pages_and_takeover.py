@@ -21,7 +21,7 @@ from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.nav import DEFAULT_NAV_GRAPH, make_navigate_state, run_navigate_to
 from ma9_agent.engine.nav.navigator import reset_portal
 from ma9_agent.engine.portal_pages import PORTALS, duel_controls
-from ma9_agent.viewport import bind_capture, capture_canvas
+from ma9_agent.viewport import bind_capture, capture_canvas, layout_of_frame
 from test_v026_track3_viewport_nav import word
 from tools.replay_android_ocr import AndroidReplayOcr
 
@@ -113,6 +113,15 @@ class PortalNavigation(TestCase):
                 reset_portal(host)
                 self.assertEqual(taps, [], price)
 
+    def test_pack_reference_is_not_a_store_heading(self):
+        for width, height in ((1280, 802), (1600, 720)):
+            obs = portal("试驾赛事", "精选奖励", width, height)
+            for copy in ("限时卡包", "收集图纸，为限时卡包做好准备"):
+                rows = (*obs.rows, word(copy, width//2, height//2), word("免费包", width//2, 3*height//4))
+                seen = CAT.read(replace(obs, rows=rows))
+                self.assertNotEqual(seen.page, "shop_packs")
+                self.assertNotEqual(seen.facts.get("nav_node"), "shop.packs")
+
     def test_duel_context_and_vetoes(self):
         obs = portal("俱乐部", "里程碑")
         for label in ("对决", "擂台"):
@@ -154,6 +163,23 @@ class PortalNavigation(TestCase):
             self.assertEqual((seen.page, grid.page), ("hub", "shop_packs"))
             self.assertEqual((grid.risk.level, grid.raw.level), (Risk.CLEAR, Risk.DIALOG))
             self.assertEqual(set(grid.read.controls), {"主页", "返回"})
+            for control in grid.read.controls.values():
+                x, y, width, height = control.box
+                covered = bind_capture(store.frame.copy(), layout=layout_of_frame(store.frame),
+                                       overlay=(x, y, x+width, y+height))
+                self.assertEqual(CAT.read(replace(store, frame=covered)).page, "purchase")
+            # Keep both navigation icons, title, rail and footers visible under the offer.
+            h, w = store.frame.shape[:2]
+            for cue in ("购买商品包", "1,688蓝币", "￥68.00", "观看广告", "确认购买"):
+                with self.subTest(store=shop, cue=cue):
+                    paid = replace(store, rows=(*store.rows, word(cue, w//2, round(.65*h))))
+                    hazard = CAT.read(paid)
+                    self.assertEqual((hazard.page, hazard.risk.level), ("purchase", Risk.DIALOG))
+                    self.assertTrue(hazard.spec.hazard)
+                    self.assertLessEqual(set(hazard.read.controls), {"X"})
+                    host, taps = replay(paid)
+                    self.assertFalse(reset_portal(host))
+                    self.assertEqual(taps, [])
             for duel in (False, True):
                 host, taps = replay(store, hub)
                 self.assertTrue(reset_portal(host, duel=duel))

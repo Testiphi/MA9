@@ -4,11 +4,12 @@ from __future__ import annotations
 from functools import lru_cache, partial
 import re
 
+from ..popup_vision import modal_close_evidence
 from ..screen_evidence import compact, only
 from ..screen_risk import store_grid
 from ..viewport import action_layout
 from .common_pages import _back, _home, _tabs, _wallet
-from .evidence import Control, PageRead, PageSpec
+from .evidence import Control, PageRead, PageSpec, Risk, assess_risk
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 
@@ -61,21 +62,56 @@ def duel_controls(obs):
     return {"对决": Control("对决", point, (100, 42))}
 
 
+def _store_grid(obs):
+    return store_grid(obs.rows, frame=obs.frame)
+
+
+def _shop_surface(obs):
+    """Return only the explained navigation rail, or None if the shop is not safe to exit."""
+    from .overlay_pages import purchase
+
+    layout = action_layout(obs.frame)
+    h, left, width = layout.canvas_height, layout.active_left, layout.active_width
+    labels = obs.once(_labels)
+    grid = obs.once(_store_grid)
+    # A gallery description can mention both a limited offer and a pack in one sentence.
+    titles = [y for s, x, y in labels if y < .36*h and x > left+.18*width
+              and re.fullmatch("商城|(?:传奇)?商店|卡牌?包(?:详情)?", s)]
+    if not titles:
+        return None
+    below = .6*h if grid else min(titles)+.08*h
+    if not any(x > left+.22*width and y > below and re.match("免费包|免费组合包|立刻获取|限时商品包|热销", s)
+               for s, x, y in labels):
+        return None
+    popup = obs.once(purchase)
+    if popup and (not grid or popup.facts.get("reason") != "store_product_grid" or popup.controls):
+        return None
+    if obs.once(positive_spend_modal) or modal_close_evidence(obs.frame).candidate:
+        return None
+    explained = ()
+    if grid:
+        rail = {"限时商品包", "卡牌包", "外观自定义", "传奇商店", "每日超能包",
+                "限时钜惠", "专享特惠", "新手专属", "热销", "货币"}
+        explained = tuple(r for r in obs.rows if compact(r.get("text")) in rail
+                          and r.get("box") and r["box"][0] < left + .32*width)
+    # A rail warning may be refined, but any remaining price, token or offer keeps its original priority.
+    return explained if assess_risk(obs.rows, obs.frame, explained=explained).level == Risk.CLEAR else None
+
+
 def portal_node(obs):
     if not action_layout(obs.frame) or obs.once(_tabs) >= 3 or _BLOCKED.search(obs.text):
         return None
-    if store_grid(obs.rows, frame=obs.frame):
-        return "shop.packs"
+    if obs.once(_store_grid):
+        return "shop.packs" if obs.once(_shop_surface) is not None else None
     if not re.search("擂|决|赛区|防守|卡|商|通行|传奇|俱乐|声望|里程碑|成员", obs.text):
         return None
     labels = obs.once(_labels)
     text = "|".join(s for s, _, _ in labels)
     if re.search("世界系列赛|周末对决|车辆选择|TOUCHDRIVE|比赛结果|单人奖励", text):
         return None
-    candidates = []
+    candidates = ["shop.packs"] if obs.once(_shop_surface) is not None else []
     for node, heading, body in (
         ("duel.lobby", "擂台|对决|防守阵容", "赛区|挑战对手|对决券|资格赛|未取得排名|防守车队"),
-        ("shop.packs", "商城|商店|卡牌包|卡包", "限定|限时|热销|免费包|组合包|卡牌包详情|立刻获取"),
         ("pass.rewards", "通行证|传奇点数", "全部领取|购买级别|专属奖励|通行证奖励|免费奖励|通行证任务"),
         ("club.hub", "俱乐部", "成员|里程碑|俱乐部声望|俱乐部排名|俱乐部奖励"),
     ):
@@ -94,20 +130,10 @@ def _read(node, obs, *, root):
                 if not button_risk(obs, c.point, size=c.size, label=c.label)}
     if not controls:
         return None
-    explained = ()
-    if node == "shop.packs":
-        from .overlay_pages import purchase
-
-        # Only refine the rail-only store warning. Never cover an actual offer or an X.
-        popup = obs.once(purchase)
-        if popup and (popup.facts.get("reason") != "store_product_grid" or popup.controls):
-            return None
-        if store_grid(obs.rows, frame=obs.frame):
-            rail = {"限时商品包", "卡牌包", "外观自定义", "传奇商店", "每日超能包",
-                    "限时钜惠", "专享特惠", "新手专属", "热销", "货币"}
-            limit = action_layout(obs.frame).active_left + .32 * action_layout(obs.frame).active_width
-            explained = tuple(r for r in obs.rows if compact(r.get("text")) in rail
-                              and r.get("box") and r["box"][0] < limit)
+    explained = obs.once(_shop_surface) if node == "shop.packs" else ()
+    # Overriding a product-grid warning needs both independently verified navigation icons.
+    if explained and not {"返回", "主页"} <= controls.keys():
+        return None
     return PageRead((node,), dict(obs.once(_wallet), nav_node=node, subpage=node), controls, explained)
 
 
