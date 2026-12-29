@@ -15,7 +15,7 @@ from ..mp_interruptions import (
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
-from ..screen_evidence import compact, merged, only
+from ..screen_evidence import center, compact, merged, only
 from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
@@ -245,21 +245,19 @@ def _pass_unlock_identity(obs: Observation) -> tuple[str, int | None, bool]:
 
 
 def _huawei_sdk_ad(obs: Observation) -> PageRead | None:
-    if obs.frame is None or obs.frame.shape != (720, 1280, 3):
+    if not obs.complete or obs.ocr_reused or not action_layout(obs.frame):
         return None
     from .. import huawei_overlay
     from ..gauntlet_guard import Halt
 
-    if not huawei_overlay.candidate(obs.frame):
-        return None
     try:
-        ov = huawei_overlay.observe(obs.frame, obs.rows)
+        close = huawei_overlay.close_control(obs.frame, obs.evidence)
     except Halt:
         return None
-    if ov is None or not ov.close:
+    if not _safe_close_point(obs.frame, close):
         return None
-    return PageRead(("huawei_ad", ov.checked, ov.close, ov.box), dict(reason="huawei_sdk_ad", toast=False),
-                    {"X": _icon("X", ov.close)})
+    return PageRead(("huawei_ad", close), dict(reason="huawei_sdk_ad", toast=False),
+                    {"X": _icon("X", close, (28, 28))})
 
 
 def _offer_cross(obs, mark):
@@ -350,13 +348,26 @@ def purchase(obs: Observation):
     return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
 
 
-def _notice_safe(obs: Observation) -> bool:
+def _notice_safe(obs: Observation, *, centered=False) -> bool:
     if _ELSEWHERE.search(obs.text) or league_change(obs):
         return False
     if obs.frame is not None and (is_race_hud_alive(obs.frame, bgr=True).alive or purchase_visual(obs.frame)):
         return False
+    text = obs.text
+    if centered and obs.frame is not None:
+        from .menu_evidence import positive_spend_modal
+
+        layout = action_layout(obs.frame)
+        if not layout or obs.once(positive_spend_modal):
+            return False
+        l, t, r, b = layout.bounds_ltrb_to_canvas((220, 140, 1140, 650), "center", v_anchor="center")
+        # Keep unlocated rows and all payment evidence. The dim garage can show 升级 below the card.
+        text = merged(row for row in obs.rows
+                      if not (pt := center(row.get("box"), max_width=layout.canvas_width,
+                                           max_height=layout.canvas_height))
+                      or l <= pt[0] < r and t <= pt[1] < b)
     return not (
-        _CONTINUE_FORBID.search(obs.text.upper())
+        _CONTINUE_FORBID.search(text.upper())
         or SPEND.search(spend_text(obs.rows, frame=obs.frame))
         or store_grid(obs.rows, frame=obs.frame)
     )
@@ -386,11 +397,15 @@ def _exit_confirm_notice(obs: Observation) -> PageRead | None:
 
 def _no_more_rewards_notice(obs: Observation) -> PageRead | None:
     """'目前没有更多可获得奖励' prompt: expose 仍然挑战 and safe dismiss controls for task-goal routing."""
-    if not _NO_MORE_REWARDS.search(obs.text) or not _notice_safe(obs):
+    from .menu_evidence import button_risk
+
+    if not _NO_MORE_REWARDS.search(obs.text) or not _notice_safe(obs, centered=True):
         return None
     controls: dict[str, Control] = {}
     challenge = obs.button({"仍然挑战"}, (200, 380, 1080, 660), anchor="center", v_anchor="center", threshold=0.82)
-    if challenge is not None and (obs.frame is None or _safe_close_point(obs.frame, challenge.point)):
+    if challenge is not None and (obs.frame is None or (
+            _safe_close_point(obs.frame, challenge.point)
+            and not button_risk(obs, challenge.point, size=challenge.size, label=challenge.label))):
         controls["仍然挑战"] = Control(challenge.label, challenge.point, challenge.size)
     close_btn = obs.button({"取消", "返回", "关闭", "确定"}, (200, 380, 1080, 660),
                            anchor="center", v_anchor="center", threshold=0.82)
