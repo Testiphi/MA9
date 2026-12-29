@@ -26,7 +26,7 @@ internal object GameRunStart {
         hostForeground: () -> Boolean,
         landscape: () -> Boolean,
         stopping: () -> Boolean,
-        gameForeground: () -> Boolean,
+        gameForeground: () -> Boolean?,
         launch: (String) -> Boolean,
         fallback: (String) -> Boolean,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -37,6 +37,7 @@ internal object GameRunStart {
         val allowed = target in BoundGameClient.MAINLAND_CHANNELS
         val started = nowMs()
         var observed = false
+        var focusPending = false
         var requested = false
         val retryAfter = if (fromHost) 3000L else 1500L
         var retried = false
@@ -47,21 +48,23 @@ internal object GameRunStart {
             if (elapsed > TIMEOUT_MS) break
             val host = hostForeground()
             val wide = landscape()
-            val retryDue = !retried && !observed && elapsed >= retryAfter
+            val retryDue = requested && !retried && !observed && elapsed >= retryAfter
             // A dispatch, a paused host and a landscape desktop are all insufficient.
             // Remember a transition to suppress duplicate launches, never to admit a stale frame.
             if (!host && (elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
                 if (stopping() || nowMs() - started > TIMEOUT_MS) return false
-                if (focused) {
+                // Do not relaunch a landscape game just because a focus probe timed out.
+                focusPending = focused == null
+                if (focused == true) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) return !stopping()
                 }
             }
             wasWide = wide
-            if (!observed && !retried) {
+            if (!observed && !retried && !(wide && !host && focusPending)) {
                 if (!allowed || stopping()) return false
                 if (!requested) requested = launch(target)
                 if (!requested || retryDue) {

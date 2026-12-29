@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.EmergencyStopBus
@@ -36,6 +37,15 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return null
             return arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
                 "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
+        }
+
+        private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{\S+\s+u(\d+)\s+([\w.]+)/([\w.$]+)\s""")
+
+        // Keep only a unique, user-0 game identity. Null is inconclusive, "" a known non-game.
+        internal fun focusedGame(lines: Sequence<String>): String? {
+            val record = lines.mapNotNull { focusedApp.find(it) }.singleOrNull() ?: return null
+            val (user, pkg, activity) = record.destructured
+            return if (user == "0") BoundGameClient.windowGame(pkg, activity) else null
         }
     }
 
@@ -87,7 +97,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
                 lastBindError = (failure.cause ?: failure).javaClass.simpleName
                 binding.set(false)
                 mainHandler.post {
-                    emitDiag("[Shizuku] 触控调用中断，正在重新检查连接")
+                    emitDiag("[Shizuku] 触控调用中断（$lastBindError），正在重新检查连接")
                     notifyStatusChanged()
                     scheduleRecheck()
                 }
@@ -538,30 +548,46 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }.getOrElse { dispatched.get() }
     }
 
-    // Inspection can require several package checks. A slow read must not tear down touch input.
-    internal fun startupWindow(): String {
+    // Startup only needs focus. The full installation audit holds the injector lock across
+    // several subprocesses and can block releaseAll even after the host stops waiting.
+    internal fun startupWindow(): String? {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
-        if (!enabled || bound.uid != 2000 || epoch < 0L) return ""
+        if (!enabled || bound.uid != 2000 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return ""
+        if (epoch < 0L) return null
         return runCatching {
             BinderDeadline.call(900L) {
-                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                    Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
-                val window = bound.remote.inspectCurrentGame().orEmpty()
-                if (enabled && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch)) window else ""
+                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call null
+                if (server.uid != 2000 || !server.checkSelfPermission() || session.get() !== bound ||
+                    !enabled || !EmergencyStopBus.inputStillCurrent(epoch)) return@call null
+                val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
+                val process = server.newProcess(args, null, null) ?: return@call null
+                try {
+                    val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+                        .bufferedReader().useLines { focusedGame(it) }
+                    if (process.waitFor() == 0 && enabled && session.get() === bound &&
+                        EmergencyStopBus.inputStillCurrent(epoch)) window else null
+                } finally {
+                    runCatching { process.destroy() }
+                }
             }
-        }.getOrDefault("")
+        }.getOrNull()
     }
 
     override fun inspectCurrentGame(boundGame: String): String {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L || bound.uid != 2000 || !enabled) return ""
-        return ipc(bound, "") {
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) ""
-            else BoundGameClient.gameForWindow(it.inspectCurrentGame().orEmpty(), boundGame)
-        }
+        // A read timeout is not a failed gesture. Keep the stricter runtime check independent.
+        return runCatching {
+            BinderDeadline.call(1800L) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                    Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
+                val window = bound.remote.inspectCurrentGame().orEmpty()
+                if (enabled && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch))
+                    BoundGameClient.gameForWindow(window, boundGame) else ""
+            }
+        }.getOrDefault("")
     }
 
     private fun send(timeoutMs: Long = 450L, action: (ITouchInjectorService) -> Boolean): Boolean {

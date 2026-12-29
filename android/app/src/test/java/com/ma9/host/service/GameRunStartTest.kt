@@ -258,4 +258,50 @@ class GameRunStartTest {
             nowMs = { elapsed },
         ) { error("deadline passed") })
     }
+
+    private val huaweiFocus = "  mFocusedApp=ActivityRecord{233607036 u0 $game/.MainActivity t367, isEmbedded=false}"
+
+    @Test fun y700AlreadyFocusedGameRefreshesPortraitGrantAndStartsAgainWithoutAnyLaunch() {
+        var cached = tablet(DisplayGeometryResolver.ROTATION_0)
+        val live = tablet(DisplayGeometryResolver.ROTATION_90)
+        var resizes = 0
+        repeat(2) {
+            val ready = GameRunStart.awaitScreenReady(
+                game, { false }, { live.refreshLandscape(true, cached) { cached = it; resizes++ } },
+                { false }, {
+                    val lines = sequenceOf("mFocusedApp=null", huaweiFocus)
+                    ShizukuInputBackend.focusedGame(lines) == game
+                },
+                { error("already in Huawei lobby") }, { error("no shell launch") },
+            ) { error("no polling delay for confirmed game") }
+            assertTrue(ready)
+            assertEquals(1280 to 802, cached.captureWidth to cached.captureHeight)
+        }
+        assertEquals(1, resizes)
+    }
+
+    @Test fun missingFocusDuringCompositionIsNeitherDesktopNorPermissionToRun() {
+        var reads = 0
+        assertTrue(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { if (++reads == 1) null else true },
+            { error("no relaunch") }, { error("no fallback") }, { elapsed },
+        ) { elapsed += it })
+        assertEquals(2, reads)
+        assertEquals(750L, elapsed)
+        assertFalse(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { null },
+            { error("unverified focus") }, { error("unverified focus") }, { elapsed },
+        ) { elapsed += it })
+    }
+
+    @Test fun windowFocusRejectsDesktopOtherUsersAndAmbiguousDisplays() {
+        fun read(vararg lines: String) = ShizukuInputBackend.focusedGame(lines.asSequence())
+        val home = "mFocusedApp=ActivityRecord{150632174 u0 com.zui.launcher/.drawer.NormalLauncher t6, isEmbedded=false}"
+        assertEquals("", read(home))
+        assertNull(read("mFocusedApp=null"))
+        assertNull(read(home, huaweiFocus))
+        assertNull(read(huaweiFocus.replace("u0 ", "u10 ")))
+        assertEquals("", read(huaweiFocus.replace(".MainActivity", ".NotTheGame")))
+        assertEquals(game, read(huaweiFocus.replace("/.MainActivity", "/$game.MainActivity")))
+    }
 }

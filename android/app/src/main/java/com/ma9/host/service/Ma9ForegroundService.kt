@@ -1043,13 +1043,16 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 )
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
-                    boundGame, { MainActivity.isForeground }, captureManager::refreshGeometryAndCheckLandscape,
+                    boundGame, { MainActivity.isForeground }, {
+                        // Resize schedules another overlay composition and invalidates the input epoch.
+                        captureManager.refreshGeometryAndCheckLandscape().also { EmergencyStopBus.awaitComposition() }
+                    },
                     EmergencyStopBus::isStopping,
                     gameForeground = {
                         val window = Ma9AccessibilityService.instance?.foregroundWindow.orEmpty()
                         fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
                             (boundGame.isEmpty() || pkg == boundGame)
-                        matches(window) || matches(Ma9Application.shizukuBackend.startupWindow())
+                        if (matches(window)) true else Ma9Application.shizukuBackend.startupWindow()?.let(::matches)
                     },
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = {
