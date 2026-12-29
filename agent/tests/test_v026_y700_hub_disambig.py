@@ -11,7 +11,9 @@ import numpy as np
 from tools.replay_android_ocr import DEFAULT_MODELS, AndroidReplayOcr
 from ma9_agent.engine.evidence import Observation, Risk
 from ma9_agent.engine.gallery_navigation import can_scroll_gallery
-from ma9_agent.engine.gateway import Effect, Gateway, Verdict
+from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
+from ma9_agent.engine.menu_evidence import button_risk
+from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.viewport import capture_canvas
 
@@ -73,6 +75,49 @@ class TrialHubReplay(TestCase):
     def test_trial_garage(self):
         seen = self.replay(QA / "w3_mumu/47_mid_garage.png", (1600, 720), "garage")
         self.assertTrue(seen.facts["trial_garage"])
+
+    def test_ranked_hub_dispatch_after_full_and_batch_reads(self):
+        from engine_kit import VirtualClock
+
+        token = cv2.imdecode(np.fromfile(ROOT / "assets/resource/image/daily_events/award_token.png", np.uint8), 1)
+        samples = QA / "v2_y700_4947106e/repro_samples"
+        paths = [samples / f"{name}.png" for name in ("07_trial", "13_check", "18_retry_check", "19_retry")]
+        for path in [*paths, QA / "w3_mumu/26_upper_hub.png", ROOT / "captures/多人游戏_主页选中_无奖励.png"]:
+            with self.subTest(path=path):
+                raw = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+                observer = Observer(lambda: capture_canvas(raw)[0], self.ocr, self.catalog, VirtualClock(),
+                                    lambda: False, roi_provider=DEFAULT_ROI_PROVIDER,
+                                    batch_roi=lambda frame, rects: read_roi_batch(self.ocr, frame, rects))
+                taps = []
+                gate = Gateway(observer, lambda *pt: taps.append(pt) or True, None)
+                first = gate.look()
+                self.assertEqual(first.page, "hub")
+                self.assertEqual(gate.review("试驾挑战", Effect.OPEN).verdict, Verdict.SENT)
+                seen = gate.look()
+                self.assertEqual((observer.full_ocr_calls, observer.roi_ocr_calls), (1, 1))
+                self.assertEqual((seen.page, seen.risk.level), ("hub", Risk.CLEAR))
+                self.assertEqual(gate.review("经典系列赛", Effect.OPEN).verdict, Verdict.SENT)
+                trial = seen.read.controls["试驾挑战"]
+                self.assertEqual(gate.press(trial.label, Effect.OPEN).verdict, Verdict.SENT)
+                self.assertEqual(taps, [trial.point])
+                for value in ("+", "1", "99999", "¥6", "50蓝币", "购买", "确认购买", "1门票"):
+                    price = dict(text=value, box=trial.box, confidence=.4)
+                    gate.tracker.push(replace(seen, obs=replace(seen.obs, rows=(*seen.obs.rows, price))))
+                    self.assertEqual(gate.review(trial.label, Effect.OPEN).verdict, Verdict.HOLD, value)
+                frame = seen.obs.frame.copy()
+                x, y = trial.point
+                frame[y-16:y+16, x-23:x+23] = cv2.resize(token, (46, 32))
+                gate.tracker.push(replace(seen, obs=replace(seen.obs, frame=frame)))
+                self.assertEqual(gate.review(trial.label, Effect.OPEN).verdict, Verdict.HOLD)
+
+    def test_real_store_prices_remain_blocked(self):
+        for name in ("w3_y700/93_store.png", "w3_mumu/12_free_inspect.png"):
+            obs = self.observe(QA / name)
+            prices = [w for w in obs.evidence.words if w.y > obs.frame.shape[0] * .75
+                      and w.text.endswith(("65", "650", "50,000"))]
+            self.assertGreaterEqual(len(prices), 2)
+            for word in prices:
+                self.assertTrue(button_risk(obs, word.point), word.text)
 
     def observe(self, path, *, cutout=False):
         raw = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)

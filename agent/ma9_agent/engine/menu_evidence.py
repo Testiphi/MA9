@@ -12,7 +12,22 @@ from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_overlay
 from .evidence import Observation, Risk, RiskReport, purchase_visual
-from .page_rois import MODAL_GUARD_ROIS
+from .page_rois import MODAL_GUARD_ROIS, PAGE_ROI_TABLE
+
+
+def complete_hub_crops(frame, rects):
+    """Keep the modal crop from reading the top strokes of a card title as a second price."""
+    layout = action_layout(frame)
+    if not layout:
+        return rects
+    body = next(a for a in MODAL_GUARD_ROIS if a.name == "modal_body").project(layout, frame.shape)
+    cards = next(a for a in PAGE_ROI_TABLE["hub"].rois if a.name == "hub_cards").project(layout, frame.shape)
+    if not body or not cards or body not in rects or cards not in rects:
+        return rects
+    # Extend into the already covered card band. Preserve every guard pixel and OCR veto.
+    if cards[0] <= body[0] < body[2] <= cards[2] and cards[1] < body[3] < cards[3]:
+        return tuple((*body[:3], cards[3]) if r == body else r for r in rects)
+    return rects
 
 
 def menu_pixels(frame):
