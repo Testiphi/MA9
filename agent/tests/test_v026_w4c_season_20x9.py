@@ -10,6 +10,7 @@ import numpy as np
 
 from ma9_agent import daily_event_screen, season_entry as entry, season_special as special
 from ma9_agent.daily_loot import guard_reason as daily_guard
+from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort
 from ma9_agent.viewport import capture_canvas
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -172,15 +173,59 @@ class Recorded(TestCase):
             s.overview()
         s.tap.assert_not_called()
 
-    def test_scroll_confirm_and_enter_with_onnx(self):
-        if not (QA / "56_season_sidebar.png").is_file() or not os.environ.get("MA9_OCR_MODELS"):
+    def replay_ocr(self, path):
+        if not path.is_file() or not os.environ.get("MA9_OCR_MODELS"):
             raise SkipTest("private MuMu captures and MA9_OCR_MODELS required")
         try:
             import onnxruntime
         except ImportError as exc:
             raise SkipTest("onnxruntime unavailable") from exc
         from tools.replay_android_ocr import AndroidReplayOcr
-        ocr = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+        return AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+
+    def test_stage_one_and_accessibility_card_swipes(self):
+        path = QA.parent / "v2_mumu_4947106e/samples/stage.png"
+        ocr = self.replay_ocr(path)
+        raw = cv2.imread(str(path))
+        for size in (raw.shape[1::-1], (1280, 720), (1280, 800), (1280, 802), (1584, 720)):
+            with self.subTest(size=size):
+                image = raw if size == raw.shape[1::-1] else cv2.resize(raw, size)
+                send = Mock(return_value=True)
+                port = CallableDevicePort(capture_fn=lambda: image, ocr_fn=ocr, swipe_fn=send,
+                                          supports_multitouch=False, map_inputs_to_raw=True,
+                                          touch_down_fn=lambda *_: self.fail("unexpected streamed contact"))
+                s = object.__new__(special.SpecialEventSession)
+                s.ctx, s.frame = AndroidContextBridge(port), port.capture()
+                s.check, s.read, s.record = Mock(), Mock(), Mock()
+                if image is raw:
+                    s.reader = Mock()
+                    s.reader.read.side_effect = lambda ctx, frame, roi: ocr(frame, roi)
+                    self.assertEqual(s.stage(), 1)
+                for start, end, duration in ((290, 1120, 530), (1050, 462, 850)):
+                    s._scroll_cards(start, end, duration)
+                    x, y, u, v, ms, slot = send.call_args.args
+                    self.assertTrue(0 <= min(x, u) < max(x, u) < size[0] and 0 < y < size[1] / 2)
+                    self.assertEqual((u-x, v, ms, slot), (end-start, y, duration, 0))
+                    if image is raw and start < end:
+                        self.assertEqual(((x, y), (u, v)), ((450, 263), (1280, 263)))
+                self.assertEqual(s.read.call_count, 2)
+                send.return_value = False
+                with self.assertRaisesRegex(RuntimeError, "滑动失败"):
+                    s._scroll_cards(290, 1120)
+                self.assertEqual((send.call_count, s.read.call_count), (3, 2))
+
+    def test_failed_multitouch_is_never_retried_as_a_swipe(self):
+        down = Mock(return_value=False)
+        port = CallableDevicePort(capture_fn=Mock(), ocr_fn=Mock(), swipe_fn=lambda *_: self.fail("retry"),
+                                  touch_down_fn=down, supports_multitouch=True)
+        s = object.__new__(special.SpecialEventSession)
+        s.ctx, s.check, s.record, s.read = AndroidContextBridge(port), Mock(), Mock(), self.fail
+        with self.assertRaisesRegex(RuntimeError, "滑动失败"):
+            s.swipe((290, 263), (1120, 263))
+        down.assert_called_once_with(290, 263, 0)
+
+    def test_scroll_confirm_and_enter_with_onnx(self):
+        ocr = self.replay_ocr(QA / "56_season_sidebar.png")
         screens = {}
         for n in (54, 55, 56, 57, 58, 62, 66, 67):
             frame, _ = capture_canvas(cv2.imread(str(next(QA.glob(f"{n}_season_*.png")))))

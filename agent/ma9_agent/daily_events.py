@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 import json
 import re
 import time
+from types import SimpleNamespace
 
 import cv2
 
@@ -47,14 +48,12 @@ class HuntResources:
     fuel_check_minutes = {"D": 5, "C": 10, "B": 15, "A": 20, "S": 30, "R": 30}
 
     def __init__(self):
-        self.previous = None
-        self.empty = None
+        self.previous = self.empty = None
         self.waited = self.fuel_checks = 0
         self.reset_tickets()
 
     def reset_tickets(self):
-        self.last_count = None
-        self.last_seen = self.next_possible = None
+        self.last_count = self.last_seen = self.next_possible = None
 
     def observe_tickets(self, count, *, used=0, now=None, after_wait=False):
         now = time.monotonic() if now is None else now
@@ -217,9 +216,7 @@ class DailyEvents(Loot):
                     and not re.search(r"[\u3400-\u9fff\r\n]", target), "请填写寻车活动的完整英文车名")
             self.hunt_car = screen.identify(target, self.vehicles)
             require(self.hunt_car, "未能在车辆目录中唯一匹配指定的寻车车型")
-        self.event = None
-        self.base = None
-        self.ready = None
+        self.event = self.base = self.ready = None
         self.racing = args.rounds > 0
         self.available_only = getattr(args, "available_only", False)
         self.wait_recovery = getattr(args, "wait_recovery", False)
@@ -238,8 +235,7 @@ class DailyEvents(Loot):
         self.last_map = None
         self.plate_proof = screen.ScrollingTitle()
         self.skipped = set(getattr(args, "skip_car", ()))
-        self.retry_due = set()
-        self.retried = set()
+        self.retry_due, self.retried = set(), set()
         self.gap_ms = None
         self.receipts = []
         self.stop_file = getattr(args, "stop_file", None)
@@ -258,7 +254,12 @@ class DailyEvents(Loot):
         self.check()
         self._frame_valid = False
         self.record("swipe", start=start, end=end)
-        require(touch_swipe(self.ctx, start, end, ms), "滑动失败")
+        if getattr(getattr(self.ctx.tasker, "controller", None), "supports_multitouch", True) is False:
+            from .engine.canvas_gestures import swipe_canvas
+            sent = swipe_canvas(SimpleNamespace(context=self.ctx, clock=time), start, end, ms)
+        else:
+            sent = touch_swipe(self.ctx, start, end, ms)
+        require(sent, "滑动失败")
         self.read(1.05)
 
     def title(self, gallery=False):
@@ -1759,7 +1760,6 @@ class DailyEvents(Loot):
                 if hidden:
                     stealth(False)
         if getattr(self.args, "claim_old", False):
-            from types import SimpleNamespace
             folder = self.log / "old-rankings"
             folder.mkdir()
             old = SimpleNamespace(event="cups", mode="claim", rounds=0, refill=False,
