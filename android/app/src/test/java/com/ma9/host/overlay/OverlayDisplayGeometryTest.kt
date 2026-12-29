@@ -12,7 +12,8 @@ class OverlayDisplayGeometryTest {
     @Test
     fun storedPillAvoidsTopCenterWhenRunningPausedOrWaitingEvenWithoutAnExpandedPanel() {
         for ((w, h, dpi) in listOf(Triple(2800, 1260, 560), Triple(3040, 1904, 440),
-                Triple(1600, 720, 320), Triple(1280, 802, 240))) {
+                Triple(1600, 720, 320), Triple(1280, 802, 240), Triple(1600, 900, 320),
+                Triple(1570, 720, 440), Triple(1584, 720, 560))) {
             val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi)
             val pw = display.dp(224f)
             val ph = display.dp(36f)
@@ -25,18 +26,60 @@ class OverlayDisplayGeometryTest {
             for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
                 // A saved position crossing both the title and race counter needs the edge ball.
                 assertEquals(null, place(state))
-                val belowCounter = (h * .16f).toInt()
-                val shifted = requireNotNull(place(state, t = belowCounter))
-                assertTrue(shifted.first >= display.dp(4f) && shifted.first + pw <= w * .35f)
-                assertEquals(belowCounter, shifted.second)
-                assertEquals(shifted, place(state, shifted.first, shifted.second))
-                assertEquals(x to h / 4, place(state, t = h / 4))
-                assertEquals(w * 7 / 10 to y, place(state, l = w * 7 / 10, width = w / 5))
+                for (top in listOf(0, y, (h * .19f).toInt(), h / 4, (h * .38f).toInt() - 1, h * 7 / 10)) {
+                    assertEquals(null, place(state, t = top))
+                    assertEquals(null, OverlayDisplayGeometry.preferredPill(display, state, x, top, pw, ph))
+                }
+                assertEquals(x to h / 2, place(state, t = h / 2))
+                assertEquals(null, place(state, l = w * 7 / 10, width = w / 5))
                 assertEquals(null, place(state, width = w * 36 / 100))
             }
         }
         val portrait = OverlayDisplayGeometry.DisplayBounds(1260, 2800, 560)
         assertEquals(320 to 160, OverlayDisplayGeometry.pillForState(portrait, HostRunState.RUNNING, 320, 160, 760, 120))
+    }
+
+    @Test
+    fun raceHudAndTouchZonesUseTheEntireClampedPill() {
+        val display = OverlayDisplayGeometry.DisplayBounds(2000, 1000, 320)
+        for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+            fun race(x: Int, y: Int) = OverlayDisplayGeometry.preferredPill(
+                display, state, x, y, 400, 80, raceInFlight = true,
+            )
+            assertEquals(null, race(100, 159))
+            assertEquals(100 to 160, race(100, 160))
+            assertEquals(640 to 100, race(640, 100))
+            assertEquals(960 to 100, race(960, 100))
+            assertEquals(null, race(961, 239))
+            assertEquals(1500 to 240, race(1500, 240))
+            assertEquals(500 to 340, race(500, 340))
+            assertEquals(null, race(500, 341))
+            fun lobby(y: Int) = OverlayDisplayGeometry.preferredPill(display, state, 500, y, 400, 80)
+            assertEquals(500 to 380, lobby(380))
+            assertEquals(500 to 640, lobby(640))
+            assertEquals(null, lobby(641))
+        }
+    }
+
+    @Test
+    fun bothDockEdgesAndDragLimitsRespectAsymmetricInsets() {
+        for (inset in listOf(59, 81, 136)) {
+            for (right in listOf(false, true)) {
+                val d = OverlayDisplayGeometry.DisplayBounds(1584, 720, 440,
+                    safeLeft = if (right) 0 else inset, safeRight = if (right) inset else 0)
+                val ball = d.dp(40f)
+                val expected = if (right) d.widthPx - inset - d.dp(6f) - ball else inset + d.dp(6f)
+                val dragX = if (right) 2000 else -100
+                assertEquals(expected, OverlayDisplayGeometry.computeBallPosition(d, right).first)
+                val snap = OverlayDisplayGeometry.snapBallOnRelease(d, dragX, 350, ball, ball)
+                assertEquals(expected, snap.first)
+                assertEquals(right, snap.third.first)
+                for (width in listOf(ball, d.dp(240f))) {
+                    val edge = if (right) d.widthPx - inset - d.dp(4f) - width else inset + d.dp(4f)
+                    assertEquals(edge, OverlayDisplayGeometry.clampToScreen(d, dragX, 350, width, ball).first)
+                }
+            }
+        }
     }
 
     @Test

@@ -74,13 +74,13 @@ class Ma9AccessibilityService : AccessibilityService() {
         notifyConnectionChanged(true)
     }
 
-    @Volatile internal var foregroundGame = ""
+    @Volatile internal var foregroundWindow = ""
         private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         // Only window identity. Never request the view tree or retain other package names.
-        foregroundGame = BoundGameClient.windowGame(event.packageName?.toString(), event.className?.toString())
+        foregroundWindow = BoundGameClient.windowIdentity(event.packageName?.toString(), event.className?.toString())
     }
 
     override fun onInterrupt() {

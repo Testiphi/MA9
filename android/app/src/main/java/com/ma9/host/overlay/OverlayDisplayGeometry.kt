@@ -123,6 +123,11 @@ internal object OverlayDisplayGeometry {
         )
     }
 
+    private fun DisplayBounds.horizontalRange(width: Int, pad: Int): IntRange {
+        val minX = safeLeft + pad
+        return minX..max(minX, widthPx - safeRight - width - pad)
+    }
+
     fun clampToScreen(
         display: DisplayBounds,
         x: Int,
@@ -133,9 +138,8 @@ internal object OverlayDisplayGeometry {
         val pad = display.dp(4f)
         val effectiveW = max(viewW, display.dp(40f))
         val effectiveH = max(viewH, display.dp(34f))
-        val maxX = max(pad, display.widthPx - effectiveW - pad)
         val maxY = max(pad, display.heightPx - effectiveH - pad)
-        return x.coerceIn(pad, maxX) to y.coerceIn(pad, maxY)
+        return x.coerceIn(display.horizontalRange(effectiveW, pad)) to y.coerceIn(pad, maxY)
     }
 
     fun resolvePillPosition(
@@ -168,18 +172,10 @@ internal object OverlayDisplayGeometry {
         return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
     }
 
-    /** Preserve a requested capsule by moving it below the HUD before falling back to the ball. */
     fun preferredPill(
         display: DisplayBounds, state: HostRunState, x: Int, y: Int, width: Int, height: Int,
-    ): Pair<Int, Int>? {
-        pillForState(display, state, x, y, width, height)?.let { return it }
-        val below = (display.heightPx * .19f).toInt()
-        val pad = display.dp(4f)
-        val left = display.safeLeft + pad
-        val right = display.widthPx - display.safeRight - width - pad
-        if (right < left || below + height > display.heightPx / 2) return null
-        return pillForState(display, state, x.coerceIn(left, right), below, width, height)
-    }
+        raceInFlight: Boolean = false,
+    ): Pair<Int, Int>? = pillForState(display, state, x, y, width, height, raceInFlight)
 
     /** Apply to saved and live positions. Null selects the edge ball for this run only. */
     fun pillForState(
@@ -189,22 +185,26 @@ internal object OverlayDisplayGeometry {
         y: Int,
         width: Int,
         height: Int,
+        raceInFlight: Boolean = false,
     ): Pair<Int, Int>? {
         val position = clampToScreen(display, x, y, width, height)
+        val (px, py) = position
+        val w = display.widthPx
+        val h = display.heightPx
+        if (px + width > w - display.safeRight - display.dp(4f)) return null
         if (!display.isLandscape || (state != HostRunState.RUNNING && state != HostRunState.PAUSED &&
                 state != HostRunState.WAITING_INPUT)) return position
-        val left = (display.widthPx * .35f).toInt()
-        val (px, py) = position
-        if (py >= display.heightPx * .18f || px >= display.widthPx * .68f) return position
-        val safeX = min(px, left - width)
-        if (safeX < display.dp(4f)) return null
-        // The two progress rows (including the percent glyph) occupy the
-        // upper left. A title-safe pill must not blind the driving controller.
-        val nearCounter = py < display.heightPx * .15f && py + height > display.heightPx * .022f
-        if (nearCounter && safeX < display.widthPx * .28f && safeX + width > display.widthPx * .10f) {
-            return null
+
+        val bottom = py + height
+        val blocked = if (raceInFlight) {
+            val nearCounter = py < h * .16f && px < w * .32f && px + width > w * .08f
+            val nearControls = py < h * .24f && px + width > w * .68f
+            nearCounter || nearControls || bottom > h * .42f
+        } else {
+            // Wallets and the overlapping title/timer band cover the entire top 38%.
+            py < h * .38f || bottom > h * .72f
         }
-        return safeX to py
+        return position.takeUnless { blocked }
     }
 
     // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.
@@ -217,10 +217,9 @@ internal object OverlayDisplayGeometry {
         yRatio: Float? = null,
         ballSizePx: Int = display.dp(40f),
     ): Pair<Int, Int> {
-        val sw = display.widthPx
         val sh = display.heightPx
-        val margin = display.dp(6f)
-        val bx = if (onRightEdge) max(margin, sw - ballSizePx - margin) else margin
+        val edges = display.horizontalRange(max(ballSizePx, display.dp(40f)), display.dp(6f))
+        val bx = if (onRightEdge) edges.last else edges.first
         val minY = display.dp(44f)
         val maxY = max(minY, sh - ballSizePx - display.dp(24f))
         val defaultRatio = if (display.isLandscape) LANDSCAPE_BALL_Y_RATIO else PORTRAIT_BALL_Y_RATIO
@@ -238,8 +237,8 @@ internal object OverlayDisplayGeometry {
         val effectiveW = max(ballW, display.dp(40f))
         val centerX = currentX + effectiveW / 2
         val snapRight = centerX >= display.widthPx / 2
-        val margin = display.dp(6f)
-        val snappedX = if (snapRight) max(margin, display.widthPx - effectiveW - margin) else margin
+        val edges = display.horizontalRange(effectiveW, display.dp(6f))
+        val snappedX = if (snapRight) edges.last else edges.first
         val (cx, cy) = clampToScreen(display, snappedX, currentY, effectiveW, ballH)
         val ratio = (cy.toFloat() / max(1, display.heightPx).toFloat()).coerceIn(0.10f, 0.84f)
         return Triple(cx, cy, snapRight to ratio)

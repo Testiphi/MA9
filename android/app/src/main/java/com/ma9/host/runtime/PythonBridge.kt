@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 /** Read-only inspection of the currently focused mainland game. */
 internal interface GameLifecyclePort {
-    fun inspectCurrentGame(): String
+    fun inspectCurrentGame(boundGame: String): String
 }
 
 internal class GameLifecycleGate(
@@ -26,9 +26,9 @@ internal class GameLifecycleGate(
         else -> null
     }
 
-    fun inspectCurrentGame(): String {
+    fun inspectCurrentGame(boundGame: String = ""): String {
         if (!inputBackend.isReady() || !mayInput()) return ""
-        return lifecyclePort()?.inspectCurrentGame().orEmpty()
+        return lifecyclePort()?.inspectCurrentGame(boundGame).orEmpty()
     }
 }
 
@@ -40,6 +40,7 @@ class PythonBridge(
     private val captureManager: ScreenCaptureManager,
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
+    private val boundGame: String = "",
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
@@ -143,7 +144,7 @@ class PythonBridge(
 
         private val gameGate = GameLifecycleGate(inputBackend, ::mayInput)
 
-        fun inspectCurrentGame(): String = gameGate.inspectCurrentGame()
+        fun inspectCurrentGame(): String = gameGate.inspectCurrentGame(boundGame)
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (inputGeometry?.containsInput(x, y) != true) return false

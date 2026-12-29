@@ -237,10 +237,14 @@ class FloatingOverlayController(
     }
 
     internal fun setRaceInFlight(inFlight: Boolean) {
+        if (raceInFlight == inFlight) return
         raceInFlight = inFlight
         mainHandler.post {
-            if (raceInFlight && isExpanded) collapse()
-            if (!raceInFlight && mode == OverlayMode.RACE_PEEK) collapse()
+            when {
+                raceInFlight && isExpanded -> collapse()
+                !raceInFlight && mode == OverlayMode.RACE_PEEK -> collapse()
+                else -> keepTitleClear()
+            }
         }
     }
 
@@ -524,6 +528,9 @@ class FloatingOverlayController(
             if (state == HostRunState.STOPPED || state == HostRunState.IDLE) {
                 raceInFlight = false
                 if (mode == OverlayMode.RACE_PEEK) collapse()
+                else if (!isExpanded && prevState != HostRunState.IDLE && prevState != HostRunState.STOPPED) {
+                    setMode(collapsedMode(running = false))
+                }
             }
             applyWindowBrightness()
             renderAllStates()
@@ -936,7 +943,7 @@ class FloatingOverlayController(
         val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(260f)
         val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
         val (x, y) = OverlayDisplayGeometry.resolvePillPosition(display, saved, pillW, pillH)
-        val resolved = OverlayDisplayGeometry.preferredPill(display, currentState, x, y, pillW, pillH) ?: return false
+        val resolved = OverlayDisplayGeometry.preferredPill(display, currentState, x, y, pillW, pillH, raceInFlight) ?: return false
         pillX = resolved.first
         pillY = resolved.second
         return true
@@ -949,7 +956,7 @@ class FloatingOverlayController(
         val pill = compactPill?.root ?: return
         if (pill.width <= 0 || pill.height <= 0) return
         val (x, y) = OverlayDisplayGeometry.preferredPill(
-            readDisplayBounds(), currentState, lp.x, lp.y, pill.width, pill.height,
+            readDisplayBounds(), currentState, lp.x, lp.y, pill.width, pill.height, raceInFlight,
         ) ?: return setMode(OverlayMode.BALL)
         if (lp.x == x && lp.y == y) return
         pillX = x
@@ -1858,7 +1865,7 @@ class FloatingOverlayController(
                     if (abs(dx) > 5 || abs(dy) > 5) {
                         dragged = true
                         val clamped = OverlayDisplayGeometry.pillForState(
-                            readDisplayBounds(), currentState, startX + dx, startY + dy, root.width, root.height,
+                            readDisplayBounds(), currentState, startX + dx, startY + dy, root.width, root.height, raceInFlight,
                         ) ?: run {
                             dragged = false
                             setMode(OverlayMode.BALL)

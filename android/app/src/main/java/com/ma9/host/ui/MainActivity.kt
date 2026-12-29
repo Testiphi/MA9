@@ -61,6 +61,11 @@ import java.util.concurrent.Executors
  */
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        @Volatile internal var isForeground = false
+            private set
+    }
+
     private lateinit var rootScroll: ScrollView
     private lateinit var cardRunState: LinearLayout
     private lateinit var cardPermissions: LinearLayout
@@ -626,8 +631,14 @@ class MainActivity : AppCompatActivity() {
         refreshPermissions()
     }
 
+    override fun onPause() {
+        isForeground = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        isForeground = true
         if (Ma9ForegroundService.isProjectionReady) {
             startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_RESTORE_OVERLAY

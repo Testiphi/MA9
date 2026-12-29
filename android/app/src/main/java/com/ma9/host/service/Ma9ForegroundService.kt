@@ -39,6 +39,7 @@ import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.runtime.TicketRefillPolicy
+import com.ma9.host.ui.HostChannelAndRulesHelper
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
 import java.io.File
@@ -1009,9 +1010,25 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             var rotationStopReason: String? = null
             try {
                 firstAnomalyFreezer.beginRun(File(dataRootPath()))
-                // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
-                // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
-                runCatching { Thread.sleep(280L) }
+                EmergencyStopBus.awaitComposition()
+                val boundGame = GameRunStart.target(
+                    File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
+                )
+                GameRunStart.bringToFront(boundGame, MainActivity.isForeground, EmergencyStopBus::isStopping) { pkg ->
+                    val intent = packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent == null || intent.component?.packageName != pkg) {
+                        broadcastLog("[启动] 未找到游戏入口，请手动切换到游戏")
+                        return@bringToFront false
+                    }
+                    if (!MainActivity.isForeground || EmergencyStopBus.captureEpoch() < 0L) return@bringToFront false
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    runCatching { startActivity(intent) }
+                        .onFailure { broadcastLog("[启动] 无法切换到游戏，请手动打开游戏") }.isSuccess
+                }
+                if (EmergencyStopBus.isStopping()) {
+                    finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
+                    return@execute
+                }
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
@@ -1116,6 +1133,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         captureManager = captureManager,
                         ocrEngine = engine,
                         inputBackend = inputBackend,
+                        boundGame = boundGame,
                         requiresInput = requiresInput,
                         inputSuspendController = inputSuspendController,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },

@@ -19,7 +19,7 @@ class PythonBridgeGameLifecycleTest {
         override fun tap(x: Int, y: Int, contact: Int): Boolean = ready
         override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int): Boolean = ready
 
-        override fun inspectCurrentGame(): String {
+        override fun inspectCurrentGame(boundGame: String): String {
             inspectCalls++
             return "com.aligames.kuang.kybc.huawei"
         }
@@ -62,11 +62,17 @@ class PythonBridgeGameLifecycleTest {
         val primary = FakeShizukuPort()
         val solo = object : FakeAccessibility(), GameLifecyclePort {
             var current = pkg
-            override fun inspectCurrentGame() = BoundGameClient.windowGame(current, "$current.MainActivity")
+            override fun inspectCurrentGame(boundGame: String) = BoundGameClient.gameForWindow(
+                BoundGameClient.windowIdentity(current, "$current.MainActivity"), boundGame,
+            )
         }
         val router = DualInputRouter(primary, solo, initialMode = InputMode.ACCESSIBILITY)
         val gate = GameLifecycleGate(router) { true }
         assertEquals(pkg, gate.inspectCurrentGame())
+        solo.current = "com.huawei.hwid"
+        assertEquals("", gate.inspectCurrentGame())
+        assertEquals(pkg, gate.inspectCurrentGame(pkg))
+        assertEquals("", gate.inspectCurrentGame("com.aligames.kuang.kybc.vivo"))
         solo.current = "some.other.app"
         assertEquals("", gate.inspectCurrentGame())
         assertEquals(0, primary.inspectCalls)

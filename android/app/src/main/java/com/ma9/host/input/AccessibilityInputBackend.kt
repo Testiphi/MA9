@@ -9,7 +9,9 @@ import com.ma9.host.runtime.GameLifecyclePort
  * single-gesture release-and-rehold coordination around concurrent nitro/route inputs.
  */
 class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
-    override fun inspectCurrentGame(): String = Ma9AccessibilityService.instance?.foregroundGame.orEmpty()
+    override fun inspectCurrentGame(boundGame: String): String =
+        BoundGameClient.gameForWindow(Ma9AccessibilityService.instance?.foregroundWindow.orEmpty(), boundGame)
+
     override val name: String = "accessibility"
     override val supportsMultitouch: Boolean = false
 

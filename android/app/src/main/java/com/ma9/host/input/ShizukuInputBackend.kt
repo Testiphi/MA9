@@ -503,14 +503,14 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
     }
 
-    override fun inspectCurrentGame(): String {
+    override fun inspectCurrentGame(boundGame: String): String {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L || bound.uid != 2000 || !enabled) return ""
         return ipc(bound, "") {
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
                 Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) ""
-            else it.inspectCurrentGame().orEmpty()
+            else BoundGameClient.gameForWindow(it.inspectCurrentGame().orEmpty(), boundGame)
         }
     }
 

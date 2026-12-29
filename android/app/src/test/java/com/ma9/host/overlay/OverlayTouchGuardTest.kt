@@ -125,16 +125,19 @@ class OverlayTouchGuardTest {
         }
     }
 
-    @Test fun runningPreferenceIsIndependentAndCanRelocateBelowTheProgressCounter() {
+    @Test fun runningDefaultsToBallAndExplicitPillDoesNotMoveOntoHeadings() {
         val prefs = com.ma9.host.runtime.OverlayConfigStorePolicyTest.InMemorySharedPreferences()
         val ui = OverlayPrefs(prefs)
+        assertEquals(OverlayPrefs.DOCK_PILL, ui.dockMode)
+        assertEquals(OverlayPrefs.DOCK_BALL, ui.runCollapseMode)
         ui.dockMode = OverlayPrefs.DOCK_BALL
-        assertEquals("ball", ui.runCollapseMode)
         ui.runCollapseMode = OverlayPrefs.DOCK_PILL
         assertEquals("pill", OverlayPrefs(prefs).runCollapseMode)
         assertEquals("ball", OverlayPrefs(prefs).dockMode)
         val display = OverlayDisplayGeometry.DisplayBounds(3040, 1904, 440)
-        val point = checkNotNull(OverlayDisplayGeometry.preferredPill(display, HostRunState.RUNNING, 538, 156, 454, 84))
-        assertTrue(point.second >= 1904 * .18f && point.second + 84 < 952)
+        fun place(state: HostRunState) = OverlayDisplayGeometry.preferredPill(display, state, 538, 156, 454, 84)
+        assertEquals(null, place(HostRunState.RUNNING))
+        assertEquals(538 to 156, place(HostRunState.IDLE))
+        assertEquals(538 to 156, place(HostRunState.STOPPED))
     }
 }

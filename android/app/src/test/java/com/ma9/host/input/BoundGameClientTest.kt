@@ -70,6 +70,40 @@ class BoundGameClientTest {
         }
     }
 
+    @Test fun companionsRequireVerifiedHuaweiInstallAndCurrentRunBinding() {
+        val vivo = game
+        game = BoundGameClient.HUAWEI_GAME
+        launcher = "$game/.MainActivity"
+        val activity = "com.huawei.hms.jos.games.service.HMSKitStandardC2NETransparentActivity1"
+        for (pkg in listOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket")) {
+            foreground = "$pkg/$activity"
+            val shell = client.inspect(user)
+            val accessibility = BoundGameClient.windowIdentity(pkg, activity)
+            assertEquals(pkg, shell)
+            assertEquals(shell, accessibility)
+            assertEquals("", BoundGameClient.windowGame(pkg, activity))
+            assertEquals("", BoundGameClient.gameForWindow(shell, ""))
+            assertEquals("", BoundGameClient.gameForWindow(shell, vivo))
+            assertEquals(game, BoundGameClient.gameForWindow(shell, game))
+            assertEquals("", client.inspect(user + 1))
+        }
+        launcher = "$game/.Unknown"
+        assertEquals("", client.inspect(user))
+    }
+
+    @Test fun paymentSettingsAndLookalikePackagesNeverBecomeTheBoundGame() {
+        game = BoundGameClient.HUAWEI_GAME
+        launcher = "$game/.MainActivity"
+        for (pkg in listOf("com.android.settings", "com.android.systemui", "com.eg.android.AlipayGphone",
+                "com.tencent.mm", "com.huawei.hwid.other", "com.huawei.wallet", host)) {
+            foreground = "$pkg/.MainActivity"
+            assertEquals("", client.inspect(user))
+            assertEquals("", BoundGameClient.windowIdentity(pkg, ".MainActivity"))
+            assertEquals("", BoundGameClient.gameForWindow(pkg, game))
+        }
+        assertEquals("", BoundGameClient.windowIdentity("com.huawei.hwid", null))
+    }
+
     @Test fun rejectForeignOwnerOrOtherUser() {
         assertEquals("", client.inspect(2000))
         assertEquals("", client.inspect(user + 1))

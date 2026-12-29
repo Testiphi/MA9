@@ -66,7 +66,7 @@ internal class OverlayPrefs internal constructor(
         }
 
     var runCollapseMode: String
-        get() = if (prefs.getString(KEY_RUN_COLLAPSE_MODE, dockMode) == DOCK_BALL) DOCK_BALL else DOCK_PILL
+        get() = if (prefs.getString(KEY_RUN_COLLAPSE_MODE, DOCK_BALL) == DOCK_BALL) DOCK_BALL else DOCK_PILL
         set(value) {
             prefs.edit().putString(KEY_RUN_COLLAPSE_MODE, if (value == DOCK_BALL) DOCK_BALL else DOCK_PILL).apply()
         }
