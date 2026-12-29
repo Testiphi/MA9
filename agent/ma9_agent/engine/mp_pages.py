@@ -1,9 +1,4 @@
-"""Multiplayer and car-detail pages, composed with ``common_pages`` via ``PagePack``.
-
-Mode-specific pages (`hub`, `lobby`, `series`, `garage`, `detail`) live here while shared
-race/settlement/overlay pages live in ``common_pages.py``. ``multiplayer_pages(...)``
-preserves the existing tuple return contract by merging ``common`` and ``multiplayer`` packs.
-"""
+"""Multiplayer and car-detail pages, composed with common_pages via PagePack."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -15,7 +10,7 @@ from ..button_frames import play_pulse
 from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art,
                                   ticket_cost, tickets, verified_start_rows)
 from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
-from ..mp_detail_match import detail_identity, position_title
+from ..mp_detail_match import detail_identity, detail_score_field, position_title
 from ..mp_event_pool import Event
 from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
@@ -210,11 +205,17 @@ def _score(obs: Observation, read_part=None):
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((840, 108, 1050, 175), "right", v_anchor="top")
     pieces = [w for w in obs.evidence.region(area, .65) if any(c.isdigit() for c in w.text)]
     whole = detail_identity(obs.rows, frame=obs.frame)[1]
-    if whole and not (whole < 1000 and len(pieces) > 1):
+    layout = layout_of_frame(obs.frame)
+    weak = whole and layout.is_ultrawide and layout.safe_inset_left and len(pieces) == 1 and pieces[0].score < .94
+    if whole and not weak and not (whole < 1000 and len(pieces) > 1):
         return whole
     if read_part and (local := _local_detail_rows(obs.frame, read_part, (840, 112, 1050, 168), "right", "top")):
+        if weak:
+            return (detail_score_field(obs.frame, local) or (whole,))[0]
         if local_whole := detail_identity(local, frame=obs.frame)[1]:
             return local_whole
+    if weak:
+        return whole
     line_area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((938, 128, 1040, 153), "right", v_anchor="top")
     text = "".join(w.text for w in sorted(obs.evidence.region(line_area, .80), key=lambda w: w.x))
     return int(text.replace(",", "").replace(".", "")) if re.fullmatch(r"\d[,.]\d{3}", text) else None
@@ -497,14 +498,13 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         controls["发车"] = start
     elif ticket_offered:
         controls["票券发车"] = start
-    # The standard detail ROIs omit the prescribed-vehicle banner. Keep its proof
-    # and the start price in the same complete observation through hand-off.
-    # The tracker establishes screen stability. The selected car is compared
-    # separately by Car.doubt in both the chart and the final permit check.
+    # Cutout crops can turn the four stats into a truncated title between picker and launch.
+    layout = layout_of_frame(obs.frame)
+    full = prescribed or (not price and layout.is_ultrawide and layout.safe_inset_left)
     core = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on)
     identity = (*core, "event", price) if price in (1, 2) else (*core, score, figures, price)
     return PageRead(identity, facts, controls, provisional=provisional,
-                    prefer_full_ocr=bool(prescribed))
+                    prefer_full_ocr=bool(full))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:

@@ -1,7 +1,4 @@
-"""Shared multiplayer chart. Reconcile observes uncertain starts after a restart.
-
-A witnessed finish can close at the first clean menu. Unknown income stays unknown.
-"""
+"""Shared multiplayer chart. Reconcile observes uncertain starts after a restart."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -18,6 +15,7 @@ from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
+from .picker import resume_trial, retry_trial
 from .recovery import DAY, Fault, FaultError, next_game_day
 from .result_candidates import complete_result_probe
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
@@ -132,16 +130,14 @@ class Round:
     shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
+    rejected_trial: str | None = None
     detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
     driven: bool = False        # The driver had this race before, so it is already under way.
 
 
-# ---- Handlers. -------------------------------------------------------------------------------
-
 def press(control: str, effect: Effect): return lambda run, now: Press(control, effect)
 def go(state: str): return lambda run, now: Go(state)
-def wait(run, now): return Wait()
 
 
 def at_hub(run, now):
@@ -184,10 +180,6 @@ def at_lobby_menu(run, now):
     return hold or Press("返回", Effect.BACK)
 
 
-def at_lobby_detail(run, now):
-    return Press("返回", Effect.BACK)
-
-
 def judge(run, facts) -> str | None:
     """Compare the standing before the last race with the first one that can be read after it.
 
@@ -209,7 +201,9 @@ def judge(run, facts) -> str | None:
     return loss
 
 def choose(run):
-    picked = run.memo.selection = run.memo.port.choose(run.memo.lobby["league"])
+    if not (memo := run.memo).lobby.get("league"):
+        return Fail(Fault.TRANSIENT, "league_unverified")
+    picked = memo.selection = retry_trial(memo) if memo.rejected_trial else memo.port.choose(memo.lobby["league"])
     from .car_picker.picker import picker_diagnostics
     run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
     if picked.choice is Choice.READY:
@@ -228,10 +222,10 @@ def reselect(run):
         return Fail(Fault.SPENDING, "another_car")
 
     def backed(_facts, sent):
+        if getattr(memo, "series", None) == Event.TRIAL.value:
+            memo.rejected_trial = memo.selection.facts.get("vehicle_id")
         memo.reselected = True
         memo.selection = None
-    # A fresh garage is relocated through the chart's existing unlaunched
-    # recovery. No transition from a launch state can lead to a second start.
     return Press("返回", Effect.BACK, on_dispatch=backed)
 
 
@@ -241,13 +235,19 @@ def at_detail(run, now):
     if picked is None and getattr(memo, "reselected", False):
         return Wait("returning_to_garage")
     balance = run.purse.monitor(facts)
-    if facts["fuel"] == 0 or (not memo.preview and facts["touchdrive"] is not True):
+    trial = getattr(memo, "series", None) == Event.TRIAL.value
+    if (not trial and facts["fuel"] == 0) or (not memo.preview and facts["touchdrive"] is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     car, chosen = Car.of(facts), picked.car
     if chosen is None:
         return Fail(Fault.TRANSIENT, "chosen_car_not_identified")     # This page may not complete it. Choose again.
     doubt = car.doubt(chosen)
-    if doubt == "another_car":
+    if doubt == "another_car" or facts["fuel"] == 0:
+        if trial:
+            if run.streak < 3 or not now.complete or now.obs.ocr_reused or now.risk.level != Risk.CLEAR:
+                return Wait("confirm_trial_car")
+            if not picked.facts.get("vehicle_id") or memo.rejected_trial:
+                return Fail(Fault.TRANSIENT, "trial_identity_unconfirmed")
         return reselect(run)
     if not facts["playable"]:
         return Wait("start_not_lit")
@@ -509,7 +509,7 @@ SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS, Effect.BACK})
 _POST_RACE = ("standings", "rewards", "triple_offer", "offer")
 
 STATES = {s.name: s for s in (
-    make_navigate_state(
+    resume_trial(make_navigate_state(
         "approach",
         frozenset({"lobby", "series"}),
         on_target=at_introduction,
@@ -519,10 +519,10 @@ STATES = {s.name: s for s in (
         exits=F({"lobby"}),
         extra_effects=SETTLE_EFFECTS,
         budget=Budget(150, inputs=20),
-    ),
+    )),
     State("lobby", frames=1, poll=.20, single_frame_transition=True,
           on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
-                           detail=at_lobby_detail, menu=at_lobby_menu),
+                  detail=press("返回", Effect.BACK), menu=at_lobby_menu),
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
