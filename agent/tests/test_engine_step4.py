@@ -1,5 +1,5 @@
 """Unit, security, and UI density tests for Step 4:
-1. 8-channel (9 real packages) mainland whitelist & exclusion of international packages;
+1. 14-package mainland whitelist & exclusion of international packages;
 2. Dual-channel pure-data rule updater (HTTPS manifest/direct pull + offline .ma9p/.zip + reset);
 3. De-AI Light/Dark/System UI & strict no-jargon / concise diagnostic copy constraints;
 4. Non-root Android Accessibility continuous single-touch live driving gate & Chaquopy helpers.
@@ -36,14 +36,16 @@ from ma9_agent.engine.resource_updater import (
 
 ROOT = Path(__file__).resolve().parents[2]
 
-EXPECTED_12_PACKAGES = {
+EXPECTED_14_PACKAGES = {
     "com.aligames.kuang.kybc.huawei": ("华为", ".MainActivity"),
     "com.aligames.kuang.kybc.nearme.gamecenter": ("OPPO", ".MainActivity"),
     "com.aligames.kuang.kybc.mi": ("小米", ".MainActivity"),
     "com.aligames.kuang.kybc.vivo": ("Vivo", ".MainActivity"),
     "com.aligames.kuang.kybd": ("TapTap", "com.aligames.kuang.kybc.tap.MainActivity"),
     "com.aligames.kuang.kybc.tap": ("TapTap官包", ".MainActivity"),
-    "com.aligames.kuang.kybc.aligames": ("九游官包", ".MainActivity"),
+    "com.aligames.kuang.kybc.aligames": ("灵犀/九游官服", ".MainActivity"),
+    "com.aligames.kuang.kybc": ("灵犀官服", ".MainActivity"),
+    "com.aligames.kuang.kybc.samsung": ("三星", ".MainActivity"),
     "com.aligames.kuang.kybc.aligamet": ("九游", "com.aligames.kuang.kybc.aligames.MainActivity"),
     "com.tencent.tmgp.aligames.kybc": ("应用宝", ".MainActivity"),
     "com.aligames.kuang.kybc.m4399": ("4399", ".CustomSplashActivity"),
@@ -66,9 +68,9 @@ FORBIDDEN_UI_JARGON = (
 
 
 class Step4ChannelAndUpdaterTests(unittest.TestCase):
-    def test_exact_12_mainland_packages_and_international_exclusion(self):
+    def test_exact_14_mainland_packages_and_international_exclusion(self):
         by_pkg = {pkg: (name, act) for name, (pkg, act) in game_client.CLIENTS.items()}
-        self.assertEqual(by_pkg, EXPECTED_12_PACKAGES)
+        self.assertEqual(by_pkg, EXPECTED_14_PACKAGES)
         for intl in (
             "com.gameloft.android.ANMP.GloftA9HM",
             "com.gameloft.android.ANMP.GloftA9SS",
@@ -88,7 +90,7 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
             }),
         )
 
-        # Android host channel sync detects all 9 Y700 6.2.0l mainland clients while excluding Gloft*
+        # Include both new packages alongside the nine Y700 clients.
         with tempfile.TemporaryDirectory() as tmp:
             raw_installed = json.dumps([
                 "com.gameloft.android.ANMP.GloftA9HM",
@@ -99,13 +101,16 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
                 "com.aligames.kuang.kybc.m4399",
                 "com.tencent.tmgp.aligames.kybc",
                 "com.aligames.kuang.kybc.aligames",
+                "com.aligames.kuang.kybc",
+                "com.aligames.kuang.kybc.samsung",
                 "com.aligames.kuang.kybd",
                 "com.aligames.kuang.kybc.bilibilj",
             ])
             synced = json.loads(android_host_ext.sync_detected_channels_json(tmp, raw_installed))
             self.assertEqual(
                 [x["channel"] for x in synced["installed"]],
-                ["华为", "OPPO", "TapTap", "小米", "Vivo", "九游官包", "应用宝", "4399", "B服共存"],
+                ["华为", "OPPO", "TapTap", "小米", "Vivo", "灵犀/九游官服", "灵犀官服", "三星",
+                 "应用宝", "4399", "B服共存"],
             )
             chosen = json.loads(
                 android_host_ext.select_target_channel_json(tmp, "com.aligames.kuang.kybc.huawei")
@@ -160,6 +165,10 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
             self.assertFalse(res_bad["ok"])
             self.assertEqual(override_status(root)["pack_version"], "2026.12.25-z1")
 
+            self._check_online_update(root, rules_raw)
+
+    def _check_online_update(self, root, rules_raw):
+        with tempfile.TemporaryDirectory() as tmp:
             # 3. HTTPS URL validation blocks http://, credentials, localhost, and private IPs
             for forbidden_url in (
                 "http://example.com/rules.json",

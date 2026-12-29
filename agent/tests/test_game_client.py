@@ -114,7 +114,7 @@ class ClientWakeTest(unittest.TestCase):
                     stop.assert_called_once_with(self.clients["小米"][0])
                 self.assertFalse(self.sent)
 
-    def test_five_launchers_and_no_repeated_start(self):
+    def test_all_launchers_and_no_repeated_start(self):
         for name, pair in self.clients.items():
             self.active = self.home
             self.sent.clear()
@@ -132,9 +132,13 @@ class ClientWakeTest(unittest.TestCase):
             builder.copy_pipelines(root)
             ui = builder.read_json(root / "interface.json")
             channels = ui["option"]["游戏渠道"]
-            self.assertEqual([case["name"] for case in channels["cases"]], ["自动", *game.CLIENTS])
+            # Released resources can still carry the original twelve channel IDs.
+            names = [case["name"] for case in channels["cases"]]
+            legacy = ["华为", "九游", "OPPO", "TapTap", "小米", "Vivo", "九游官包", "应用宝",
+                      "4399", "TapTap官包", "B服官包", "B服共存"]
+            self.assertIn(names, (["自动", *legacy], ["自动", *game.CLIENTS]))
             self.assertEqual(channels["cases"][0]["label"], "默认")
-            self.assertEqual([r.get("label", r["name"]) for r in ui["resource"]], ["默认", *game.CLIENTS])
+            self.assertEqual([r.get("label", r["name"]) for r in ui["resource"]], ["默认", *names[1:]])
             self.assertEqual(ui["resource"][0]["name"], "官服")  # historical MFA resource id
             for item in ui["resource"]:
                 with self.subTest(resource=item["name"]):
@@ -144,8 +148,8 @@ class ClientWakeTest(unittest.TestCase):
                     doc = builder.read_json(folder / ("channel.json" if len(paths) > 1 else "mp_universal.json"))
                     self.ctx.get_node_data = doc.get
                     self.assertEqual(game.selected_channel(self.ctx, "仅检测"), "仅检测")
-                    self.assertEqual(game.selected_channel(self.ctx, "小米"),
-                                     item["name"] if len(paths) > 1 else "小米")
+                    name = "灵犀/九游官服" if item["name"] == "九游官包" else item["name"]
+                    self.assertEqual(game.selected_channel(self.ctx, "小米"), name if len(paths) > 1 else "小米")
                     effective = game.selected_channel(self.ctx, "自动")
                     self.active = self.home
                     self.sent.clear()
@@ -155,8 +159,16 @@ class ClientWakeTest(unittest.TestCase):
                         self.assertIn("顶部「资源」", report["message"])
                         self.assertFalse(self.sent)
                     else:
-                        self.assertEqual(report["foreground"], item["name"])
+                        self.assertEqual(report["foreground"], name)
                         self.assertEqual(len(self.sent), 1)
+
+    def test_legacy_wake_and_coexist_fallback_target_only_aligames(self):
+        del self.clients["九游"]
+        for request in ("九游官包", "九游", "灵犀/九游官服"):
+            self.active = self.home
+            self.assertEqual(game.wake(self.ctx, request)["foreground"], "灵犀/九游官服")
+            self.assertEqual(self.active, game.component(*self.clients["灵犀/九游官服"]))
+        self.assertEqual(game.wake(self.ctx, "官服")["status"], "invalid")
 
     def test_default_missing_and_invalid_resource_do_not_guess(self):
         self.assertEqual(game.selected_channel(self.ctx, "九游"), "九游")

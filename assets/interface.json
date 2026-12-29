@@ -60,6 +60,11 @@
     },
     "task": [
         {
+            "name": "开始唤醒",
+            "entry": "国服_开始唤醒",
+            "option": ["游戏渠道"]
+        },
+        {
             "name": "多人运行时数据自检（Agent）",
             "entry": "多人运行时_数据自检"
         },
@@ -315,6 +320,26 @@
         }
     ],
     "option": {
+        "游戏渠道": {
+            "type": "select", "default_case": "自动",
+            "cases": [
+                {"name":"自动","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"自动"}}}},
+                {"name":"华为","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"华为"}}}},
+                {"name":"九游","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"九游"}}}},
+                {"name":"OPPO","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"OPPO"}}}},
+                {"name":"TapTap","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"TapTap"}}}},
+                {"name":"小米","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"小米"}}}},
+                {"name":"Vivo","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"Vivo"}}}},
+                {"name":"灵犀/九游官服","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"灵犀/九游官服"}}}},
+                {"name":"灵犀官服","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"灵犀官服"}}}},
+                {"name":"三星","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"三星"}}}},
+                {"name":"应用宝","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"应用宝"}}}},
+                {"name":"4399","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"4399"}}}},
+                {"name":"TapTap官包","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"TapTap官包"}}}},
+                {"name":"B服官包","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"B服官包"}}}},
+                {"name":"B服共存","pipeline_override":{"国服_开始唤醒":{"custom_action_param":{"channel":"B服共存"}}}}
+            ]
+        },
         "特赛模式": {
             "type": "select", "label": "特赛 · 票券预算", "default_case": "预演（不发车）",
             "cases": [

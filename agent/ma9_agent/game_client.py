@@ -17,7 +17,9 @@ CLIENTS = {
     "TapTap": ("com.aligames.kuang.kybd", "com.aligames.kuang.kybc.tap.MainActivity"),
     "小米": ("com.aligames.kuang.kybc.mi", ".MainActivity"),
     "Vivo": ("com.aligames.kuang.kybc.vivo", ".MainActivity"),
-    "九游官包": ("com.aligames.kuang.kybc.aligames", ".MainActivity"),
+    "灵犀/九游官服": ("com.aligames.kuang.kybc.aligames", ".MainActivity"),
+    "灵犀官服": ("com.aligames.kuang.kybc", ".MainActivity"),
+    "三星": ("com.aligames.kuang.kybc.samsung", ".MainActivity"),
     "应用宝": ("com.tencent.tmgp.aligames.kybc", ".MainActivity"),
     "4399": ("com.aligames.kuang.kybc.m4399", ".CustomSplashActivity"),
     "TapTap官包": ("com.aligames.kuang.kybc.tap", ".MainActivity"),
@@ -28,7 +30,7 @@ FOREGROUND_ACTIVITIES = {
     "com.aligames.kuang.kybc.m4399": (".CustomSplashActivity", ".MainActivity"),
 }
 CHANNEL_BY_PACKAGE = {pkg: name for name, (pkg, _) in CLIENTS.items()}
-# The host port inspects its own foreground game across all 12 verified mainland packages.
+# The host port inspects its own foreground game across all mainland packages.
 _HOST_GAMES = dict(CHANNEL_BY_PACKAGE)
 FOCUS = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity[:=]' | head -n 1"
 HOME = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
@@ -86,8 +88,13 @@ def _bind_shell(controller):
         lib.MaaControllerGetShellOutput.argtypes = [MaaControllerHandle, MaaStringBufferHandle]
 
 
+def _canonical_channel(name):
+    return "灵犀/九游官服" if name == "九游官包" else name
+
+
 def selected_channel(context, requested):
     """An explicit resource selects the client. The default preserves the saved task choice."""
+    requested = _canonical_channel(requested)
     get_node = getattr(context, "get_node_data", None)
     if not callable(get_node) or requested == "仅检测":
         return requested
@@ -95,7 +102,7 @@ def selected_channel(context, requested):
     if not node:
         return requested
     fields = node.get("attach") if isinstance(node, dict) else None
-    channel = fields.get("channel") if isinstance(fields, dict) else None
+    channel = _canonical_channel(fields.get("channel")) if isinstance(fields, dict) else None
     if channel == "自动":
         return requested
     if not isinstance(channel, str) or channel not in CLIENTS:
@@ -123,7 +130,7 @@ def _shell(context, command, check):
 
 
 _COEXIST_CHANNEL_FALLBACKS = (
-    ("九游", "九游官包"),
+    ("九游", "灵犀/九游官服"),
     ("TapTap", "TapTap官包"),
     ("B服官包", "B服共存"),
     ("B服共存", "B服官包"),
@@ -159,6 +166,7 @@ def _resolve_coexist_channel(requested, installed):
 
 def wake(context, requested="自动", *, inspect_only=False, checkpoint=None):
     """Only launch from the Android home screen. Never switch apps or log in."""
+    requested = _canonical_channel(requested)
     result = {"status": "unverified", "installed": [], "start_requested": False}
 
     def finish(status, message):

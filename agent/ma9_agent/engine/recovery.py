@@ -195,16 +195,99 @@ class Plan:
     attempt: int
 
 
+_PARK = Plan(Step.PARK, 300., 1)
+_STOP = Plan(Step.HALT, 0., 1)
+_UNAVAILABLE = frozenset({
+    "no_fuel", "no_car_with_fuel", "no_tickets", "event_tickets_empty", "insufficient_tickets",
+    "daily_event_unavailable", "conditions_locked", "pass_required", "no_runnable_event",
+})
+
+
+def _unavailable(facts):
+    tickets, cost = facts.get("tickets"), facts.get("ticket_cost", facts.get("price"))
+    return (facts.get("reason") in _UNAVAILABLE or facts.get("pass_locked") is True
+            or (type(facts.get("fuel")) is int and facts["fuel"] == 0)
+            or (type(tickets) is int and type(cost) is int and 0 <= tickets < cost)
+            or (facts.get("pending_unlocked") == 0 and (facts.get("pending_locked") or 0) > 0))
+
+
+def _clear(gateway, seen):
+    from .evidence import Risk
+
+    return (not gateway.ledger.in_flight and gateway.ledger.current is None and not gateway.ledger.veto()
+            and seen.risk.level is Risk.CLEAR and seen.raw.level is Risk.CLEAR
+            and seen.spec is not None and seen.spec.name == seen.page and not seen.spec.hazard and seen.complete
+            and not seen.obs.ocr_reused and not seen.read.provisional)
+
+
+def _resample(gateway):
+    """Only two distinct, fresh reads of the same registered page can authorize a control."""
+    first = gateway.look(force_full=True)
+    if not _clear(gateway, first):
+        return None
+    gateway.observer.clock.sleep(.2)
+    last = gateway.look(force_full=True)
+    if (_clear(gateway, last) and last.key == first.key and last.obs.seq > first.obs.seq
+            and not last.obs.apart(first.obs) and _unavailable(first.facts) == _unavailable(last.facts)):
+        return last
+    return None
+
+
+def _press(gateway, seen, name, effect):
+    from .gateway import Verdict
+
+    frames = gateway.tracker.agreeing(lambda s: s.read.controls.get(name), strict=True)
+    if len(frames) < 2 or frames[0] is not seen or not _clear(gateway, seen):
+        return False
+    return gateway.press(name, effect).verdict is Verdict.SENT
+
+
+def _recover_page(gateway, seen):
+    """Clear one known guide or retrace one reversible edge. Never infer a tap from a timeout."""
+    from .gateway import Effect
+    from .nav.graph import DEFAULT_NAV_GRAPH as graph, EdgeKind
+
+    if seen.spec.modal or seen.facts.get("guide"):
+        if seen.page == "daily_gallery" and seen.facts.get("guide") is True:
+            name = "关闭引导"
+        elif seen.page == "notice" and seen.facts.get("kind") in {
+                "gauntlet_welcome_guide", "gameplay_mechanic_tip", "welcome_club"}:
+            name = "关闭"
+        else:
+            return _STOP
+        target = seen.read.controls.get(name)
+        if target and target.label in {"关闭", "X", "×", "✕"} and _press(gateway, seen, name, Effect.DISMISS):
+            return None
+        return _STOP
+    src = graph.resolve_node(seen)
+    back = next((e for e in graph.edges if e.src == src and e.kind is EdgeKind.BACK_STACK), None)
+    if not back or graph.nodes[src].page != seen.page:
+        return _STOP
+    entry = next((e for e in graph.edges if e.src == back.dst and e.dst == src
+                  and e.kind is EdgeKind.DIRECT and e.effect is Effect.OPEN), None)
+    if not entry or not _press(gateway, seen, back.control, Effect.BACK):
+        return _STOP
+    gateway.observer.clock.sleep(1.2)
+    parent = _resample(gateway)
+    if (not parent or graph.resolve_node(parent) != back.dst or graph.nodes[back.dst].page != parent.page
+            or parent.spec.modal or parent.facts.get("guide")):
+        return _STOP
+    if _unavailable(parent.facts):
+        return _PARK
+    return None if _press(gateway, parent, entry.control, Effect.OPEN) else _STOP
+
+
 class Recovery:
     """Chooses the lowest rung that still has budget in its window."""
 
-    def __init__(self, ladders=LADDERS, state: Mapping[str, Any] | None = None):
+    def __init__(self, ladders=LADDERS, state: Mapping[str, Any] | None = None, *, gateway=None):
         missing = [f.value for f in Fault if not ladders.get(f)]
         if missing:
             raise ValueError(f"no recovery for {missing}")
         if any(len({r.step for r in ladder}) < len(ladder) for ladder in ladders.values()):
             raise ValueError("a ladder uses one step twice")  # Budgets are kept per step.
         self.ladders = ladders
+        self.gateway = gateway
         self._used: dict[str, deque] = {k: deque(map(float, v)) for k, v in (state or {}).items()}
 
     def _spent(self, scope: str, kind: str, rung: Rung, now: float) -> deque:
@@ -215,12 +298,14 @@ class Recovery:
         return used
 
     def plan(self, job: str, fault: Fault, now: float, *, open_start=False, waited=True,
-             finished_start=False, navigation_only=False, retry_safe=False) -> Plan:
+             finished_start=False, navigation_only=False, retry_safe=False, reason="") -> Plan:
         """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again.
 
         Waiting costs nothing, so it is not limited while the one attempt to sign in was not used.
         """
         scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
+        if self.gateway is not None and self.gateway.ledger.in_flight:
+            open_start = True
         if navigation_only:
             # One budget even when the recognition failure changes category between runs.
             if not retry_safe or open_start:
@@ -231,6 +316,8 @@ class Recovery:
                 scope, kind, ladder = job, "navigation", NAVIGATION_RETRY
             else:
                 return Plan(Step.HALT, 0., 1)
+        if not open_start and fault in NAVIGATION_FAULTS and reason in _UNAVAILABLE:
+            return _PARK
         if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
             unused = not open_start and any(r.step is Step.RESTART and len(self._spent(scope, kind, r, now)) < r.limit
                                             for r in ladder)
@@ -247,9 +334,33 @@ class Recovery:
         for rung in ladder:
             used = self._spent(scope, kind, rung, now)
             if rung.step is Step.HALT or len(used) < rung.limit:
+                if (self.gateway is not None and not open_start and fault in NAVIGATION_FAULTS
+                        and rung.step is Step.RETRY):
+                    if override := self._soft(job, now):
+                        return override
                 used.append(now)
                 return Plan(rung.step, rung.delays[min(len(used), len(rung.delays)) - 1], len(used))
         return Plan(Step.HALT, 0.0, 1)
+
+    def _soft(self, job, now):
+        """Campaign can bind its live gateway. Share a two-attempt budget across navigation faults."""
+        gateway = self.gateway
+        last = gateway.tracker.last
+        if last is not None and last.page is not None and not _clear(gateway, last):
+            return _STOP
+        seen = _resample(gateway)
+        if seen is None:
+            return _STOP
+        if _unavailable(seen.facts):
+            return _PARK
+        if last is not None and last.key != seen.key:
+            return None  # The page moved on its own. Resume the job without touching it.
+        budget = NAVIGATION_RETRY[0]
+        spent = self._spent(job, "soft", budget, now)
+        if len(spent) >= budget.limit:
+            return _STOP
+        spent.append(now)
+        return _recover_page(gateway, seen)
 
     def succeeded(self, job: str) -> None:
         """A counted round proves the simple retries worked. Rarer steps keep their own window."""
