@@ -250,6 +250,7 @@ class PageSpec:
     lively: tuple[tuple[tuple[int, int, int, int], str, str], ...] = ()
     # Non-start menu pages whose promotional banner rotates continuously (e.g. home tab carousel).
     rotating: bool = False
+    vote_earnings: bool = False  # Opt in only for accounting pages that can wait for another capture.
 
 
 @dataclass(frozen=True)
@@ -292,8 +293,11 @@ class PageCatalog:
 
     def read(self, obs: Observation) -> Sighting:
         seen = self._classify(obs)
-        if obs.seq > 0 and obs.ocr_done is not None:
+        if (seen.spec and seen.spec.vote_earnings and not seen.spec.rotating
+                and "coins_earned" in seen.facts and obs.seq > 0 and obs.ocr_done is not None):
             return self._settlement.observe(seen)
+        if self._settlement.seq is not None:
+            self._settlement.reset()
         return seen
 
     def _classify(self, obs):
@@ -327,6 +331,13 @@ class PageCatalog:
         if len(best) != 1:
             return Sighting(obs, note="conflict:" + ",".join(sorted(h[0].name for h in best)) if best else "unknown")
         spec, found = best[0]
+        # A symbolic replay has named buttons instead of pixels. Normalize before
+        # Purse.watch so the handler sees the very same facts object.
+        if (spec.name == "detail" and "start_lit" not in found.facts and "发车" in found.controls
+                and not hasattr(obs.frame, "dtype") and getattr(obs.frame, "page", None) == spec.name
+                and getattr(obs.frame, "buttons", ())):
+            lit = found.facts.get("playable") is True and found.controls["发车"].label in {"开始", "开始比赛", "PLAY"}
+            found = replace(found, facts=dict(found.facts, start_lit=lit))
         raw = assess_risk(obs.rows, obs.frame, visual=self.visual)
         risk = assess_risk(obs.rows, obs.frame, explained=found.explained, visual=self.visual) if found.explained else raw
         return Sighting(obs, spec.name, found, spec, risk, raw)

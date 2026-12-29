@@ -1,11 +1,10 @@
 """P0A2: launch and garage evidence must survive layout, animation and OCR variation."""
 import os
-import site
 import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
 
 import cv2
@@ -14,7 +13,7 @@ import numpy as np
 from ma9_agent.engine.car_picker.scroll_driver import main_card_point, owned_view, view_pending
 from ma9_agent.engine.car_picker.slot_ranges import parse_car_slot_spec_detailed as parse
 from ma9_agent.engine.chart import Wait
-from ma9_agent.engine.evidence import Car, Control, Observation, Risk
+from ma9_agent.engine.evidence import Car, Control, Observation, PageRead, Risk, Sighting
 from ma9_agent.engine.gateway import Effect
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.mp_flow import Choice, Goal, Round, Selection, STATES, at_lobby
@@ -107,9 +106,27 @@ class GarageAndLaunch(TestCase):
                 play(frame, layout, (12, 165, 128))
                 self.assertFalse(start_lit(obs, control))
 
+    def test_one_symbolic_preview_but_timed_light_requires_continuity(self):
+        facts = dict(playable=True, price=0, fuel=2, score=1000, tank=2)
+        memo = Round(Mock(), Goal(), preview=True, selection=Selection(Choice.READY, car=Car.of(facts)))
+        run = SimpleNamespace(memo=memo, purse=Mock(), arrived=0., entered=0., permit=None, launched=False)
+        check = STATES["launch"].on["detail"]
+        def probe(seq, at, frame=None, **extra):
+            page = PageRead(facts=dict(facts, **extra), controls={"发车": Control("开始", (20, 20))})
+            return check(run, Sighting(Observation(seq, at, frame), "detail", page))
+        self.assertEqual(probe(1, 0.).result, "preview")
+        self.assertIsInstance(probe(2, .2, np.zeros((20, 20, 3), np.uint8)), Wait)
+        for seq, time, lit in ((3, .3, True), (4, .42, False), (5, .5, True), (6, .649, True)):
+            self.assertIsInstance(probe(seq, time, start_lit=lit), Wait)
+        self.assertEqual(probe(7, .651, start_lit=True).result, "preview")
+
     def test_onnx_stable_launch(self):
-        with patch.object(sys, "path", [*sys.path, site.getusersitepackages()]):
+        try:
             ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT.parents[2]/"assets/resource/model/ocr"))
+        except ModuleNotFoundError as exc:
+            if exc.name != "onnxruntime" or Path(sys.prefix).name.lower() == "myenv":
+                raise
+            raise SkipTest("Android OCR requires onnxruntime") from exc
         catalog = DEFAULT_REGISTRY.catalog_for(["series.trial"], root=ROOT, read_part=ocr,
                                               read_line=lambda f, r, **kw: ocr(f, r, only_rec=True, **kw))
         frame, layout = capture_canvas(cv2.imread(str(QA/"w3_mumu/49_mid_detail.png")))

@@ -1,9 +1,10 @@
 """Offline gestures, disputed numeric fields and real Android OCR. No device input."""
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import SkipTest, TestCase
 from unittest.mock import Mock
 
 import cv2
@@ -115,6 +116,31 @@ class StrokeTests(TestCase):
 
 
 class WalletTests(TestCase):
+    def test_passive_gateway_audits_two_tokens_and_confirms_three_pairs(self):
+        purse = Purse()
+        for seq in range(1, 4):
+            seen = sight(seq, dict(blue_tokens=800, coins=1200))
+            purse.watch(seen)
+            self.assertEqual(purse.read(seen.facts), (800, 1200) if seq == 3 else None)
+        for seq in (4, 5):
+            purse.watch(sight(seq, dict(blue_tokens=799, coins=None)))
+            self.assertEqual(purse.blue_dropped, seq == 5)
+        purse.reconnect()
+        self.assertFalse(purse.blue_dropped)
+        purse.check((700, 1000))
+        self.assertFalse(purse.blue_dropped)
+        purse.check((699, 1000))
+        self.assertTrue(purse.blue_dropped)
+        self.assertEqual(purse.known, (699, 1000))
+
+    def test_fast_rewards_do_not_enter_accounting_vote(self):
+        for facts, rotating, vote in (({}, False, True), ({"coins_earned": 80}, True, True),
+                                      ({"coins_earned": 70}, False, False)):
+            spec = PageSpec("rewards", lambda _: PageRead(facts=facts), rotating=rotating, vote_earnings=vote)
+            seen = PageCatalog([spec]).read(Observation(1, 0., ocr_done=.1))
+            self.assertFalse(seen.read.incomplete_fields())
+            self.assertEqual(seen.facts, facts)
+
     def test_reused_frames_cannot_vote_or_unlock_an_open_start(self):
         rig = Rig([])
         self.addCleanup(rig.close)
@@ -132,7 +158,7 @@ class WalletTests(TestCase):
             ledger.reserve("daily.loot")
 
     def test_conflicting_reads_stale_frame_and_blue_fuse(self):
-        purse = Purse()
+        purse = Purse(verified_need=2, blue_fuse=True)
         def push(i, blue, amount, confidence=.98):
             seen = sight(i, dict(blue_tokens=blue, coins=amount, wallet_confidence=confidence))
             purse.watch(seen)
@@ -154,7 +180,7 @@ class WalletTests(TestCase):
     def test_statistical_timeout_never_invents_an_amount(self):
         for series, expected in (((100, 200, 200), 200), ((123, 234, 345), None), ((None, None, None), None)):
             spec = PageSpec("rewards", lambda o: PageRead((series[o.seq-1],), dict(coins_earned=series[o.seq-1])))
-            catalog = PageCatalog([spec])
+            catalog = PageCatalog([replace(spec, vote_earnings=True)])
             for i in range(1, 4):
                 obs = Observation(i, i*.4, ocr_done=i*.4+.1)
                 seen = catalog.read(obs)
@@ -162,10 +188,10 @@ class WalletTests(TestCase):
                 self.assertEqual(seen.facts["coins_earned"], expected if i == 3 else None)
                 self.assertEqual(seen.read.identity, (seen.facts["coins_earned"],))
                 self.assertEqual(catalog.read(obs).read, seen.read)
-        cat = PageCatalog([PageSpec("rewards", lambda _: PageRead(facts=dict(coins_earned=900)))])
+        cat = PageCatalog([PageSpec("rewards", lambda _: PageRead(facts=dict(coins_earned=900)), vote_earnings=True)])
         self.assertTrue(cat.read(Observation(1, 0., ocr_done=.1)).read.provisional)
         self.assertEqual(cat.read(Observation(2, .3, ocr_done=.5)).facts["coins_earned"], 900)
-        timed = PageCatalog([PageSpec("rewards", lambda o: PageRead(facts=dict(coins_earned=o.seq)))])
+        timed = PageCatalog([PageSpec("rewards", lambda o: PageRead(facts=dict(coins_earned=o.seq)), vote_earnings=True)])
         timed.read(Observation(1, 0., ocr_done=2.))
         released = timed.read(Observation(2, 2.1, ocr_done=4.1))
         self.assertFalse(released.read.provisional)
@@ -228,7 +254,12 @@ class ContrastTests(TestCase):
 
     def test_android_onnx_on_two_real_dim_wallet_bands(self):
         models = ROOT.parents[2] if ROOT.parent.name == "worktrees" else ROOT
-        ocr = AndroidReplayOcr(os.getenv("MA9_OCR_MODELS") or models/"assets/resource/model/ocr")
+        try:
+            ocr = AndroidReplayOcr(os.getenv("MA9_OCR_MODELS") or models/"assets/resource/model/ocr")
+        except ModuleNotFoundError as exc:
+            if exc.name != "onnxruntime" or Path(sys.prefix).name.lower() == "myenv":
+                raise
+            raise SkipTest("Android OCR requires onnxruntime") from exc
         for name, blue, coins in (("v2_y700_4947106e/repro_samples/07_trial", "18,922+", "19,747,183+"),
                                   ("w3_mumu/26_upper_hub", "42,296+", "29,582,718+")):
             path = DEBUG/"v026_dual_qa_20261229"/(name+".png")

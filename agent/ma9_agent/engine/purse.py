@@ -97,9 +97,13 @@ class SettlementVote:
 
 
 class Purse:
-    STEADY = 3       # Standalone telemetry has no verified capture identity.
+    """Passive by default. A spending guard can opt into a hard stop on confirmed loss."""
+    STEADY = 3
 
-    def __init__(self):
+    def __init__(self, verified_need: int = STEADY, blue_fuse: bool = False):
+        if type(verified_need) is not int or verified_need < 2 or type(blue_fuse) is not bool:
+            raise ValueError("invalid wallet policy")
+        self.verified_need, self.blue_fuse = verified_need, blue_fuse
         self._capture: int | float | None = None
         self.reconnect()
 
@@ -109,6 +113,7 @@ class Purse:
         self.session = uuid.uuid4().hex[:12]
         self.known: Balance | None = None
         self._blue = None
+        self.blue_dropped = False
         self.interrupt()
 
     @property
@@ -123,6 +128,7 @@ class Purse:
     def interrupt(self) -> None:
         """Whatever was read before does not count towards a steady balance any more."""
         self._vote, self._latest, self._steady = Vote(self.STEADY), None, None
+        self._verified = False
         self._tokens = Vote(2)
 
     def watch(self, sighting: Sighting) -> None:
@@ -146,20 +152,21 @@ class Purse:
             return
         facts = sighting.facts
         verified = isinstance(sighting, Sighting) and sighting.spec is not None
-        if verified != (self._vote.need == 2):
+        if verified != self._verified:
             self.interrupt()
+            self._verified = verified
         if verified:
             blue, coins = observed_wallet(facts)
             if (sighting.read.provisional or sighting.spec.modal or sighting.spec.hazard
                     or not _confident(sighting, "wallet_confidence", blue)):
                 self.interrupt()
                 return
-            self._vote.need = 2
+            self._vote.need = self.verified_need
             blue = self._tokens.push(blue, obs.at, obs.done, obs.ocr_done)
             if blue is not None:
                 self._check_blue(blue)
             if not _confident(sighting, "coins_confidence", coins):
-                self._vote, self._steady, self._latest = Vote(2), None, None
+                self._vote, self._steady, self._latest = Vote(self.verified_need), None, None
                 return
         self._push(facts, obs.at, obs.done, obs.ocr_done)
 
@@ -176,7 +183,7 @@ class Purse:
         elif self._capture is not None and balance_of(facts) != self._vote.value:
             self.interrupt()  # A mutated mapping is no longer the pair read from this capture.
             return None
-        if self._steady is not None and self._vote.need == 2:
+        if self._steady is not None and self._verified:
             self.check(self._steady)
         return self._steady
 
@@ -185,13 +192,15 @@ class Purse:
         if self._capture is not None and facts is not self._latest:
             return None, None
         pair = observed_wallet(facts)
-        if self._steady is not None and pair == self._steady and self._vote.need == 2:
+        if self._steady is not None and pair == self._steady and self._verified:
             self.check(pair)
         return pair
 
     def _check_blue(self, blue):
         if self._blue is not None and blue < self._blue:
-            raise FaultError(Fault.WALLET, "blue_tokens_dropped")
+            self.blue_dropped = True
+            if self.blue_fuse:
+                raise FaultError(Fault.WALLET, "blue_tokens_dropped")
         self._blue = blue
 
     def check(self, balance: Balance) -> None:
