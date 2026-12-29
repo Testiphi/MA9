@@ -89,7 +89,7 @@ internal object GameRunStart {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
                 if (stopping() || nowMs() - started > TIMEOUT_MS) return false
-                // Do not relaunch a landscape game just because a focus probe timed out.
+                // A missing accessibility event can persist until the host brings the task forward.
                 focusPending = focused == null
                 // Some accessibility services lose the activity event during an SDK splash.
                 if (focused == true || (focusPending && (accessibilityOnly || autoAccessibility) && launchedPortrait && wide)) {
@@ -100,13 +100,21 @@ internal object GameRunStart {
             }
             wasWide = wide
             // A window event can arrive after the first landscape sample, even with no visible packages.
-            if (!observed && !retried && !(wide && !host && (focusPending || target.isEmpty()))) {
+            val waitForFocus = wide && !host && (target.isEmpty() ||
+                (focusPending && !accessibilityOnly && !autoAccessibility))
+            if (!observed && !retried && !waitForFocus) {
                 if (!allowed || stopping()) return false
                 if (!requested) {
                     requested = launch(target)
                     launchedPortrait = requested && !wide
+                    // One launcher request is enough. Require actual foreground evidence
+                    // if we started in landscape; an accepted intent alone proves nothing.
+                    if (wide && focusPending && (accessibilityOnly || autoAccessibility)) {
+                        retried = true
+                        nextCheck = elapsed + POLL_MS
+                    }
                 }
-                if (!requested || retryDue) {
+                if (!retried && (!requested || retryDue)) {
                     retried = true
                     if (stopping()) return false
                     val dispatched = !accessibilityOnly && fallback(target)

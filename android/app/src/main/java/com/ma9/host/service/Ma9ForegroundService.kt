@@ -1066,19 +1066,24 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             try {
                 firstAnomalyFreezer.beginRun(File(dataRootPath()))
                 EmergencyStopBus.awaitComposition()
+                val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
+                val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
+                    Ma9Application.shizukuBackend.remoteUid()
+                }
+                fun startupWindow(): String? {
+                    val service = Ma9AccessibilityService.instance ?: return null
+                    return if (needsScreen && (channels.accessibilityOnly || channels.autoAccessibility))
+                        service.startupGame() else service.foregroundWindow
+                }
                 val boundGame = GameRunStart.target(
                     File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
                     Ma9AccessibilityService.lastObservedTargetPackage,
-                    Ma9AccessibilityService.instance?.foregroundWindow,
+                    startupWindow(),
                 ) { component ->
                     val name = android.content.ComponentName.unflattenFromString(component) ?: return@target false
                     @Suppress("DEPRECATION")
                     val info = packageManager.getActivityInfo(name, 0)
                     info.enabled && info.exported && info.applicationInfo.enabled
-                }
-                val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
-                val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
-                    Ma9Application.shizukuBackend.remoteUid()
                 }
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
@@ -1087,7 +1092,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     },
                     EmergencyStopBus::isStopping,
                     gameForeground = {
-                        channels.foreground(boundGame, Ma9AccessibilityService.instance?.foregroundWindow) {
+                        channels.foreground(boundGame, startupWindow()) {
                             Ma9Application.shizukuBackend.startupWindow()
                         }
                     },

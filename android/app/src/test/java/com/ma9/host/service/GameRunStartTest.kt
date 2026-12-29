@@ -4,6 +4,8 @@ import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
+import com.ma9.host.input.startupApplication
+import com.ma9.host.input.startupEventPackage
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -13,6 +15,53 @@ class GameRunStartTest {
     @get:Rule val temp = TemporaryFolder()
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
+
+    @Test fun landscapeHuaweiUsesLiveRootOrOneImmediateHostLaunchAndFreshEvent() {
+        val host = "com.ma9.host"
+        val channels = GameRunStart.Channels(InputMode.ACCESSIBILITY, true) { error("no shell uid") }
+        val display = DisplayGeometryResolver.resolve(DisplayGeometryResolver.RawDisplaySnapshot(
+            0, 1600, 720, 1600, 720,
+        ))
+        assertEquals(1600 to 720, display.captureWidth to display.captureHeight)
+        for (cache in listOf(host, "")) for (live in listOf(true, false)) {
+            elapsed = 0
+            calls.clear()
+            var event = cache
+            val ready = GameRunStart.awaitScreenReady(
+                game, { false }, { display.displayWidth > display.displayHeight }, { false },
+                gameForeground = {
+                    val pkg = startupApplication(host, event, emptySequence()) { if (live) game else null }
+                    channels.foreground(game, pkg) { error("no shell probe") }
+                },
+                launch = { assertEquals(0L, elapsed); calls.add(it); true },
+                fallback = { error("no shell launch") }, nowMs = { elapsed }, accessibilityOnly = true,
+            ) {
+                elapsed += it
+                if (elapsed >= 900) event = startupEventPackage(event, host, false, game, ".MainActivity")
+            }
+            assertTrue(ready)
+            assertEquals(if (live) emptyList() else listOf(game), calls)
+            assertEquals(if (live) 0L else 900L, elapsed)
+        }
+    }
+
+    @Test fun unconfirmedLandscapeLaunchDoesNotAdmitDesktopOrRepeat() {
+        assertFalse(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { null }, { calls.add(it) },
+            { error("no Shizuku") }, { elapsed }, accessibilityOnly = true,
+        ) { elapsed += it })
+        assertEquals(listOf(game), calls)
+        assertEquals(15000L, elapsed)
+    }
+
+    @Test fun delayedWindowAfterRejectedBringToFrontCanStillConfirmExistingGame() {
+        assertTrue(GameRunStart.awaitScreenReady(
+            game, { false }, { true }, { false }, { if (elapsed == 0L) null else true },
+            { calls.add(it); false }, { error("no Shizuku") }, { elapsed }, accessibilityOnly = true,
+        ) { elapsed += it })
+        assertEquals(listOf(game), calls)
+        assertEquals(150L, elapsed)
+    }
 
     @Test fun pinnedAccessibilityNeverReadsStellarOrRetriesThroughIt() {
         val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
