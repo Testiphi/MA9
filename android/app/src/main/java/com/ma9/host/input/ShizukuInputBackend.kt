@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
@@ -31,6 +32,12 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     companion object {
         const val REQUEST_CODE_SHIZUKU = 4109
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
+        private const val STELLAR_MANAGER_PACKAGE = "roro.stellar.manager"
+
+        internal fun openManager(vararg routes: (String) -> Boolean): Boolean =
+            listOf(SHIZUKU_MANAGER_PACKAGE, STELLAR_MANAGER_PACKAGE).any { pkg ->
+                routes.any { route -> runCatching { route(pkg) }.getOrDefault(false) }
+            }
 
         // ZUI can deny the host's resolveActivity even for a visible installed package.
         internal fun launcherCommand(pkg: String): Array<String>? {
@@ -412,14 +419,25 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }.getOrDefault(false)
     }
 
-    fun openShizukuManagerApp(): Boolean {
-        val intent = appContext.packageManager.getLaunchIntentForPackage(SHIZUKU_MANAGER_PACKAGE)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        } ?: return false
-        return runCatching {
-            appContext.startActivity(intent)
-            true
-        }.getOrDefault(false)
+    fun openShizukuManagerApp(context: Context = appContext): Boolean {
+        fun start(intent: Intent?): Boolean {
+            if (intent == null) return false
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return true
+        }
+        return openManager(
+            { pkg -> start(context.packageManager.getLaunchIntentForPackage(pkg)) },
+            // Some OEMs filter PackageManager queries but still allow a package-scoped launch.
+            { pkg -> start(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)) },
+            { pkg ->
+                val user = Process.myUserHandle()
+                val launcher = context.getSystemService(LauncherApps::class.java) ?: return@openManager false
+                val entry = launcher.getActivityList(pkg, user).firstOrNull { it.componentName.packageName == pkg }
+                    ?: return@openManager false
+                launcher.startMainActivity(entry.componentName, user, null, null)
+                true
+            },
+        )
     }
 
     fun ensureBound(force: Boolean = false): Boolean {
