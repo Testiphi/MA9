@@ -65,6 +65,7 @@ class PageRoiSet:
     page: str
     rois: tuple[AnchorRoi, ...]
     include_modal_guard: bool = True
+    wallet_slots: tuple[AnchorRoi, ...] = ()
 
 
 class PageRoiProvider(Protocol):
@@ -82,19 +83,19 @@ class PageRoiProvider(Protocol):
 # Shared top-bar wallet & always-on center popup intercept ROIs (1280x720 reference).
 WALLET_ROI = AnchorRoi("wallet", (640, 10, 1002, 50), "right", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, -40, 6))
 _UW_WALLET_ROIS: tuple[AnchorRoi, ...] = (
-    AnchorRoi("wallet_blue", (648, 14, 816, 56), "stretch", "top"),
-    AnchorRoi("wallet_coins", (830, 14, 1008, 56), "stretch", "top"),
+    AnchorRoi("wallet_blue", (640, 10, 804, 56), "stretch", "top"),
+    AnchorRoi("wallet_coins", (830, 10, 1008, 56), "stretch", "top"),
 )
 
 
-def _wallet_slots(layout: ViewportLayout, shape: tuple[int, ...]) -> tuple[Rect, ...]:
+def _wallet_slots(layout: ViewportLayout, shape: tuple[int, ...], slots: tuple[AnchorRoi, ...]) -> tuple[Rect, ...]:
     """The currency bar flexes inside the safe span, unlike the bottom action buttons."""
     left = max(layout.active_left, layout.safe_inset_left)
     right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
     if left >= right:
         return ()
     safe = replace(layout, active_left=left, active_right=right)
-    return tuple(rect for slot in _UW_WALLET_ROIS if (rect := slot.project(safe, shape)))
+    return tuple(rect for slot in slots if (rect := slot.project(safe, shape)))
 
 
 MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
@@ -172,6 +173,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(8, 24, -8, 8)),
         # Leave headroom above the ticket so the detector sees the entire Start line.
         AnchorRoi("detail_start", (1024, 610, 1196, 692), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 16, -12, -8)),
+    ), wallet_slots=(
+        # Include the top-up sign on detail pages without expanding the atlas budget.
+        AnchorRoi("wallet_blue", (648, 14, 816, 56), "stretch", "top"),
+        AnchorRoi("wallet_coins", (830, 14, 1008, 56), "stretch", "top"),
     )),
     "standings": PageRoiSet("standings", (
         AnchorRoi("standings_stats", (24, 554, 452, 698), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(-16, 36, 12, 0)),
@@ -476,7 +481,7 @@ class DefaultRoiProvider:
         projected: list[Rect] = []
         for item in items:
             if item is WALLET_ROI and layout.is_ultrawide:
-                for slot in _wallet_slots(layout, frame.shape):
+                for slot in _wallet_slots(layout, frame.shape, spec.wallet_slots or _UW_WALLET_ROIS):
                     if slot not in projected:
                         projected.append(slot)
                 continue

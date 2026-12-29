@@ -93,13 +93,8 @@ def _parse_int_token(text: str, *, lo: int, hi: int) -> int | None:
     return val if lo <= val <= hi else None
 
 
-def _scan_top_bar_for_anchor(
-    rows: list[Mapping[str, Any]],
-    frame: Any,
-    anchor: str,
-    *,
-    layout: Any = None,
-) -> dict[str, int | None]:
+def _scan_top_bar_for_anchor(rows: list[Mapping[str, Any]], frame: Any, anchor: str, *,
+                             layout: Any = None) -> dict[str, int | None]:
     rois = top_bar_currency_rois(frame, anchor=anchor, layout=layout)  # type: ignore[arg-type]
     blue_icon_roi = rois["blue_token_icon"]
     bx0, by0, bw, bh = rois["blue_token_text"]
@@ -115,7 +110,18 @@ def _scan_top_bar_for_anchor(
         if not by0 <= cy <= (by0 + bh) or float(row.get("confidence", 1.0)) < 0.80:
             continue
         txt = unicodedata.normalize("NFKC", str(row.get("text", ""))).replace(" ", "")
-        # Accept exact 3-digit thousands grouping with either ',' or OCR-confused '.' (balances are always integers)
+        if not (bx0 <= cx <= bx0 + bw or cx0 <= cx <= cx0 + cw):
+            continue
+        # A cropped top-up sign can read as a dash. Require the intact cross on the original frame.
+        if txt.endswith("-") and getattr(frame, "ndim", 0) == 3 and frame.shape[2] >= 3:
+            import cv2
+            from .daily_event_screen import _green_cross
+            end, top, h = int(float(box[0]) + float(box[2])), int(box[1]), int(box[3])
+            patch = frame[max(0, top):top+h, max(0, end-h):end+h, :3]
+            if patch.size:
+                glyphs = cv2.connectedComponentsWithStats(cv2.inRange(patch, (0, 176, 126), (99, 255, 255)))[2][1:]
+                if sum(_green_cross(patch, g[:4]) for g in glyphs) == 1:
+                    txt = txt[:-1] + "+"
         if not re.fullmatch(r"(?:\d{1,3}(?:[,.]\d{3})+|\d{1,9})[+十]?", txt):
             continue
         if not (txt.endswith(("+", "十")) or "," in txt or "." in txt):
@@ -135,13 +141,7 @@ def _scan_top_bar_for_anchor(
 def parse_top_bar_currencies(
     ocr_words: Iterable[Mapping[str, Any]], *, frame=None, layout=None,
 ) -> dict[str, int | None]:
-    """Read (blue_tokens, coins) from the top lobby/garage currency bar across aspect ratios.
-
-    Canonical 1280x720 top-bar boxes (anchored ``right + top`` on Unity Expand canvases,
-    with ``stretch + top`` fallback for flex-stretched ultrawide top bars):
-      - Blue tokens: x in [695..793], y in [10..54] (icon at [638..684])
-      - Coins/Credits: x in [860..997], y in [10..54]
-    """
+    """Read top-bar balances using right alignment, then stretched slots on ultrawide layouts."""
     rows = [row for row in (ocr_words or ()) if isinstance(row, Mapping)]
     active_layout = layout if layout is not None else layout_of_frame(frame)
     primary = _scan_top_bar_for_anchor(rows, frame, "right", layout=active_layout)
