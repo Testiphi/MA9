@@ -1,27 +1,39 @@
 """Real Android OCR replay for the series.trial page catalogue."""
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
-from unittest import TestCase
+from unittest import SkipTest, TestCase
 
 import cv2
 import numpy as np
 
+from tools.replay_android_ocr import DEFAULT_MODELS, AndroidReplayOcr
 from ma9_agent.engine.evidence import Observation, Risk
 from ma9_agent.engine.gallery_navigation import can_scroll_gallery
 from ma9_agent.engine.gateway import Effect, Gateway, Verdict
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.viewport import capture_canvas
-from tools.replay_android_ocr import AndroidReplayOcr
 
 ROOT = Path(__file__).resolve().parents[2]
 QA = ROOT.parents[1] / "v026_dual_qa_20261229"
+# Direct unittest runs also import sibling fixtures by module name.
+if str(ROOT / "agent/tests") not in sys.path:
+    sys.path.append(str(ROOT / "agent/tests"))
 
 
 class TrialHubReplay(TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.ocr = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+        models = DEFAULT_MODELS
+        if ROOT.parent.name == "worktrees" and not models.is_dir():
+            models = ROOT.parents[2] / "assets/resource/model/ocr"
+        try:
+            cls.ocr = AndroidReplayOcr(os.getenv("MA9_OCR_MODELS") or models)
+        except ModuleNotFoundError as exc:
+            if exc.name != "onnxruntime" or Path(sys.prefix).name.lower() == "myenv":
+                raise
+            raise SkipTest("optional ONNX Runtime unavailable") from exc
         cls.catalog = DEFAULT_REGISTRY.catalog_for(["series.trial"], root=ROOT)
 
     def replay(self, path, size, page):
