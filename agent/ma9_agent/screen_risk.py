@@ -781,13 +781,10 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
     The original OCR remains intact. Missing anchors, additional warnings,
     readable strokes or a changed control always retain the full veto.
     """
-    if bgr and frame is not None and any("做好购买准" in compact(r.get("text")) for r in rows):
-        from .engine.menu_evidence import trial_poster_tail
-        from .engine.screen_risk import wrapped_trial_row
-        # The last glyph may be alone on the next line, leaving both cues in the first row.
-        narrative = trial_poster_tail(rows, frame) or wrapped_trial_row(rows, frame)
-        if narrative is not None:
-            return [r for r in rows if r is not narrative]
+    if bgr and frame is not None and any("试驾赛事" in compact(r.get("text")) for r in rows):
+        from .engine.screen_risk import wrapped_trial_rows
+        if parts := wrapped_trial_rows(rows, frame):
+            return [r for r in rows if not any(r is part for part in parts)]
     if frame is None or not any(re.search("[元円]", str(w.get("text", ""))) for w in rows):
         return rows
     canvas, layout = try_to_height_720p(frame)
