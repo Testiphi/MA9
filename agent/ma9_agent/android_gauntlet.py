@@ -11,7 +11,7 @@ from .gauntlet_guard import DailyGuard, Halt
 from .gauntlet_mobile_defense import DEFENSE_EVENTS, MobileDefenseRun, defense_options
 from .gauntlet_mobile_garage import bounded_lineup, garage_page, read_current_garage
 from .gauntlet_mobile_ledger import MobileGauntletLedger, PriorGauntletStart
-from .gauntlet_mobile_ranked import MobileRankedRun
+from .gauntlet_mobile_ranked import MobileRankedRun, ranked_ocr
 from .gauntlet_runtime_hooks import AttackLineupHookState, TDRaceHookState, add_td_reserves
 from .gauntlet_runtime_hooks import make_attack_lineup_hook, make_td_race_runner_hook
 from .selection_runtime import frame_of, ocr_roi
@@ -102,7 +102,7 @@ def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
         mobile = MobileRankedRun(ledger)
     _route(host, bundle, "gauntlet")
     return run_gauntlet_daily_loop(
-        host.context, policy, strategy_data=strategy, strategy_catalog=catalog, owned_count=owned,
+        host.context, policy, strategy_data=strategy, strategy_catalog=catalog, owned_count=owned, ocr_fn=ranked_ocr,
         attack_lineup_hook=attack, race_runner_hook=runner, budget_root=data / "config",
         evidence_dir=log / "guards", mobile_ranked=mobile,
     )
