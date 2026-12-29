@@ -15,7 +15,7 @@ from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
 from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
-from .picker import resume_trial, retry_trial
+from .picker import pick_car, resume_trial
 from .recovery import DAY, Fault, FaultError, next_game_day
 from .result_candidates import complete_result_probe
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
@@ -149,11 +149,15 @@ def at_hub(run, now):
 
 
 def at_introduction(run, now):
+    run.memo.lobby = {}
     return Go("lobby") if now.facts["series"] == run.memo.series else Press("返回", Effect.BACK)
 
 
 def at_lobby(run, now):
     memo, facts = run.memo, now.facts
+    # A delayed hub tap may open the garage before the standing and goal were checked.
+    if now.page == "garage":
+        return Go("choose") if memo.lobby and run.inputs else Press("返回", Effect.BACK)
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
     run.purse.monitor(facts)
@@ -181,11 +185,7 @@ def at_lobby_menu(run, now):
 
 
 def judge(run, facts) -> str | None:
-    """Compare the standing before the last race with the first one that can be read after it.
-
-    The start recorded the first, and its entry also remembers the answer. A process that dies in between
-    therefore neither skips the comparison nor forgets a loss before the day is over.
-    """
+    """Compare the first readable standing with the last start and persist the verdict across restarts."""
     kind, last = getattr(run.memo, "guard", None), run.last_race
     if not kind or last is None:
         return None
@@ -203,7 +203,7 @@ def judge(run, facts) -> str | None:
 def choose(run):
     if not (memo := run.memo).lobby.get("league"):
         return Fail(Fault.TRANSIENT, "league_unverified")
-    picked = memo.selection = retry_trial(memo) if memo.rejected_trial else memo.port.choose(memo.lobby["league"])
+    picked = memo.selection = pick_car(memo)
     from .car_picker.picker import picker_diagnostics
     run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
     if picked.choice is Choice.READY:
@@ -521,7 +521,7 @@ STATES = {s.name: s for s in (
         budget=Budget(150, inputs=20),
     )),
     State("lobby", frames=1, poll=.20, single_frame_transition=True,
-          on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
+          on=dict(lobby=at_lobby, series=at_lobby, garage=at_lobby,
                   detail=press("返回", Effect.BACK), menu=at_lobby_menu),
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),

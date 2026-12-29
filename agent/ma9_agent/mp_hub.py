@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from .mp_event_pool import Event, UPPER_TITLES
+from .mp_event_pool import Event, TRIAL_SUBTITLES, TRIAL_TITLES, UPPER_TITLES
 from .screen_evidence import Evidence, Word, only
 from .viewport import ViewportLayout, action_layout
 
@@ -230,7 +230,7 @@ def _world_and_arena(rows, arena, dx, dy_mid, dy_bot):
         return None
     body = tuple(rows.region((dx, 63 + dy_mid, 1280 + dx, 568 + dy_mid), 0))
     if any(_UNAVAILABLE.search(w.text) or any(s in w.text for s in
-           ("大师系列赛", "试驾挑战", "周末", "未开放", "资格赛")) for w in body):
+           ("大师系列赛", *TRIAL_TITLES, "周末", "未开放", "资格赛")) for w in body):
         return None
     world = only(w for w in body if w.text == "世界系列赛")
     zone = only(w for w in body if w.text.startswith("赛区"))
@@ -289,14 +289,14 @@ def read_hub(rows, frame=None):
             return None
         left = only(w for w in rows.region((x - 50, arena.y - 18, x + 51, arena.y + 21), .90))
         if (not left or not re.fullmatch(r"[一-鿿A-Za-z0-9·+\-]{2,24}", left.text)
-                or left.text.isdigit() or left.text in {"试驾挑战", "周末对决", "对决", "擂台", "世界系列赛"}
+                or left.text.isdigit() or left.text in {*TRIAL_TITLES, "周末对决", "对决", "擂台", "世界系列赛"}
                 or not 19 <= world.y - left.y <= 55 or abs(left.x - world.x) > 36):
             return None
         # Reject a moving carousel, a mislabeled panel or a cropped four-card screen.
         body_l = 60 if dx > 0 else 30 + dx
         body_r = arena.x + 120 if dx > 0 else 1250 + dx
         for w in rows.region((body_l, 140 + dy_mid, body_r, 492 + dy_mid), 0):
-            if w.text in {"大师系列赛", "试驾挑战"} and abs(w.x - centers[Event.TRIAL]) > 48:
+            if w.text in {"大师系列赛", *TRIAL_TITLES} and abs(w.x - centers[Event.TRIAL]) > 48:
                 return None
             if w.text in {"周末系列赛", "周末对决"} and (
                     Event.WEEKEND not in centers or abs(w.x - centers[Event.WEEKEND]) > 48):
@@ -314,7 +314,7 @@ def read_hub(rows, frame=None):
         if word.text in UPPER_TITLES and (abs(word.x - trial_x) <= 90
                                         or (abs(word.x - x) <= 90 and word is not left)):
             return None
-    if any(w.text in {"大师系列赛", "试驾挑战", "周末对决", "周末系列赛", "对决", "擂台"}
+    if any(w.text in {"大师系列赛", *TRIAL_TITLES, "周末对决", "周末系列赛", "对决", "擂台"}
            for w in rows.region((x - 94, 140 + dy_mid, x + 95, 492 + dy_mid), 0)):
         return None
     return Hub(left, arena, centers, bool(worlds))
@@ -329,7 +329,7 @@ def world_with_closed_neighbor(rows, frame):
         return None
     ev, dx, dy, _ = _hub_context(rows, frame)
     body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
-    if any(any(tag in w.text for tag in ("试驾挑战", "周末", "大师系列赛", "资格赛", "尚未开放")) for w in body):
+    if any(any(tag in w.text for tag in (*TRIAL_TITLES, "周末", "大师系列赛", "资格赛", "尚未开放")) for w in body):
         return None
     left = only(w for w in body if w.text in UPPER_TITLES)
     world = only(w for w in body if w.text == "世界系列赛")
@@ -358,7 +358,8 @@ def _active_pair_labels(rows, frame):
     def named(names):
         return only(w for w in body if w.text in names)
     left, world = named(UPPER_TITLES), named({"世界系列赛"})
-    trial, master = named({Event.TRIAL.value}), named({"大师系列赛"})
+    trial = only(w for w in body if w.text in TRIAL_TITLES and left and abs(w.y-left.y) <= 17)
+    master = only(w for w in body if w.text in TRIAL_SUBTITLES and world and abs(w.y-world.y) <= 15)
     clock = only(w for w in body if abs(w.x-640-dx) < 55 and 65+dy <= w.y <= 130+dy
                  and _CLOCK.fullmatch(w.text))
     if (not clock or clock.score < .90 or not _countdown([(clock.text,*clock.point)])
@@ -423,7 +424,7 @@ def upper_entry(rows, frame=None):
     if Event.TRIAL not in hub.centers:
         return hub.left if not card_unavailable(rows, hub.left.x, frame=frame) else None
     x = hub.centers[Event.TRIAL]
-    trial = rows.unique((x - 48, 355 + dy_mid, x + 49, 462 + dy_mid), {Event.TRIAL.value}, .90)
+    trial = rows.unique((x - 48, hub.left.y - 25, x + 49, hub.left.y + 26), TRIAL_TITLES, .90)
     trial_closed = False
     if not trial and frame is not None:
         from .mp_closed import closed_cards
@@ -434,7 +435,7 @@ def upper_entry(rows, frame=None):
         tab_pad = 45 if dx else 0
         if not rows.unique((630 + dx - tab_pad, 605 + dy_bot, 908 + dx + tab_pad, 720 + dy_bot), {"多人", "多人游戏"}, .85):
             return None
-        if not trial_closed and not rows.unique((x - 48, 433 + dy_mid, x + 49, 483 + dy_mid), {"大师系列赛"}, .90):
+        if not trial_closed and not rows.unique((x - 48, trial.y + 19, x + 49, trial.y + 56), TRIAL_SUBTITLES, .90):
             return None
     left = hub.left
     if card_unavailable(rows, left.x, frame=frame):

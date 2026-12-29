@@ -13,7 +13,7 @@ from .currency_guard import has_blue_token_pixels
 from .garage_ticket_timer import without_ticket_refill_timer
 from .screen_evidence import Evidence, confidence, score_integer
 from .models import League
-from .mp_event_pool import UPPER_TITLES
+from .mp_event_pool import TRIAL_TITLES, UPPER_TITLES
 from .vehicle_screen import LEAGUE_CENTERS, selected_league as _raw_selected_league
 from .viewport import ViewportLayout, layout_of_frame, to_height_720p, try_to_height_720p
 
@@ -352,7 +352,7 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, 
                 and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 140 if layout.is_ultrawide else 118)))
                 and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615 + extra_y, 785 + extra_x, 700 + extra_y))}
                 and "系列赛分数" in merged and "我的评级分" in merged)
-    other = any(w.text in {"大师系列赛", "周末系列赛", "试驾挑战", "周末对决"}
+    other = any(w.text in {"大师系列赛", "周末系列赛", *TRIAL_TITLES, "周末对决"}
                 for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), 0))
     on_intro = bool(not other and intro_anchors >= 2 and (classic or upper or rotating))
 

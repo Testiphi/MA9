@@ -11,6 +11,8 @@ from .mp_control import stopping
 # The left slot rotates. Other slots may reuse a mode name.
 UPPER_TITLES = ("经典系列赛", "幽灵滑流系列赛", "幽灵系列赛", "无敌系列赛",
                 "幽灵滑流", "幽灵", "经典", "无敌")
+TRIAL_TITLES = frozenset({"试驾挑战", "新年挑战赛", "特殊多人赛", "试驾挑战特殊多人赛"})
+TRIAL_SUBTITLES = frozenset({"大师系列赛", "特殊多人赛", "试驾挑战特殊多人赛"})
 
 
 class Event(Enum):
@@ -19,7 +21,7 @@ class Event(Enum):
 
     @classmethod
     def _missing_(cls, value):
-        if value in ("多人中", "多人下", "多人2", "大师系列赛"):
+        if value in ("多人中", "多人下", "多人2", "大师系列赛", *TRIAL_TITLES):
             return cls.TRIAL
         if value == "多人右":
             return cls.WEEKEND
@@ -28,7 +30,7 @@ class Event(Enum):
 def canonical_goal(goal):
     if goal in ("多人上", "多人左", "多人做", "多人1", "世界系列赛", "幽灵系列赛"):
         return "classic"
-    if goal in ("多人中", "多人下", "多人2", "试驾挑战", "大师系列赛", "多人右", "周末对决"):
+    if goal in ("多人中", "多人下", "多人2", *TRIAL_TITLES, "大师系列赛", "多人右", "周末对决"):
         return Event(goal)
     return goal
 

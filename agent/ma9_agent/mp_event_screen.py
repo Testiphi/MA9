@@ -7,7 +7,7 @@ import re
 import cv2
 import numpy as np
 
-from .mp_event_pool import Event
+from .mp_event_pool import Event, TRIAL_SUBTITLES, TRIAL_TITLES
 from .viewport import action_layout, layout_of_frame
 from .vision import changed_fraction, control_pixels
 from .mp_hub import _CLOCK, _countdown, _hub_context, card_unavailable, read_hub
@@ -17,6 +17,7 @@ from .screen_evidence import Evidence, back_arrow as _back_arrow, only, words_in
 CLASSIC_LIMIT = 34000
 LIMITS = {Event.TRIAL: 6000, Event.WEEKEND: 3000}
 SERIES = {Event.TRIAL: "大师系列赛", Event.WEEKEND: "周末系列赛"}
+SUBTITLES = {Event.TRIAL: TRIAL_SUBTITLES, Event.WEEKEND: {SERIES[Event.WEEKEND]}}
 TRIAL_TIERS = ("小白", "菜鸟", "职业", "精英", "大师")
 # The CN trial league info panel. Never use the moving tab highlight as player rank.
 TRIAL_RATINGS = (1000, 1050, 1150, 1450, 1750)
@@ -70,7 +71,7 @@ def locate_entry(rows, event: Event, frame=None) -> Entry | None:
         return None
     classic, arena = hub.left, hub.arena
     line = (classic.y + arena.y) / 2
-    series = rows.unique((30 + dx, line + 20, 1250 + dx, line + 62), {SERIES[event]}, .90)
+    series = rows.unique((30 + dx, line + 20, 1250 + dx, line + 62), SUBTITLES[event], .90)
     if (not series or not classic.x + 160 < series.x < arena.x - 160
             or hub.world and abs(series.x - hub.centers[event]) > 45):
         return None
@@ -79,17 +80,17 @@ def locate_entry(rows, event: Event, frame=None) -> Entry | None:
         return None
     # Conflicting event evidence is a veto even if the second read is weak.
     name, x = title.text, title.x
-    if any(w.text in SERIES.values() and w.text != series.text
+    if any(w.text in {*TRIAL_SUBTITLES, *SERIES.values()} and w.text != series.text
            for w in rows.region((x - 90, line + 20, x + 91, line + 62), 0)):
         return None
     badges = list(rows.region((30 + dx, 145 + dy_mid, 1250 + dx, 323 + dy_mid), 0))
     if event is Event.WEEKEND:
         badge = only(w for w in badges if w.text == event.value)
         if (badge is None or badge.score < .85 or abs(badge.x - series.x) > 36
-                or name in {Event.TRIAL.value, "对决", "擂台", *SERIES.values()}
+                or name in {*TRIAL_TITLES, "对决", "擂台", *SERIES.values()}
                 or not re.fullmatch("[一-鿿]{2,12}", name)):
             return None
-    elif name != event.value or any(w.text == Event.WEEKEND.value and abs(w.x - x) < 90 for w in badges):
+    elif name not in TRIAL_TITLES or any(w.text == Event.WEEKEND.value and abs(w.x - x) < 90 for w in badges):
         return None
     clock = only(w for w in rows.region((x - 56, 65 + dy_mid, x + 56, 131 + dy_mid), 0) if _CLOCK.fullmatch(w.text))
     if not clock or clock.score < .85 or not _countdown([(clock.text, *clock.point)]):
@@ -232,18 +233,19 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     title_y = (112, 212) if is_wide else (116, 169)
     header_y = (72, 152) if is_wide else (78, 119)
     series_labels = frozenset({"世界系列赛", *SERIES.values()})
-    series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if t in series_labels)
-    def _clean_title(raw_t: str) -> str:
-        return Event.TRIAL.value if re.fullmatch(r"试驾挑战[!！]?", raw_t) else raw_t
+    band = list(words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])))
+    series = only(t for t, _, _ in band if t in series_labels)
+    if not series and not any(t in series_labels for t, _, _ in band):
+        series = only(t for t, _, _ in band if t in TRIAL_SUBTITLES)
     title = only(
-        _clean_title(t) for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
+        t.rstrip("!！") for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
         if re.fullmatch(r"[一-鿿]{2,12}[!！]?", t)
-        and (not t.endswith(("!", "！")) or re.fullmatch(r"试驾挑战[!！]?", t))
+        and t != series and (not t.endswith(("!", "！")) or t[:-1] in TRIAL_TITLES)
         and t != "结束倒计时"  # A split countdown caption may share the wide title band.
         and (t not in series_labels if event is Event.WEEKEND else "系列赛" not in t)
     )
-    if (series != SERIES[event] or not title
-            or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
+    if (series not in SUBTITLES[event] or not title
+            or (title in TRIAL_TITLES) != (event is Event.TRIAL)):
         return None
     header = list(words_in(rows, (50 + dx, header_y[0], 407 + dx, header_y[1])))
     remaining = _countdown([(re.sub(r"^结束倒计时[:：]?", "", t), x, y) for t, x, y in header])
