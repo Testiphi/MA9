@@ -19,6 +19,7 @@ import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
+import com.ma9.host.overlay.ActionBanner
 import com.ma9.host.overlay.DiagnosticBundleExporter
 import com.ma9.host.overlay.DiagnosticCodeCodec
 import com.ma9.host.overlay.MaskedDiagnosticExport
@@ -39,6 +40,7 @@ import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.runtime.TicketRefillPolicy
+import com.ma9.host.ui.HostChannelAndRulesHelper
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
 import java.io.File
@@ -422,6 +424,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 overlayController.clearLogDisplay()
             } else {
                 overlayController.appendLogLine(line)
+                // broadcastLog prepends [HH:mm:ss]. Keep the full line in the console only.
+                ActionBanner.summary(line.substringAfter("] "))?.let(overlayController::showActionBanner)
             }
         }
     }
@@ -984,6 +988,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
         updateRaceInFlight(false)
+        // Restore ball visibility and touchability inside the same barrier as the launch collapse.
         overlayController.prepareRun()
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
@@ -1009,9 +1014,25 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             var rotationStopReason: String? = null
             try {
                 firstAnomalyFreezer.beginRun(File(dataRootPath()))
-                // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
-                // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
-                runCatching { Thread.sleep(280L) }
+                EmergencyStopBus.awaitComposition()
+                val boundGame = GameRunStart.target(
+                    File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
+                )
+                GameRunStart.bringToFront(boundGame, MainActivity.isForeground, EmergencyStopBus::isStopping) { pkg ->
+                    val intent = packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent == null || intent.component?.packageName != pkg) {
+                        broadcastLog("[启动] 未找到游戏入口，请手动切换到游戏")
+                        return@bringToFront false
+                    }
+                    if (!MainActivity.isForeground || EmergencyStopBus.captureEpoch() < 0L) return@bringToFront false
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    runCatching { startActivity(intent) }
+                        .onFailure { broadcastLog("[启动] 无法切换到游戏，请手动打开游戏") }.isSuccess
+                }
+                if (EmergencyStopBus.isStopping()) {
+                    finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
+                    return@execute
+                }
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
@@ -1116,9 +1137,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         captureManager = captureManager,
                         ocrEngine = engine,
                         inputBackend = inputBackend,
+                        boundGame = boundGame,
                         requiresInput = requiresInput,
                         inputSuspendController = inputSuspendController,
-                        overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
+                        overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
+                        actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
                             loot?.confirmed(session, rounds, coins, rate)
@@ -1270,6 +1293,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
+                // Do not let a failed journal or cycle cleanup leave the ball untouchable.
+                runCatching { overlayController.setCaptureStealth(false) }
                 if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
                     RunningMarker.clear(File(dataRootPath()))
                 }
@@ -1279,7 +1304,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     finalDetail = "轮转记录未保存，请核对战绩"
                     broadcastLog("[轮转] $finalDetail")
                 }
-                runCatching { overlayController.setCaptureStealth(false) }
                 runCatching { inputBackend.releaseAll() }
                 cycleFinish = null
                 activeHotQueue = null
@@ -1511,7 +1535,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
         isProjectionReady = false
         isTaskRunning = false
-        overlayController.dismiss()
+        overlayController.destroy()
         captureManager.stop()
         ocrEngine?.close()
         worker.shutdownNow()

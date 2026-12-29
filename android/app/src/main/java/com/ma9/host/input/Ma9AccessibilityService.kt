@@ -14,10 +14,25 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
+import com.ma9.host.ui.MainActivity
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+// The host's focusable overlay can emit a window change when opening or closing the IME.
+// A real keyboard/system package still goes through the normal foreground check.
+internal fun accessibilityWindowIdentity(
+    previous: String,
+    hostPackage: String,
+    mainActivityForeground: Boolean,
+    eventPackage: String?,
+    eventClass: String?,
+): String {
+    if (eventPackage == hostPackage && !mainActivityForeground &&
+        eventClass?.substringAfterLast('.') != "MainActivity") return previous
+    return BoundGameClient.windowIdentity(eventPackage, eventClass)
+}
 
 /**
  * AccessibilityService providing:
@@ -74,13 +89,16 @@ class Ma9AccessibilityService : AccessibilityService() {
         notifyConnectionChanged(true)
     }
 
-    @Volatile internal var foregroundGame = ""
+    @Volatile internal var foregroundWindow = ""
         private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         // Only window identity. Never request the view tree or retain other package names.
-        foregroundGame = BoundGameClient.windowGame(event.packageName?.toString(), event.className?.toString())
+        foregroundWindow = accessibilityWindowIdentity(
+            foregroundWindow, packageName, MainActivity.isForeground,
+            event.packageName?.toString(), event.className?.toString(),
+        )
     }
 
     override fun onInterrupt() {
@@ -99,6 +117,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        foregroundWindow = ""
         releaseAllTouches()
         if (instance === this) {
             instance = null

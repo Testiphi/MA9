@@ -823,23 +823,13 @@ internal object OverlayConfigCodec {
                     config.latencySamples = clean
                 }
             }
-            val collapse = ov.optString("run_collapse_mode")
-            if (collapse in setOf(OverlayPrefs.DOCK_BALL, OverlayPrefs.DOCK_PILL) && collapse != prefs.runCollapseMode) {
-                diffs.add("运行收起形态 → " + dockLabel(collapse))
-                prefs.runCollapseMode = collapse
-            }
+            // Legacy dock_mode and run_collapse_mode values (including "pill")
+            // are accepted but cannot override the single ball dock.
             if (ov.has("panel_alpha")) {
                 val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.70f, 1.0f)
                 if (kotlin.math.abs(a - config.panelAlpha) >= 0.02f) {
                     diffs.add("面板透明度：${(config.panelAlpha * 100).toInt()}% → ${(a * 100).toInt()}%")
                     config.panelAlpha = a
-                }
-            }
-            if (ov.has("dock_mode")) {
-                val next = if (ov.optString("dock_mode") == OverlayPrefs.DOCK_BALL) OverlayPrefs.DOCK_BALL else OverlayPrefs.DOCK_PILL
-                if (next != prefs.dockMode) {
-                    diffs.add("收起形态：${dockLabel(prefs.dockMode)} → ${dockLabel(next)}")
-                    prefs.dockMode = next
                 }
             }
             applyBool(diffs, "挂机调暗背光", prefs.dimScreenOnRun, ov, "dim_on_run") {
@@ -901,9 +891,6 @@ internal object OverlayConfigCodec {
     }
 
     private fun roundsLabel(rounds: Int): String = if (rounds == -1) "连续" else "${rounds}局"
-
-    private fun dockLabel(mode: String): String =
-        if (mode == OverlayPrefs.DOCK_BALL) "贴边悬浮球" else "紧凑状态条"
 
     private fun batteryLabel(pct: Int): String = if (pct <= 0) "关闭" else "${pct}%"
 

@@ -1,7 +1,6 @@
 package com.ma9.host.overlay
 
 import com.ma9.host.capture.DisplayGeometryResolver
-import com.ma9.host.runtime.HostRunState
 import kotlin.math.max
 import kotlin.math.min
 
@@ -123,6 +122,11 @@ internal object OverlayDisplayGeometry {
         )
     }
 
+    private fun DisplayBounds.horizontalRange(width: Int, pad: Int): IntRange {
+        val minX = safeLeft + pad
+        return minX..max(minX, widthPx - safeRight - width - pad)
+    }
+
     fun clampToScreen(
         display: DisplayBounds,
         x: Int,
@@ -133,78 +137,15 @@ internal object OverlayDisplayGeometry {
         val pad = display.dp(4f)
         val effectiveW = max(viewW, display.dp(40f))
         val effectiveH = max(viewH, display.dp(34f))
-        val maxX = max(pad, display.widthPx - effectiveW - pad)
         val maxY = max(pad, display.heightPx - effectiveH - pad)
-        return x.coerceIn(pad, maxX) to y.coerceIn(pad, maxY)
+        return x.coerceIn(display.horizontalRange(effectiveW, pad)) to y.coerceIn(pad, maxY)
     }
 
-    fun resolvePillPosition(
-        display: DisplayBounds,
-        savedForOrientation: Pair<Int, Int>?,
-        estimatedPillW: Int = display.dp(240f),
-        estimatedPillH: Int = display.dp(36f),
-    ): Pair<Int, Int> {
-        if (savedForOrientation != null) {
-            return clampToScreen(
-                display,
-                savedForOrientation.first,
-                savedForOrientation.second,
-                estimatedPillW,
-                estimatedPillH,
-            )
-        }
-        val sw = display.widthPx
-        val sh = display.heightPx
-        val longSide = max(sw, sh)
-        val shortSide = min(sw, sh)
-        // Bound the entire default pill, including its stop button, to the left of reward headings.
-        val yRatio = if (longSide.toFloat() / max(1, shortSide).toFloat() >= 1.75f) 0.086f else 0.080f
-        val rawX = if (display.isLandscape) {
-            max(display.dp(12f), min((sw * .19f).toInt(), (sw * .35f).toInt() - estimatedPillW))
-        } else {
-            display.dp(12f)
-        }
-        val rawY = max((shortSide * yRatio).toInt(), display.dp(36f))
-        return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
-    }
-
-    /** Preserve a requested capsule by moving it below the HUD before falling back to the ball. */
-    fun preferredPill(
-        display: DisplayBounds, state: HostRunState, x: Int, y: Int, width: Int, height: Int,
-    ): Pair<Int, Int>? {
-        pillForState(display, state, x, y, width, height)?.let { return it }
-        val below = (display.heightPx * .19f).toInt()
-        val pad = display.dp(4f)
-        val left = display.safeLeft + pad
-        val right = display.widthPx - display.safeRight - width - pad
-        if (right < left || below + height > display.heightPx / 2) return null
-        return pillForState(display, state, x.coerceIn(left, right), below, width, height)
-    }
-
-    /** Apply to saved and live positions. Null selects the edge ball for this run only. */
-    fun pillForState(
-        display: DisplayBounds,
-        state: HostRunState,
-        x: Int,
-        y: Int,
-        width: Int,
-        height: Int,
-    ): Pair<Int, Int>? {
-        val position = clampToScreen(display, x, y, width, height)
-        if (!display.isLandscape || (state != HostRunState.RUNNING && state != HostRunState.PAUSED &&
-                state != HostRunState.WAITING_INPUT)) return position
-        val left = (display.widthPx * .35f).toInt()
-        val (px, py) = position
-        if (py >= display.heightPx * .18f || px >= display.widthPx * .68f) return position
-        val safeX = min(px, left - width)
-        if (safeX < display.dp(4f)) return null
-        // The two progress rows (including the percent glyph) occupy the
-        // upper left. A title-safe pill must not blind the driving controller.
-        val nearCounter = py < display.heightPx * .15f && py + height > display.heightPx * .022f
-        if (nearCounter && safeX < display.widthPx * .28f && safeX + width > display.widthPx * .10f) {
-            return null
-        }
-        return safeX to py
+    fun actionBanner(display: DisplayBounds): PanelRect {
+        val width = min(display.dp(280f), (display.widthPx * .34f).toInt())
+        val y = if (display.isLandscape) max((display.heightPx * .078f).toInt(), display.dp(34f))
+            else display.dp(56f)
+        return PanelRect((display.widthPx - width) / 2, y, width, display.dp(24f), display.isLandscape, true)
     }
 
     // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.
@@ -217,10 +158,9 @@ internal object OverlayDisplayGeometry {
         yRatio: Float? = null,
         ballSizePx: Int = display.dp(40f),
     ): Pair<Int, Int> {
-        val sw = display.widthPx
         val sh = display.heightPx
-        val margin = display.dp(6f)
-        val bx = if (onRightEdge) max(margin, sw - ballSizePx - margin) else margin
+        val edges = display.horizontalRange(max(ballSizePx, display.dp(40f)), display.dp(6f))
+        val bx = if (onRightEdge) edges.last else edges.first
         val minY = display.dp(44f)
         val maxY = max(minY, sh - ballSizePx - display.dp(24f))
         val defaultRatio = if (display.isLandscape) LANDSCAPE_BALL_Y_RATIO else PORTRAIT_BALL_Y_RATIO
@@ -238,8 +178,8 @@ internal object OverlayDisplayGeometry {
         val effectiveW = max(ballW, display.dp(40f))
         val centerX = currentX + effectiveW / 2
         val snapRight = centerX >= display.widthPx / 2
-        val margin = display.dp(6f)
-        val snappedX = if (snapRight) max(margin, display.widthPx - effectiveW - margin) else margin
+        val edges = display.horizontalRange(effectiveW, display.dp(6f))
+        val snappedX = if (snapRight) edges.last else edges.first
         val (cx, cy) = clampToScreen(display, snappedX, currentY, effectiveW, ballH)
         val ratio = (cy.toFloat() / max(1, display.heightPx).toFloat()).coerceIn(0.10f, 0.84f)
         return Triple(cx, cy, snapRight to ratio)

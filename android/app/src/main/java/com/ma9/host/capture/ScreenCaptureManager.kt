@@ -34,6 +34,22 @@ class ScreenCaptureManager(
     private val onProjectionRevoked: (() -> Unit)? = null,
 ) {
 
+    // Only call while a request is registered. Idle reader callbacks can drain every
+    // collapse frame before the worker even starts waiting on a static page.
+    internal class DisplayPoke(private val poke: () -> Unit) {
+        private var lastPokeNs: Long? = null
+
+        fun request(lastFrameNs: Long, force: Boolean = false, nowNs: Long = System.nanoTime()) {
+            if (!EmergencyStopBus.acceptsFrame(nowNs, nowNs)) return
+            if (!force && EmergencyStopBus.acceptsFrame(lastFrameNs, nowNs)) return
+            if (lastPokeNs?.let { nowNs - it < 150_000_000L } == true) return
+            lastPokeNs = nowNs
+            runCatching { poke() }
+        }
+    }
+
+    private val displayPoke = onPokeDisplay?.let { DisplayPoke(it) }
+
     data class RgbaFrame(
         val width: Int,
         val height: Int,
@@ -230,17 +246,20 @@ class ScreenCaptureManager(
             first = frames.request(reader)
         }
         val firstTimeout = if (onPokeDisplay != null && timeoutMs > 1000L) 1000L else timeoutMs
-        if (!stopping() && android.os.SystemClock.elapsedRealtime() - lastUpdateMs > 350L) {
-            runCatching { onPokeDisplay?.invoke() }
+        val lastStamp = lastCapturedFrame?.timestampNs ?: 0L
+        fun await(request: FrameGate.Request<RgbaFrame>, budget: Long, force: Boolean): RgbaFrame? {
+            if (!stopping()) displayPoke?.request(lastStamp, force)
+            return frames.await(request, budget, onWait = {
+                displayPoke?.request(lastStamp, force = request.dropped == "capture_stale")
+            }, stopping = stopping)
         }
-        val firstFrame = frames.await(first, firstTimeout, stopping)
+        val firstFrame = await(first, firstTimeout, android.os.SystemClock.elapsedRealtime() - lastUpdateMs > 350L)
         val frame = firstFrame ?: if (onPokeDisplay != null && timeoutMs > firstTimeout && !stopping()) {
             val retryReq = synchronized(this) {
                 check(reader === imageReader && !stopping()) { "录屏等待已停止" }
                 frames.request(reader)
             }
-            runCatching { onPokeDisplay?.invoke() }
-            frames.await(retryReq, timeoutMs - firstTimeout, stopping).also {
+            await(retryReq, timeoutMs - firstTimeout, force = true).also {
                 if (retryReq.dropped != null) first.dropped = retryReq.dropped
             }
         } else {

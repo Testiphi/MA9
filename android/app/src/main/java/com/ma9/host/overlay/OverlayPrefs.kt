@@ -17,7 +17,6 @@ internal class OverlayPrefs internal constructor(
     )
 
     companion object {
-        const val DOCK_PILL = "pill"
         const val DOCK_BALL = "ball"
 
         const val THEME_LIGHT = "light"
@@ -58,18 +57,17 @@ internal class OverlayPrefs internal constructor(
 
     private val taskConfig = OverlayConfigStore(prefs)
 
-    var dockMode: String
-        get() = prefs.getString(KEY_DOCK_MODE, DOCK_PILL) ?: DOCK_PILL
-        set(value) {
-            val clean = if (value == DOCK_BALL) DOCK_BALL else DOCK_PILL
-            prefs.edit().putString(KEY_DOCK_MODE, clean).apply()
+    // Both legacy keys remain readable by older builds and config exports.
+    init {
+        if (prefs.getString(KEY_DOCK_MODE, DOCK_BALL) != DOCK_BALL ||
+            prefs.getString(KEY_RUN_COLLAPSE_MODE, DOCK_BALL) != DOCK_BALL) {
+            prefs.edit().putString(KEY_DOCK_MODE, DOCK_BALL)
+                .putString(KEY_RUN_COLLAPSE_MODE, DOCK_BALL).apply()
         }
+    }
 
-    var runCollapseMode: String
-        get() = if (prefs.getString(KEY_RUN_COLLAPSE_MODE, dockMode) == DOCK_BALL) DOCK_BALL else DOCK_PILL
-        set(value) {
-            prefs.edit().putString(KEY_RUN_COLLAPSE_MODE, if (value == DOCK_BALL) DOCK_BALL else DOCK_PILL).apply()
-        }
+    val dockMode: String get() = DOCK_BALL
+    val runCollapseMode: String get() = DOCK_BALL
 
     var dimScreenOnRun: Boolean
         get() = prefs.getBoolean(KEY_DIM_ON_RUN, false)
@@ -141,25 +139,6 @@ internal class OverlayPrefs internal constructor(
         prefs.edit()
             .putBoolean(KEY_BALL_SIDE_RIGHT, onRightEdge)
             .putFloat(KEY_CUSTOM_BALL_Y_RATIO, yRatio.coerceIn(0.10f, 0.84f))
-            .apply()
-    }
-
-    fun getSavedPillPosition(isLandscape: Boolean): Pair<Int, Int>? {
-        val hasKey = if (isLandscape) KEY_CUSTOM_PILL_LAND else KEY_CUSTOM_PILL_PORT
-        if (!prefs.getBoolean(hasKey, false)) return null
-        val xKey = if (isLandscape) KEY_PILL_X_LAND else KEY_PILL_X_PORT
-        val yKey = if (isLandscape) KEY_PILL_Y_LAND else KEY_PILL_Y_PORT
-        return prefs.getInt(xKey, 0) to prefs.getInt(yKey, 0)
-    }
-
-    fun savePillPosition(isLandscape: Boolean, x: Int, y: Int) {
-        val hasKey = if (isLandscape) KEY_CUSTOM_PILL_LAND else KEY_CUSTOM_PILL_PORT
-        val xKey = if (isLandscape) KEY_PILL_X_LAND else KEY_PILL_X_PORT
-        val yKey = if (isLandscape) KEY_PILL_Y_LAND else KEY_PILL_Y_PORT
-        prefs.edit()
-            .putBoolean(hasKey, true)
-            .putInt(xKey, x)
-            .putInt(yKey, y)
             .apply()
     }
 

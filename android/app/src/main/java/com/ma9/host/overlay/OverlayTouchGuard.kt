@@ -9,6 +9,11 @@ import kotlin.math.max
  * (and stealth-invisible collapsed windows) never intercept game touches.
  */
 internal object OverlayWindowTouchPolicy {
+    const val BANNER_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    fun bannerOpacity(systemLimit: Float): Float = systemLimit.coerceIn(0f, .8f)
+
     fun windowFlags(focusableForIme: Boolean, captureStealthCollapsed: Boolean): Int {
         val base = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -23,6 +28,29 @@ internal object OverlayWindowTouchPolicy {
             base or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
     }
+}
+
+/** Reserve one composition barrier for both restoring interaction and collapsing the console. */
+internal class OverlayCaptureStealth(
+    private val compose: (() -> Unit) -> Unit,
+    private val render: (Boolean) -> Unit,
+) {
+    @Volatile private var requested = false
+
+    fun prepareRun(collapse: () -> Unit) = setCaptureStealth(false, collapse)
+
+    @Synchronized
+    fun setCaptureStealth(stealth: Boolean, prepare: (() -> Unit)? = null) {
+        // An interrupted run can leave the window out of sync with the cached request.
+        if (requested == stealth && prepare == null) return
+        requested = stealth
+        compose {
+            render(stealth)
+            prepare?.invoke()
+        }
+    }
+
+    fun onDismiss() { requested = false }
 }
 
 /**

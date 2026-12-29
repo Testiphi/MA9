@@ -34,11 +34,24 @@ internal class FrameGate<T : Any> {
         return true
     }
 
-    fun await(request: Request<T>, timeoutMs: Long, stopping: () -> Boolean = { false }): T? {
+    fun await(
+        request: Request<T>,
+        timeoutMs: Long,
+        onWait: (() -> Unit)? = null,
+        stopping: () -> Boolean = { false },
+    ): T? {
         try {
             // Cover a stop delivered just before the request was registered.
-            if (stopping()) return null
-            return if (request.ready.await(timeoutMs, TimeUnit.MILLISECONDS)) request.value else null
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            while (!stopping()) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0L) return null
+                val slice = if (onWait == null) remaining else minOf(remaining, 150_000_000L)
+                if (request.ready.await(slice, TimeUnit.NANOSECONDS)) return request.value
+                if (System.nanoTime() >= deadline || stopping()) return null
+                if (pending.get() === request) onWait?.invoke()
+            }
+            return null
         } finally {
             pending.compareAndSet(request, null)
         }

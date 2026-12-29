@@ -57,7 +57,6 @@ internal class OverlayConsoleTabs(
         fun onSelectTab(tab: ConsoleTab)
         fun onConfigMutated()
         fun onAlphaChanged(alpha: Float)
-        fun onDockPreferenceChanged()
         fun onResetDockPositions()
         fun onThemeChanged() {}
         fun getCaptureSummary(): String
@@ -103,7 +102,6 @@ internal class OverlayConsoleTabs(
             refreshTasksUi()
             refreshSettingsUi()
             actions.onAlphaChanged(config.panelAlpha)
-            actions.onDockPreferenceChanged()
             actions.onConfigMutated()
         }
     }
@@ -117,7 +115,6 @@ internal class OverlayConsoleTabs(
     private var themeSegmentHolder: LinearLayout? = null
     private var batterySegmentHolder: LinearLayout? = null
     private var conflictSegmentHolder: LinearLayout? = null
-    private var dockSegmentHolder: LinearLayout? = null
     private var alphaSegmentHolder: LinearLayout? = null
     private var settingsScrollInner: LinearLayout? = null
 
@@ -1262,34 +1259,13 @@ internal class OverlayConsoleTabs(
 
         // Card 3: Floating Window Ergonomics & Appearance
         val uiCard = makeCardContainer()
-        uiCard.addView(OverlayWidgets.makeSectionHeader(context, "浮窗形态与主题"))
+        uiCard.addView(OverlayWidgets.makeSectionHeader(context, "浮窗外观"))
 
         uiCard.addView(OverlayWidgets.makeFieldLabel(context, "界面主题"))
         val tHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         themeSegmentHolder = tHolder
         rebuildThemeSegment()
         uiCard.addView(tHolder, OverlayWidgets.vMargin(context, bottomDp = 6f))
-
-        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "开始和续跑时自动收起为"))
-        val runningDock = LinearLayout(context)
-        fun renderRunningDock() {
-            runningDock.safeRemoveAllViews()
-            runningDock.addView(OverlayWidgets.makeSegmentedControl(
-                context,
-                listOf(OverlayPrefs.DOCK_PILL to "紧凑状态胶囊", OverlayPrefs.DOCK_BALL to "贴边悬浮球"),
-                prefs.runCollapseMode,
-            ) { key ->
-                prefs.runCollapseMode = key
-                renderRunningDock()
-            })
-        }
-        renderRunningDock()
-        uiCard.addView(runningDock, OverlayWidgets.vMargin(context, bottomDp = 8f))
-        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "待命时收起为"))
-        val dHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        dockSegmentHolder = dHolder
-        rebuildDockSegment()
-        uiCard.addView(dHolder)
 
         uiCard.addView(OverlayWidgets.makeFieldLabel(context, "展开面板不透明度"))
         val aHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1417,25 +1393,6 @@ internal class OverlayConsoleTabs(
             ) { key ->
                 prefs.themeMode = key
                 actions.onThemeChanged()
-            },
-        )
-    }
-
-    private fun rebuildDockSegment() {
-        val holder = dockSegmentHolder ?: return
-        holder.safeRemoveAllViews()
-        holder.addView(
-            OverlayWidgets.makeSegmentedControl(
-                context,
-                listOf(
-                    OverlayPrefs.DOCK_PILL to "紧凑状态条",
-                    OverlayPrefs.DOCK_BALL to "贴边悬浮球",
-                ),
-                prefs.dockMode,
-            ) { key ->
-                prefs.dockMode = key
-                rebuildDockSegment()
-                actions.onDockPreferenceChanged()
             },
         )
     }

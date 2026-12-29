@@ -22,6 +22,22 @@ internal class BoundGameClient(
     }
 
     companion object {
+        const val HUAWEI_GAME = "com.aligames.kuang.kybc.huawei"
+        private val hmsCompanions = setOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket")
+
+        // Keep the actual companion identity across IPC/window events. Only the host
+        // knows the current run's binding, which may change without a window event.
+        fun windowIdentity(pkg: String?, activity: String?): String {
+            if (pkg != null && pkg in hmsCompanions && !activity.isNullOrBlank()) return pkg
+            return windowGame(pkg, activity)
+        }
+
+        fun gameForWindow(identity: String, boundGame: String): String = when {
+            identity in MAINLAND_CHANNELS -> identity
+            boundGame == HUAWEI_GAME && identity in hmsCompanions -> HUAWEI_GAME
+            else -> ""
+        }
+
         fun windowGame(pkg: String?, activity: String?): String {
             val spec = MAINLAND_CHANNELS[pkg] ?: return ""
             if (activity.isNullOrBlank()) return ""
@@ -33,8 +49,8 @@ internal class BoundGameClient(
          * International clients (GloftA9HM / GloftA9SS / GloftAKAS) are strictly excluded.
          */
         val MAINLAND_CHANNELS: Map<String, ChannelSpec> = linkedMapOf(
-            "com.aligames.kuang.kybc.huawei" to ChannelSpec(
-                pkg = "com.aligames.kuang.kybc.huawei",
+            HUAWEI_GAME to ChannelSpec(
+                pkg = HUAWEI_GAME,
                 labelZh = "华为",
                 launcherActivity = ".MainActivity",
             ),
@@ -145,8 +161,8 @@ internal class BoundGameClient(
     fun inspect(owner: Int): String {
         if (!ownerAllowed(owner)) return ""
         val current = foreground() ?: return ""
-        val pkg = current.substringBefore('/')
-        val spec = supported[pkg] ?: return ""
-        return if (current in spec.foregroundComponents && verifiedInstall(spec)) pkg else ""
+        val identity = windowIdentity(current.substringBefore('/'), current.substringAfter('/'))
+        val spec = supported[if (identity in hmsCompanions) HUAWEI_GAME else identity] ?: return ""
+        return if (verifiedInstall(spec)) identity else ""
     }
 }

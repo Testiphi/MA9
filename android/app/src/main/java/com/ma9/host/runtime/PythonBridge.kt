@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 /** Read-only inspection of the currently focused mainland game. */
 internal interface GameLifecyclePort {
-    fun inspectCurrentGame(): String
+    fun inspectCurrentGame(boundGame: String): String
 }
 
 internal class GameLifecycleGate(
@@ -26,9 +26,9 @@ internal class GameLifecycleGate(
         else -> null
     }
 
-    fun inspectCurrentGame(): String {
+    fun inspectCurrentGame(boundGame: String = ""): String {
         if (!inputBackend.isReady() || !mayInput()) return ""
-        return lifecyclePort()?.inspectCurrentGame().orEmpty()
+        return lifecyclePort()?.inspectCurrentGame(boundGame).orEmpty()
     }
 }
 
@@ -40,9 +40,11 @@ class PythonBridge(
     private val captureManager: ScreenCaptureManager,
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
+    private val boundGame: String = "",
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
+    private val actionBannerBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     private val raceInFlightChanged: (Boolean) -> Unit = {},
@@ -77,6 +79,8 @@ class PythonBridge(
                         else -> error("stopped")
                     }
                 }
+                // The timer can hide the banner while its last frame is still in flight.
+                val bannerAtRequest = actionBannerBoundsProvider()
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
                 } catch (err: IllegalStateException) {
@@ -92,7 +96,13 @@ class PythonBridge(
                 )
                 val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                     captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
-                lastRgbaBytes = frame.rgbaBytes
+                val banner = actionBannerBoundsProvider() ?: bannerAtRequest
+                val mask = banner?.let {
+                    captureManager.scaleRectToCapture(
+                        bannerDisplayRect(it), cw = frame.width, ch = frame.height,
+                    )
+                }
+                lastRgbaBytes = maskActionBanner(frame, mask)
                 inputGeometry = captureManager.frameGeometry
                 captureEpoch = epoch
                 return if (overlay == null) meta else meta + overlay
@@ -143,7 +153,7 @@ class PythonBridge(
 
         private val gameGate = GameLifecycleGate(inputBackend, ::mayInput)
 
-        fun inspectCurrentGame(): String = gameGate.inspectCurrentGame()
+        fun inspectCurrentGame(): String = gameGate.inspectCurrentGame(boundGame)
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (inputGeometry?.containsInput(x, y) != true) return false
@@ -254,6 +264,34 @@ class PythonBridge(
     }
 
     companion object {
+        // scaleRectToCapture expects display [x, y, width, height] and returns capture LTRB.
+        internal fun bannerDisplayRect(bounds: IntArray): IntArray? {
+            if (bounds.size != 4 || bounds[2] <= bounds[0] || bounds[3] <= bounds[1]) return null
+            return intArrayOf(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1])
+        }
+
+        /** Keep the original for diagnostics. The non-interactive banner never enters touch metadata. */
+        internal fun maskActionBanner(frame: ScreenCaptureManager.RgbaFrame, rect: IntArray?): ByteArray {
+            val source = frame.rgbaBytes
+            if (rect == null || rect.size != 4) return source
+            val left = maxOf(0, rect[0])
+            val top = maxOf(0, rect[1])
+            val right = minOf(frame.width, rect[2])
+            val bottom = minOf(frame.height, rect[3])
+            if (left >= right || top >= bottom) return source
+            val masked = source.copyOf()
+            for (y in top until bottom) {
+                var i = y * frame.rowStride + left * 4
+                for (x in left until right) {
+                    masked[i++] = 20
+                    masked[i++] = 24
+                    masked[i++] = 32
+                    masked[i++] = 255.toByte()
+                }
+            }
+            return masked
+        }
+
         private fun extModule() = Python.getInstance().getModule("ma9_agent.android_host_ext")
         private val configIo by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
