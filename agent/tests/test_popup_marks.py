@@ -166,6 +166,8 @@ class DefaultReplay(TestCase):
         gate.look(force_ocr=True)
         self.assertEqual(gate.press("关闭", Effect.DISMISS).verdict, Verdict.SENT)
         self.assertEqual(taps, [(1152, 144)])
+        self.assertIsNotNone(activity_notice(read(obs.frame, (*obs.rows, {"text": " "})).obs))
+        self.assertIsNone(activity_notice(read(obs.frame, (*obs.rows, {"text": "详情"})).obs))
         for cue in VETOES:
             bad = read(obs.frame, (*obs.rows, dict(word(cue, 810, 660), confidence=.05)))
             self.assertIsNone(activity_notice(bad.obs), cue)

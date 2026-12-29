@@ -11,7 +11,7 @@ from ..viewport import action_layout
 from .evidence import Observation
 from .gallery_semantics import carousel_slots
 from .gallery_ticket import _TRIAL_INTRO
-from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal
+from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal, trial_poster_tail
 from .receipt_trade import passive_trade_pairs
 
 
@@ -101,6 +101,10 @@ def wrapped_trial_rows(rows, frame):
         if (button_risk(local, (a+width//2, cy), button_rect=rect)
                 or any(_button_face(frame, cx, cy) for cx in range(a, a+width, height))):
             return ()
+    # Keep the currency noun visible when the purchase line is independently verified.
+    tail = trial_poster_tail(rows, frame)
+    if tail is not None and any(tail is part for part in parts):
+        return (tail,)
     return tuple(r for r in parts if SPEND.search(compact(r.get("text"))))
 
 

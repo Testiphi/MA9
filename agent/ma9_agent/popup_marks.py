@@ -22,7 +22,8 @@ def activity_notice(obs):
             or risk_words(obs.rows) != ("充值", "充值")):
         return None
     words = obs.evidence.words
-    if len(words) != len(obs.rows):
+    # Every readable cue must be located. Empty OCR rows carry no text.
+    if "".join(w.text for w in words).upper() != obs.text:
         return None
     cross = modal_close_evidence(frame).point
     if not cross or button_risk(obs, cross, label="X") or positive_spend_modal(obs) or _two_buttons(frame, layout):
