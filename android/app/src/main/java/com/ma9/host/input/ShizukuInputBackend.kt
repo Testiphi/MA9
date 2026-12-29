@@ -30,6 +30,13 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     companion object {
         const val REQUEST_CODE_SHIZUKU = 4109
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
+
+        // ZUI can deny the host's resolveActivity even for a visible installed package.
+        internal fun launcherCommand(pkg: String): Array<String>? {
+            val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return null
+            return arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
+                "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
+        }
     }
 
     private val appContext = context.applicationContext
@@ -505,30 +512,45 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     internal fun launchGame(pkg: String): Boolean {
-        val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return false
+        val args = launcherCommand(pkg) ?: return false
         val bound = session.get() ?: return false
         val epoch = EmergencyStopBus.captureEpoch()
         if (!enabled || bound.uid != 2000 || epoch < 0L ||
             Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return false
+        val dispatched = AtomicBoolean(false)
         return runCatching {
             BinderDeadline.call(2000L) {
-                val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
-                val info = appContext.packageManager.resolveActivity(query, 0)?.activityInfo ?: return@call false
-                if (!info.exported || "${info.packageName}/${info.name}" != entry.launcherComponent) return@call false
                 val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call false
                 if (server.uid != 2000 || !server.checkSelfPermission() || !bound.remote.ping() ||
                     !enabled || session.get() !== bound || Thread.currentThread().isInterrupted ||
                     !EmergencyStopBus.inputStillCurrent(epoch)) return@call false
-                val args = arrayOf("/system/bin/am", "start", "--user", "0", "-a", Intent.ACTION_MAIN,
-                    "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
                 val process = server.newProcess(args, null, null) ?: return@call false
+                dispatched.set(true)
                 if (!process.waitForTimeout(1500L, "MILLISECONDS")) {
                     process.destroy()
-                    return@call false
+                    // The system may already have accepted the request. Verify via foreground polling.
+                    return@call true
                 }
                 process.exitValue() == 0
             }
-        }.getOrDefault(false)
+        }.onFailure {
+            emitDiag("[启动] Shizuku 拉起异常：${(it.cause ?: it).javaClass.simpleName}")
+        }.getOrElse { dispatched.get() }
+    }
+
+    // Inspection can require several package checks. A slow read must not tear down touch input.
+    internal fun startupWindow(): String {
+        val bound = session.get() ?: return ""
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (!enabled || bound.uid != 2000 || epoch < 0L) return ""
+        return runCatching {
+            BinderDeadline.call(900L) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                    Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
+                val window = bound.remote.inspectCurrentGame().orEmpty()
+                if (enabled && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch)) window else ""
+            }
+        }.getOrDefault("")
     }
 
     override fun inspectCurrentGame(boundGame: String): String {

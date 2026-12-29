@@ -7,7 +7,7 @@ import java.io.File
 internal object GameRunStart {
     const val LANDSCAPE_REQUIRED = "未进入横屏游戏，请手动打开目标游戏，横屏后从悬浮窗重新开始"
     private const val POLL_MS = 150L
-    private const val MAX_TICKS = 100
+    private const val TIMEOUT_MS = 15_000L
 
     // The caller supplies the installed mainland channels.
     fun target(dataRoot: File, installed: List<String>, recentTarget: String? = null): String {
@@ -29,38 +29,49 @@ internal object GameRunStart {
         gameForeground: () -> Boolean,
         launch: (String) -> Boolean,
         fallback: (String) -> Boolean,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
         val fromHost = hostForeground()
         val allowed = target in BoundGameClient.MAINLAND_CHANNELS
-        var requested = fromHost && allowed && launch(target)
+        val started = nowMs()
         var observed = false
+        var requested = false
+        val retryAfter = if (fromHost) 3000L else 1500L
+        var retried = false
         var wasWide = false
-        // An accepted start may leave MA9 resumed. Retry once, never over a rotating SDK.
-        val retryAt = when {
-            !fromHost -> 10
-            requested -> 20
-            else -> 0
-        }
-        for (tick in 0..MAX_TICKS) {
-            if (stopping()) return false
+        var nextCheck = 0L
+        while (!stopping()) {
+            val elapsed = nowMs() - started
+            if (elapsed > TIMEOUT_MS) break
             val host = hostForeground()
             val wide = landscape()
-            if (!host && wide && fromHost && requested) return !stopping()
-            // A landscape desktop can remain unchanged after am start. Check the game
-            // on rotation and occasionally thereafter, not via shell on every frame.
-            val checkWindow = tick == 0 || (tick == retryAt && !observed) || (wide && (!wasWide || tick % 5 == 0))
-            if (!host && !fromHost && checkWindow && gameForeground()) {
-                observed = true
-                if (wide) return !stopping() && !hostForeground()
+            val retryDue = !retried && !observed && elapsed >= retryAfter
+            // A dispatch, a paused host and a landscape desktop are all insufficient.
+            // Remember a transition to suppress duplicate launches, never to admit a stale frame.
+            if (!host && (elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
+                nextCheck = elapsed + 750L
+                val focused = gameForeground()
+                if (stopping() || nowMs() - started > TIMEOUT_MS) return false
+                if (focused) {
+                    observed = true
+                    // A binder read may span a rotation. Revalidate before handing off capture.
+                    if (wide && !hostForeground() && landscape()) return !stopping()
+                }
             }
             wasWide = wide
-            if (tick == retryAt && !observed && (!requested || host)) {
-                if (allowed && !stopping() && fallback(target)) requested = true
-                if (!requested) return false
+            if (!observed && !retried) {
+                if (!allowed || stopping()) return false
+                if (!requested) requested = launch(target)
+                if (!requested || retryDue) {
+                    retried = true
+                    if (stopping()) return false
+                    val dispatched = fallback(target)
+                    if (!dispatched && !requested) return false
+                }
             }
-            if (tick == MAX_TICKS) break
+            if (elapsed >= TIMEOUT_MS || stopping()) break
             sleep(POLL_MS)
         }
         return false
