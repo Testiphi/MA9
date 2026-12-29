@@ -475,14 +475,27 @@ def selected_zero_gallery(frame, words, images):
 def selected_claim_tile(frame, words, directory, point, badge, *, button_rect=None):
     """Bind a yellow claim to the selected underline and loot art in the same column."""
     from .screen_evidence import Evidence, only
+    from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
 
     rows = Evidence.for_frame(words, frame)
     x, y = point
     h, w = frame.shape[:2]
-    if (not badge or "活动规则" not in rows.all_text or "每日车辆战利品" not in rows.all_text
-            or re.search("俱乐部奖励|单人奖励|过期|已结束|已截止|已关闭", rows.all_text)
-            or not _live_loot_clock(rows, badge) or not 90 <= x <= w-90):
+    if ("活动规则" not in rows.all_text or "每日车辆战利品" not in rows.all_text
+            or re.search("俱乐部奖励|单人奖励", rows.all_text) or not 90 <= x <= w-90):
         return None
+    if badge is not None:
+        if not _live_loot_clock(rows, badge) or re.search("过期|已结束|已截止|已关闭", rows.all_text):
+            return None
+    else:
+        # Prior club rewards have neither a timer nor a ticket badge. A missing
+        # template must not turn a printed fare or an unreadable live card into one.
+        layout = layout_of_frame(frame)
+        band = layout.bounds_ltrb_to_canvas((70, 100, 480, 210), "left")
+        for word in rows.region(band, 0):
+            if (SPEND.search(word.text) or PRICE_OR_CONFIRMATION.search(word.text)
+                    or re.search(r"小时|分钟?|秒|[1-9]\d*票", word.text)
+                    or re.fullmatch(r"[今令又A票]?[1-9]\d*", word.text)):
+                return None
     if button_rect is not None:
         left, top, width, height = button_rect
         if not (left <= x < left+width and top <= y < top+height):
@@ -497,19 +510,21 @@ def selected_claim_tile(frame, words, directory, point, badge, *, button_rect=No
     bar = cv2.inRange(frame[y+18:], (0, 180, 120), (105, 255, 235))
     lines = cv2.connectedComponentsWithStats(bar)[2][1:].tolist()
     line = only((a, b+y+18, width, height) for a, b, width, height, n in lines
-                if 110 <= width <= 330 and 3 <= height <= 16 and n > .65*width*height
-                and abs(a+width/2-x) < width*.2)
-    if not line:
+                if 110 <= width <= 330 and 3 <= height <= 16 and n > .65*width*height)
+    if not line or abs(line[0]+line[2]/2-x) >= line[2]*.22:
         return None
     scale = max(h/720, layout_of_frame(frame).active_width/1280)
     scales = tuple(dict.fromkeys(round(s*k, 3) for s in (1., scale**.5, scale) for k in (1., 1.125)))
     bounds = (max(0, x-125), max(0, y-round(225*scale)), min(w, x+125), y-35)
     hit = template_peak(frame, directory, "promo_loot_card", bounds, scales=scales)
-    if not hit or hit.score < .88 or abs(hit.center[0]-x) > 28:
+    if not hit or hit.score < .88 or abs(hit.center[0]-x) > 30:
         return None
     cx, cy = hit.center
+    samples = ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (line[1],x-70,140,4))
+    if badge is None:
+        return samples
     bx, by = badge
-    return ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (line[1],x-70,140,4), (by-18,bx-30,60,36))
+    return (*samples, (by-18,bx-30,60,36))
 
 
 def gallery_ticket(frame, directory):
@@ -1271,14 +1286,27 @@ def _empty_cup_counter(canvas, rows, directory, rect, center, dy, reread):
 
 
 def _cup_model_from_line(canvas, rows, rect, vehicles, grade, original, reread):
-    """Require two exact catalogue hits from the full condition and the isolated model."""
+    """Resolve overlapping boxes or independently reread a single condition line."""
     from .screen_evidence import Evidence, only
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 
-    if (not callable(reread) or identify(original, vehicles) or not original.isascii()
-            or len(vehicle_key(original)) < 6):
+    if identify(original, vehicles) or not original.isascii() or len(vehicle_key(original)) < 6:
         return None
-    src = only(Evidence.for_frame(rows, canvas).region(rect, 0))
+    words = list(Evidence.for_frame(rows, canvas).region(rect, 0))
+    # A box ending at the colon may duplicate the first stroke of the next
+    # box. Only discard a single letter when the model boxes overlap it.
+    if len(words) >= 2 and all(w.score >= .85 for w in words):
+        head = only(w for w in words if re.fullmatch(r"使用该车辆赢得比赛:[A-Za-z]", w.text))
+        if head and original.startswith(head.text[-1]):
+            right = head.x+head.width/2
+            first = only(w for w in words if w != head and abs(w.y-head.y) <= 6
+                         and 0 <= right-(w.x-w.width/2) <= head.height)
+            if first and original[1:].startswith(first.text):
+                car = identify(original[1:], vehicles, grade)
+                return car if car and len(car.split()) > 1 else None
+    if not callable(reread):
+        return None
+    src = only(words)
     if not src or src.score < .85 or src.height > 37:
         return None
     x, y, r, b = rect

@@ -1,7 +1,4 @@
-"""Zero-ticket daily.loot: approach the event, choose a car, launch, drive and settle.
-
-Only launch may start a race. Uncertain starts go through reconciliation.
-"""
+"""Zero-ticket daily.loot. Only launch may start a race."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -20,19 +17,16 @@ from .nav import make_navigate_state
 from .recovery import Fault, FaultError
 
 F = frozenset
+_APPROACH_BUDGET = Budget(260, inputs=40)
 
 
 class LootPort(Protocol):
     """Host activities for ``LOOT_CHART``. None of these may press Start."""
 
     def seek_gallery(self) -> bool: ...
-
     def recenter_gallery(self) -> bool: ...
-
     def choose(self, run: Run) -> PickerResult: ...
-
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
-
     def on_settled(self, facts: Mapping[str, Any]) -> None: ...
 
 
@@ -89,22 +83,29 @@ class LootRound:
 
 
 def at_daily_gallery(run: Run, now) -> Any:
-    # Returning from a swipe opens a new chart budget. Bound the whole search as well.
-    if isinstance(getattr(run, "memo", None), LootRound) and hasattr(run, "clock"):
+    memo = getattr(run, "memo", None)
+    # Bound the whole search across swipes and confirmed returns from rewards.
+    if isinstance(memo, LootRound) and hasattr(run, "clock"):
         at = run.clock.monotonic()
-        if run.memo.gallery_since is None:
-            run.memo.gallery_since = at
-        elif at - run.memo.gallery_since > 210:
+        if memo.gallery_since is None:
+            memo.gallery_since = at
+        elif at - memo.gallery_since > _APPROACH_BUDGET.seconds:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
+    if isinstance(memo, LootRound) and getattr(now, "page", None) == "daily_gallery":
+        revealed = memo.reveal_attempts
+        memo.reveal_attempts, memo.reveal_sample = 0, None
+        # Leave room for preview, claim, reveal and receipt on the next card.
+        if revealed and run.inputs + 4 > _APPROACH_BUDGET.inputs:
+            return Go("approach")
     if "blue_tokens" in now.facts or "coins" in now.facts:
         run.purse.read(now.facts)
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "战利品入口" in controls:
-        memo = getattr(run, "memo", None)
         if memo is not None:
-            memo.preview_uncertain = False
+            memo.preview_requested = memo.preview_uncertain = False
+            memo.preview_retries = 0
             memo.preview_uncertain_at = None
         if controls["战利品入口"].label != "进入":
             return Press("战利品入口", Effect.OPEN)
@@ -152,7 +153,7 @@ def at_daily_gallery(run: Run, now) -> Any:
         return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")
-    # First scan for unique artwork. Inspect other bodies on the return pass only.
+    # Inspect other bodies on the return pass only.
     if getattr(getattr(run.memo, "port", None), "searching_art", False) is True and run.memo.gallery_sweeps < 5:
         return Go("gallery_seek") if run.streak >= 2 else Wait("gallery_settling")
     if preview := next_preview(run, now):
@@ -184,7 +185,7 @@ def seek_gallery(run: Run) -> Any:
             return Fail(Fault.HOST, blocked)
         if getattr(getattr(memo.port, "_sweep", None), "unconfirmed", False) is True:
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
-        return Finish("missing", dict(reason="daily_loot_unavailable"))
+        return Fail(Fault.TRANSIENT, "loot_card_not_found")
     return Go("approach")
 
 
@@ -438,9 +439,9 @@ def _loot_approach() -> State:
         ),
         pages=_LOOT_ALL_MENUS,
         waits=F({"matching", "loading", "race"}),
-        exits=F({"hub", "gallery_seek", "choose", "entry_wait"}),
+        exits=F({"hub", "gallery_seek", "choose", "entry_wait", "approach"}),
         extra_effects=SETTLE_EFFECTS,
-        budget=Budget(150, inputs=20),
+        budget=_APPROACH_BUDGET,
     )
     return replace(state, on=dict(state.on, menu=at_loot_approach_menu(state.on["menu"])),
                    next_probes={"loot_hub": _AFTER_HUB})
@@ -521,7 +522,7 @@ LOOT_STATES = {
 LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3))
 
 LOOT_CHART = Chart("daily_loot", "approach", LOOT_STATES, LOOT_INTERRUPTS,
-                   reconcile="reconcile", taken="conflict", visits=16)
+                   reconcile="reconcile", taken="conflict", visits=24)
 
 
 class LootJob:
