@@ -1,6 +1,7 @@
 """Geometry and negative evidence for the classic MP vehicle grid."""
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import re
 
@@ -9,10 +10,29 @@ from .car_slots import stationary
 from .models import League
 from .vehicle_screen import car_row_tops
 from .viewport import layout_of_frame
-from .mp_card_screen import is_owned_filter_enabled_visual, is_blueprint_modal_open
+from .mp_card_screen import MPCardVisual, is_owned_filter_enabled_visual, is_blueprint_modal_open
 from .mp_classic_screen import selected_league
 from .screen_evidence import Evidence, center, compact, only
 from .screen_risk import SPEND, price_near, risk_words, spend_text, store_grid
+
+
+def _photo_cards(view):
+    """Bind the tap and the stationary-patch proof to the same measured car body."""
+    cards = []
+    for card in view["cards"]:
+        # Gold-max cards have no blueprint shortcut. Preserve their established
+        # body point for the numbered-slot handoff.
+        if isinstance(card, MPCardVisual) and card.fully_visible and not card.gold_max:
+            x, y, w, h = card.box
+            card = replace(card, safe_target=(x + round(.34*w), y + round(.61*h)))
+        cards.append(card)
+    return dict(view, cards=cards)
+
+
+def scan_classic_viewport(frame, **kwargs):
+    from .mp_card_screen import scan_mp_viewport
+
+    return _photo_cards(scan_mp_viewport(frame, **kwargs))
 
 
 def grid_reference(frame, rows, *, suspect=False):
@@ -182,7 +202,7 @@ def validated_view(frame, view, rows, tier, offset):
     for t, x in league_markers(frame, rows):
         if t != tier or abs(x+BADGE_OFFSET-(FIRST-offset)) > 10:
             dividers.add(x)
-    return dict(view, dividers=sorted(dividers))
+    return dict(_photo_cards(view), dividers=sorted(dividers))
 
 
 def reverse_shorter(tier, ordinal, columns):

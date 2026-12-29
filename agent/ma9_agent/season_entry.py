@@ -9,13 +9,14 @@ Never relies on hardcoded card ordinal positions in the ``赛季赛事`` left si
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
 
 import cv2
 
 from . import daily_event_screen as screen
 from .daily_loot import guard_reason, require
+from .screen_evidence import Evidence
 from .screen_risk import event_menu_warning
 from .viewport import action_layout, layout_of_frame, try_to_height_720p
 from .navigation import navigation_template, route
@@ -122,11 +123,20 @@ def hero_button(canvas, rows, layout, *, domination=False):
         if label not in ("开始", "进入"):
             return None
         low, high, minimum = (0, 210, 150), (90, 255, 255), .75
+    point = layout.point_to_canvas((1100, 532), "right", v_anchor="bottom")
     x, y, r, b = area((1017, 510, 1181, 551))
+    if layout.is_ultrawide and not domination:
+        # The wide button moves inwards. Verify the same green area around its actual label.
+        hit = Evidence.for_frame(rows, canvas).unique(area((1000, 495, 1198, 566)), {label}, .82)
+        if not hit:
+            return None
+        if max(abs(a-b) for a, b in zip(hit.point, point)) > 8:
+            cx, cy = point = hit.point
+            x, y, r, b = cx-82, cy-20, cx+82, cy+21
     patch = canvas[y:b, x:r]
     if patch.shape != (41, 164, 3) or float((cv2.inRange(patch, low, high) > 0).mean()) < minimum:
         return None
-    return label, layout.point_to_canvas((1100, 532), "right", v_anchor="bottom")
+    return label, point
 
 
 def is_mp_weekend_showdown(rows: list[dict], *, frame=None) -> bool:
@@ -166,10 +176,24 @@ def match_catalog_car(raw_title: str, vehicles: Iterable[dict], target_car: str 
     return car
 
 
+def overview_area(rows, layout, rect):
+    """Locate the header from its aligned progress label and percentage, independent of cutouts."""
+    if layout.is_ultrawide or layout.safe_inset_left > layout.active_left:
+        plain = replace(layout, safe_inset_left=0)
+        scale = screen.overview_scale(rows, plain)
+        area = plain.bounds_ltrb_to_canvas((45, 75, 340, round(170*scale)), "left")
+        words = tuple(Evidence.read(rows).region(area, .78))
+        labels = [w.x for w in words if w.text == "进程"]
+        values = [w.x for w in words if w.text.endswith("%")]
+        if len(labels) == len(values) == 1 and abs(labels[0]-values[0]) <= 18*scale:
+            layout = replace(layout, safe_inset_left=max(0, round(labels[0] - 120*scale)))
+    return screen.overview_area(rows, layout, rect)
+
+
 def featured_vehicle(rows, layout, vehicles, *, overview=False, target=None):
     """Read the header without binding a vehicle or writing a resume file."""
     rect = (172, 68, 535, 152) if overview else (142, 72, 535, 160)
-    area = screen.overview_area(rows, layout, rect) if overview else layout.bounds_ltrb_to_canvas(rect, "left")
+    area = overview_area(rows, layout, rect) if overview else layout.bounds_ltrb_to_canvas(rect, "left")
     raw = screen.text_in(rows, area, .72)
     return match_catalog_car(raw, vehicles, target_car=target)
 
@@ -192,13 +216,15 @@ def observe_hero(
     # A stretched hero starts beyond the expanded sidebar. Keep its title and subtitle together.
     left = round(layout.canvas_width * .325) if layout.is_ultrawide else 440
     width = 610 if layout.is_ultrawide else 470
-    area = layout.bounds_ltrb_to_canvas((left, 82, left + width, 162), "left", v_anchor="top")
+    sub_area = layout.bounds_ltrb_to_canvas((left, 155, left + width - 260, 238), "left", v_anchor="top")
+    subtitles = [y for y, _, text in screen.region(rows, sub_area, .82) if text in allowed_subs]
+    bottom = round(subtitles[0] - 12) if layout.is_ultrawide and len(subtitles) == 1 else 162
+    area = layout.bounds_ltrb_to_canvas((left, 82, left + width, bottom), "left", v_anchor="top")
     raw_hero = screen.text_in(rows, area, 0.80)
     car = match_catalog_car(raw_hero, vehicles, target_car=target_car)
     if not car:
         return None
-    area = layout.bounds_ltrb_to_canvas((left, 155, left + width - 260, 238), "left", v_anchor="top")
-    sub = screen.text_in(rows, area, 0.82)
+    sub = screen.text_in(rows, sub_area, 0.82)
     matched_sub = next((s for s in allowed_subs if s in sub), None)
     if not matched_sub:
         return None
@@ -208,6 +234,38 @@ def observe_hero(
     if not button:
         return None
     return SeasonHeroObservation(car=car, subtitle=matched_sub, cta=button[0], cta_point=button[1])
+
+
+def _sidebar_bounds(layout):
+    """Interior of the thumbnail rail, excluding the header, hero and bottom tabs."""
+    left = round(layout.x_to_canvas(42, "left"))
+    right = round(layout.x_to_canvas(382, "left"))
+    if layout.is_ultrawide:
+        # The rail expands with the active viewport. The hero has its own anchor.
+        right = round(layout.x_to_canvas(.32 * layout.active_width, "left"))
+    return left, 95, right, round(layout.y_to_canvas(585, "bottom"))
+
+
+def _sidebar_drag(layout):
+    left, top, right, bottom = _sidebar_bounds(layout)
+    x = (left + right) // 2
+    margin = round((bottom - top) * .16)
+    return (x, top + margin), (x, bottom - margin)
+
+
+def _scroll_sidebar(s, start, end):
+    """Send one complete gesture on accessibility, which cannot stream drag contacts."""
+    from types import SimpleNamespace
+    from .engine.canvas_gestures import swipe_canvas
+
+    ctrl = getattr(getattr(getattr(s, "ctx", None), "tasker", None), "controller", None)
+    if getattr(ctrl, "supports_multitouch", True) is not False or not hasattr(ctrl, "post_swipe"):
+        return s.swipe(start, end, 480)
+    s.check()
+    s._frame_valid = False
+    s.record("swipe", start=start, end=end)
+    require(swipe_canvas(SimpleNamespace(context=s.ctx), start, end, 480), "滑动失败")
+    s.read(1.05)
 
 
 def find_sidebar_card(
@@ -225,10 +283,7 @@ def find_sidebar_card(
         return None
     veh_tuple = tuple(vehicles)
     layout = layout_of_frame(frame)
-    left, top, right, bottom = layout.bounds_ltrb_to_canvas((35, 95, 395, 585), "left", v_anchor="top")
-    if layout.is_ultrawide:
-        right = max(right, round(layout.canvas_width * .325) + layout.safe_inset_left)
-    bottom = round(layout.y_to_canvas(585, "bottom"))
+    left, top, right, bottom = _sidebar_bounds(layout)
     sub_hits: list[tuple[float, str]] = []
     for r in rows:
         if r.get("confidence", 0.0) < 0.78:
@@ -259,11 +314,11 @@ def find_sidebar_card(
     candidates: list[tuple[str, tuple[int, int]]] = []
     for sub_cy, _sub in sub_hits:
         # Card title lines sit 25..95 px above the mode subtitle within the same left card.
-        raw_title = screen.text_in(rows, (left+5, max(60, int(sub_cy - 98)), right+10, int(sub_cy - 10)), 0.75)
+        raw_title = screen.text_in(rows, (left, max(60, int(sub_cy - 98)), right, int(sub_cy - 10)), 0.75)
         car = match_catalog_car(raw_title, veh_tuple, target_car=target_car)
         if car:
             tap_y = max(95, min(bottom-10, int(round(sub_cy + 16))))
-            candidates.append((car, ((left+right)//2 if layout.is_ultrawide else left+177, tap_y)))
+            candidates.append((car, ((left+right)//2, tap_y)))
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1 and target_car:
@@ -274,8 +329,8 @@ def find_sidebar_card(
 
 
 def _sidebar_strip(frame):
-    layout = layout_of_frame(frame)
-    return frame[75:round(layout.y_to_canvas(585, "bottom")), round(layout.x_to_canvas(42)):round(layout.x_to_canvas(402))]
+    left, top, right, bottom = _sidebar_bounds(layout_of_frame(frame))
+    return frame[top:bottom, left:right]
 
 
 def open_season_event(
@@ -300,8 +355,7 @@ def open_season_event(
         return None
     folder = s.images / "navigation/home/season"
     unconfirmed = switches = 0
-    upper = layout.point_to_canvas((210, 160), "left", v_anchor="top")
-    lower = layout.point_to_canvas((210, 520), "left", v_anchor="bottom")
+    upper, lower = _sidebar_drag(layout)
     previous_action = None
     scroll_dir = -1  # -1 = swipe up (scroll down list), +1 = swipe down (scroll up list)
     reversals = 0
@@ -354,8 +408,7 @@ def open_season_event(
                 s.read(1.8)
                 for _ in range(8):
                     require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
-                    require(not guard_reason(s.frame, s.rows) or (inside_predicate and inside_predicate()),
-                            f"进入{hero.subtitle}时检测到异常提示")
+                    require(not guard_reason(s.frame, s.rows), f"进入{hero.subtitle}时检测到异常提示")
                     if inside_predicate is None or inside_predicate():
                         return hero.car
                     s.read(0.55)
@@ -399,10 +452,8 @@ def open_season_event(
             prev_strip = None
             continue
         prev_strip = before_strip
-        if scroll_dir < 0:
-            s.swipe(lower, upper, 480)
-        else:
-            s.swipe(upper, lower, 480)
+        start, end = (lower, upper) if scroll_dir < 0 else (upper, lower)
+        _scroll_sidebar(s, start, end)
 
     if unconfirmed:
         raise SeasonBoundary()

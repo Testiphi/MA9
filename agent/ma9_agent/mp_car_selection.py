@@ -23,16 +23,15 @@ from .viewport import full_frame_roi, layout_of_frame
 from .mp_classic_screen import (
     MP_DETAIL_TD_ON_TAP_720P,
     league_tab_point,
-    MP_BLUEPRINT_CLOSE_TAP_720P,
     MP_SAFE_SWIPE_Y_720P,
     MPDetailStatus,
     selected_league,
     read_mp_detail_status, detail_fuel_rows,
 )
+from .mp_slot_screen import scan_classic_viewport as scan_mp_viewport
 from .mp_card_screen import (
     MPCardVisual,
     _norm_car_key,
-    scan_mp_viewport,
     filter_cards_left_of_divider,
     is_owned_filter_enabled_visual,
     is_blueprint_modal_open,
@@ -41,6 +40,7 @@ from .mp_card_screen import (
 from .mp_detail_match import (detail_identity, detail_score_field, position_title, _unique_model_label, performance_gate, rolling_title,
                               exact_make_reread, clipped_make_proof, list_make_candidate, model_glyph_evidence, list_glyph_hint)
 from .common_popups import classify_common_popup, is_modal_top_bar_dimmed
+from .popup_vision import find_modal_pink_close_x
 from .models import League
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
 from .selection_runtime import _context_layout, frame_of, ocr_roi
@@ -177,24 +177,32 @@ def _recover_from_blueprint_modal(
     frame: np.ndarray,
     *,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
+    ocr_fn=ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
 ) -> np.ndarray:
-    """If a swipe accidentally opened the blueprint info modal, close it and recapture."""
-    if is_blueprint_modal_open(frame, bgr=True):
-        _tap(context, *layout_of_frame(frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center"))
+    """Never infer a close target from a pink patch or from the card's old position."""
+    from .engine.common_pages import blueprint_panel
+    from .engine.evidence import Observation
+
+    if _is_stopping(context) or selected_league(frame) is not None or not find_modal_pink_close_x(frame):
+        return frame
+    rows = ocr_fn(context, frame, full_frame_roi(frame))
+    panel = blueprint_panel(Observation(1, 0., frame, tuple(rows)))
+    if panel and (close := panel.controls.get("关闭")) and _tap(context, *close.point):
         sleep(0.75)
         return capture_fn(context)
     return frame
 
 
-def _return_to_list(context, frame, capture_fn, sleep):
+def _return_to_list(context, frame, capture_fn, sleep, ocr_fn=ocr_roi):
     for attempt in range(2):
         if _is_stopping(context):
             return False
         if attempt:
             frame = capture_fn(context)
-        if is_blueprint_modal_open(frame, bgr=True):
-            point = layout_of_frame(frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center")
+        if is_blueprint_modal_open(frame, bgr=True) or find_modal_pink_close_x(frame):
+            _recover_from_blueprint_modal(context, frame, capture_fn=capture_fn, sleep=sleep, ocr_fn=ocr_fn)
+            point = None
         elif selected_league(frame) is None:
             point = back_arrow_point(frame)
         else:
@@ -562,6 +570,12 @@ def select_mp_car_smart(
         )
         if stopped:
             return "stopped"
+        if not det.playable and is_modal_top_bar_dimmed(det_frame):
+            after = _recover_from_blueprint_modal(context, det_frame, capture_fn=capture_fn,
+                                                  ocr_fn=ocr_fn, sleep=sleep)
+            if after is not det_frame:
+                # A closed panel invalidates both the sampled grid and any slot offset.
+                return "position_obstructed" if position_probe else "viewport_shifted"
         if slot_model and (not det.playable or not det.fuel_cur):
             return "position_detail_changed"
         if not det.playable and is_modal_top_bar_dimmed(det_frame) and not is_blueprint_modal_open(det_frame):
@@ -729,7 +743,7 @@ def select_mp_car_smart(
         ):
             card_counts["uncertain_detail"] += 1
         if is_blueprint_modal_open(det_frame, bgr=True) or selected_league(det_frame) is None:
-            if not _return_to_list(context, det_frame, capture_fn, sleep):
+            if not _return_to_list(context, det_frame, capture_fn, sleep, ocr_fn):
                 return dict(status="stopped" if _is_stopping(context) else "detail_back_failed",
                             starts_race=False, league=league_label, attempts=attempts, star_up_skips=star_up_skips)
         return None

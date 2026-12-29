@@ -907,7 +907,6 @@ def clipped_trade_exit(frame, rows, stamps):
 
 
 class Season(DailyEvents):
-
     reject_stale_hud = True
     # The reward animation briefly flashes the stage before opening a pack.
     receipt_frames = 85
@@ -2379,7 +2378,8 @@ class Season(DailyEvents):
             self.record("report_unavailable", reason=str(exc))
 
     def overview_area(self, rect):
-        return screen.overview_area(self.rows, self.layout(), rect)
+        from .season_entry import overview_area
+        return overview_area(self.rows, self.layout(), rect)
 
     def overview(self):
         self.safe()

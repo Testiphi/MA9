@@ -204,9 +204,32 @@ def home(obs: Observation, root: Path | None = None, *, read_line=None):
     return PageRead(ident, dict(page_wallet(obs, obs.once(_wallet), read_line), active_tab=active), controls)
 
 
+def blueprint_panel(obs: Observation):
+    """Only a verified exit belongs to the source list. Keep every offer as risk evidence."""
+    from ..popup_vision import find_modal_pink_close_x
+    from .menu_evidence import _two_buttons, button_risk, positive_spend_modal
+
+    if obs.frame is None or not any("从哪里能获得" in w.text and w.score >= .80
+                                    for w in obs.evidence.words):
+        return None
+    layout = layout_of_frame(obs.frame)
+    if (not any(w.score >= .80 and re.search("图纸|卡牌|升星|商店礼包", w.text) for w in obs.evidence.words)
+            or obs.once(positive_spend_modal) or _two_buttons(obs.frame, layout)):
+        return None
+    controls = _back(obs)
+    point = find_modal_pink_close_x(obs.frame)
+    if (point and point[0] >= layout.x_to_canvas(1030, "center") and point[1] <= 200
+            and not button_risk(obs, point, label="X")):
+        controls["关闭"] = _icon("X", point)
+    if controls:
+        return PageRead(("图纸来源",), dict(subpage="图纸来源", nav_node="menu.subpage"), controls)
+
+
 def menu(obs: Observation, root: Path | None = None, *, read_line=None):
     from .nav.pages import classify_menu_subpage
 
+    if "从哪里能获得" in obs.text:
+        return obs.once(blueprint_panel)
     controls = {**_back(obs), **_home(obs, root)}
     if obs.word("辅助车任务", (40, 68, 560, 216), anchor="stretch"):
         from .menu_evidence import button_risk, positive_spend_modal
