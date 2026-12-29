@@ -2,78 +2,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import re
 
 from .gauntlet_controls import center, credible
 from .gauntlet_guard import Halt, compact, require_clear
 from .gauntlet_mobile_ledger import verify_visible_wallet
-from .mp_hub import read_hub, selected_tab_fractions
-from .screen_evidence import Evidence, only
+from .screen_risk import risk_words
 from .selection_runtime import ocr_roi
+from .viewport import try_to_height_720p
 
 
 def ranked_ocr(context, frame, roi):
-    """Use label centrelines for the legacy full-box zone gate on a verified MP hub."""
-    from .duel_home_zone import ZONE_LABELS, _LEFT_ANCHOR_BOUNDS, _RIGHT_ANCHOR_BOUNDS, _ZONE_LINE_BOUNDS
-    from .viewport import action_layout, full_frame_roi
-
-    rows = ocr_roi(context, frame, roi)
-    if roi != full_frame_roi(frame) or not any(r.get("text") in {"对决", "擂台"} for r in rows):
-        return rows
-    layout = action_layout(frame)
-    if not layout:
-        return rows
-    ev = Evidence.for_frame(rows, frame)
-    hub = read_hub(ev, frame)
-    if not hub or not hub.world:
-        return rows
-    white, neighbor = selected_tab_fractions(frame)
-    if white < .80 or neighbor > .35:
-        return rows
-    x, y = hub.arena.point
-    zone = only(w for w in ev.region((x-140, y, x+141, y+80), 0)
-                if w.text.startswith("赛区") or w.text in {"V", "IV", "VI", "V1"})
-    if (not zone or zone.text not in ZONE_LABELS or zone.score < .90
-            or abs(zone.x - x) > 24 or not 21 <= zone.y - y <= 55):
-        return rows
-    # Preserve the physical centre, width, confidence and every non-anchor row, including prices.
-    bounds = {"世界系列赛": _LEFT_ANCHOR_BOUNDS, hub.arena.text: _RIGHT_ANCHOR_BOUNDS, zone.text: _ZONE_LINE_BOUNDS}
-    result = []
-    for row in rows:
-        if row.get("text") in bounds and Evidence.for_frame([row], frame).words:
-            _, top, _, bottom = layout.bounds_ltrb_to_canvas(bounds[row["text"]], "center", v_anchor="center")
-            x, y, w, h = row["box"]
-            trim = max(0, top-y, y+h-bottom)
-            if 2*trim >= h:
-                return rows
-            label = "对决" if row["text"] == "擂台" else row["text"]
-            row = dict(row, text=label, box=[x, y+trim, w, h-2*trim])
-        result.append(row)
-    return result
+    """Preserve source boxes, including price evidence. Hub readers project them with the frame."""
+    return ocr_roi(context, frame, roi)
 
 
 def _home_rank(sample, target):
-    from .duel_home_zone import duel_home_rank
-    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
+    from .duel_home_zone import home_badge
 
-    ev = Evidence.for_frame(sample.words, sample.frame)
-    hub = read_hub(ev, sample.frame)
-    x, y = target
-    if not hub or hub.arena.point != target or hub.arena.text != "对决":
-        return None, y
-    pitch = (hub.arena.x - hub.left.x) / len(hub.centers)
-    if .60 * pitch <= 171 + 16:
-        return duel_home_rank(sample.frame, sample.words, target), y-170
-    # Expanded cards place the badge about 60% of one column pitch above the title.
-    cy = y - round(.60 * pitch)
-    badge = only(ev.region((x-119, cy-30, x+120, y-142), 0))
-    if (not badge or badge.score < .90 or abs(badge.x-x) > 27 or abs(badge.y-cy) > 16
-            or risk_words(sample.words) or PRICE_OR_CONFIRMATION.search(ev.all_text)):
-        return None, cy
-    cy = round(badge.y)
-    if badge.text in ("未取得排名", "UNRANKED"):
-        return "unranked", cy
-    return (badge.text if re.fullmatch(r"第[1-9][0-9]{0,5}名", badge.text) else None), cy
+    return home_badge(sample.frame, sample.words, target)
 
 
 def _same_unranked_badge(frames, box):
@@ -94,19 +40,25 @@ def _ranked_home_pair(first, before, second, after, *, qualification=False):
     from .gauntlet_daily_fsm import GauntletScreenState
     from .vision import stable_control
 
-    target = before.home_duel_target
-    if (not target or before.popup or after.popup
+    if risk_words(first.words) or risk_words(second.words):
+        raise Halt("擂台入口存在消费或中断提示，已停止")
+    target, other_target = before.home_duel_target, after.home_duel_target
+    if (not target or not other_target or before.popup or after.popup
             or before.screen is not GauntletScreenState.HOME_DUEL_CARD or after.screen is not before.screen
             or before.selected_zone not in ("五区", "四区") or before.selected_zone != after.selected_zone
             or before.home_layout_mode not in ("2_card", "3_card", "4_card")
-            or before.home_layout_mode != after.home_layout_mode or target != after.home_duel_target
+            or before.home_layout_mode != after.home_layout_mode or first.frame.shape != second.frame.shape
             or not qualification and (None in (first.blue, first.coins)
                                       or (first.blue, first.coins) != (second.blue, second.coins))):
         raise Halt("擂台入口或赛区未连续确认")
     rank, cy = _home_rank(first, target)
     x, y = target
-    other, other_y = _home_rank(second, target)
-    frames = first.frame, second.frame
+    other, other_y = _home_rank(second, other_target)
+    # OCR centre jitter is tolerated only for a no-input stop, never a qualification or ranked entry.
+    if target != other_target and (qualification or rank != "unranked"
+                                   or max(abs(x-other_target[0]), abs(y-other_target[1])) > 3):
+        raise Halt("擂台入口或赛区未连续确认")
+    frames = tuple(try_to_height_720p(s.frame)[0] for s in (first, second))
     if (not rank or other != rank or abs(other_y-cy) > 4
             or not stable_control(frames, (y-16, x-30, 60, 32))):
         raise Halt("未连续确认擂台排名，未进入或提交资格赛")

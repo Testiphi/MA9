@@ -153,12 +153,36 @@ def adjacent_countdown(before: str, after: str, elapsed: float) -> bool:
     return units(old) - 1 == units(new) > 0
 
 
+def hub_canvas(frame, rows):
+    """Project source pixels and absolute OCR boxes together, preserving every risk label."""
+    from dataclasses import replace
+    from .screen_evidence import center
+    from .viewport import try_to_height_720p
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or canvas.shape == frame.shape:
+        return frame, rows
+    sx, sy = layout.raw_per_canvas_pixel
+    if isinstance(rows, Evidence):
+        words = tuple(replace(w, x=w.x/sx, y=w.y/sy, width=w.width/sx, height=w.height/sy)
+                      for w in rows.words)
+        return canvas, Evidence(words, rows.all_text)
+    projected = []
+    for row in rows:
+        if isinstance(row, dict) and center(row.get("box"), max_width=layout.raw_width, max_height=layout.raw_height):
+            x, y, w, h = row["box"]
+            row = dict(row, box=[x/sx, y/sy, w/sx, h/sy])
+        projected.append(row)
+    return canvas, projected
+
+
 def _hub_context(rows, frame=None) -> tuple[Evidence, int, int, int]:
     """Return ``(evidence, dx_center, dy_center, dy_bottom)`` for 16:9, 20:9, and 16:10/3:2."""
     if frame is not None and getattr(frame, "ndim", 0) == 3:
-        layout = ViewportLayout.from_frame(frame)
+        frame, rows = hub_canvas(frame, rows)
+        layout = action_layout(frame) or ViewportLayout.from_frame(frame)
         ev = rows if isinstance(rows, Evidence) else Evidence.for_frame(rows, frame)
-        dx = layout.active_left + (layout.active_width - 1280) // 2
+        dx = int(layout.x_to_canvas(0, "center"))
         return ev, dx, layout.extra_height // 2, layout.extra_height
 
     if isinstance(rows, Evidence):

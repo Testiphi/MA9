@@ -21,7 +21,7 @@ from .popup_vision import (
     is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, never_show_label,
     pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, season_welcome_notice, star_notice_later,
 )
-from .screen_evidence import confidence, merged as raw_text
+from .screen_evidence import Evidence, back_arrow_point, confidence, merged as raw_text
 from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows, daily_loot_bg_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
@@ -38,9 +38,14 @@ class PopupObservation:
     """A fresh object for every image. No evidence survives a capture or a tap."""
 
     def __init__(self, frame, words, *, bgr=True, min_confidence=.55):
+        words = [w for w in words if isinstance(w, dict)]
+        if (frame is not None and any(w.get("text") == "世界系列赛" for w in words)
+                and any(w.get("text") in ("对决", "擂台") for w in words)):
+            from .mp_hub import hub_canvas
+            frame, words = hub_canvas(frame, words)
         self.frame, self.bgr = frame, bgr
         self.layout = layout_of_frame(frame)
-        self.raw = [w for w in words if isinstance(w, dict)]
+        self.raw = words
         self.reliable = [w for w in self.raw if str(w.get("text", "")).strip()
                          and confidence(w) >= min_confidence]
         self.observed = tuple(str(w["text"]).strip() for w in self.reliable)
@@ -227,7 +232,7 @@ class PopupObservation:
                 action=PopupActionKind.ABORT_SAFE, reason="reward_spend_overlay", observed_text=self.observed,
             )
 
-    def payment(self):
+    def _payment_text(self):
         title_roi = self._roi(PURCHASE_MODAL_ROIS_720P["title"], "center", "center")
         body_roi = self._roi(PURCHASE_MODAL_ROIS_720P["body"], "center", "center")
         left_roi = self._roi(PURCHASE_MODAL_ROIS_720P["left_btn"], "center", "center")
@@ -241,17 +246,17 @@ class PopupObservation:
         right_txt = _join_roi_text(self.reliable, right_roi)
         # Fallback when unit-test / flat OCR supplies words without strict ROI geometry
         if not (title_txt or body_txt or left_txt or right_txt) and self.text:
-            has_modal_words = any(
-                k in self.text
-                for k in (
-                    "PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
-                    "购买", "点券", "蓝币", "消耗", "确认购买",
-                )
-            )
+            cues = ("PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
+                    "购买", "点券", "蓝币", "消耗", "确认购买")
+            has_modal_words = any(k in self.text for k in cues)
             if has_modal_words and any(k in self.text for k in ("CANCEL", "取消", "CLOSE", "关闭")):
                 body_txt = self.text
                 left_txt = "CANCEL" if "CANCEL" in self.text else "取消"
 
+        return title_txt, body_txt, left_txt, right_txt
+
+    def payment(self):
+        title_txt, body_txt, left_txt, right_txt = self._payment_text()
         non_modal_normal_screen = (
             self.frame is not None
             and not self.dimmed
@@ -581,13 +586,26 @@ class PopupObservation:
                 observed_text=self.observed,
             )
 
+    def _club_tabs(self):
+        if ("俱乐部赛事" not in self.compact or self.close_evidence.candidate or self.dimmed
+                or re.search("领取|确认|确定|恭喜|达成|CLAIM|CONFIRM", self.all_text)
+                or not back_arrow_point(self.frame)):
+            return False
+        h = self.layout.canvas_height
+        words = [w for w in Evidence.for_frame(self.reliable, self.frame).words
+                 if w.score >= .85 and .1*h < w.y < .4*h]
+        return any(a.x < b.x < c.x and max(abs(a.y-b.y), abs(c.y-b.y)) < .04*h
+                   for a in words if a.text == "里程碑"
+                   for b in words if b.text in {"排行榜", "俱乐部排行榜"}
+                   for c in words if c.text == "成员")
+
     def club_milestone(self):
         explicit_later = "CLAIM LATER" in self.text or "稍后领取" in self.text
         on_club_home_tab = (
             not explicit_later
             and "你的俱乐部达成了" not in self.compact
             and (
-                "俱乐部赛季经验" in self.compact
+                "俱乐部赛季经验" in self.compact or self._club_tabs()
                 or ("通行证" in self.compact and "每日" in self.compact and "多人" in self.compact)
             )
         )
@@ -777,16 +795,9 @@ class PopupObservation:
     def settlement(self, dynamic_reward_picker):
         from .screen_risk import reward_prompt_veto
         # 22-0. Multiplayer milestone "动态奖励 / 从这组奖励中选一个" (pick one card then tap 确认)
-        if (
-            self.dynamic_reward
-            and not self.explicit_spend
-        ):
+        if self.dynamic_reward and not self.explicit_spend:
             chosen_pt, candidates = pick_dynamic_reward_card(
-                self.reliable,
-                frame=self.frame,
-                bgr=self.bgr,
-                custom_picker=dynamic_reward_picker,
-            )
+                self.reliable, frame=self.frame, bgr=self.bgr, custom_picker=dynamic_reward_picker)
             confirm_pt = self._find_word(
                 ("确认", "CONFIRM", "CLAIM", "领取"),
                 roi=(450, 540, 380, 140),
@@ -806,23 +817,9 @@ class PopupObservation:
                 metadata={"dynamic_reward_candidates": candidates},
             )
         # 22-1. Multiplayer league demotion / promotion modal ("你已降级!" / "你已升级!" / "PROMOTED" / "DEMOTED")
-        if (
-            any(
-                k in self.text
-                for k in (
-                    "你已降级",
-                    "你已升级",
-                    "已降级",
-                    "已晋级",
-                    "升入更高联赛",
-                    "DEMOTED",
-                    "PROMOTED",
-                    "LEAGUE PROMOTION",
-                    "LEAGUE DEMOTION",
-                )
-            )
-            and not self.spend_action
-        ):
+        changes = ("你已降级", "你已升级", "已降级", "已晋级", "升入更高联赛",
+                   "DEMOTED", "PROMOTED", "LEAGUE PROMOTION", "LEAGUE DEMOTION")
+        if any(k in self.text for k in changes) and not self.spend_action:
             ok_pt = self._find_word(
                 ("确定", "确认", "继续", "OK", "CONTINUE"),
                 roi=(460, 460, 360, 140),

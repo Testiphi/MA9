@@ -9,8 +9,9 @@ from typing import Any
 
 import numpy as np
 
+from .mp_hub import hub_canvas, read_hub, selected_tab_fractions
 from .selection_runtime import frame_of, ocr_roi
-from .viewport import full_frame_roi, layout_of_frame, snapshot_canvas, try_to_height_720p
+from .viewport import action_layout, full_frame_roi, layout_of_frame, snapshot_canvas
 from .vision import stable_control
 
 HOME_ROI = (70, 350, 1140, 360)
@@ -69,38 +70,43 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     fh, fw = frame.shape[:2]
     if fw < 900 or fh < 540 or fw <= fh:
         return _result("rejected", "unsupported_size", None, {})
-    canvas, layout = try_to_height_720p(frame)
-    if canvas is None or layout is None:
+    try:
+        canvas, rows = hub_canvas(frame, list(ocr))
+    except (TypeError, ValueError):
+        return _result("rejected", "invalid_ocr", None, {})
+    layout = action_layout(canvas)
+    if not layout:
         return _result("rejected", "unsupported_size", None, {})
     # The selected 多人游戏 tile has a broad white interior in both frozen
     # native samples; the neighboring club tile is dark. No OCR text alone
     # can pass the page gate.
-    from .mp_hub import selected_tab_fractions
     white_fraction, neighbor = selected_tab_fractions(canvas)
     evidence: dict[str, Any] = {"selected_tab_white_fraction": round(white_fraction, 4),
                                 "neighbor_white_fraction": round(neighbor, 4), "rows": []}
     if white_fraction < 0.80 or neighbor > 0.35:
         return _result("rejected", "multiplayer_tab_not_selected", None, evidence)
-    try:
-        rows = list(ocr)
-    except (TypeError, ValueError):
-        rows = []
-    # Two cards are closer to the center than any three/four-card crop.
-    # Require the full hub proof, including both countdowns and the zone line.
-    from .mp_hub import read_hub
     from .screen_evidence import Evidence, only
-    # Legacy 3/4 card evidence remains below, including rows with invalid scores.
-    panel = Evidence.for_frame([r for r in rows if isinstance(r, Mapping)], canvas)
+
+    panel = Evidence.for_frame(rows, canvas)
     hub = read_hub(panel, canvas)
-    if hub and len(hub.centers) == 1 and hub.arena.text == "对决":
+    if hub and hub.world:
+        # Expanded cards can straddle both legacy crop edges. Verify the whole column instead.
         world = only(w for w in panel.words if w.text == "世界系列赛")
-        zone = only(w for w in panel.words if w.text.startswith("赛区") or w.text in ("V", "IV", "VI", "V1"))
-        if not world or not zone or zone.text not in ZONE_LABELS or min(world.score, zone.score) < .9:
+        zones = {w for w in panel.words if w.text.startswith("赛区") or
+                 (w.text in {"V", "IV", "VI", "V1"} and abs(w.x-hub.arena.x) <= _DUEL_ZONE_MAX_DX)}
+        zone = only(zones)
+        if (not world or not zone or zone.text not in ZONE_LABELS or min(world.score, zone.score) < .9
+                or abs(zone.x-hub.arena.x) > 24 or not 21 <= zone.y-hub.arena.y <= 55):
             return _result("rejected", "zone_missing_or_conflicting", None, evidence)
-        evidence.update(left_anchor=True, right_anchor=True, layout_mode="2_card",
+        evidence.update(left_anchor=True, right_anchor=True, layout_mode=f"{len(hub.centers)+1}_card",
                         classic_card_center=list(world.point), duel_card_center=list(hub.arena.point),
                         zone_lines=[zone.text])
         return _result("verified", "home_zone_verified", ZONE_LABELS[zone.text], evidence)
+    return _boxed_zone(rows, layout, evidence)
+
+
+def _boxed_zone(rows, layout, evidence):
+    """Keep the strict full-box gate for partial three/four-card observations."""
     left_bounds = layout.bounds_ltrb_to_canvas(_LEFT_ANCHOR_BOUNDS, "center", v_anchor="center")
     right_bounds = layout.bounds_ltrb_to_canvas(_RIGHT_ANCHOR_BOUNDS, "center", v_anchor="center")
     zone_bounds = layout.bounds_ltrb_to_canvas(_ZONE_LINE_BOUNDS, "center", v_anchor="center")
@@ -163,29 +169,37 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
 
 def duel_home_rank(frame, rows, target):
     """Read the arena card alone. A neighbor's rank never establishes arena eligibility."""
+    return home_badge(frame, rows, target)[0]
+
+
+def home_badge(frame, rows, target):
     import re
-    from .mp_hub import read_hub
     from .screen_evidence import Evidence, only
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 
+    frame, rows = hub_canvas(frame, rows)
     if not target or risk_words(rows):
-        return None
+        return None, None
     ev = Evidence.for_frame(rows, frame)
     if PRICE_OR_CONFIRMATION.search(ev.all_text):
-        return None
+        return None, None
     hub = read_hub(ev, frame)
-    if not hub or hub.arena.point != tuple(target) or hub.arena.text != "对决":
-        return None
+    if not hub or hub.arena.point != tuple(target):
+        return None, None
     x, y = target
-    badge = only(ev.region((x-119, y-202, x+120, y-142), 0))
+    pitch = (hub.arena.x-hub.left.x) / len(hub.centers)
+    expanded = .60*pitch > 171 + 16
+    cy = y - (round(.60*pitch) if expanded else 171)
+    badge = only(ev.region((x-119, cy-31, x+120, y-142), 0))
     if (not badge or badge.score < .90 or abs(badge.x-x) > 27
-            or abs(badge.y-y+171) > 16):
-        return None
+            or abs(badge.y-cy) > 16):
+        return None, None
+    cy = round(badge.y) if expanded else y-170
     if badge.text in ("未取得排名", "UNRANKED"):
-        return "unranked"
+        return "unranked", cy
     if re.fullmatch(r"第[1-9][0-9]{0,5}名", badge.text):
-        return badge.text
-    return None
+        return badge.text, cy
+    return None, None
 
 
 def read_stable_home_zone(context: Any, *, attempts: int = 20,
@@ -210,7 +224,8 @@ def read_stable_home_zone(context: Any, *, attempts: int = 20,
         samples += 1
         try:
             frame = frame_of(context)
-            latest = observe_home_zone(frame, ocr=ocr_roi(context, frame, full_frame_roi(frame)))
+            frame, rows = hub_canvas(frame, ocr_roi(context, frame, full_frame_roi(frame)))
+            latest = observe_home_zone(frame, ocr=rows)
             zone = latest["selected_zone"] if latest["zone_verified"] else None
             evidence = latest["evidence"]
             target = evidence.get("duel_card_center")
