@@ -1,14 +1,7 @@
-"""The only place that touches the game.
+"""Verify named controls and their declared effects before delivering input.
 
-Workflows ask to press a control by name with a declared ``Effect``; ``Gateway``
-runs MAA-style 0-blocking single-frame semantic verification:
-1. Center modal / hazard / Risk.DIALOG guard (no purchase or refill overlays);
-2. Target button positive whitelist + hard spending-word veto (``_SPENDING_LABEL``);
-3. Critical launch decision readiness (Start button, fuel/tickets, TouchDrive,
-   car identity, steady wallet, and ``StartLedger`` permit).
-
-Zero full-screen 64x36 pixel-grid diff, zero optical flow, and zero stationary-
-frame deadlocks on 3D showroom pages.
+Check modal hazards, labels and spending risk. Race starts also require fresh
+evidence of launch readiness and a StartLedger permit.
 """
 from __future__ import annotations
 
@@ -107,10 +100,10 @@ class Observer(_Observer):
 
     def look(self, *, force_ocr=False, force_full=False):
         read = super().read
-        return _observe(self, lambda: read(self.glance(), force_full=force_full))
+        return _observe(self, lambda: read(self.glance(), force_full=force_full, force_ocr=force_ocr))
 
-    def read(self, shot, *, force_full=False):
-        return _observe(self, partial(super().read, shot, force_full=force_full))
+    def read(self, shot, *, force_full=False, force_ocr=False):
+        return _observe(self, partial(super().read, shot, force_full=force_full, force_ocr=force_ocr))
 
     def identify(self, frame):
         return _observe(self, partial(super().identify, frame))
@@ -407,7 +400,11 @@ class Gateway:
     def _deliver(self, request: Request, send: Callable[[Control], Any]) -> Dispatch:
         proof = self._prove(request)
         if isinstance(proof, Dispatch):
-            return proof
+            seen = self.tracker.last
+            # Chart also journals the returned reason. Keep detailed evidence in review().
+            reason = "risk_veto" if proof.reason.startswith("risk:") else proof.reason.partition(":")[0]
+            self._journal(proof.verdict.value, page=seen.page if seen else None, control=request.name, reason=reason)
+            return replace(proof, reason=reason)
         queued_at = self.observer.clock.monotonic()
         self._journal("press", page=proof.seen.page, control=request.name, label=proof.target.label,
                       effect=request.effect.value)
@@ -446,6 +443,8 @@ class Gateway:
                 self._pending = proof.seen.key, request.effect.value, self.observer.clock.monotonic()
         self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
                       seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
+        if sent.verdict is Verdict.HOLD:
+            self._journal("hold", page=proof.seen.page, control=request.name, reason=sent.reason)
         if sent.dispatched:
             facts = proof.seen.facts
             if sent.verdict is Verdict.SENT:

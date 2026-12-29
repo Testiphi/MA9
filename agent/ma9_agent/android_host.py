@@ -263,8 +263,6 @@ class _EngineProgressReporter:
                 self._say("领取未结战利品奖励…")
             elif control == "赛事入口" or control == "战利品入口" and label == "进入":
                 self._say("已确认入口，进入赛事主页…")
-        elif control == "选车":
-            self._say("进入车库选车…")
         elif control == "继续" and page in ("solo_result", "standings", "rewards", "triple_offer", "receipt"):
             self._say("正在确认结算奖励…", "settle")
         elif not self.preview and (effect == "start_race" or control in ("发车", "票券发车")):
@@ -284,6 +282,10 @@ class _EngineProgressReporter:
             self._say(f"横滑搜索赛事画廊（第 {self.gallery} 页）…", "gallery")
         elif event == "press":
             self._press(**fields)
+        elif event in ("state", "state_enter") and name == "hub":
+            self._say("已进入活动主页，准备选车…")
+        elif event in ("state", "state_enter") and name == "choose":
+            self._say("进入车库选车…")
         elif event == "picker_step":
             action, count = fields.get("action"), fields.get("swipes")
             if action == "scroll_next":
@@ -551,6 +553,9 @@ class AndroidHostSession:
                 elapsed_s=time.monotonic() - started,
             )
 
+        # Engine hosts own a fresh Observer and Tracker per task. Expire any
+        # navigation observation cached against the shared device port too.
+        self.port.action_epoch += 1
         return self._execute_task(tid, opts, started, opener_fn)
 
     def run_desktop_loot_ten(self) -> AndroidTaskResult:
