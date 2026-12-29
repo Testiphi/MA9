@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Sequence
 
+import re
+
 import numpy as np
 
 from .. import ocr_regions
@@ -22,10 +24,12 @@ from ..mp_classic_screen import (
     read_mp_detail_status,
     selected_league,
 )
-from ..mp_detail_match import detail_identity, detail_score_field, performance_gate, position_title
-from ..popup_recognition import classify_common_popup
+from ..mp_detail_match import Nameplate, detail_identity, detail_score_field, performance_gate, position_title
+from ..popup_recognition import PopupObservation, classify_common_popup
+from ..screen_evidence import center, compact, confidence
+from ..screen_risk import PRICE_OR_CONFIRMATION, risk_words, vehicle_risk_rows
 from ..viewport import full_frame_roi, layout_of_frame
-from .page_rois import DEFAULT_ROI_PROVIDER, UnmappedRegion
+from .page_rois import DEFAULT_ROI_PROVIDER, PAGE_ROI_TABLE, UnmappedRegion
 
 
 def ultrawide_td_rois(
@@ -289,6 +293,80 @@ def _resolve_unknown_max(
     return performance
 
 
+def _join_score(rows):
+    """Join only aligned, adjacent pieces of one grouped number in the score panel."""
+    pieces = sorted((r for r in rows if re.search(r"[\d,.，]", str(r.get("text")))),
+                    key=lambda r: r["box"][0])
+    if len(pieces) < 2:
+        return rows
+    token = "".join(compact(r["text"]) for r in pieces)
+    if not re.fullmatch(r"\d[,.]\d{3}", token) or min(map(confidence, pieces)) < .8:
+        return rows
+    left, top, width, height = pieces[0]["box"]
+    right = left+width
+    for r in pieces[1:]:
+        x, y, w, h = r["box"]
+        if not -height*.4 <= x-right <= height*.6 or abs(y+h/2-top-height/2) > .4*height:
+            return rows
+        right = x+w
+    joined = dict(text=token, box=[left, top, right-left, height], confidence=min(map(confidence, pieces)))
+    return [r for r in rows if r not in pieces]+[joined]
+
+
+def _detail_evidence(frame, words, card, attempts, read):
+    """Guard the entire observation first. Only clean identity panels can supply missing text."""
+    if overlay := classify_common_popup(words, frame=frame, allow_settlement=True):
+        return words, _popup_guard_payload(card, overlay, attempts)
+    if not hasattr(frame, "shape"):
+        return words, None
+    panel = PopupObservation(frame, words)
+    det = read_mp_detail_status(frame, words)
+    def blocked():
+        return words, dict(status="detail_popup_guard", starts_race=False, card=card.to_dict(),
+                           popup_reason="unverified_spend", attempts=attempts)
+    if (panel.purchase_visual or risk_words(vehicle_risk_rows(words, frame))
+            or str(det.blocked_reason).startswith(("currency_guard:", "spend_prompt", "forbidden_button:"))):
+        return blocked()
+    if not det.playable or panel.dimmed or panel.close_evidence.candidate:
+        return words, None
+    layout = layout_of_frame(frame)
+    for anchor in PAGE_ROI_TABLE["detail"].rois:
+        if anchor.name not in {"detail_title", "detail_score"}:
+            continue
+        bounds = anchor.project(layout, frame.shape)
+        if not bounds:
+            continue
+        l, t, r, b = bounds
+        def inside(row):
+            point = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+            return point and l <= point[0] < r and t <= point[1] < b
+        prior = [row for row in words if inside(row)]
+        title = anchor.name == "detail_title"
+        if title:
+            old = _norm_car_key(" ".join(s for _, _, s in sorted(detail_identity(prior, frame=frame)[0])))
+            if old and old == _norm_car_key(card.vehicle_title):
+                continue
+        elif Nameplate.read(prior, frame=frame).conflict:
+            continue
+        elif detail_score_field(frame, prior) and sum(bool(re.search(r"\d", x["text"])) for x in prior) == 1:
+            continue
+        local = list(read((l, t, r-l, b-t)) or ())
+        if risk_words(local) or PRICE_OR_CONFIRMATION.search("".join(compact(x["text"]) for x in local)):
+            return blocked()
+        local = [row for row in local if inside(row)]
+        if title:
+            new = _norm_car_key(" ".join(s for _, _, s in sorted(detail_identity(local, frame=frame)[0])))
+            if not new or not new.startswith(old or "") or len(new) <= len(old or ""):
+                continue
+        else:
+            local = _join_score(local)
+            score = detail_score_field(frame, local)
+            if not score or (card.rating and score[0] != card.rating):
+                continue
+        words = [row for row in words if not inside(row)]+local
+    return words, None
+
+
 def verify_classic_detail_identity(
     context: Any,
     card: Any,
@@ -315,9 +393,10 @@ def verify_classic_detail_identity(
     start_idx = 0
     use_full = read_batch is None
 
+    full_words, guard = _detail_evidence(fresh, full_words, card, attempts, lambda roi: ocr_fn(context, fresh, roi))
+    if guard:
+        return fresh, full_words, None, None, None, guard
     if not slot_model:
-        if overlay := classify_common_popup(full_words, frame=fresh, allow_settlement=True):
-            return fresh, full_words, None, None, None, _popup_guard_payload(card, overlay, attempts)
         initial_title, rank, performance = _score_gate_for_words(
             fresh, full_words, card, rank_catalog, slot_model, detail_identity_fn,
         )
@@ -340,8 +419,9 @@ def verify_classic_detail_identity(
             list(ocr_fn(context, fresh, full_frame_roi(fresh)) or ())
             if use_full else read_detail_roi_words(context, fresh, ocr_fn, read_batch=read_batch)
         )
-        if overlay := classify_common_popup(full_words, frame=fresh, allow_settlement=True):
-            return fresh, full_words, initial_title, rank, performance, _popup_guard_payload(card, overlay, attempts)
+        full_words, guard = _detail_evidence(fresh, full_words, card, attempts, lambda roi: ocr_fn(context, fresh, roi))
+        if guard:
+            return fresh, full_words, initial_title, rank, performance, guard
         initial_title, rank, performance = _score_gate_for_words(
             fresh, full_words, card, rank_catalog, slot_model, detail_identity_fn,
         )

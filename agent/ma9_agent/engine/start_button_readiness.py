@@ -8,7 +8,7 @@ import numpy as np
 from ..mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P
 from ..viewport import action_layout
 from .chart import Wait
-from .evidence import Control, Risk
+from .evidence import Control, Observation, Risk
 from .menu_evidence import _button_face, button_risk
 
 
@@ -30,7 +30,35 @@ def start_lit(obs, start: Control) -> bool:
         return False
     blue, green, red = np.moveaxis(obs.frame[y:y+h, x:x+w].astype(np.int16), 2, 0)
     lime = (green >= 220) & (red >= 140) & (red <= green) & (green-blue >= 130)
-    return bool(lime.mean() >= .60 and all(part.mean() >= .40 for part in np.array_split(lime, 3, axis=1)))
+    # White highlights retain the green tint of the lime face. Neutral white and grey do not.
+    pulse = ((green >= 244) & (green-red >= 3) & (green-blue >= 18)
+             & (abs(red - 195 - (blue-18)*.25) <= 12))
+    lit = lime | pulse
+    return bool(lit.mean() >= .60 and all(part.mean() >= .40 for part in np.array_split(lit, 3, axis=1)))
+
+
+def pulse_start(frame, rows):
+    obs = Observation(0, 0., frame, tuple(rows))
+    words = [w for w in obs.evidence.words if w.score >= .9 and w.text in {"开始", "开始比赛", "PLAY"}]
+    return len(words) == 1 and start_lit(obs, Control(words[0].text, words[0].point))
+
+
+def _lit_since(run, now):
+    """The chart can first call us on frame two. Count only verified consecutive captures."""
+    engine = getattr(run, "_engine", None)
+    if engine is None:
+        return now.obs.at
+    def lit(s):
+        if (s.facts.get("start_lit") and s.facts.get("playable") and not s.read.provisional
+                and s.facts.get("price", "unknown") in (None, 0) and not s.facts.get("cost_unconfirmed")
+                and s.complete and not s.obs.ocr_reused and s.obs.reused_from is None):
+            return s.read.controls.get("发车")
+    since, seq = now.obs.at, now.obs.seq
+    for seen in engine.gateway.tracker.agreeing(lit, strict=True):
+        if seen.obs.seq != seq or seen.obs.at < run.entered:
+            break
+        since, seq = seen.obs.at, seq-1
+    return since
 
 
 @dataclass
@@ -65,7 +93,7 @@ def stable_start(handler):
             return handler(run, now)
         key = (now.key, run.arrived, run.entered, memo.selection.car)
         if (not prior or key != prior.key or obs.seq != prior.seq + 1 or not prior.button.same(button)):
-            prior = LitWindow(obs.done if obs.done is not None else obs.at, obs.seq, key, button)
+            prior = LitWindow(_lit_since(run, now), obs.seq, key, button)
         prior.seq = obs.seq
         memo.lit_window = prior
         if obs.at - prior.since < .150:

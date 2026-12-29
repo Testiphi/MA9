@@ -43,10 +43,15 @@ class AnchorRoi:
             return None
         l, t, r, b = layout.bounds_ltrb_to_canvas(self.bounds, self.anchor, v_anchor=self.v_anchor)
         if layout.is_ultrawide:
-            if self.ultrawide_stretch:
+            if self.ultrawide_stretch or self.name == "detail_title":
                 sl, _, sr, _ = layout.bounds_ltrb_to_canvas(self.bounds, "stretch", v_anchor=self.v_anchor)
                 l, r = min(l, sl), max(r, sr)
             pl, pt, pr, pb = self.ultrawide_pad
+            # Wide cars move the whole stats column inward. Trade its outer gutter for the long name.
+            if self.name == "detail_title" or self.name.startswith(("detail_captions_", "detail_values_")):
+                l += min(24, layout.extra_width // 10)
+            if self.name == "detail_score":
+                pl = max(pl, round((r - l) * .60))  # Include current score before the cap.
             l, t, r, b = l - pl, t - pt, r + pr, b + pb
             if self.cutout_shift > 0 and layout.safe_inset_left > 0:
                 shift = int(round(layout.safe_inset_left * self.cutout_shift))
@@ -497,6 +502,11 @@ class DefaultRoiProvider:
                 for j, (ol, ot, or_, ob) in enumerate(projected)
             )
         )
+
+    def retry_incomplete(self, page, frame):
+        spec = self._table.get(page)
+        return (page == "detail" and spec == PAGE_ROI_TABLE[page] and self._modal_guard
+                and all(r.project(layout_of_frame(frame), frame.shape) for r in spec.rois+self._modal_guard))
 
     def needs_full_scan(self, frame: Any) -> bool:
         if (frame is None or getattr(frame, "ndim", 0) != 3

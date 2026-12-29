@@ -66,24 +66,8 @@ MP_SAFE_SWIPE_Y_720P: int = 427
 
 # Forbidden action keywords on detail PLAY button (hard bottom-line block)
 _DETAIL_FORBIDDEN_ACTION_TOKENS: tuple[str, ...] = (
-    "升星",
-    "解锁",
-    "购买",
-    "补充燃油",
-    "需要图纸",
-    "缺少图纸",
-    "缺少钥匙",
-    "段位不可用",
-    "未解锁",
-    "跳过",
-    "STAR UP",
-    "STARUP",
-    "UNLOCK",
-    "BUY",
-    "SKIP",
-    "REFILL",
-    "LOCKED",
-    "BLUEPRINT",
+    "升星", "解锁", "购买", "补充燃油", "需要图纸", "缺少图纸", "缺少钥匙", "段位不可用", "未解锁", "跳过",
+    "STAR UP", "STARUP", "UNLOCK", "BUY", "SKIP", "REFILL", "LOCKED", "BLUEPRINT",
 )
 _DETAIL_PLAY_TOKENS: tuple[str, ...] = ("开始", "PLAY", "比赛", "RACE")
 
@@ -319,43 +303,8 @@ def _disputed_milestone(frame, row, read_line):
     return result[0] if result[0] == result[1] else None
 
 
-def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, bundle_root=None, read_score=None) -> MPLobbyStatus:
-    """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
-    all_rows = [r for r in (ocr_words or ()) if isinstance(r, Mapping) and str(r.get("text", "")).strip()]
-    raw_rows = [r for r in all_rows if confidence(r, 1.) >= .55]
-    rows, layout = _scale_ocr_rows_to_canvas(raw_rows, frame)
-    canvas_w, canvas_h = layout.canvas_width, layout.canvas_height
-    extra_x = max(0, min(260, (canvas_w - 1280) // 2 + 90)) if canvas_w > 1280 else 0
-    extra_y = max(0, canvas_h - 720)
-    texts = tuple(str(r["text"]).strip() for r in rows)
-    merged = " ".join(texts)
-
-    intro_anchors = sum(
-        1 for kw in ("排行榜", "里程碑", "奖励", "我的评级分", "系列赛分数", "RANKING", "MILESTONES", "REWARDS")
-        if kw in merged.upper()
-    )
-    # Rankings, rewards and even a rating can belong to a different series.
-    # Ignore Classic tiles in the hub. Two clipped lines occur during animation.
-    header = " ".join(str(r["text"]).upper() for r in rows
-                      if not isinstance(r.get("box"), (list, tuple)) or len(r["box"]) != 4
-                      or (r["box"][0] < 560 + extra_x and 60 <= r["box"][1] < 310))
-    classic = ("经典系列赛" in header or "体验经典多人" in header
-               or "CLASSIC SERIES" in header
-               or ("典系列赛" in header and "典多人游戏" in header))
-    # A rotating title alone also occurs on the right. Require the subtitle.
-    evidence = Evidence.read(rows, max_width=canvas_w, max_height=canvas_h)
-    labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), .90)}
-    upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
-    # The rule name can rotate. Require independent World Series, countdown,
-    # tab and score anchors before accepting an unfamiliar mode.
-    rotating = (evidence.unique((45, 169, 466 + extra_x, 255 if layout.is_ultrawide else 211), {"世界系列赛"}, .90)
-                and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 140 if layout.is_ultrawide else 118)))
-                and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615 + extra_y, 785 + extra_x, 700 + extra_y))}
-                and "系列赛分数" in merged and "我的评级分" in merged)
-    other = any(w.text in {"大师系列赛", "周末系列赛", *TRIAL_TITLES, "周末对决"}
-                for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), 0))
-    on_intro = bool(not other and intro_anchors >= 2 and (classic or upper or rotating))
-
+def _lobby_scores(frame, layout, rows, evidence, extra_x, extra_y, on_intro, read_score):
+    canvas_w = layout.canvas_width
     # Locate dynamic column anchors so full-screen safe-area shifts never confuse rank with milestone.
     score_xs: list[float] = []
     rank_xs: list[float] = []
@@ -435,7 +384,48 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, 
         milestone = _parse_comma_int(str(score_fields[0]["text"]), lo=0, hi=500_000)
         if milestone is None and on_intro and rating and score_xs:
             milestone = _disputed_milestone(frame, score_fields[0], read_score)
+    return rating, rank_pos, milestone, ocr_league, score_cx
 
+
+def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, bundle_root=None, read_score=None) -> MPLobbyStatus:
+    """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
+    all_rows = [r for r in (ocr_words or ()) if isinstance(r, Mapping) and str(r.get("text", "")).strip()]
+    raw_rows = [r for r in all_rows if confidence(r, 1.) >= .55]
+    rows, layout = _scale_ocr_rows_to_canvas(raw_rows, frame)
+    canvas_w, canvas_h = layout.canvas_width, layout.canvas_height
+    extra_x = max(0, min(260, (canvas_w - 1280) // 2 + 90)) if canvas_w > 1280 else 0
+    extra_y = max(0, canvas_h - 720)
+    texts = tuple(str(r["text"]).strip() for r in rows)
+    merged = " ".join(texts)
+
+    intro_anchors = sum(
+        1 for kw in ("排行榜", "里程碑", "奖励", "我的评级分", "系列赛分数", "RANKING", "MILESTONES", "REWARDS")
+        if kw in merged.upper()
+    )
+    # Rankings, rewards and even a rating can belong to a different series.
+    # Ignore Classic tiles in the hub. Two clipped lines occur during animation.
+    header = " ".join(str(r["text"]).upper() for r in rows
+                      if not isinstance(r.get("box"), (list, tuple)) or len(r["box"]) != 4
+                      or (r["box"][0] < 560 + extra_x and 60 <= r["box"][1] < 310))
+    classic = ("经典系列赛" in header or "体验经典多人" in header
+               or "CLASSIC SERIES" in header
+               or ("典系列赛" in header and "典多人游戏" in header))
+    # A rotating title alone also occurs on the right. Require the subtitle.
+    evidence = Evidence.read(rows, max_width=canvas_w, max_height=canvas_h)
+    labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), .90)}
+    upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
+    # The rule name can rotate. Require independent World Series, countdown,
+    # tab and score anchors before accepting an unfamiliar mode.
+    rotating = (evidence.unique((45, 169, 466 + extra_x, 255 if layout.is_ultrawide else 211), {"世界系列赛"}, .90)
+                and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 140 if layout.is_ultrawide else 118)))
+                and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615 + extra_y, 785 + extra_x, 700 + extra_y))}
+                and "系列赛分数" in merged and "我的评级分" in merged)
+    other = any(w.text in {"大师系列赛", "周末系列赛", *TRIAL_TITLES, "周末对决"}
+                for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), 0))
+    on_intro = bool(not other and intro_anchors >= 2 and (classic or upper or rotating))
+
+    rating, rank_pos, milestone, ocr_league, score_cx = _lobby_scores(
+        frame, layout, rows, evidence, extra_x, extra_y, on_intro, read_score)
     starting = None
     if on_intro and milestone in (None, 0) and rank_pos is None and rating is None and frame is not None:
         from .mp_event_screen import _single_zero, rank_dashes
@@ -600,14 +590,14 @@ def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
         return []
     if detail is None:
         detail = read_mp_detail_status(frame, rows, require_verified_fuel=True)
-    # A pulse may prompt two local reads to decide whether to wait. It never lights Play.
+
     if (detail.fuel_cur is not None or detail.blocked_reason or not (detail.play_button_lit or pulse)
             or detail.touchdrive_on is None or (detail.play_button_text or "").upper() not in _DETAIL_PLAY_TOKENS
             or risk_words(rows) or PRICE_OR_CONFIRMATION.search(merged(rows))):
         return []
     found = []
-    for zone in (FUEL_READ_ROI, (501, 635, 108, 56)):
-        roi = layout.roi_xywh_to_canvas(zone, "center", v_anchor="bottom")
+    from .detail_fuel_italic import fuel_crops
+    for roi in fuel_crops(layout):
         local = list(read_roi(roi) or ())
         if risk_words(local) or PRICE_OR_CONFIRMATION.search(merged(local)):
             return []
@@ -632,14 +622,7 @@ def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
     return [found[2]]
 
 
-def read_mp_detail_status(
-    frame: np.ndarray,
-    ocr_words: Iterable[Mapping[str, Any]] = (),
-    *,
-    bgr: bool = True,
-    require_verified_fuel: bool = False,
-) -> MPDetailStatus:
-    """Verify PLAY button, fuel, TouchDrive ON/OFF, and Star-Up/Unlock/Refill guards."""
+def _detail_fields(frame, raw, bgr, require_verified_fuel):
     f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
@@ -652,7 +635,6 @@ def read_mp_detail_status(
     lime_frac = _lime_pixel_fraction(f[py : py + ph, px : px + pw])
     play_lit = lime_frac >= 0.45
 
-    raw = tuple(ocr_words or ())
     rows = [
         r for r in raw
         if isinstance(r, Mapping) and str(r.get("text", "")).strip() and confidence(r, 1.) >= .55
@@ -669,7 +651,6 @@ def read_mp_detail_status(
         _lime_pixel_fraction,
     )
 
-    # Separate fuel ROI rows and PLAY button ROI rows when boxes are present
     fuel_rows = []
     btn_texts: list[str] = []
     all_texts: list[str] = []
@@ -692,12 +673,31 @@ def read_mp_detail_status(
     fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
     if fuel_cur is None and not require_verified_fuel:
         fuel_cur, fuel_max = _parse_fuel_pair(rows)
+    return f, layout, td_on, play_lit, btn_texts, all_texts, fuel_cur, fuel_max
 
+
+def read_mp_detail_status(
+    frame: np.ndarray,
+    ocr_words: Iterable[Mapping[str, Any]] = (),
+    *,
+    bgr: bool = True,
+    require_verified_fuel: bool = False,
+) -> MPDetailStatus:
+    """Verify PLAY button, fuel, TouchDrive ON/OFF, and Star-Up/Unlock/Refill guards."""
+    from .engine.start_button_readiness import pulse_start
+    from .screen_risk import vehicle_risk_rows
+
+    raw = tuple(ocr_words or ())
+    f, layout, td_on, play_lit, btn_texts, all_texts, fuel_cur, fuel_max = _detail_fields(
+        frame, raw, bgr, require_verified_fuel)
+    px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
+    fx, fy, fw, fh = _fuel_box(layout)
+    play_lit = play_lit or pulse_start(frame if bgr else frame[:, :, ::-1], raw)
     btn_joined = " ".join(btn_texts).strip()
     btn_upper = btn_joined.upper()
     all_upper = " ".join(all_texts).upper()
 
-    evidence = Evidence.for_frame(raw, f)
+    evidence = Evidence.for_frame(vehicle_risk_rows(raw, frame, bgr=bgr), f)
     fuel_values = {_parse_fuel_pair([{"text": w.text}]) for w in
                    evidence.region((fx, fy, fx+fw+1, fy+fh+1), 0)} - {(None, None)}
     blocked = len(fuel_values) > 1
@@ -711,7 +711,6 @@ def read_mp_detail_status(
         blocked, blocked_reason = True, "spend_prompt"
     if re.search(r"\d", raw_button):
         blocked, blocked_reason = True, "currency_guard:price_on_play_button"
-
 
     # 1. Explicit OCR forbidden actions (Star-Up / Unlock / Buy / Refill / Skip / League unavailable)
     for tok in _DETAIL_FORBIDDEN_ACTION_TOKENS:
@@ -741,13 +740,5 @@ def read_mp_detail_status(
     # A detail must also expose the independent TD selector and a positive PLAY label.
     playable = bool(play_lit and has_explicit_play_text and td_on is not None and not blocked and fuel_ok)
 
-    return MPDetailStatus(
-        play_button_lit=play_lit,
-        play_button_text=btn_joined or None,
-        blocked_by_star_up_or_unlock=blocked,
-        blocked_reason=blocked_reason,
-        fuel_cur=fuel_cur,
-        fuel_max=fuel_max,
-        touchdrive_on=td_on,
-        playable=playable,
-    )
+    return MPDetailStatus(play_lit, btn_joined or None, blocked, blocked_reason,
+                          fuel_cur, fuel_max, td_on, playable)

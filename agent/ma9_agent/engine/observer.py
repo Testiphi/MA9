@@ -134,6 +134,14 @@ class Observer:
         self.check()
         return self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
 
+    def _needs_full(self, seen):
+        if seen.read.prefer_full_ocr:
+            return True
+        retry = getattr(self._roi_provider, "retry_incomplete", None)
+        return seen.read.incomplete_fields() and not (
+            retry and not seen.read.provisional and not seen.facts.get("cost_unconfirmed")
+            and seen.raw.level == Risk.CLEAR and retry(seen.page, seen.obs.frame))
+
     def _try_roi_read(self, shot: Observation) -> Sighting | None:
         prov, hint = self._roi_provider, self._roi_hint
         if (prov is None or hint is None
@@ -156,10 +164,10 @@ class Observer:
         if seen is None:
             return None
         if seen.page is not None:
-            # Keep this reading intact (including all vetoes). Subsequent independent
-            # captures stay on full OCR until a page change or an input resets the hint.
+            # Always escalate missing fields on this capture. Only safe, fully covered
+            # pages can resume local reads on the next independent capture.
             incomplete = seen.read.incomplete_fields()
-            if seen.read.prefer_full_ocr or incomplete:
+            if self._needs_full(seen):
                 self._full_only = seen.page
             if (incomplete or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
                     or (probing and seen.page != hint)
@@ -217,7 +225,7 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
-        if seen.read.prefer_full_ocr or seen.read.incomplete_fields():
+        if self._needs_full(seen):
             self._full_only = seen.page
         # A full scan may see a passive offer outside the probe. Clearing a latched
         # same-page fallback here would alternate partial/full identities forever.

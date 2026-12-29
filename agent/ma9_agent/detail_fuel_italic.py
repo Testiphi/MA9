@@ -4,7 +4,7 @@ Used by both ``engine/mp_pages.py`` (Multiplayer & Gateway) and ``daily_events.p
 (Daily/Hunt detail checks) when Y700 16:10 OCR reads ``7/7`` or ``7/8`` as ``717``/``718``.
 Searches strictly inside ``FUEL_READ_ROI`` (below the ``16分39秒后补充`` regen timer caption)
 and requires: white numerator, right-slanted non-red ``/``, bright yellow/white denominator,
-lit yellow fuel can, zero risk/price words, and exact agreement from a fresh local crop.
+lit yellow or white fuel can, zero risk/price words, and exact agreement from a fresh local crop.
 """
 from __future__ import annotations
 
@@ -18,6 +18,18 @@ from .viewport import layout_of_frame
 # Tight numeric-only crop avoiding the left yellow fuel can (x<=501) and upper pink regen caption.
 _ITALIC_RECHECK_ROI: tuple[int, int, int, int] = (502, 634, 108, 54)
 _TIMER_RE = re.compile(r"小时|分|秒|补充")
+
+
+def fuel_crops(layout):
+    """Two independent numeric crops. Wide multiplayer scales the footer horizontally."""
+    from .mp_classic_screen import FUEL_READ_ROI
+
+    x, y, w, h = _ITALIC_RECHECK_ROI
+    if layout.is_ultrawide:
+        areas = ((x-12, y-4, w+2, h+2), (x-8, y, w-2, h))
+        return tuple(layout.roi_xywh_to_canvas(area, "stretch", v_anchor="bottom") for area in areas)
+    return tuple(layout.roi_xywh_to_canvas(area, "center", v_anchor="bottom")
+                 for area in (FUEL_READ_ROI, (x-1, y+1, w, h+2)))
 
 
 def _recheck_italic_crop(
@@ -61,6 +73,11 @@ def detail_fuel_glyph_proof(frame, bx: int, by: int, bw: int, bh: int) -> bool:
     # Ignore a thin left-border yellow fuel-can edge clipped into the tight OCR box (e.g. x=0, w<=5).
     while len(comps) > 3 and comps[0][0] <= 1 and comps[0][2] <= 5:
         comps.pop(0)
+    # A merged white can is taller than the numerals and separated by a clear gap.
+    if len(comps) == 4:
+        x, _, w, h = comps[0]
+        if h > 1.25*max(c[3] for c in comps[1:]) and comps[1][0]-x-w >= .25*h:
+            comps.pop(0)
     if len(comps) < 3:
         return False
 
@@ -90,8 +107,17 @@ def detail_fuel_glyph_proof(frame, bx: int, by: int, bw: int, bh: int) -> bool:
             break
     if not has_slash:
         return False
-    can = frame[max(0, by - 4):min(fh_img, by + bh + 4), max(0, bx - 44):max(0, bx - 4)]
-    return bool(can.size and float(((can[:, :, 2] >= 170) & (can[:, :, 1] >= 150) & (can[:, :, 0] <= 90)).mean()) >= 0.15)
+    digit = x0 + comps[0][0]
+    can = frame[max(0, by-4):min(fh_img, by+bh+4), max(0, digit-46):max(0, digit-4)]
+    if not can.size:
+        return False
+    yellow = (can[:, :, 2] >= 170) & (can[:, :, 1] >= 150) & (can[:, :, 0] <= 90)
+    white = (can.min(axis=2) >= 170).astype(np.uint8)
+    if yellow.mean() >= .15:
+        return True
+    blobs = cv2.connectedComponentsWithStats(white)[2]
+    return any(.5 < w/h < .95 and h >= comps[0][3] and .45 < area/(w*h) < .92
+               for _, _, w, h, area in blobs[1:] if area >= .15*white.size)
 
 
 def detail_italic_fuel_rows(
@@ -113,7 +139,7 @@ def detail_italic_fuel_rows(
             or risk_words(rows) or PRICE_OR_CONFIRMATION.search(merged(rows))):
         return []
     layout = layout_of_frame(frame)
-    roi = layout.roi_xywh_to_canvas(FUEL_READ_ROI, "center", v_anchor="bottom")
+    roi = layout.roi_xywh_to_canvas(FUEL_READ_ROI, "stretch" if layout.is_ultrawide else "center", v_anchor="bottom")
     rx, ry, rw, rh = roi
     ev = Evidence.for_frame(rows, frame)
     hits = [w for w in ev.region((rx, ry, rx + rw + 1, ry + rh + 1), 0.0)
@@ -130,7 +156,7 @@ def detail_italic_fuel_rows(
     if not detail_fuel_glyph_proof(frame, bx, by, bw, bh):
         return []
     tight_roi = layout.roi_xywh_to_canvas(_ITALIC_RECHECK_ROI, "center", v_anchor="bottom")
-    recheck_rois = (tight_roi,) if tight_roi == roi else (tight_roi, roi)
+    recheck_rois = fuel_crops(layout) if layout.is_ultrawide else (tight_roi, roi)
     if not _recheck_italic_crop(read_roi, recheck_rois, pair, _parse_fuel_detail):
         return []
     return [dict(text=f"{pair[0]}/{pair[1]}", confidence=1.0, box=[bx, by, bw, bh])]

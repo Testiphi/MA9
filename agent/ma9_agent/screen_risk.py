@@ -9,9 +9,10 @@ from .viewport import infer_row_bounds, layout_of_frame, try_to_height_720p
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
 PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
+BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
     r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
-    r"广告|礼包|门票|票数不足|[¥￥$€£]|BUY|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
+    rf"广告|礼包|门票|票数不足|[¥￥$€£]|{BUY_WORD.pattern}|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
     r"REFILL|WATCHAD|TICKETS?|\d(?:元|円)"
 )
 CRITICAL = re.compile(
@@ -26,12 +27,14 @@ def spend_text(rows, *, frame=None):
     rows = list(rows)
     mw, mh = infer_row_bounds(rows, frame)
     lines, unknown, fragments = [], [], []
+    standalone_buy = False
     for row in rows:
         value = compact(row.get("text")).upper()
         if not value:
             continue
         box = row.get("box")
         point = center(box, max_width=mw, max_height=mh)
+        standalone_buy = standalone_buy or BUY_WORD.search(str(row.get("text")))
         fragments.append((value, point))
         if point is None:
             unknown.append(value)
@@ -56,7 +59,8 @@ def spend_text(rows, *, frame=None):
                 if (hit.start() < len(left) < hit.end()
                         or hit.start() < len(left+value) < hit.end()):
                     texts.append(hit.group())
-    return "|".join(texts)
+    result = "|".join(texts)
+    return result+"|BUY" if standalone_buy and not BUY_WORD.search(result) else result
 
 
 def store_grid(rows, *, frame=None):
@@ -432,11 +436,7 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
 
 
 def vehicle_risk_rows(rows, frame, *, bgr=True):
-    """Disambiguate a weak standalone glyph using repeated shields on the same frame.
-
-    Preserve the original OCR for identity, audit and all action proofs. Neither a
-    coordinate nor a clean risk result establishes permission to tap.
-    """
+    """Explain only a weak, isolated symbol matching multiple shields on a verified stats panel."""
     canvas, layout = try_to_height_720p(frame)
     suspects = [r for r in rows if compact(r.get("text")) in ("¥", "£", "$", "€")
                 and 0 <= confidence(r, 1) < .45]
@@ -445,10 +445,12 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
     mw, mh = canvas.shape[1], canvas.shape[0]
     token = suspects[0]
     point = center(token.get("box"), max_width=mw, max_height=mh)
-    star_y = int(round(layout.y_to_canvas(183, "top")))
+    wide = layout.is_ultrawide
+    star_y = round(layout.y_to_canvas(199 if wide else 183, "top"))
     if not point or abs(point[1]-star_y) > 6 or not all(9 <= n <= 38 for n in token["box"][2:]):
         return rows
-    centers = tuple(int(round(layout.x_to_canvas(cx, "right"))) for cx in range(931, 1172, 48))
+    centers = (tuple(round(layout.x_to_canvas(cx, "center")) for cx in range(814, 1163, 58)) if wide else
+               tuple(round(layout.x_to_canvas(cx, "right")) for cx in range(931, 1172, 48)))
     x = min(centers, key=lambda cx: abs(cx-point[0]))
     if abs(point[0]-x) > 6 or price_near(rows, token, frame=canvas):
         return rows
@@ -465,31 +467,27 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
     labels = {compact(r.get("text")): p for r in rows
               if confidence(r) >= .85 and (p := center(r.get("box"), max_width=mw, max_height=mh))}
     rx, ry = labels.get("性能分", (0, 0))
-    rx0, rx1 = layout.x_to_canvas(936, "right"), layout.x_to_canvas(1040, "right")
+    rx0, rx1 = layout.x_to_canvas(884 if wide else 936, "right"), layout.x_to_canvas(1040, "right")
     lx0, lx1 = layout.x_to_canvas(120, "left"), layout.x_to_canvas(250, "left")
     stats = ("最大速度", "加速", "操控性", "氮气")
     stat_ys = (262, 328, 394, 459)
-    stat_hit_top = sum(
-        lx0 <= labels[k][0] <= lx1 and abs(labels[k][1]-y) <= 16
-        for k, y in zip(stats, stat_ys) if k in labels)
-    stat_hit_mid = sum(
-        lx0 <= labels[k][0] <= lx1 and abs(labels[k][1]-layout.y_to_canvas(y, "center")) <= 16
-        for k, y in zip(stats, stat_ys) if k in labels)
-    if not (rx0 <= rx <= rx1 and 100 <= ry <= 130 and max(stat_hit_top, stat_hit_mid) >= 3):
+    hits = max(sum(lx0 <= labels[k][0] <= lx1 and abs(labels[k][1]-layout.y_to_canvas(y, anchor)) <= 16
+                   for k, y in zip(stats, stat_ys) if k in labels) for anchor in ("top", "center"))
+    if not (rx0 <= rx <= rx1 and 100 <= ry <= 130 and hits >= 3):
         return rows
 
     import cv2
     from .currency_guard import is_forbidden_purchase_visual
     if is_forbidden_purchase_visual(canvas, bgr=bgr):
         return rows
-    strip = cv2.cvtColor(canvas[168:199], cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
+    strip = cv2.cvtColor(canvas[star_y-15:star_y+16], cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
     if x - 19 < 0 or x + 20 > mw:
         return rows
     patch = strip[2:29, x-17:x+18]
     # Dark star surrounded by a bright rim. Compare shape across different
     # metal colours with normalized correlation and two pixels of alignment slack.
     if (patch.std() < 28 or int(patch[17,17])-int(patch[12,17]) < 50
-            or int(patch[8,13])-int(patch[12,17]) < 40):
+            or int(patch[5 if wide else 8,13])-int(patch[12,17]) < 40):
         return rows
     matches = sum(cv2.matchTemplate(strip[:, cx-19:cx+20], patch,
                                     cv2.TM_CCOEFF_NORMED).max() >= .70
