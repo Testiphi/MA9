@@ -1,5 +1,8 @@
 """Offline ONNX checks against the unmodified default page registry."""
-from unittest import TestCase
+from pathlib import Path
+import subprocess
+import sys
+from unittest import SkipTest, TestCase
 
 from test_v026_track2_risk_overlay import (
     CATALOG, DEBUG, MODELS, ROOT, Effect, Gateway, Observer, Verdict, VirtualClock,
@@ -13,7 +16,25 @@ from ma9_agent.popup_marks import activity_notice
 from ma9_agent.viewport import to_height_720p
 from tools.replay_android_ocr import AndroidReplayOcr
 
-SAMPLE = DEBUG / "v026_dual_qa_20261229/v2_proactive_matrix_mumu/repro_samples/condition/boundary.png"
+
+def _fixture(relative):
+    local = DEBUG / relative
+    if local.exists():
+        return local
+    # A plain copy may lack .git but still use the main checkout's models or venv.
+    for cwd in (ROOT, MODELS, Path(sys.prefix)):
+        try:
+            common = subprocess.check_output(
+                ["git", "rev-parse", "--git-common-dir"], cwd=cwd, text=True, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        path = (cwd / common.strip()).resolve().parent / "debug" / relative
+        if path.exists():
+            return path
+    return local  # Only the test that reads a missing fixture should fail.
+
+
+SAMPLE = _fixture("v026_dual_qa_20261229/v2_proactive_matrix_mumu/repro_samples/condition/boundary.png")
 VETOES = ("¥", "￥6", "€", "£", "$", "50", "立即充值", "充值", "确认充值", "蓝币",
           "支付", "购买", "消费", "确认", "取消", "代币", "6元", "票券", "立即购买", "点券")
 
@@ -21,14 +42,19 @@ VETOES = ("¥", "￥6", "€", "£", "$", "50", "立即充值", "充值", "确�
 class DefaultReplay(TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.ocr = AndroidReplayOcr(MODELS)
+        try:
+            cls.ocr = AndroidReplayOcr(MODELS)
+        except ModuleNotFoundError as exc:
+            if exc.name != "onnxruntime" or Path(sys.prefix).name.lower() == "myenv":
+                raise
+            raise SkipTest("optional ONNX Runtime unavailable") from exc
 
     def replay(self, path):
         frame, _ = to_height_720p(cv2.imdecode(np.fromfile(path, np.uint8), 1))
         return read(frame, self.ocr(frame))
 
     def test_notice(self):
-        seen = self.replay(DEBUG / "upcoming_1231_events/notice_popup_1229.jpg")
+        seen = self.replay(_fixture("upcoming_1231_events/notice_popup_1229.jpg"))
         self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("notice", Risk.OFFER, Risk.CLEAR))
         self.assertEqual(list(seen.read.controls), ["关闭"])
         obs, clock, taps = seen.obs, VirtualClock(), []
@@ -43,9 +69,12 @@ class DefaultReplay(TestCase):
             self.assertNotEqual(review(bad, "关闭"), Verdict.SENT, cue)
 
     def test_purchase_controls_never_available(self):
-        base = DEBUG / "review/y700-a/dual-0526"
-        paths = [ROOT.parent / "v02-integration/debug/v024/M16Shop.png", ROOT / "captures/BXR氮气特效广告.png",
-                 ROOT / "captures/每日超能礼包广告.png", DEBUG / "mumu-v02-20261227/sprint1600/gallery/nissan-packs.png",
+        base = _fixture("review/y700-a/dual-0526")
+        shop = "v02-integration/debug/v024/M16Shop.png"
+        sibling = ROOT.parent / shop
+        paths = [sibling if sibling.is_file() else _fixture("worktrees/" + shop),
+                 ROOT / "captures/BXR氮气特效广告.png", ROOT / "captures/每日超能礼包广告.png",
+                 _fixture("mumu-v02-20261227/sprint1600/gallery/nissan-packs.png"),
                  *(base / name for name in ("pc-ad-daily.png", "pc-canvas-ad.png", "pc-ad-after-check.png",
                                             "pc-league-offer-b-0550.png", "pad-ad-stop-0530.png"))]
         for path in paths:
