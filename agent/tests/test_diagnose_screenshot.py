@@ -166,7 +166,8 @@ class DiagnoseScreenshotTest(unittest.TestCase):
             self.assertEqual(report["geometry"]["canvas_size"], [1600, 720])
             self.assertTrue(report["viewport"]["is_ultrawide"])
             self.assertEqual(report["viewport"]["active_span"], [40, 1560])
-            self.assertEqual(report["viewport"]["safe_insets"], {"left": 48, "right": 12})
+            # The 40 px black bars already cover all but 8 px of the left inset and the entire right inset.
+            self.assertEqual(report["viewport"]["safe_insets"], {"left": 8, "right": 0})
 
             probes = report["probes"]
             self.assertIsNotNone(probes["back_arrow_point"])

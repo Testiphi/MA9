@@ -1181,9 +1181,10 @@ class DynamicRewardEngineTests(unittest.TestCase):
             self.assertTrue(res.dispatched, res)
             self.assertEqual(len(tapped), 1)
 
-            # A second distant button has no authority over the white continuation.
+            # A second solid footer button hides "继续" even if OCR misses its label.
             other = cat.read(Observation(3, 1., make_emote_frame(yellow_buy_btn=True), tuple(base_rows)))
-            self.assertIn("继续", other.read.controls)
+            self.assertEqual(other.page, "receipt")
+            self.assertNotIn("继续", other.read.controls)
             for text in ("购买", "¥12", "取消", "30"):
                 bad = w(text, 1090, 650, 36, 22, .45)
                 seen = cat.read(Observation(4, 2., f1, (*base_rows, bad)))
