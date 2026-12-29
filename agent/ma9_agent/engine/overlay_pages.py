@@ -13,7 +13,7 @@ from ..mp_interruptions import (
     QUEUE_EMPTY, _blocked_control, _explicit_control, _match_error_x, empty_queue_notice, server_error_code,
 )
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
-from ..popup_marks import activity_notice
+from ..popup_marks import activity_notice, unverified_token_receipt
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
 from ..screen_evidence import center, compact, merged, only
@@ -109,7 +109,21 @@ def _wait_disclaimer_rows(obs: Observation) -> tuple:
     )
 
 
-def _server_close_control(obs: Observation, *, allow_no_opponents_button: bool) -> Control | None:
+def _server_three_x(obs: Observation):
+    """On expanded dialogs the close glyph moves with the title bar."""
+    title = only(w for w in obs.evidence.words if w.text == "服务器错误" and w.score >= .85)
+    pink = find_modal_pink_close_x(obs.frame, bgr=True)
+    if not title or not pink:
+        return None
+    cross = _modal_white_close_x(obs)
+    if not cross or max(abs(a - b) for a, b in zip(cross, pink)) > title.height / 2:
+        return None
+    if title.x < obs.frame.shape[1] / 2 < cross[0] and abs(cross[1] - title.y) <= title.height / 2:
+        return cross
+    return None
+
+
+def _server_close_control(obs: Observation, code: str) -> Control | None:
     """Verify a real pixel close-X (or single CN confirm button on no-opponents) on a dimmed single-action modal."""
     from .menu_evidence import _two_buttons
 
@@ -119,6 +133,9 @@ def _server_close_control(obs: Observation, *, allow_no_opponents_button: bool) 
     if not layout or _two_buttons(obs.frame, layout):
         return None
     pt = _match_error_x(obs.frame)
+    if pt is None and code == "server_3":
+        pt = _server_three_x(obs)
+    allow_no_opponents_button = code == "no_opponents"
     if pt is None and allow_no_opponents_button:
         cand = find_modal_pink_close_x(obs.frame, bgr=True) or _modal_white_close_x(obs)
         l, t, r, b = layout.bounds_ltrb_to_canvas((950, 148, 1205, 318), "center", v_anchor="center")
@@ -153,7 +170,7 @@ def server_error(obs: Observation):
     if (SPEND.search(spend_text(rest_rows, frame=obs.frame)) or store_grid(rest_rows, frame=obs.frame)
             or _SERVER_CONFIRM_BLOCK.search(merged(rest_rows).upper())):
         return None
-    ctrl = _server_close_control(obs, allow_no_opponents_button=code == "no_opponents") if code else None
+    ctrl = _server_close_control(obs, code) if code else None
     if ctrl is not None and ctrl.label == "X" and obs.frame is not None and _blocked_control(obs.frame, rest_rows):
         ctrl = None
     dismissible = bool(code and ctrl is not None)
@@ -318,6 +335,8 @@ def _ticket_prompt(obs):
 
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
+    if unverified_token_receipt(obs) and not _ELSEWHERE.search(obs.text):
+        return PageRead(("unverified_receipt_control",), dict(reason="unverified_receipt_control"))
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
     if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):

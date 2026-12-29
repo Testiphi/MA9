@@ -1,4 +1,4 @@
-"""Read the event schedule as a close-only notice. Never edit the observation."""
+"""Verify announcement and reward controls without changing the observation."""
 import re
 
 import cv2
@@ -7,10 +7,76 @@ import numpy as np
 from .currency_guard import has_blue_token_pixels
 from .engine.evidence import Control, PageRead
 from .engine.menu_evidence import _two_buttons, button_risk, positive_spend_modal
+from .engine.receipt_trade import single_receipt_continue
 from .popup_vision import _pink_mask, modal_close_evidence
 from .screen_evidence import compact, confidence, only
 from .screen_risk import receipt_control_veto, risk_words
 from .viewport import action_layout, capture_overlay
+
+
+def _clean_reward_exit(obs, label):
+    """Inspect the white face around the caption, plus the surrounding footer for prices."""
+    frame = obs.frame
+    h, w = frame.shape[:2]
+    x, y = label.point
+    if not (.79*w < x < .95*w and .84*h < y < .95*h and .05*h < label.width < .14*h):
+        return False
+    left, top = round(x-.25*h), round(y-.13*h)
+    area = (left, top, w-left, h-top)
+    if (not single_receipt_continue(obs, Control("继续", label.point))
+            or button_risk(obs, label.point, button_rect=area)
+            or has_blue_token_pixels(frame, area, step_x=1, step_y=1)[0]):
+        return False
+    # A coloured currency icon or a printed amount can survive an OCR miss.
+    b, g, _ = cv2.split(frame[top:, left:].astype(np.int16))
+    if cv2.erode(((g > 130) & (g-b > 45)).astype(np.uint8), np.ones((3, 3), np.uint8)).any():
+        return False
+    dx, dy = round(.135*h), round(.045*h)
+    face = frame[y-dy:y+dy, x-dx:x+dx]
+    if face.shape[:2] != (2*dy, 2*dx):
+        return False
+    ink = face.min(axis=2) < 200
+    gap = round(label.width / 2)
+    sides = np.hstack((ink[:, :dx-gap], ink[:, dx+gap:]))
+    return bool(ink[:, dx-gap:dx+gap].any() and not cv2.erode(sides.astype(np.uint8), None).any())
+
+
+def unverified_token_receipt(obs):
+    """Veto an unsafe single-card receipt before ordinary navigation scopes risk to the tap."""
+    if not obs.has("蓝币", "继续") or not ("恭喜" in obs.text or "获得了这些奖励" in obs.text):
+        return False
+    layout = action_layout(obs.frame)
+    if not layout:
+        return False
+    h, mid = layout.canvas_height, (layout.active_left + layout.active_right) / 2
+    words = obs.evidence.words
+    tags = [w for w in words if "蓝币" in w.text and .06*h < w.x-mid < .2*h and .23*h < w.y < .38*h]
+    # A separate blueprint conversion card belongs to the mixed receipt reader.
+    if not tags or (obs.has("图纸", "交易价格") and any(
+            w.text == "图纸" and w.x < mid-.2*h and w.score >= .85 for w in words)):
+        return False
+    greeting = only(w for w in words if w.text in {"恭喜!", "恭喜"} and w.score >= .8)
+    heading = only(w for w in words if w.text == "你获得了这些奖励" and w.score >= .9)
+    count = only(w for w in words if re.fullmatch(r"[1-9]\d{0,2}", w.text) and abs(w.x-mid) < .06*h
+                 and .58*h < w.y < .77*h and w.score >= .85)
+    label = only(w for w in words if w.text == "继续")
+    if (not obs.complete or len(words) != len(obs.rows) or len(tags) != 1
+            or tags[0].text != "蓝币" or tags[0].score < .85
+            or not (greeting and heading and count and label and label.score >= .89)
+            or not (greeting.y < heading.y < .21*h and max(abs(w.x-mid) for w in (greeting, heading)) < .1*h)):
+        return True
+    rest = [row for row, w in zip(obs.rows, words) if w is not tags[0]]
+    if receipt_control_veto(rest, obs.frame) or obs.once(positive_spend_modal) or _two_buttons(obs.frame, layout):
+        return True
+    for w in words:
+        if w in (greeting, heading, count, label, tags[0]):
+            continue
+        # Floating capture controls at either edge are well above the button.
+        edge = min(w.x-layout.active_left, layout.active_right-w.x)
+        if not (edge < .13*h and .2*h < w.y < .71*h
+                and (w.text == "M9" or w.score < .4 and len(w.text) == 1)):
+            return True
+    return not _clean_reward_exit(obs, label)
 
 
 def activity_notice(obs):
