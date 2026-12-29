@@ -12,7 +12,7 @@ from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match
 from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity, detail_score_field, position_title
 from ..mp_event_pool import Event
-from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
+from ..mp_event_screen import SUBTITLES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_recognition import classify_common_popup
@@ -138,7 +138,7 @@ def hub(obs: Observation):
         facts["weekend_claim_point"] = claim_info["point"]
     # A phone crop can still identify the hub while clipping the tab or a card clock.
     incomplete = layout.is_ultrawide and (cards[CLASSIC] is None or any(
-        cards[event.value] is None and SERIES[event] in obs.text for event in Event))
+        cards[event.value] is None and any(s in obs.text for s in SUBTITLES[event]) for event in Event))
     return PageRead((title.text, title.point[0] // 12, closed), facts, controls, prefer_full_ocr=incomplete)
 
 
@@ -158,7 +158,7 @@ def lobby(obs: Observation, root: Path | None = None):
 def series(obs: Observation, root: Path | None = None):
     """The introduction of a rotating series. Its car list is opened by the session that also reads it."""
     for event in Event:
-        seen = read_event_lobby(obs.rows, obs.frame, event) if SERIES[event] in obs.text else None
+        seen = read_event_lobby(obs.rows, obs.frame, event) if any(s in obs.text for s in SUBTITLES[event]) else None
         if seen:
             facts = dict(obs.once(_wallet), series=event.value, title=seen.title, league=seen.label,
                          raw_league=seen.league, unranked=seen.unranked, rating=seen.rating,

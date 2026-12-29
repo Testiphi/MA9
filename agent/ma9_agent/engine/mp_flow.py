@@ -1,7 +1,7 @@
 """Shared multiplayer chart. Reconcile observes uncertain starts after a restart."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol
@@ -13,9 +13,10 @@ from .evidence import Car, Risk, Vote
 from .gateway import Effect, Gateway, Stopped
 from .menu_evidence import navigation_risk
 from .mp_pages import CLASSIC
+from .mp_picker import retry_trial
 from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
-from .picker import resume_trial, retry_trial
+from .picker import pick_car, resume_trial
 from .recovery import DAY, Fault, FaultError, next_game_day
 from .result_candidates import complete_result_probe
 from .solo_finish import RETURN_MENUS, SoloFinish, clock_mark, native_solo, record_result
@@ -130,7 +131,7 @@ class Round:
     shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
-    rejected_trial: str | None = None
+    rejected_trial: dict[str, bool] = field(default_factory=dict)  # Vehicle key -> confirmed dry.
     detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
     driven: bool = False        # The driver had this race before, so it is already under way.
@@ -149,11 +150,15 @@ def at_hub(run, now):
 
 
 def at_introduction(run, now):
+    run.memo.lobby = {}
     return Go("lobby") if now.facts["series"] == run.memo.series else Press("返回", Effect.BACK)
 
 
 def at_lobby(run, now):
     memo, facts = run.memo, now.facts
+    # A delayed hub tap may open the garage before the standing and goal were checked.
+    if now.page == "garage":
+        return Go("choose") if memo.lobby and run.inputs else Press("返回", Effect.BACK)
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
     run.purse.monitor(facts)
@@ -181,11 +186,7 @@ def at_lobby_menu(run, now):
 
 
 def judge(run, facts) -> str | None:
-    """Compare the standing before the last race with the first one that can be read after it.
-
-    The start recorded the first, and its entry also remembers the answer. A process that dies in between
-    therefore neither skips the comparison nor forgets a loss before the day is over.
-    """
+    """Compare the first readable standing with the last start and persist the verdict across restarts."""
     kind, last = getattr(run.memo, "guard", None), run.last_race
     if not kind or last is None:
         return None
@@ -203,7 +204,7 @@ def judge(run, facts) -> str | None:
 def choose(run):
     if not (memo := run.memo).lobby.get("league"):
         return Fail(Fault.TRANSIENT, "league_unverified")
-    picked = memo.selection = retry_trial(memo) if memo.rejected_trial else memo.port.choose(memo.lobby["league"])
+    picked = memo.selection = retry_trial(memo) if memo.rejected_trial else pick_car(memo)
     from .car_picker.picker import picker_diagnostics
     run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
     if picked.choice is Choice.READY:
@@ -213,19 +214,18 @@ def choose(run):
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
-def reselect(run):
-    """One independent garage pass, never a second start or a blind tap."""
+def reselect(run, trial_key=None):
     memo = run.memo
-    if getattr(memo, "reselected", False):
+    if not trial_key and getattr(memo, "reselected", False):
         return Finish("empty", dict(reason="another_car"))
     if getattr(run, "launched", False) or getattr(memo, "refill_attempted", False):
         return Fail(Fault.SPENDING, "another_car")
 
-    def backed(_facts, sent):
-        if getattr(memo, "series", None) == Event.TRIAL.value:
-            memo.rejected_trial = memo.selection.facts.get("vehicle_id")
-        memo.reselected = True
-        memo.selection = None
+    def backed(facts, sent):
+        if trial_key:
+            car = Car.of(facts)
+            memo.rejected_trial[trial_key] = sent and car.fuel == 0 and car[:3] == memo.selection.car[:3]
+        memo.reselected, memo.selection = True, None
     return Press("返回", Effect.BACK, on_dispatch=backed)
 
 
@@ -236,18 +236,21 @@ def at_detail(run, now):
         return Wait("returning_to_garage")
     balance = run.purse.monitor(facts)
     trial = getattr(memo, "series", None) == Event.TRIAL.value
-    if (not trial and facts["fuel"] == 0) or (not memo.preview and facts["touchdrive"] is not True):
-        return Fail(Fault.TRANSIENT, "car_not_ready")
     car, chosen = Car.of(facts), picked.car
     if chosen is None:
         return Fail(Fault.TRANSIENT, "chosen_car_not_identified")     # This page may not complete it. Choose again.
     doubt = car.doubt(chosen)
-    if doubt == "another_car" or facts["fuel"] == 0:
-        if trial:
-            if run.streak < 3 or not now.complete or now.obs.ocr_reused or now.risk.level != Risk.CLEAR:
-                return Wait("confirm_trial_car")
-            if not picked.facts.get("vehicle_id") or memo.rejected_trial:
-                return Fail(Fault.TRANSIENT, "trial_identity_unconfirmed")
+    if trial and (doubt == "another_car" or car.fuel == 0 or facts.get("blocked") == "car_unavailable_in_league"):
+        from .car_picker import canonical_car_key
+        if run.streak < 3 or not now.complete or now.obs.ocr_reused or now.risk.level != Risk.CLEAR:
+            return Wait("confirm_trial_car")
+        key = canonical_car_key(picked.facts.get("vehicle_id"))
+        if not key or key in memo.rejected_trial or run.permit:
+            return Fail(Fault.TRANSIENT, "trial_identity_unconfirmed")
+        return reselect(run, key)
+    if car.fuel == 0 or (not memo.preview and facts["touchdrive"] is not True):
+        return Fail(Fault.TRANSIENT, "car_not_ready")
+    if doubt == "another_car":
         return reselect(run)
     if not facts["playable"]:
         return Wait("start_not_lit")
@@ -521,7 +524,7 @@ STATES = {s.name: s for s in (
         budget=Budget(150, inputs=20),
     )),
     State("lobby", frames=1, poll=.20, single_frame_transition=True,
-          on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
+          on=dict(lobby=at_lobby, series=at_lobby, garage=at_lobby,
                   detail=press("返回", Effect.BACK), menu=at_lobby_menu),
           exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
@@ -571,8 +574,7 @@ INTERRUPTS = dict(
 )
 
 MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile", taken="conflict")
-
-
+TRIAL_CHART = replace(MULTIPLAYER, relocations=4, visits=5)  # Four returns plus the final garage survey.
 _RULES = {CLASSIC: "classic", Event.WEEKEND.value: "weekend"}
 
 
@@ -586,15 +588,12 @@ class MultiplayerJob:
 
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
         self.before_launch, self.on_settled, self.require_post_lobby = before_launch, on_settled, require_post_lobby
-        # A rehearsal leaves the books of real races alone.
         self.guard = _RULES.get(series, "trial") if protect and not preview else None
         eff_intent = ActionIntent("race_start") if intent is None else intent
-        self.engine = Engine(MULTIPLAYER, gateway, clock, preview=preview, intent=eff_intent, journal=journal)
+        chart = TRIAL_CHART if series == Event.TRIAL.value else MULTIPLAYER
+        self.engine = Engine(chart, gateway, clock, preview=preview, intent=eff_intent, journal=journal)
 
     def run(self) -> Outcome:
-        return self.engine.run(
-            self.name,
-            Round(self.port, self.goal, self.guard, self.series, self.preview,
-                  before_launch=self.before_launch, on_settled=self.on_settled,
-                  require_post_lobby=self.require_post_lobby),
-        )
+        memo = Round(self.port, self.goal, self.guard, self.series, self.preview, before_launch=self.before_launch,
+                     on_settled=self.on_settled, require_post_lobby=self.require_post_lobby)
+        return self.engine.run(self.name, memo)

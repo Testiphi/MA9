@@ -2,11 +2,17 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
-from engine_kit import VirtualClock
-from test_engine_series import Table
+from engine_kit import Rig, Screen, VirtualClock
+from engine_sim import SPECS
+from test_engine_series import Table, see
+from test_mp_event_runtime import intro, word
+from test_mp_hub_layout import hub
+from ma9_agent.engine.mp_flow import CLASSIC, Choice, Goal, MultiplayerJob, Selection
+from ma9_agent.mp_event_pool import Event
+from ma9_agent.mp_event_screen import locate_entry
 from tools.replay_android_ocr import AndroidReplayOcr
 from ma9_agent.engine.car_picker import TrialCardReader
 from ma9_agent.engine.evidence import Car, Risk
@@ -82,3 +88,60 @@ class TrialReturn(TestCase):
                     self.assertTrue(seen.facts["touchdrive"] and seen.facts["playable"])
                     self.assertIsNone(seen.facts["price"])
                     self.assertIn("发车", seen.read.controls)
+
+
+class ClassicArrival(TestCase):
+    def test_garage_before_lobby_checks(self):
+        for goal, expected in ((Goal(), "empty"), (Goal(milestone=10), "goal")):
+            lobby = Screen("lobby", dict(series=CLASSIC, league="黄金", rating=1200, milestone=11,
+                                        blue_tokens=1, coins=1), buttons=("开始#选车",))
+            garage = Screen("garage", buttons=("返回",))
+            initial = iter((lobby, lobby))
+            rig = Rig(SPECS, lambda: next(initial, lobby if rig.taps == ["返回"] else garage))
+            self.addCleanup(rig.close)
+            port = Mock()
+            port.choose.return_value = Selection(Choice.EMPTY)
+            outcome = MultiplayerJob(rig.gateway, rig.clock, port, goal).run()
+            self.assertEqual(outcome.result, expected)
+            self.assertEqual(rig.taps, ["返回", "开始#选车"] if expected == "empty" else ["返回"])
+            self.assertEqual(port.choose.call_count, int(expected == "empty"))
+            self.assertFalse(rig.ledger.in_flight)
+
+
+class NewYearTrial(TestCase):
+    def test_title_and_series_must_agree(self):
+        for name in ("新年挑战赛", "特殊多人赛", "试驾挑战特殊多人赛"):
+            for sub in ("大师系列赛", "周末系列赛", "世界系列赛", "特殊多人赛"):
+                if sub == name:
+                    continue
+                with self.subTest(title=name, subtitle=sub):
+                    def rename(rows):
+                        return [dict(r, text={"试驾挑战": name, "大师系列赛": sub}.get(r["text"], r["text"])) for r in rows]
+                    frame, rows = intro(Event.TRIAL)
+                    seen = see(frame, rename(rows))
+                    valid = sub in ("大师系列赛", "特殊多人赛")
+                    self.assertEqual(seen.page == "series", valid)
+                    if valid:
+                        self.assertEqual((seen.facts["series"], seen.facts["title"]), (Event.TRIAL.value, name))
+                    for weekend in (True, False):
+                        cards = rename(hub(weekend)) + [word("俱乐部", 975, 676)]
+                        board = see(frame, cards)
+                        self.assertEqual(Event.TRIAL.value in board.read.controls, valid)
+                        self.assertIsNone(locate_entry(cards + [word("已结束", 497 if weekend else 640, 300)], Event.TRIAL))
+
+    def test_unlisted_regulated_model_requires_free_matching_detail(self):
+        for change in ({}, {"ZENITH X7": "ZENITH X8"}, {"免费试驾": "升级"}, {"免费试驾": "购买"}):
+            with self.subTest(change=change):
+                t = Table(self)
+                names = {"试驾挑战": "新年挑战赛", "ZENVO": "NOVUS", "AURORA AGIL": "ZENITH X7"}
+                for k in ("intro", "list", "detail", "done"):
+                    frame, rows = t.boards[k]
+                    labels = [names.get(r["text"], r["text"]) for r in rows]
+                    t.boards[k] = frame, [dict(r, text=change.get(v, v) if k == "detail" else v)
+                                          for r, v in zip(rows, labels)]
+                t.boards["list"][1].append(word("最高", 820, 397))
+                result = t.run()
+                self.assertEqual(len(t.phases), int(not change))
+                if not change:
+                    self.assertEqual(result.result, "round")
+                    self.assertEqual(result.facts["selection"]["vehicle_id"], "trial:novuszenithx7")
