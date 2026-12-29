@@ -40,7 +40,8 @@ class PythonBridgeGameLifecycleTest {
         val bus = EmergencyStopBus
         bus.resetForNewRun()
         var online = true
-        val controller = InputChannelSuspendController({ online })
+        var now = 0L
+        val controller = InputChannelSuspendController({ online }, clockMs = { now })
         fun ready() = bridgeInputReady(true, controller::isCurrentlyReady)
         try {
             controller.beginRun(requiresInput = true)
@@ -51,6 +52,11 @@ class PythonBridgeGameLifecycleTest {
             assertFalse(ready())
             online = true
             controller.onChannelStateChanged()
+            assertFalse(ready())
+            assertFalse(controller.observeGame(controller.probeGeneration(), "game-landscape"))
+            assertFalse(controller.resumeByUser())
+            now += 750L
+            assertTrue(controller.observeGame(controller.probeGeneration(), "game-landscape"))
             assertFalse(ready())
             assertTrue(controller.resumeByUser())
             assertTrue(ready())
