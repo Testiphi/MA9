@@ -1,14 +1,7 @@
-"""Declarative ``Chart``s & transactional ``Job``s for Condition Events, Car Hunt & Class Cups.
-
-    approach (<-> gallery_seek) -> hub -> choose -> launch -> drive -> settle
-                                                      |        |        |
-                                                      +--------+--------+-> reconcile
-
-Only a verified ticket button can start a race. The inventory meter is telemetry.
-"""
+"""Daily Condition, Hunt and Cup rounds. Only a verified ticket button can start a race."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus
@@ -116,18 +109,13 @@ def _at_gallery(run: Run, now: Any) -> Any:
         if effect is Effect.BACK and origin in _EVENT_HUBS and sweep:
             sweep.confirm_hub_return(now)
     controls = now.read.controls if now.read is not None else {}
-    if (isinstance(run.memo, CupsRound) and isinstance(sweep, GallerySweep)
-            and "关闭引导" not in controls and "赛事入口" not in controls
-            and sweep.can_scan_cups(run.memo.port, now)):
-        run.memo.gallery_frame = now
-        return Go("gallery_seek")
-    if run.streak < 2:
-        return Wait("gallery_settling")
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
         return Press("赛事入口", Effect.OPEN)
-    if run.streak >= (2 if isinstance(run.memo, ConditionRound) else 3):
+    if run.streak >= (3 if isinstance(run.memo, HuntRound) else 2):
+        if isinstance(run.memo, CupsRound) and isinstance(sweep, GallerySweep):
+            run.memo.gallery_frame = now
         return Go("gallery_seek")
     return Wait("gallery_settling")
 
@@ -139,13 +127,13 @@ def _seek_gallery(run: Run) -> Any:
     cups_rot = getattr(memo.port, "cups_rotation", None)
     if memo.gallery_sweeps > (20 if (rotation or cups_rot) else 10):
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
-    if isinstance(memo, CupsRound) and memo.gallery_frame is not None:
-        seen, memo.gallery_frame = memo.gallery_frame, None
-        moved = memo.port._sweep.scan_cups(memo.port, seen)
+    sweep = getattr(memo.port, "_sweep", None)
+    if isinstance(memo, CupsRound) and (seen := memo.gallery_frame) is not None:
+        memo.gallery_frame = None
+        moved = sweep.scan_cups(memo.port, seen)
     else:
         moved = memo.port.seek_gallery()
     if not moved:
-        sweep = getattr(memo.port, "_sweep", None)
         error = getattr(memo.port, "last_error_facts", None) or {}
         if error.get("phase") in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, error["phase"])
@@ -288,9 +276,7 @@ def _choose_cups(run: Run) -> Any:
 
 
 def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
-    score = picked.car.score if picked.car is not None else (
-        picked.candidate.score if picked.candidate is not None else None
-    )
+    score = getattr(picked.car if picked.car is not None else picked.candidate, "score", None)
     from .car_picker.picker import picker_diagnostics
     run.log("choice", choice=picked.status.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=score)
     if picked.status is PickerStatus.READY:
@@ -514,15 +500,6 @@ def _build_daily_event_chart(
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4,
         ),
     )}
-    if cups:
-        # Only the gallery may hand off a single observation for a drag.
-        approach = states["approach"]
-
-        def guarded(handler):
-            return lambda run, now: handler(run, now) if run.streak >= approach.frames else Wait("settling")
-
-        handlers = {page: fn if page == "daily_gallery" else guarded(fn) for page, fn in approach.on.items()}
-        states["approach"] = replace(approach, on=handlers, frames=1, single_frame_transition=True)
     if hunt:
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
     if condition:
@@ -601,9 +578,8 @@ class CupsEventJob:
                  on_settled: Callable[[Mapping[str, Any]], None] | None = None,
                  journal: Callable[..., Any] = lambda event, **fields: None):
         self.name, self.port, self.preview = name, port, preview
-        self.target_grade = target_grade
+        self.target_grade, self.on_settled = target_grade, on_settled
         self.skipped_cars = skipped_cars if skipped_cars is not None else set()
-        self.on_settled = on_settled
         self.engine = _make_ticket_engine(CUPS_EVENT_CHART, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:

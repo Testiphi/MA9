@@ -22,7 +22,7 @@ from ..screen_risk import (
 )
 from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
-from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk
+from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
@@ -170,17 +170,11 @@ def _resolve_loot_tile(obs: Observation, images: Path | None, promo_explained: l
         review = loot_zero_review(obs.frame, rest_rows, daily_dir, cost_text)
         if review is not None:
             point, box = review
-            if read_loot_zero(
-                obs.frame,
-                box,
-                lambda roi: _call_zero_line(read_line, obs.frame, roi),
-                split_edge=ticket_edge_label(cost_text),
-            ):
+            if read_loot_zero(obs.frame, box, lambda roi: _call_zero_line(read_line, obs.frame, roi),
+                              split_edge=ticket_edge_label(cost_text)):
                 tile_diag["zero_review"] = True
                 return point, tile_diag
-        # The tight crop sees one digit. Only the layout proof above can
-        # separate a misread ticket icon from a conflicting amount.
-        # Older Unicode tables (including Python 3.10 and 3.12) omit 两 from isnumeric().
+        # The digit crop alone cannot resolve conflicting fares. Python 3.10 omits 两 from isnumeric().
         numerals = "".join(c for c in compact(cost_text) if c.isnumeric() or c in "两兩")
         if numerals not in ("", "0"):
             return None, tile_diag
@@ -247,7 +241,7 @@ def _gallery_entry(obs, images, read_line):
     if obs.once(navigation_modal):
         return None, "title_without_action"
     matches = []
-    if gold and images:
+    if images and (gold or (not green and "可领取" in obs.text)):
         try:
             if hub_ticket_conflict(obs, images):
                 return None, "claim_not_matched"
@@ -255,9 +249,24 @@ def _gallery_entry(obs, images, read_line):
             matches = [box for box in gold if selected_claim_tile(
                 frame, obs.rows, images / "daily_events", (box[0]+box[2]//2, box[1]+box[3]//2),
                 badge, button_rect=box)]
+            if not matches and not green and "可领取" in obs.text:
+                # The illuminated card can merge with its yellow footer. Require independent
+                # OCR, gold ink, selected underline and card artwork in the same column.
+                h, w = frame.shape[:2]
+                mid, dx, dy = w//2, h//7, h//36
+                hint = obs.evidence.unique((mid-dx, h//2, mid+dx, h*5//8), {"可领取"}, .95)
+                claim = obs.evidence.unique((mid-dx, h*7//8, mid+dx, h), {"领取"}, .95)
+                if (hint and claim and max(abs(v.x-mid) for v in (hint, claim)) < dy
+                        and selected_claim_tile(frame, obs.rows, images / "daily_events", claim.point, badge)):
+                    x, y = claim.point
+                    matches.append((x-dx, y-dy, dx*2, dy*2))
         except (OSError, RuntimeError, ValueError, cv2.error, AmbiguousTemplate):
             return None, "claim_not_matched"
     if len(matches) == 1:
+        if (not obs.complete or obs.ocr_reused or obs.reused_from is not None
+                or assess_risk(obs.rows, frame).level != Risk.CLEAR or _gallery_prompt(obs)
+                or re.search(r"[¢₩₽₹₺₫]|USD|CNY|EUR|JPY|RMB|港币|付费|订阅|\d[.]\d{2}(?!\d)", obs.text, re.I)):
+            return None, "button_risk_vetoed"
         face, label = matches[0], "领取"
     elif len(matches) > 1 or (gold and not green):
         return None, "claim_not_matched"
@@ -346,19 +355,15 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             for i, point in enumerate(slots):
                 controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
 
-    facts = dict(
-        page_wallet(obs, obs.once(_wallet), read_line),
-        nav_node="daily.gallery",
-        loot_selected=title,
-        has_loot_tile=("战利品卡片" in controls),
-    )
+    facts = dict(page_wallet(obs, obs.once(_wallet), read_line), nav_node="daily.gallery",
+                 loot_selected=title, has_loot_tile="战利品卡片" in controls)
     if title:
         facts["entry_state"] = state
     if tile_diag:
         facts["tile_diag"] = tile_diag
     ident = ("selected" if title else ("tile" if "战利品卡片" in controls else "browse"),)
     return PageRead((*ident, controls["战利品卡片"].point) if "战利品卡片" in controls else ident,
-                    facts, controls, tuple(explained), prefer_full_ocr=bool(title and "战利品入口" not in controls))
+                    facts, controls, tuple(explained), prefer_full_ocr=title and facts["entry_state"] != "enter_ready")
 
 
 def _is_gold_cta_patch(frame, point: tuple[int, int]) -> bool:
@@ -486,14 +491,10 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     if not controls:
         return None
     wallet_obs = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
-    return PageRead(
-        ("loot_hub", play is not None, auto_claim is not None),
-        dict(page_wallet(wallet_obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
-             nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
-        controls,
-        explained,
-        prefer_full_ocr=play is None and auto_claim is None,
-    )
+    ready, auto = play is not None, auto_claim is not None
+    facts = dict(page_wallet(wallet_obs, obs.once(_wallet), read_line, visible=ready or auto),
+                 nav_node="daily.loot_hub", ready=ready, auto_claim=auto)
+    return PageRead(("loot_hub", ready, auto), facts, controls, explained, prefer_full_ocr=not (ready or auto))
 
 
 def _has_trial_shields(frame) -> bool:
