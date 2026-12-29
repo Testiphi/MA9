@@ -20,8 +20,16 @@ internal object GameRunStart {
         val selected = if (!config.isFile) "" else runCatching {
             JSONObject(config.readText()).optString("selected_package", "").trim()
         }.getOrDefault("")
+        // Even the explicit ActivityInfo lookup can be filtered. Never guess an unselected package.
+        if (available.isEmpty() && selected in BoundGameClient.MAINLAND_CHANNELS) return selected
         return selected.takeIf { it in available } ?: foreground?.takeIf { it in available }
             ?: recentTarget?.takeIf { it in available } ?: available.singleOrNull().orEmpty()
+    }
+
+    fun launchers(pkg: String, resolved: String?): List<String> {
+        val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return emptyList()
+        val launcher = resolved?.takeIf { it.startsWith("$pkg/") && it.length > pkg.length + 1 }
+        return listOfNotNull(launcher, entry.launcherComponent).distinct()
     }
 
     fun requiresScreen(taskId: String) = taskId != "webhook_test" && taskId != "clear_interrupted"

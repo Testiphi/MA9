@@ -13,6 +13,31 @@ class GameRunStartTest {
     private val game = BoundGameClient.HUAWEI_GAME
     private val vivo = "com.aligames.kuang.kybc.vivo"
 
+    @Test fun oppoHiddenQueriesAndSilentOverlayDenialStillRequireMatchingLandscape() {
+        val oppo = "com.aligames.kuang.kybc.nearme.gamecenter"
+        temp.newFolder("config").resolve("game_channel.json").writeText("""{"selected_package":"$oppo"}""")
+        val target = GameRunStart.target(temp.root, emptyList()) { throw SecurityException() }
+        assertEquals(oppo, target)
+        assertTrue(start(target, hostUntil = 0, portraitUntil = 5100, observedAt = 3000, authorized = true))
+        assertEquals(listOf("overlay $oppo", "fallback $oppo"), calls)
+        assertEquals(5100L, elapsed)
+        assertTrue(start(target, hostUntil = 0, portraitUntil = 0, observed = true))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun onlySamePackageLaunchersPrecedeTheExplicitFallback() {
+        val entries = BoundGameClient.MAINLAND_CHANNELS
+        assertEquals(12, entries.size)
+        for ((pkg, entry) in entries) {
+            val fallback = listOf(entry.launcherComponent)
+            assertEquals(fallback, GameRunStart.launchers(pkg, null))
+            assertEquals(fallback, GameRunStart.launchers(pkg, "other/.Main"))
+            assertEquals(fallback, GameRunStart.launchers(pkg, entry.launcherComponent))
+            assertEquals(listOf("$pkg/.Launcher") + fallback, GameRunStart.launchers(pkg, "$pkg/.Launcher"))
+        }
+        assertTrue(GameRunStart.launchers("other", "other/.Main").isEmpty())
+    }
+
     private fun tablet(rotation: Int) = DisplayGeometryResolver.resolve(
         DisplayGeometryResolver.RawDisplaySnapshot(
             rotation = rotation, modeWidth = 1904, modeHeight = 3040,

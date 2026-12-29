@@ -18,6 +18,9 @@ import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -46,11 +49,35 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
                 "-c", Intent.CATEGORY_LAUNCHER, "-f", "0x10200000", "-n", entry.launcherComponent)
         }
 
-        private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{\S+\s+u(\d+)\s+([\w.]+)/([\w.$]+)\s""")
+        internal fun <T : Any> awaitBinding(
+            current: () -> T?, bind: () -> Boolean, wait: () -> Unit = { Thread.sleep(40) },
+        ): T? {
+            current()?.let { return it }
+            if (!bind()) return current()
+            repeat(40) {
+                current()?.let { return it }
+                wait()
+            }
+            return current()
+        }
+
+        // A null focus during rotation is a valid reply, not an unavailable transaction.
+        internal fun <T> preferService(remote: (() -> T)?, legacy: () -> T): T {
+            if (remote == null) return legacy()
+            return try { remote() } catch (e: SecurityException) {
+                throw e
+            } catch (_: Exception) { legacy() }
+        }
+
+        private val focusFields = """\S+\s+u(\d+)\s+([\w.]+)/([\w.$]+)[\s}]"""
+        private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{""" + focusFields)
+        private val currentWindow = Regex("""^\s*mCurrentFocus=Window\{""" + focusFields)
 
         // Keep only a unique, user-0 game identity. Null is inconclusive, "" a known non-game.
         internal fun focusedGame(lines: Sequence<String>): String? {
-            val record = lines.mapNotNull { focusedApp.find(it) }.singleOrNull() ?: return null
+            val fields = lines.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }.toList()
+            val pattern = if (fields.any { "mFocusedApp=" in it }) focusedApp else currentWindow
+            val record = fields.mapNotNull { pattern.find(it) }.singleOrNull() ?: return null
             val (user, pkg, activity) = record.destructured
             return if (user == "0") BoundGameClient.windowGame(pkg, activity) else null
         }
@@ -147,7 +174,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             .daemon(false)
             .processNameSuffix("touch_injector")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 100 + 3) // Rebind when touch service behavior changes.
+            .version(BuildConfig.VERSION_CODE * 100 + 4) // Rebind when the AIDL contract changes.
     }
 
     private val connection = object : ServiceConnection {
@@ -539,57 +566,66 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
     }
 
-    internal fun launchGame(pkg: String): Boolean {
-        val args = launcherCommand(pkg) ?: return false
-        val bound = session.get() ?: return false
+    // Slow Binder transactions must never consume a touch worker or enter ipc()/clearSession().
+    private val startupWorkers = ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
+
+    private fun <T> startupCall(timeoutMs: Long, action: () -> T): T? = runCatching {
+        val task = startupWorkers.submit<T> { action() }
+        try { task.get(timeoutMs, TimeUnit.MILLISECONDS) } finally { task.cancel(true) }
+    }.onFailure {
+        if (it is InterruptedException) Thread.currentThread().interrupt()
+        emitDiag("[启动] UserService：${(it.cause ?: it).javaClass.simpleName}")
+    }.getOrNull()
+
+    // Called off the main thread so ServiceConnection can deliver the binding.
+    internal fun awaitStartupBinding(): Boolean = enabled && (session.get() != null || startupCall(2000) {
+        awaitBinding(session::get, { binding.get() || ensureBound() || binding.get() }) != null
+    } == true)
+
+    private fun <T : Any> startup(
+        remote: (ITouchInjectorService) -> T?, legacy: (IShizukuService) -> T?,
+    ): T? {
         val epoch = EmergencyStopBus.captureEpoch()
-        if (!enabled || bound.uid != 2000 || epoch < 0L ||
-            Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return false
-        val dispatched = AtomicBoolean(false)
-        return runCatching {
-            BinderDeadline.call(2000L) {
-                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call false
-                if (server.uid != 2000 || !server.checkSelfPermission() || !bound.remote.ping() ||
-                    !enabled || session.get() !== bound || Thread.currentThread().isInterrupted ||
-                    !EmergencyStopBus.inputStillCurrent(epoch)) return@call false
-                val process = server.newProcess(args, null, null) ?: return@call false
-                dispatched.set(true)
-                if (!process.waitForTimeout(1500L, "MILLISECONDS")) {
-                    process.destroy()
-                    // The system may already have accepted the request. Verify via foreground polling.
-                    return@call true
-                }
-                process.exitValue() == 0
+        if (!enabled || epoch < 0 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return null
+        awaitStartupBinding()
+        val bound = session.get()
+        fun current() = enabled && !Thread.currentThread().isInterrupted && session.get() === bound &&
+            EmergencyStopBus.inputStillCurrent(epoch)
+        return startupCall(2600) {
+            if (!current() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return@startupCall null
+            if (bound != null && bound.uid != 2000 && bound.uid != 0) return@startupCall null
+            preferService(if (bound == null) null else {
+                { if (current()) remote(bound.remote) else null }
+            }) {
+                if (!current()) return@preferService null
+                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@preferService null
+                if (server.uid == 2000 && server.checkSelfPermission() && current()) legacy(server) else null
             }
-        }.onFailure {
-            emitDiag("[启动] Shizuku 拉起异常：${(it.cause ?: it).javaClass.simpleName}")
-        }.getOrElse { dispatched.get() }
+        }?.takeIf { current() }
     }
 
-    // Startup only needs focus. The full installation audit holds the injector lock across
-    // several subprocesses and can block releaseAll even after the host stops waiting.
-    internal fun startupWindow(): String? {
-        val bound = session.get() ?: return ""
-        val epoch = EmergencyStopBus.captureEpoch()
-        if (!enabled || bound.uid != 2000 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return ""
-        if (epoch < 0L) return null
-        return runCatching {
-            BinderDeadline.call(900L) {
-                val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@call null
-                if (server.uid != 2000 || !server.checkSelfPermission() || session.get() !== bound ||
-                    !enabled || !EmergencyStopBus.inputStillCurrent(epoch)) return@call null
-                val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
-                val process = server.newProcess(args, null, null) ?: return@call null
-                try {
-                    val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
-                        .bufferedReader().useLines { focusedGame(it) }
-                    if (process.waitFor() == 0 && enabled && session.get() === bound &&
-                        EmergencyStopBus.inputStillCurrent(epoch)) window else null
-                } finally {
-                    runCatching { process.destroy() }
-                }
+    internal fun launchGame(pkg: String): Boolean {
+        val args = launcherCommand(pkg) ?: return false
+        return startup({ it.launchGame(pkg) }) { server ->
+            val process = server.newProcess(args, null, null) ?: return@startup false
+            if (process.waitForTimeout(1500L, "MILLISECONDS")) process.exitValue() == 0
+            else {
+                process.destroy()
+                true // Dispatch is uncertain. Only a subsequent foreground observation admits capture.
             }
-        }.getOrNull()
+        } == true
+    }
+
+    internal fun startupWindow(): String? = startup({ it.startupWindow() }) { server ->
+        val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
+        val process = server.newProcess(args, null, null) ?: return@startup null
+        try {
+            val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+                .bufferedReader().useLines { focusedGame(it) }
+            if (process.waitFor() == 0) window else null
+        } finally {
+            runCatching { process.destroy() }
+        }
     }
 
     override fun inspectCurrentGame(boundGame: String): String {
