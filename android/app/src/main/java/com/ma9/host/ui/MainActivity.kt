@@ -342,9 +342,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnGrantShizuku).setOnClickListener { handleShizukuClick() }
         findViewById<Button>(R.id.btnGrantShizuku).setOnLongClickListener {
-            if (!Ma9Application.shizukuBackend.openShizukuManagerApp()) {
-                Toast.makeText(this, "未安装 Shizuku", Toast.LENGTH_SHORT).show()
-            }
+            openInputManager()
             true
         }
 
@@ -819,15 +817,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openInputManager() {
+        if (!Ma9Application.shizukuBackend.openShizukuManagerApp(this)) {
+            Toast.makeText(this, "无法打开 Shizuku 或 Stellar 管理器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun handleShizukuClick() {
         val sz = Ma9Application.shizukuBackend
         when {
-            sz.isReady() ->
-                Toast.makeText(this, "Shizuku 输入已就绪", Toast.LENGTH_SHORT).show()
+            sz.isReady() -> openInputManager()
             !sz.isBinderAlive() -> {
-                val opened = sz.openShizukuManagerApp()
-                val message = if (opened) "请启动 Shizuku 服务，再返回 MA9 授权"
-                    else "请先安装并启动 Shizuku，或使用无障碍输入"
+                val opened = sz.openShizukuManagerApp(this)
+                val message = if (opened) "请启动 Shizuku 服务或 Stellar 兼容层，再返回 MA9 授权"
+                    else "请先安装并启动 Shizuku 或 Stellar，或使用无障碍输入"
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
             sz.hasPermission() -> {
@@ -835,8 +838,8 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "正在连接 Shizuku 输入…", Toast.LENGTH_SHORT).show()
             }
             sz.shouldShowRationale() -> {
-                Toast.makeText(this, "请在 Shizuku 应用中勾选 MA9", Toast.LENGTH_LONG).show()
-                if (!sz.openShizukuManagerApp()) sz.requestPermission()
+                Toast.makeText(this, "请在 Shizuku 或 Stellar 中勾选 MA9", Toast.LENGTH_LONG).show()
+                if (!sz.openShizukuManagerApp(this)) sz.requestPermission()
             }
             else -> {
                 if (Ma9ForegroundService.isProjectionReady) {
