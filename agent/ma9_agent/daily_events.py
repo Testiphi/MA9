@@ -827,8 +827,9 @@ class DailyEvents(Loot):
             if getattr(self.args, "evidence", False):
                 self.save()
             pos = self.enter_point()
-            hint = self.label if self.grade == "credits" else ("寻车赛事" if self.hunt else self.grade + "级杯")
-            if not pos and hint in screen.text_in(self.rows, self._bounds((50, 192, 810, 278), "left", "top"), .52):
+            hint = self.label if self.grade == "credits" else self.grade + "级杯"
+            heading = "" if pos else screen.text_in(self.rows, screen.event_heading_bounds(self.layout(), True), .52)
+            if any(label in heading for label in (screen.HUNT_TITLES if self.hunt else (hint,))):
                 for _ in range(4):
                     self.read(.38)
                     self.safe()
@@ -1078,10 +1079,8 @@ class DailyEvents(Loot):
 
     def stable_hub(self, *, steady=2, on_hub=None):
         need = max(2, int(steady))
-        previous = None
+        previous = prev_start = shifted = None
         streak = 0
-        prev_start = None
-        shifted = None
         for attempt in range(9 if need <= 2 else 9 + (need - 2) * 2):
             if attempt:
                 self.read(.42)
@@ -1110,7 +1109,7 @@ class DailyEvents(Loot):
                 self.event = hub.title
                 badges = screen.hunt_badges(self.frame, self.rows) if self.hunt else {}
                 if (self.hunt and not shifted and hub.title == screen.MACH and attempt < 5
-                        and len(badges) == 1 and "寻车赛事包" in screen.text_in(self.rows, self._bounds((976, 250, 1246, 303), "left", "center"))
+                        and len(badges) == 1 and screen.hunt_pack_at(self.rows, *self._pt((1110, 284), "left", "center"))
                         and all("使用" in screen.text_in(self.rows, self._bounds((x, 511, x+288, 578), "left", "center"))
                                 for x in (80, 380, 680))):
                     # The repeatable packs sit to the right of the three

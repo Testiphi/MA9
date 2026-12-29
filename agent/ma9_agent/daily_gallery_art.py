@@ -40,6 +40,7 @@ def daily_tile_art_glyph_rows(rows, frame):
     if risk_words(rest) or event_menu_warning(frame, rows) or dialog_conflict(rows, frame):
         return rows
     from .currency_guard import is_forbidden_purchase_visual
+    from .daily_event_screen import HUNT_TITLES
     from .mp_event_screen import _back_arrow
     from .mp_stats import parse_top_bar_currencies
     from .popup_vision import is_modal_top_bar_dimmed
@@ -56,7 +57,7 @@ def daily_tile_art_glyph_rows(rows, frame):
         return rows
     if not (abs(pt[0] - enter.x) <= 135 and mh - 320 <= pt[1] <= enter.y - 60):
         return rows
-    if not ("寻车赛事" in ev.all_text or "精选奖励" in ev.all_text):
+    if not any(label in ev.all_text for label in (*HUNT_TITLES, "精选奖励")):
         return rows
     balances = parse_top_bar_currencies(rest, frame=frame)
     if any(balances.get(key) is None for key in ("blue_tokens", "coins")):
@@ -215,7 +216,7 @@ def gallery_line(rows, first, minimum):
 
 def gallery_reward_caption(frame, rows, directory, read_line):
     """Verify one noninteractive reward sentence. This never identifies a playable event."""
-    from .daily_event_screen import gallery_ticket, region
+    from .daily_event_screen import HUNT_PREFIX, gallery_ticket, region
     from .ocr_regions import verified_lines
 
     if not callable(read_line) or not any("币" in str(r.get("text", "")) for r in rows):
@@ -252,7 +253,7 @@ def gallery_reward_caption(frame, rows, directory, read_line):
     labels = [text for _, _, text in region(rows, featured, .9)]
     if (not above(r"巅峰赛事:[A-Za-z0-9 .()'\-]+", 4.3, 8.3)
             or not above("寻车竞赛", 2.2, 4.0)
-            or not above(r"规则:使用在寻车赛事中收集的车辆比赛,.*", 1.4, 2.8)
+            or not above(r"规则:使用在" + HUNT_PREFIX + r"中收集的车辆比赛,.*", 1.4, 2.8)
             or labels.count("精选奖励") != 1 or not gallery_ticket(frame, directory)):
         return None
 
