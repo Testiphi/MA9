@@ -18,17 +18,35 @@ class GameRunStartTest {
     private fun landscapeStart(
         target: String = game, installed: Boolean = true, accepted: Boolean = true,
         hostVisible: () -> Boolean = { false }, wide: () -> Boolean = { true },
+        mode: InputMode = InputMode.ACCESSIBILITY,
         window: () -> String? = { "" },
     ): Boolean {
-        val channels = GameRunStart.Channels(InputMode.ACCESSIBILITY, true) { error("shell uid") }
+        val channels = GameRunStart.Channels(mode, true) { check(mode == InputMode.AUTO); -1 }
         elapsed = 0
         calls.clear()
         return GameRunStart.awaitScreenReady(
             target, hostVisible, wide, { false },
             { channels.foreground(target, window()) { error("shell probe") } },
             { calls.add(it); accepted }, { error("shell launch") }, { elapsed },
-            accessibilityOnly = channels.accessibilityOnly, targetInstalled = installed,
+            accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
+            targetInstalled = installed,
         ) { elapsed += it }
+    }
+
+    @Test fun autoWithOnlyAccessibilityUsesTheSameFastEventsAndStableWindow() {
+        for (mode in listOf(InputMode.AUTO, InputMode.ACCESSIBILITY)) {
+            assertTrue(landscapeStart(mode = mode) { if (elapsed >= 300L) game else "" })
+            assertEquals(300L, elapsed)
+            assertTrue(landscapeStart(mode = mode))
+            assertEquals(900L, elapsed)
+            assertEquals(listOf(game), calls)
+            assertTrue(landscapeStart(mode = mode, wide = { elapsed >= 3600L }))
+            assertEquals(4350L, elapsed)
+            assertFalse(landscapeStart(mode = mode, installed = false, wide = { elapsed > 0 }))
+            assertFalse(landscapeStart(mode = mode) { if (elapsed == 300L) vivo else "" })
+            assertFalse(landscapeStart(mode = mode) { null })
+            assertFalse(landscapeStart(mode = mode, accepted = false, wide = { false }))
+        }
     }
 
     @Test fun noHistoryNeedsOneAcceptedLaunchOfInstalledGameAndStableLandscape() {

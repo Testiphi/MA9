@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayDisplayGeometryTest {
+    @Test fun actionRowsUseMeasuredWidthsIncludingGapsAtLargeFontAndDisplaySizes() {
+        for (density in listOf(3.5f, 4f, 5f)) {
+            val gap = (6 * density).toInt()
+            val available = (260 * density).toInt()
+            for (scale in listOf(1.25f, 1.5f)) {
+                val widths = List(3) { ((60 * scale + 20) * density).toInt() }
+                assertTrue(OverlayDisplayGeometry.stackButtons(available, widths, gap))
+                assertFalse(OverlayDisplayGeometry.stackButtons(widths.sum() + 2 * gap, widths, gap))
+                assertTrue(OverlayDisplayGeometry.stackButtons(widths.sum() + 2 * gap - 1, widths, gap))
+            }
+        }
+    }
 
     @Test
     fun dockBallTracksLiveDpiInBothDirectionsWithoutMovingOffTheSavedEdge() {

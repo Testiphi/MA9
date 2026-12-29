@@ -38,15 +38,15 @@ internal object GameRunStart {
 
     class Channels(mode: InputMode, connected: Boolean, remoteUid: () -> Int) {
         val accessibilityOnly = mode == InputMode.ACCESSIBILITY
-        // AUTO can still bind on demand for a retry. An explicit selection never consults the other backend.
         val autoAccessibility = mode == InputMode.AUTO && connected && remoteUid() < 0
+        val usesAccessibility = accessibilityOnly || autoAccessibility
 
         fun foreground(target: String, window: String?, shellWindow: () -> String?): Boolean? {
             fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
                 (target.isEmpty() || pkg == target)
             return when {
                 window != null && matches(window) -> true
-                accessibilityOnly || (autoAccessibility && window != null) ->
+                usesAccessibility ->
                     if (window == "") null else false // null service is offline, not a missing window event
                 else -> shellWindow()?.let(::matches)
             }
@@ -74,7 +74,7 @@ internal object GameRunStart {
         var observed = false
         var focusPending = false
         var requested = false
-        var launchedPortrait = false
+        val usesAccessibility = accessibilityOnly || autoAccessibility
         var stableSince: Long? = null
         var conflictingWindow = false
         val retryAfter = if (fromHost) 3000L else 1500L
@@ -86,17 +86,17 @@ internal object GameRunStart {
             if (elapsed > TIMEOUT_MS) break
             val host = hostForeground()
             val wide = landscape()
-            val retryDue = requested && !retried && !observed && elapsed >= retryAfter
+            val retryDue = !usesAccessibility && requested && !retried && !observed && elapsed >= retryAfter
             if (host || !wide) stableSince = null
             // Event-only reads are cheap. Keep Binder probes on their existing cadence.
-            if (!host && (accessibilityOnly || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
+            if (!host && (usesAccessibility || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
                 if (stopping() || nowMs() - started > TIMEOUT_MS) return false
                 focusPending = focused == null
                 if (focused == false) conflictingWindow = true
                 // Bringing an already focused game forward may produce no window change.
-                if (accessibilityOnly && requested && targetInstalled && wide && focusPending && !conflictingWindow) {
+                if (usesAccessibility && requested && targetInstalled && wide && focusPending && !conflictingWindow) {
                     val since = stableSince ?: nowMs().also { stableSince = it }
                     if (nowMs() - since >= STABLE_LANDSCAPE_MS) {
                         if (!landscape() || hostForeground()) stableSince = null
@@ -104,7 +104,7 @@ internal object GameRunStart {
                         else return !stopping() && nowMs() - started <= TIMEOUT_MS
                     }
                 }
-                if (focused == true || (focusPending && autoAccessibility && launchedPortrait && wide && !conflictingWindow)) {
+                if (focused == true) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) return !stopping()
@@ -113,14 +113,13 @@ internal object GameRunStart {
             wasWide = wide
             // A window event can arrive after the first landscape sample, even with no visible packages.
             val waitForFocus = wide && !host && (target.isEmpty() ||
-                (focusPending && !accessibilityOnly && !autoAccessibility))
+                (focusPending && !usesAccessibility))
             if (!observed && !retried && !waitForFocus) {
                 if (!allowed || stopping()) return false
                 if (!requested) {
                     requested = launch(target)
-                    launchedPortrait = requested && !wide
                     // Never repeat a bring-to-front request on an inconclusive window event.
-                    if (wide && focusPending && (accessibilityOnly || autoAccessibility)) {
+                    if (wide && focusPending && usesAccessibility) {
                         retried = true
                         nextCheck = elapsed + POLL_MS
                     }
@@ -128,7 +127,7 @@ internal object GameRunStart {
                 if (!retried && (!requested || retryDue)) {
                     retried = true
                     if (stopping()) return false
-                    val dispatched = !accessibilityOnly && fallback(target)
+                    val dispatched = !usesAccessibility && fallback(target)
                     if (!dispatched && !requested) return false
                 }
             }

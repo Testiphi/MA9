@@ -78,6 +78,29 @@ internal object OverlayWidgets {
         setImageDrawable(VectorGlyphDrawable(context, glyph, tintHex, sizeDp, strokeDp))
     }
 
+    /** For action groups inside a vertical scroll view. Remeasure after rotation or a font change. */
+    fun actionRow(context: Context): LinearLayout = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val gap = OverlayTheme.dp(context, 6f)
+            val buttons = (0 until childCount).map { getChildAt(it) }.filter { it.visibility != GONE }
+            val widths = buttons.map {
+                it.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED)
+                it.measuredWidth
+            }
+            val space = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            val stack = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                OverlayDisplayGeometry.stackButtons(space, widths, gap)
+            orientation = if (stack) VERTICAL else HORIZONTAL
+            buttons.forEachIndexed { index, button ->
+                val lp = button.layoutParams as LinearLayout.LayoutParams
+                lp.width = if (stack) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
+                lp.marginStart = if (!stack && index > 0) gap else 0
+                lp.topMargin = if (stack && index > 0) gap else 0
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
     fun makeButton(
         context: Context,
         label: String,
@@ -96,6 +119,9 @@ internal object OverlayWidgets {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
             isClickable = true
             isFocusable = false
             minimumHeight = OverlayTheme.dp(context, heightDp)
@@ -122,8 +148,8 @@ internal object OverlayWidgets {
                 textSize = textSizeSp
                 setTextColor(OverlayTheme.color(fgHex))
                 setTypeface(null, Typeface.BOLD)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                isSingleLine = false
             }
             row.addView(tv)
         }
@@ -478,8 +504,6 @@ internal object OverlayWidgets {
             OverlayTheme.dp(context, 7f),
             OverlayTheme.dp(context, 2.5f),
         )
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
     }
 
     fun makeDivider(context: Context, horizontal: Boolean): View = View(context).apply {

@@ -7,6 +7,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShizukuInputBackendTest {
+    @Test fun autoNeedsALiveGrantBeforeWaitingOrLaunching() {
+        assertFalse(ShizukuInputBackend.allowStartup(InputMode.AUTO) { false })
+        assertFalse(ShizukuInputBackend.allowStartup(InputMode.AUTO) { throw SecurityException() })
+        assertTrue(ShizukuInputBackend.allowStartup(InputMode.AUTO) { true })
+        var probes = 0
+        assertFalse(ShizukuInputBackend.allowStartup(InputMode.ACCESSIBILITY) { probes++; true })
+        assertTrue(ShizukuInputBackend.allowStartup(InputMode.SHIZUKU) { probes++; false })
+        assertEquals(0, probes)
+    }
+
     private val original = "moe.shizuku.privileged.api"
     private val stellar = "roro.stellar.manager"
     private val calls = mutableListOf<String>()

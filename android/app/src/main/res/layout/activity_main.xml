@@ -22,38 +22,44 @@
                 android:id="@+id/tvBrandTitle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
+                android:layout_weight="2.4"
                 android:text="@string/app_name"
                 android:textSize="21sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnThemeLight"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="52dp"
-                android:paddingHorizontal="10dp"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:minHeight="34dp"
+                android:paddingHorizontal="3dp"
                 android:text="浅色"
+                android:singleLine="false"
                 android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnThemeDark"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:minHeight="34dp"
                 android:layout_marginStart="4dp"
-                android:minWidth="52dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="3dp"
                 android:text="深色"
+                android:singleLine="false"
                 android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnThemeSystem"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_width="0dp"
+                android:layout_weight="1.7"
+                android:layout_height="wrap_content"
+                android:minHeight="34dp"
                 android:layout_marginStart="4dp"
-                android:minWidth="68dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="3dp"
                 android:text="跟随系统"
+                android:singleLine="false"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -62,7 +68,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="开启悬浮窗，配置任一输入方式，再授权屏幕捕获。切回游戏后，在悬浮台点开始。"
+            android:text="@string/quick_steps"
             android:textSize="12.5sp" />
 
         <!-- Live Run Status + Stop Controls -->
@@ -99,36 +105,45 @@
                 <Button
                     android:id="@+id/btnPauseResume"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_weight="1"
                     android:backgroundTint="#D97706"
                     android:enabled="false"
                     android:text="⏸ 暂停"
                     android:textColor="#FFFFFF"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12.5sp" />
 
                 <Button
                     android:id="@+id/btnRestartLast"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:backgroundTint="#0D9468"
                     android:enabled="false"
                     android:text="↻ 重开"
                     android:textColor="#FFFFFF"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12.5sp" />
 
                 <Button
                     android:id="@+id/btnEmergencyStop"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:backgroundTint="#DC2626"
                     android:enabled="false"
                     android:text="■ 停止"
                     android:textColor="#FFFFFF"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12.5sp" />
             </LinearLayout>
         </LinearLayout>
@@ -171,34 +186,6 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnGrantOverlay"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:minHeight="48dp"
-                    android:text="悬浮窗权限"
-                    android:textSize="12.5sp" />
-
-                <Button
-                    android:id="@+id/btnStartProjection"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:backgroundTint="#0F6CBD"
-                    android:minHeight="48dp"
-                    android:text="授权屏幕捕获"
-                    android:textColor="#FFFFFF"
-                    android:textSize="12.5sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
                 android:orientation="horizontal">
 
                 <Button
@@ -207,7 +194,9 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:minHeight="48dp"
-                    android:text="无障碍设置"
+                    android:text="@string/enable_touch"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12.5sp" />
 
                 <Button
@@ -218,6 +207,8 @@
                     android:layout_weight="1"
                     android:minHeight="48dp"
                     android:text="Shizuku 授权"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12.5sp" />
             </LinearLayout>
 
@@ -227,8 +218,50 @@
                 android:layout_height="wrap_content"
                 android:minHeight="48dp"
                 android:text="遇到受限设置？"
+                android:singleLine="false"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnGrantOverlay"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:text="@string/enable_overlay"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnStartProjection"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0F6CBD"
+                    android:minHeight="48dp"
+                    android:text="@string/enable_capture"
+                    android:textColor="#FFFFFF"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnBackgroundGuide"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/background_guide"
+                android:singleLine="false"
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/tvEmergencyStopHint"
@@ -240,9 +273,11 @@
             <Button
                 android:id="@+id/btnToggleOverlayConsole"
                 android:layout_width="match_parent"
-                android:layout_height="38dp"
+                android:layout_height="wrap_content"
+                android:minHeight="38dp"
                 android:layout_marginTop="6dp"
                 android:text="☰ 展开 / 收起悬浮面板"
+                android:singleLine="false"
                 android:textSize="12.5sp" />
         </LinearLayout>
 
@@ -267,9 +302,11 @@
             <Button
                 android:id="@+id/btnLootDryRun"
                 android:layout_width="match_parent"
-                android:layout_height="42dp"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_marginTop="8dp"
                 android:text="首次体检与零发车预演"
+                android:singleLine="false"
                 android:textSize="13.5sp" />
 
             <!-- Flagship 2: Daily Car Loot -->
@@ -282,6 +319,7 @@
                 android:backgroundTint="#0F6CBD"
                 android:text="每日车辆战利品（实车 1 局）"
                 android:textColor="#FFFFFF"
+                android:singleLine="false"
                 android:textSize="13.5sp" />
 
             <!-- Flagship 3: Continuous Multiplayer Trial (2h) + Single-Race Test Row -->
@@ -294,6 +332,7 @@
                 android:backgroundTint="#0D9468"
                 android:text="连续挂多人中（2 小时）"
                 android:textColor="#FFFFFF"
+                android:singleLine="false"
                 android:textSize="13.5sp" />
 
             <LinearLayout
@@ -353,9 +392,11 @@
             <Button
                 android:id="@+id/btnAppUpdate"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
                 android:layout_marginTop="6dp"
                 android:text="检查更新"
+                android:singleLine="false"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -393,27 +434,36 @@
                 <Button
                     android:id="@+id/btnPullOnlineRules"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_weight="1"
                     android:text="更新规则"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnImportLocalRules"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="导入本地包"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnResetBuiltinRules"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="0.9"
                     android:text="恢复默认"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -436,9 +486,11 @@
                 <Button
                     android:id="@+id/btnSaveRuleMirror"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="36dp"
                     android:layout_marginStart="6dp"
                     android:text="保存源"
+                    android:singleLine="false"
                     android:textSize="11.5sp" />
             </LinearLayout>
         </LinearLayout>
@@ -470,8 +522,10 @@
                 <Button
                     android:id="@+id/btnRefreshDashboard"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="34dp"
                     android:text="刷新"
+                    android:singleLine="false"
                     android:textSize="11.5sp" />
             </LinearLayout>
 
@@ -487,9 +541,11 @@
         <Button
             android:id="@+id/btnToggleExperimental"
             android:layout_width="match_parent"
-            android:layout_height="38dp"
+            android:layout_height="wrap_content"
+            android:minHeight="38dp"
             android:layout_marginTop="10dp"
             android:text="更多 / 实验功能 ▾"
+            android:singleLine="false"
             android:textSize="12.5sp" />
 
         <LinearLayout
@@ -542,37 +598,49 @@
                 <Button
                     android:id="@+id/btnScreenProbe"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_weight="1"
                     android:text="画面自检"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnFreeRewards"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="免费福利"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnTreasureHunt"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="狂飙寻宝"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp"
                     android:visibility="gone" />
 
                 <Button
                     android:id="@+id/btnLatencyProbe"
                     android:layout_width="0dp"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="38dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="延迟测速"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -603,27 +671,36 @@
                 <Button
                     android:id="@+id/btnSaveWebhook"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="36dp"
                     android:layout_weight="1"
                     android:text="保存推送"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnTestWebhook"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="36dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="发测试"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnMockWechat"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="36dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="本地模拟"
+                    android:singleLine="false"
+                    android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
             </LinearLayout>
 

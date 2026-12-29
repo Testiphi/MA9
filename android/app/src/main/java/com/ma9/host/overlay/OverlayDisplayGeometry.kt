@@ -17,6 +17,10 @@ internal object OverlayDisplayGeometry {
     const val PORTRAIT_BALL_Y_RATIO = 0.24f
     private const val LANDSCAPE_BALL_Y_RATIO = 0.48f
 
+    // Compare actual text, icon and padding widths after Android applies display and font scaling.
+    fun stackButtons(availablePx: Int, widths: List<Int>, gapPx: Int): Boolean =
+        widths.size > 1 && widths.sum() + (widths.size - 1) * gapPx > availablePx
+
     data class DisplayBounds(
         val widthPx: Int,
         val heightPx: Int,

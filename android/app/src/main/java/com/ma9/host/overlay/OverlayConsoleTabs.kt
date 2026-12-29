@@ -22,6 +22,7 @@ import com.ma9.host.Ma9Application
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
 
 /**
@@ -109,6 +110,7 @@ internal class OverlayConsoleTabs(
     // Tab 5 refs
     private var tvProjStatus: TextView? = null
     private var tvShizukuStatus: TextView? = null
+    private var shizukuRow: View? = null
     private var inputSelector: InputModeSelector? = null
     private var tvA11yStatus: TextView? = null
     private var tvBatteryLive: TextView? = null
@@ -139,8 +141,9 @@ internal class OverlayConsoleTabs(
             }
         }
 
-        // Top-level 1-tap continuous multiplayer launcher
-        leftCol.addView(
+        // Let large text scroll with the list instead of squeezing its viewport to zero.
+        val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(
             OverlayCycleHelper.buildQuickContinuousBar(context, config) { payload ->
                 actions.onRunSingleTask("basic_cycle", payload)
             },
@@ -177,7 +180,7 @@ internal class OverlayConsoleTabs(
             },
             OverlayWidgets.hMargin(context, startDp = 5f),
         )
-        leftCol.addView(presetBar)
+        content.addView(android.widget.HorizontalScrollView(context).apply { addView(presetBar) })
 
         val listScroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -189,7 +192,8 @@ internal class OverlayConsoleTabs(
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, OverlayTheme.dp(context, 4f), OverlayTheme.dp(context, 4f))
         }
-        listScroll.addView(listHost)
+        content.addView(listHost)
+        listScroll.addView(content)
         leftCol.addView(listScroll)
         taskListScroll = listScroll
         taskListContainer = listHost
@@ -509,6 +513,7 @@ internal class OverlayConsoleTabs(
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
                 if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
+                    lane.orientation = LinearLayout.VERTICAL
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
@@ -605,7 +610,7 @@ internal class OverlayConsoleTabs(
                         context,
                         if (canDrive) OverlayIcon.CHECK else OverlayIcon.WARNING,
                         when {
-                            !canDrive -> router.mode.missing
+                            !canDrive -> OnboardingGuideHelper.missingInput(router.mode)
                             router.supportsMultitouch -> "Shizuku 已就绪，可直接开跑。"
                             else -> "无障碍已就绪，可直接开跑。"
                         },
@@ -883,9 +888,7 @@ internal class OverlayConsoleTabs(
             textSize = 10.5f
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
             gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = OverlayTheme.dp(context, 6f)
-            }
+            layoutParams = OverlayWidgets.hMargin(context, startDp = 4f, endDp = 6f)
         }
         logCountView = countTv
 
@@ -956,7 +959,7 @@ internal class OverlayConsoleTabs(
             onClick = { actions.onClearLogs() },
         )
 
-        topBar.addView(filterHolder)
+        topBar.addView(filterHolder, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(countTv)
         topBar.addView(btnClear)
         root.addView(topBar)
@@ -1150,10 +1153,6 @@ internal class OverlayConsoleTabs(
         permCard.addView(OverlayWidgets.makeSectionHeader(context, "权限与触控通道"))
         inputSelector = InputModeSelector(context, ::refreshEnvironmentValues).also { permCard.addView(it) }
 
-        val projRow = makeStatusActionRow("屏幕画面采集", null, null)
-        tvProjStatus = projRow.second
-        permCard.addView(projRow.first, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 6f))
-
         val a11yRow = makeStatusActionRow(
             title = "无障碍触控（单指）",
             primaryLabel = "系统设置",
@@ -1175,7 +1174,12 @@ internal class OverlayConsoleTabs(
             onSecondary = { actions.onOpenShizukuManager() },
         )
         tvShizukuStatus = szRow.second
+        shizukuRow = szRow.first
         permCard.addView(szRow.first, OverlayWidgets.vMargin(context, bottomDp = 2f))
+
+        val projRow = makeStatusActionRow("屏幕画面采集", null, null)
+        tvProjStatus = projRow.second
+        permCard.addView(projRow.first, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 6f))
 
         inner.addView(permCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
@@ -1276,8 +1280,8 @@ internal class OverlayConsoleTabs(
         rebuildAlphaSegment()
         uiCard.addView(aHolder)
 
-        val actRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val actRow = OverlayWidgets.actionRow(context).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = OverlayWidgets.vMargin(context, topDp = 10f)
         }
         actRow.addView(
@@ -1297,9 +1301,7 @@ internal class OverlayConsoleTabs(
                     actions.onResetDockPositions()
                     Toast.makeText(rawContext, "已恢复浮窗默认安全停靠位", Toast.LENGTH_SHORT).show()
                 },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f)
-            },
+            ),
         )
         actRow.addView(
             OverlayWidgets.makeButton(
@@ -1314,11 +1316,7 @@ internal class OverlayConsoleTabs(
                 strokeDp = 1f,
                 textSizeSp = 11f,
                 onClick = { actions.onOpenMainActivity() },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
-                    marginStart = OverlayTheme.dp(context, 6f)
-                }
-            },
+            ),
         )
         actRow.addView(
             OverlayWidgets.makeButton(
@@ -1333,11 +1331,7 @@ internal class OverlayConsoleTabs(
                 strokeDp = 1f,
                 textSizeSp = 11f,
                 onClick = { actions.onShutdownService() },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 0.9f).apply {
-                    marginStart = OverlayTheme.dp(context, 6f)
-                }
-            },
+            ),
         )
         uiCard.addView(actRow)
         inner.addView(uiCard)
@@ -1437,8 +1431,12 @@ internal class OverlayConsoleTabs(
         tvProjStatus?.text = if (projOk) "运行中 · ${actions.getCaptureSummary()}" else "未启动（请回主界面开启）"
         tvProjStatus?.setTextColor(OverlayTheme.color(if (projOk) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
 
-        tvShizukuStatus?.text = sz.statusLabel()
-        tvShizukuStatus?.setTextColor(OverlayTheme.color(if (sz.isReady()) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
+        val showShell = sz.allowStartup(mode)
+        shizukuRow?.visibility = if (showShell) View.VISIBLE else View.GONE
+        if (showShell) {
+            tvShizukuStatus?.text = sz.statusLabel()
+            tvShizukuStatus?.setTextColor(OverlayTheme.color(if (sz.isReady()) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
+        }
         tvA11yStatus?.text = if (mode == InputMode.SHIZUKU) "已选 Shizuku 模式" else if (a11yOk) "已就绪" else "未开启"
         tvA11yStatus?.setTextColor(OverlayTheme.color(if (a11yOk) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.TEXT_MUTED))
 

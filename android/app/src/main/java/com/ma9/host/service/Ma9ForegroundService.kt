@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
@@ -44,6 +45,7 @@ import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.runtime.TicketRefillPolicy
 import com.ma9.host.ui.HostChannelAndRulesHelper
 import com.ma9.host.ui.MainActivity
+import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -420,7 +422,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val a11yConnectionListener: (Boolean) -> Unit = { channelChanged() }
 
     private val shizukuDiagListener: (String) -> Unit = { line ->
-        if (Ma9Application.inputRouter.mode != InputMode.ACCESSIBILITY) broadcastLog(line)
+        if (Ma9Application.shizukuBackend.allowStartup(Ma9Application.inputRouter.mode)) broadcastLog(line)
     }
 
     private val overlayLogListener: (String) -> Unit = { line ->
@@ -888,7 +890,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         bindingAttempted: Boolean = false,
     ) {
         val mode = Ma9Application.inputRouter.mode
-        if (mode == InputMode.ACCESSIBILITY) bindingForStart = null
+        val shell = Ma9Application.shizukuBackend
+        if (bindingForStart != null && (!shell.allowStartup(mode) ||
+                (mode == InputMode.AUTO && Ma9AccessibilityService.isConnected()))) bindingForStart = null
         if (bindingForStart != null) return
         if (!overlayController.allowLaunch()) return
         if (refillConfirmation.showing || defenseConfirmation.showing) return
@@ -951,15 +955,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 broadcastLog("[宿主] 无法启动「$lbl」：仅 Debug 联调包开放旁路预演")
                 return
             }
-            if (taskRequiresInput(item.taskId, item.params) && !inputBackend.isReady()) {
-                if (mode != InputMode.ACCESSIBILITY && !bindingAttempted && !runningFlag.get() &&
-                    Ma9Application.shizukuBackend.remoteUid() < 0) {
+            if (GameRunStart.requiresScreen(item.taskId) && !inputBackend.isReady()) {
+                if (!bindingAttempted && !runningFlag.get() && shell.allowStartup(mode) && shell.remoteUid() < 0) {
                     val request = Any()
                     bindingForStart = request
                     val state = EmergencyStopBus.currentState()
                     val stopping = EmergencyStopBus.isStopping()
                     configExecutor.execute {
-                        if (mode == Ma9Application.inputRouter.mode) Ma9Application.shizukuBackend.awaitStartupBinding()
+                        if (mode == Ma9Application.inputRouter.mode) shell.awaitStartupBinding(mode)
                         mainHandler.post {
                             if (bindingForStart !== request) return@post
                             bindingForStart = null
@@ -970,7 +973,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                     return
                 }
-                broadcastLog("[宿主] 无法启动「$lbl」，${Ma9Application.inputRouter.mode.missing}")
+                val hint = OnboardingGuideHelper.missingInput(mode)
+                broadcastLog("[宿主] 无法启动「$lbl」，$hint")
+                Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
                 return
             }
         }
@@ -1068,12 +1073,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 EmergencyStopBus.awaitComposition()
                 val needsScreen = queueCopy.any { GameRunStart.requiresScreen(it.taskId) }
                 val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
-                    Ma9Application.shizukuBackend.remoteUid()
+                    if (Ma9Application.inputRouter.isDegradedToAccessibility || !shell.allowStartup(mode)) -1
+                    else shell.remoteUid()
                 }
                 val initialService = Ma9AccessibilityService.instance
                 fun startupWindow(): String? {
                     val service = Ma9AccessibilityService.instance ?: return null
-                    if (!needsScreen || !(channels.accessibilityOnly || channels.autoAccessibility))
+                    if (!needsScreen || !channels.usesAccessibility)
                         return service.foregroundWindow
                     // A rebind during launch loses history; require a fresh game event.
                     return service.observedPkg ?: if (service === initialService) "" else null
@@ -1101,15 +1107,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     EmergencyStopBus::isStopping,
                     gameForeground = {
                         channels.foreground(boundGame, startupWindow()) {
-                            Ma9Application.shizukuBackend.startupWindow()
+                            shell.startupWindow(mode)
                         }
                     },
                     accessibilityOnly = channels.accessibilityOnly,
                     autoAccessibility = channels.autoAccessibility,
                     targetInstalled = boundGame in installed,
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
-                    fallback = {
-                        val sent = Ma9Application.shizukuBackend.launchGame(it)
+                    fallback = retry@{
+                        if (!shell.allowStartup(mode)) return@retry false
+                        val sent = shell.launchGame(it, mode)
+                        if (!shell.allowStartup(mode)) return@retry false
                         android.util.Log.i("MA9-Start", "target=$it shizukuRequested=$sent")
                         broadcastLog("[启动] Shizuku 补拉${if (sent) "已请求，等待前台" else "未确认，请检查授权或手动打开游戏"}")
                         sent

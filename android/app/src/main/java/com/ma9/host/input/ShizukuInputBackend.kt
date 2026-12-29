@@ -37,6 +37,12 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
         private const val STELLAR_MANAGER_PACKAGE = "roro.stellar.manager"
 
+        internal fun allowStartup(mode: InputMode, authorized: () -> Boolean): Boolean = when (mode) {
+            InputMode.ACCESSIBILITY -> false
+            InputMode.SHIZUKU -> true
+            InputMode.AUTO -> runCatching(authorized).getOrDefault(false)
+        }
+
         internal fun openManager(vararg routes: (String) -> Boolean): Boolean =
             listOf(SHIZUKU_MANAGER_PACKAGE, STELLAR_MANAGER_PACKAGE).any { pkg ->
                 routes.any { route -> runCatching { route(pkg) }.getOrDefault(false) }
@@ -510,6 +516,11 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     fun remoteUid(): Int = remoteUidValue
 
+    // Don't reconcile binders, wait for a service or touch the input session just to decide a retry.
+    internal fun allowStartup(mode: InputMode): Boolean = enabled && allowStartup(mode) {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }
+
     fun diagnosticSummary(): String {
         if (!enabled) return ""
         val alive = isBinderAlive()
@@ -578,16 +589,20 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }.getOrNull()
 
     // Called off the main thread so ServiceConnection can deliver the binding.
-    internal fun awaitStartupBinding(): Boolean = enabled && (session.get() != null || startupCall(2000) {
+    internal fun awaitStartupBinding(mode: InputMode): Boolean = allowStartup(mode) && bindForStartup()
+
+    private fun bindForStartup(): Boolean = session.get() != null || startupCall(2000) {
         awaitBinding(session::get, { binding.get() || ensureBound() || binding.get() }) != null
-    } == true)
+    } == true
 
     private fun <T : Any> startup(
+        mode: InputMode,
         remote: (ITouchInjectorService) -> T?, legacy: (IShizukuService) -> T?,
     ): T? {
         val epoch = EmergencyStopBus.captureEpoch()
         if (!enabled || epoch < 0 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return null
-        awaitStartupBinding()
+        if (!allowStartup(mode)) return null
+        bindForStartup()
         val bound = session.get()
         fun current() = enabled && !Thread.currentThread().isInterrupted && session.get() === bound &&
             EmergencyStopBus.inputStillCurrent(epoch)
@@ -604,9 +619,9 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }?.takeIf { current() }
     }
 
-    internal fun launchGame(pkg: String): Boolean {
+    internal fun launchGame(pkg: String, mode: InputMode): Boolean {
         val args = launcherCommand(pkg) ?: return false
-        return startup({ it.launchGame(pkg) }) { server ->
+        return startup(mode, { it.launchGame(pkg) }) { server ->
             val process = server.newProcess(args, null, null) ?: return@startup false
             if (process.waitForTimeout(1500L, "MILLISECONDS")) process.exitValue() == 0
             else {
@@ -616,7 +631,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         } == true
     }
 
-    internal fun startupWindow(): String? = startup({ it.startupWindow() }) { server ->
+    internal fun startupWindow(mode: InputMode): String? = startup(mode, { it.startupWindow() }) { server ->
         val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
         val process = server.newProcess(args, null, null) ?: return@startup null
         try {

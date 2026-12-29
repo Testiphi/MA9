@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MA9 助手</string>
+    <string name="quick_steps">① 开启触控 → ② 允许悬浮窗 → ③ 授权屏幕捕获 → ④ 设置后台运行</string>
+    <string name="enable_touch">① 开启无障碍触控</string>
+    <string name="enable_overlay">② 悬浮窗权限</string>
+    <string name="enable_capture">③ 授权屏幕捕获</string>
+    <string name="background_guide">④ 后台运行指南 · 省电无限制与后台加锁</string>
     <string name="accessibility_service_label">MA9 触控与急停服务</string>
     <string name="accessibility_service_desc">用于免 Root 执行屏幕点击与滑动操作，并监听音量下键触发硬件级紧急停止。</string>
     <string name="notif_channel_name">MA9 运行状态</string>

@@ -177,7 +177,7 @@ class MainActivity : AppCompatActivity() {
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && requireTouch()) {
             val svc = Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_START_PROJECTION
                 putExtra(Ma9ForegroundService.EXTRA_RESULT_CODE, result.resultCode)
@@ -330,9 +330,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnGrantOverlay).setOnClickListener {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName"))
+            openPermissionSettings(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")), "悬浮窗权限"
             )
+        }
+        findViewById<Button>(R.id.btnBackgroundGuide).setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.background_guide)
+                .setMessage(OnboardingGuideHelper.backgroundGuide(Build.BRAND, Build.MANUFACTURER))
+                .setPositiveButton("打开应用信息") { _, _ ->
+                    openPermissionSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")), "应用信息")
+                }
+                .setNegativeButton("知道了", null).show()
         }
         findViewById<Button>(R.id.btnGrantAccessibility).setOnClickListener {
             openPermissionSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "无障碍设置")
@@ -348,6 +358,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnStartProjection).setOnClickListener {
+            if (!requireTouch()) return@setOnClickListener
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "请先点「悬浮窗权限」开启权限", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -474,6 +485,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
         btnRestartLast.setOnClickListener {
+            if (!requireTouch()) return@setOnClickListener
             if (Ma9ForegroundService.currentSnapshot.lastTaskLabel.isEmpty()) {
                 Toast.makeText(this, "暂无上次记录", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -747,7 +759,7 @@ class MainActivity : AppCompatActivity() {
         }
         for (secId in listOf(
             R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnRestrictedSettingsHelp,
-            R.id.btnToggleOverlayConsole,
+            R.id.btnToggleOverlayConsole, R.id.btnBackgroundGuide,
             R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
             R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
             R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
@@ -844,6 +856,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchMediaProjectionPrompt() {
+        if (!requireTouch()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             AlertDialog.Builder(this)
                 .setTitle("系统弹窗请务必选择【整个屏幕】")
@@ -857,12 +870,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestScreenCapture() {
+        if (!requireTouch()) return
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projectionLauncher.launch(pm.createScreenCaptureIntent())
     }
 
+    private fun requireTouch(): Boolean {
+        if (Ma9Application.inputRouter.isReady()) return true
+        showMissingInput()
+        return false
+    }
+
     private fun showMissingInput() {
-        Toast.makeText(this, Ma9Application.inputRouter.mode.missing, Toast.LENGTH_LONG).show()
+        Toast.makeText(this, OnboardingGuideHelper.missingInput(Ma9Application.inputRouter.mode), Toast.LENGTH_LONG).show()
         rootScroll.smoothScrollTo(0, cardPermissions.top)
     }
 
@@ -874,15 +894,9 @@ class MainActivity : AppCompatActivity() {
     private fun launchTaskWithFeedback(taskId: String, params: JSONObject, limitMs: Long = 0) {
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
+        if (taskId != "webhook_test" && !requireTouch()) return
         if (taskId != "webhook_test" && !snap.projectionReady) {
             Toast.makeText(this, "请先点「授权屏幕捕获」", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
-            params.optString("mode") != "inspect" &&
-            !Ma9Application.inputRouter.isReady()
-        ) {
-            showMissingInput()
             return
         }
         if (snap.state == HostRunState.RUNNING ||
@@ -974,22 +988,25 @@ class MainActivity : AppCompatActivity() {
         val overlayOk = Settings.canDrawOverlays(this)
         inputModeSelector.refresh()
         val mode = Ma9Application.inputRouter.mode
-        findViewById<Button>(R.id.btnGrantShizuku).isEnabled = mode != InputMode.ACCESSIBILITY
-        findViewById<Button>(R.id.btnGrantAccessibility).isEnabled = mode != InputMode.SHIZUKU
+        val showShell = Ma9Application.shizukuBackend.allowStartup(mode)
+        findViewById<Button>(R.id.btnGrantShizuku).visibility = if (showShell) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.btnGrantAccessibility).visibility =
+            if (mode == InputMode.SHIZUKU) View.GONE else View.VISIBLE
         val a11yOk = mode != InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()
         val projOk = Ma9ForegroundService.isProjectionReady
-        val shizukuOk = mode != InputMode.ACCESSIBILITY && Ma9Application.shizukuBackend.isReady()
+        val shizukuOk = showShell && Ma9Application.shizukuBackend.isReady()
         val inputDetail = when {
             Ma9Application.inputRouter.isDegradedToAccessibility && a11yOk -> "正在使用无障碍"
             shizukuOk && a11yOk -> "Shizuku 和无障碍均已就绪，优先使用 Shizuku"
             shizukuOk -> "Shizuku 已就绪"
             a11yOk -> "无障碍已就绪"
-            else -> mode.missing
+            else -> "待连接"
         }
+        findViewById<TextView>(R.id.tvQuickSteps).text =
+            OnboardingGuideHelper.nextStep(a11yOk || shizukuOk, overlayOk, projOk, Build.VERSION.SDK_INT)
         tvPermissionSummary.text =
-            "悬浮窗（必需）：${if (overlayOk) "已授权" else "待授权"}\n" +
-                "屏幕捕获（必需）：${if (projOk) "运行中" else "待授权"}\n" +
-                "触控状态：$inputDetail"
+            "触控：$inputDetail\n悬浮窗：${if (overlayOk) "已授权" else "待授权"}" +
+                " · 屏幕捕获：${if (projOk) "运行中" else "待授权"}"
 
         val stopControls = if (a11yOk) "音量下键、悬浮红键" else "悬浮红键"
         tvEmergencyStopHint.text = if (NotificationManagerCompat.from(this).areNotificationsEnabled()) {

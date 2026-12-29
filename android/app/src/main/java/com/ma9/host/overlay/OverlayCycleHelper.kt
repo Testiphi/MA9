@@ -115,7 +115,7 @@ internal object OverlayCycleHelper {
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    OverlayTheme.dp(context, 34f),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
             },
         )
@@ -153,7 +153,7 @@ internal object OverlayCycleHelper {
                 ).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        OverlayTheme.dp(context, 34f),
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
                     )
                 },
             )
@@ -179,10 +179,7 @@ internal object OverlayCycleHelper {
             ),
         )
 
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
+        val row = OverlayWidgets.actionRow(context).apply { gravity = Gravity.END }
         fun addCycleBtn(kind: String, label: String, dst: LinearLayout = row, targetRaces: Int? = null) {
             dst.addView(
                 OverlayWidgets.makeButton(
@@ -208,7 +205,6 @@ internal object OverlayCycleHelper {
                         }
                     },
                 ),
-                OverlayWidgets.hMargin(context, startDp = if (dst.childCount > 0) 6f else 0f),
             )
         }
 
@@ -217,10 +213,7 @@ internal object OverlayCycleHelper {
             if (debug) addCycleBtn("preview", "满分预演")
             host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
         } else {
-            val row2 = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
+            val row2 = OverlayWidgets.actionRow(context).apply { gravity = Gravity.END }
             addCycleBtn("once", "常规一轮", row)
             addCycleBtn("regular", "满 10 局停", row, targetRaces = 10)
             addCycleBtn("regular", "常规 2 小时", row2)
