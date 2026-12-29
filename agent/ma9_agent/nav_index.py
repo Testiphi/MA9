@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from . import daily_event_screen as daily_screen
-from .currency_guard import is_forbidden_purchase_visual
+from .currency_guard import has_blue_token_pixels, is_forbidden_purchase_visual
 from .daily_loot import read_balances, receipt_surface
 from .mp_event_screen import _back_arrow
 from .vision import control_pixels
@@ -210,8 +210,8 @@ def _separate_shop_price(frame, row, point):
 
 
 def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False,
-                    close_modal=False, bottom_tab=False):
-    """Only live exits and home tabs may ignore prices belonging to other controls."""
+                    close_modal=False, bottom_tab=False, top_bar=None):
+    """Only verified navigation controls may ignore unrelated promotional copy."""
     layout = action_layout(frame)
     if layout is None or not point:
         return False
@@ -224,6 +224,20 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
     raw, text = spend_text(rows, frame=frame), merged(rows)
     if CRITICAL.search(raw+"|"+text) or is_forbidden_purchase_visual(frame):
         return False
+    chrome = bool(bottom_tab or top_bar or shop_exit)
+    if bottom_tab and (shop_exit or y < layout.canvas_height - 116):
+        return False
+    if shop_exit and (y > 58 or left+160 < x < right-160):
+        return False
+    if chrome and (shop_grid or close_modal):
+        return False
+    if top_bar:
+        if top_bar not in TOP_BAR_COORDS_720P or y > 58 or bottom_tab or shop_exit:
+            return False
+        if top_bar == "shop.packs" and x < right-320:
+            return False
+        if top_bar != "shop.packs":
+            pad_x = 36  # Do not include the adjacent wallet cell.
     if shop_exit or close_modal:
         pad_x, pad_y = 40, 26
     local = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or (
@@ -232,24 +246,39 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
     if SPEND.search(local_text) or PRICE_OR_CONFIRMATION.search(local_text):
         return False
     money = r"[¥￥$€£]|\d(?:元|円)"
-    if shop_grid or shop_exit or close_modal or bottom_tab:
+    if shop_grid or close_modal or chrome:
         from .engine.evidence import Observation
-        from .engine.menu_evidence import button_risk, navigation_modal
+        from .engine.menu_evidence import button_risk, positive_spend_modal
         obs = Observation(0, 0., frame, tuple(rows))
-        if button_risk(obs, point, compact_icon=shop_exit or close_modal):
+        # The older menu reader gates artwork on a preview label. Use its
+        # artwork mode only for chrome, retaining a separate vivid-token veto
+        # even with readers that accept artwork for every label.
+        if chrome:
+            if re.search(r"\d", local_text) and top_bar != "garage.list":
+                return False
+            if has_blue_token_pixels(frame, (x-24, y-16, 48, 32), step_x=3, step_y=3, min_hits=5)[0]:
+                if not bottom_tab:
+                    return False
+                # Navy and cyan tile gradients also hit the sparse token sampler.
+                # Require a solid blue core for dim icons on these illustrated tabs.
+                patch = frame[max(0, y-16):y+16, max(0, x-24):x+24]
+                b, g, r = np.moveaxis(patch.astype(np.int16), 2, 0)
+                blue = (b >= 165) & (r <= 75) & (b-r >= 95) & (b-g >= 55)
+                if cv2.erode(blue.astype(np.uint8), np.ones((10, 10), np.uint8), borderValue=0).any():
+                    return False
+        if button_risk(obs, point, compact_icon=chrome or close_modal,
+                       artwork=chrome, label="卡片预览" if chrome else ""):
             return False
         if re.search(r"(^|\|)(确认|确定|取消|CONFIRM|CANCEL)(\||$)", raw) or (shop_grid and "售价" in raw):
             return False
         if close_modal:  # Caller supplies only the measured pink X on a recognized preview.
             return (layout.x_to_canvas(806, "center") <= x < right-20 and 73 <= y < layout.y_to_canvas(334, "center")
                     and not re.search("(?:确认|确定|是否)(?:购买|充值|消费)|支付|付款|收银台|验证码|蓝币不足|点券不足", raw+"|"+text))
-        if navigation_modal(obs, exit_only=shop_exit):
+        if positive_spend_modal(obs, exit_only=shop_exit):
             return False
-        if bottom_tab:
-            return y >= layout.canvas_height - 116
+        if top_bar or bottom_tab:
+            return True
         if shop_exit:
-            if y > 58 or left+160 < x < right-160:
-                return False
             # Veto a paid control directly below this corner, never the opposite end of the bar.
             return not any(re.search(money, compact(r.get("text"))) and (
                 (pt := _box_center(r.get("box"), frame)) is None
@@ -424,38 +453,31 @@ def _locate_top_bar_anchors(
             anchors["garage.list"] = [int(round(pt[0])), int(round(pt[1]))]
             break
 
-    # 3. Missions clipboard & Profile icons via live bright-icon cluster scan in top bar.
-    #    Use max-channel luma (>=190) OR pure-white (>=175) so glowing gold-yellow icons
-    #    (where B channel is ~0 when notification glow is active) are ALWAYS located!
-    bar = canvas[8:48, :, :]
-    bright = ((bar.min(axis=2) >= 175) | (bar.max(axis=2) >= 190)).mean(axis=0)
-    clusters: list[tuple[int, int, int]] = []
-    in_s, s0 = False, 0
-    for x, v in enumerate(bright):
-        if v > 0.08 and not in_s:
-            in_s, s0 = True, x
-        elif v <= 0.08 and in_s:
-            in_s = False
-            if x - s0 >= 8:
-                clusters.append((s0, x, (s0 + x) // 2))
-    if in_s and len(bright) - s0 >= 8:
-        clusters.append((s0, len(bright), (s0 + len(bright)) // 2))
+    # The three icon cells grow with the active bar. A gold notification can
+    # join adjacent bright cells, so find the dark (or white) clipboard itself.
+    scale = layout.active_width / 1280
+    bar = cv2.cvtColor(canvas[:round(56*scale)], cv2.COLOR_BGR2GRAY)
+    expected = layout.x_to_canvas(440, "stretch")
+    icons = []
+    for mask in (bar < 95, bar > 170):
+        for x, y, w, h, area in cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]:
+            cx = x + w/2
+            if (abs(cx-expected) <= 42*scale and 20*scale <= w <= 36*scale
+                    and .85*w <= h <= 1.4*w and .55*w*h <= area <= .94*w*h
+                    and 19*scale <= y+h/2 <= 36*scale):
+                icons.append(round(cx))
+    if len(icons) == 1:
+        anchors["missions.daily_goals"] = [icons[0], round(29*scale)]
 
-    # Rightmost icon cluster in [385..495] is the Missions clipboard icon (428 on Home, 440-448 on sub-pages)
-    mission_cands = [c for c in clusters if left+385 <= c[2] <= left+495 and (c[1] - c[0]) <= 95]
-    if mission_cands:
-        anchors["missions.daily_goals"] = [int(mission_cands[-1][2]), 27]
-
-    # Hall of Fame / Profile icon sits immediately left of Missions (around x in [295..384])
-    profile_cands = [c for c in clusters if left+295 <= c[2] <= left+384 and (c[1] - c[0]) <= 85]
-    if profile_cands:
-        anchors["profile.hall_of_fame"] = [int(profile_cands[-1][2]), 27]
-
-    # 4. Home house icon center when visible inside canvas at top-right
-    if has_home:
-        home_cands = [c for c in clusters if right-65 <= c[2] < right]
-        if home_cands:
-            anchors["escape:home_icon"] = [int(home_cands[-1][2]), 28]
+    # Remaining live bright clusters for profile and the home corner.
+    bright = (canvas[8:48].max(axis=2) >= 190) | (canvas[8:48].min(axis=2) >= 175)
+    spans = np.flatnonzero(np.diff(np.r_[False, bright.mean(axis=0) > .08, False])).reshape(-1, 2)
+    for start, end in spans:
+        cx = int((start + end) // 2)
+        if 8 <= end-start <= 85*scale and 295 <= layout.x_from_canvas(cx, "stretch") <= 384:
+            anchors["profile.hall_of_fame"] = [cx, round(28*scale)]
+        if has_home and end-start >= 8 and right-65 <= cx < right:
+            anchors["escape:home_icon"] = [cx, 28]
 
     # 5. Top-left `<` back arrow anchor when detected
     if has_back:
@@ -853,13 +875,13 @@ def identify_screen(
         else None
     )
 
-    shop_top_txt = daily_screen.text_in(rows, bounds((995, 2, 1218, 56), "right"), 0.75)
+    shop_top_txt = daily_screen.text_in(rows, bounds((995, 2, 1218, 56), "stretch"), 0.75)
     badges = {
         "shop_free_pack": bool(
             "免费包" in shop_top_txt
-            and is_gold_yellow_button(canvas, bounds((1005, 8, 1205, 48), "right"))
+            and is_gold_yellow_button(canvas, bounds((1005, 8, 1205, 48), "stretch"))
         ),
-        "daily_goals": is_gold_yellow_button(canvas, bounds((392, 6, 468, 48))),
+        "daily_goals": is_gold_yellow_button(canvas, bounds((400, 6, 468, 48), "stretch")),
     }
     has_top_bar = (
         not top_bar_truly_dimmed
@@ -1406,7 +1428,7 @@ class NavGraph:
             )
         # 2. Global top-bar shortcuts from any unobstructed screen with top bar
         for dst_node, pt in TOP_BAR_COORDS_720P.items():
-            anchor = "left" if pt[0] < 480 else "right"
+            anchor = "stretch" if dst_node in ("missions.daily_goals", "shop.packs") else "left"
             edges.append(
                 NavEdge(
                     edge_id=f"top_bar:{dst_node}",
@@ -1483,46 +1505,9 @@ class NavGraph:
                     cost=1.6,
                     note="每日赛事点击探索赛事",
                 ),
-                NavEdge(
-                    edge_id="missions_tab:achievements",
-                    src="missions.*",
-                    dst="missions.achievements",
-                    kind="tap",
-                    target_720p=(144, 110),
-                    anchor="center",
-                    v_anchor="center",
-                    cost=0.8,
-                ),
-                NavEdge(
-                    edge_id="missions_tab:daily_goals",
-                    src="missions.*",
-                    dst="missions.daily_goals",
-                    kind="tap",
-                    target_720p=(311, 110),
-                    anchor="center",
-                    v_anchor="center",
-                    cost=0.8,
-                ),
-                NavEdge(
-                    edge_id="missions_tab:season",
-                    src="missions.*",
-                    dst="missions.season",
-                    kind="tap",
-                    target_720p=(478, 110),
-                    anchor="center",
-                    v_anchor="center",
-                    cost=0.8,
-                ),
-                NavEdge(
-                    edge_id="missions_tab:treasure",
-                    src="missions.*",
-                    dst="missions.treasure",
-                    kind="tap",
-                    target_720p=(647, 110),
-                    anchor="center",
-                    v_anchor="center",
-                    cost=0.8,
-                ),
+                *(NavEdge(f"missions_tab:{tab}", "missions.*", f"missions.{tab}", "tap",
+                          target_720p=(x, 110), anchor="center", v_anchor="center", cost=0.8)
+                  for tab, x in (("achievements", 144), ("daily_goals", 311), ("season", 478), ("treasure", 647))),
                 NavEdge(
                     edge_id="enter:season.treasure_hunt",
                     src="missions.treasure",
@@ -1883,7 +1868,11 @@ class NavExplorer:
             pt = (x, y) if anchor is None else obs.layout.point_to_canvas((x, y), anchor, v_anchor=v_anchor)
             top_exit = live_edge.kind in ("home_icon", "back_arrow")
             close = live_edge.kind == "close_modal" and obs.node_id in ("shop.pack_detail", "modal.promo")
+            top = live_edge.src == "@has_top_bar"
+            if top and (obs.node_id == "unknown" or obs.node_id.startswith(("modal.", "shop.", "race."))):
+                return None
             return target if control_allowed(frame, rows, pt, shop_exit=top_exit, close_modal=close,
+                                              top_bar=live_edge.dst if top else None,
                                               bottom_tab=live_edge.edge_id.startswith("switch_tab:")) else None
 
         frame1, rows1, obs1 = self.observe(reuse_if_unchanged=True)

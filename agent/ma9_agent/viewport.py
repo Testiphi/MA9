@@ -1,15 +1,5 @@
-"""Viewport normalization and dual-axis anchor mapping for 16:9, ultrawide phones, and 16:10/3:2 tablets.
-
-Canonical reference coordinates in MA9 are authored against 1280x720 (16:9).
-Verified against real Asphalt 9 CN mobile & tablet captures (19.5:9/20:9 phones 2532x1170..2781x1280,
-16:10 Android tablets 3040x1904/1280x802, and 3:2 tablets 2420x1668), Unity's CanvasScaler uses
-isotropic **Expand** scaling around 1280x720:
-- ``aspect >= 16:9`` (ultrawide phones): ``canvas_height = 720``, ``canvas_width >= 1280`` (extra X).
-- ``aspect < 16:9`` (16:10 / 3:2 / 4:3 tablets): ``canvas_width = 1280``, ``canvas_height > 720`` (extra Y).
-
-In both regimes pixels remain 1:1 isotropic (zero glyph/template stretching), while UI panels shift
-horizontally by ``Anchor`` (``left``, ``center``, ``right``, ``stretch``) and vertically by
-``VAnchor`` (``top``, ``center``, ``bottom``, ``stretch``).
+"""Unity Expand scales isotropically around 1280x720. Wide phones add X, tablets add Y.
+Anchors operate on the active game surface inside any pillarbox margins.
 """
 from __future__ import annotations
 
@@ -44,7 +34,8 @@ def template_scales(canvas_height: int, *, rounded: bool = False) -> tuple[float
     return (1.0, ratio ** 0.5, ratio)
 
 
-def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int, int]:
+def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10,
+                          inset_left: int = 0, inset_right: int = 0) -> tuple[int, int]:
     """Find the active horizontal span using continuous, nearly black edge columns."""
     h, w = frame.shape[:2]
     if w <= 0 or h <= 0 or frame.ndim != 3 or frame.shape[2] < 3:
@@ -58,8 +49,8 @@ def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int
     if max_bar <= 2:
         return 0, w
     edge_width = max_bar + 1
-    left = _pillarbox_width(frame[:, :edge_width, :3], max_luma)
-    right = _pillarbox_width(frame[:, -edge_width:, :3], max_luma, from_right=True)
+    left = _pillarbox_width(frame[:, :edge_width, :3], max_luma, inset_left)
+    right = _pillarbox_width(frame[:, -edge_width:, :3], max_luma, inset_right, from_right=True)
     if left is None or right is None or (w - left - right) / h < REF_ASPECT - 0.04:
         return 0, w
     if left + right > round(excess):
@@ -73,9 +64,17 @@ def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int
     return left, w - right
 
 
-def _pillarbox_width(edge: np.ndarray, max_luma: int, *, from_right: bool = False) -> int | None:
+def _pillarbox_width(edge: np.ndarray, max_luma: int, inset: int, *, from_right: bool = False) -> int | None:
     """Test the 88th percentile by counting above-threshold pixels, without sorting columns."""
     height = edge.shape[0]
+    # Some compositors fill the OS inset with solid dark gray. Require an exact
+    # full-height fill ending at the reported inset, never just a dark scene.
+    if 0 < inset < edge.shape[1]:
+        strip = edge[:, ::-1] if from_right else edge
+        gray = int(strip[0, 0, 0])
+        if (max_luma < gray <= 64 and np.all(strip[:, :inset] == gray)
+                and np.count_nonzero(np.any(strip[:, inset] != gray, axis=1)) >= .9*height):
+            return inset
     required = ceil(height * .12)
     if np.count_nonzero(np.any(edge[:, -1 if from_right else 0] > max_luma, axis=1)) >= required:
         return 0
@@ -106,6 +105,15 @@ class ViewportLayout:
     safe_inset_left: int = 0
     safe_inset_right: int = 0
 
+    def __post_init__(self):
+        # Constructor inputs are OS distances from canvas edges. Store only the
+        # residual inside the game surface. Preserve invalid negatives for action_layout.
+        if self.safe_inset_left > 0 and self.active_left:
+            object.__setattr__(self, "safe_inset_left", max(0, self.safe_inset_left - self.active_left))
+        margin = self.canvas_width - self.active_right
+        if self.safe_inset_right > 0 and margin:
+            object.__setattr__(self, "safe_inset_right", max(0, self.safe_inset_right - margin))
+
     @property
     def scale_to_720p(self) -> float:
         """Isotropic scale factor from raw pixels to the normalized reference canvas."""
@@ -125,14 +133,9 @@ class ViewportLayout:
 
     @property
     def is_standard_16_9(self) -> bool:
-        return (
-            self.canvas_width == REF_WIDTH
-            and self.canvas_height == REF_HEIGHT
-            and self.active_left == 0
-            and self.active_right == REF_WIDTH
-            and self.safe_inset_left == 0
-            and self.safe_inset_right == 0
-        )
+        return (self.canvas_width == REF_WIDTH and self.canvas_height == REF_HEIGHT
+                and self.active_left == 0 and self.active_right == REF_WIDTH
+                and self.safe_inset_left == self.safe_inset_right == 0)
 
     @property
     def is_ultrawide(self) -> bool:
@@ -172,26 +175,27 @@ class ViewportLayout:
         # 18:9 .. 21:9 full-screen phones: Unity Expand fixes height=720 and expands width > 1280
         scale = REF_HEIGHT / h
         cw = max(REF_WIDTH, int(round(w * scale)))
-        raw_l, raw_r = detect_pillarbox_span(frame)
         scale_x = cw / w
+        raw_l, raw_r = detect_pillarbox_span(frame, inset_left=round(safe_inset_left / scale_x),
+                                             inset_right=round(safe_inset_right / scale_x))
         al = min(cw - 1, max(0, int(round(raw_l * scale_x))))
         ar = min(cw, max(al + 1, int(round(raw_r * scale_x))))
         return cls(w, h, cw, REF_HEIGHT, al, ar, safe_inset_left, safe_inset_right)
 
     def x_to_canvas(self, x_ref: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return max(self.active_left, self.safe_inset_left) + x_ref
+            return self.active_left + self.safe_inset_left + x_ref
         if anchor == "right":
-            return min(self.active_right, self.canvas_width - self.safe_inset_right) - (REF_WIDTH - x_ref)
+            return self.active_right - self.safe_inset_right - (REF_WIDTH - x_ref)
         if anchor == "center":
             return self.active_left + self.extra_width / 2.0 + x_ref
         return self.active_left + x_ref * (self.active_width / REF_WIDTH)
 
     def x_from_canvas(self, x_canvas: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return x_canvas - max(self.active_left, self.safe_inset_left)
+            return x_canvas - self.active_left - self.safe_inset_left
         if anchor == "right":
-            return REF_WIDTH - (min(self.active_right, self.canvas_width - self.safe_inset_right) - x_canvas)
+            return REF_WIDTH - (self.active_right - self.safe_inset_right - x_canvas)
         if anchor == "center":
             return x_canvas - self.active_left - self.extra_width / 2.0
         return (x_canvas - self.active_left) * (REF_WIDTH / self.active_width)
@@ -368,7 +372,8 @@ def capture_canvas(frame, *, safe_inset_left=0, safe_inset_right=0):
     overlay = capture_overlay(frame)
     normalized = layout
     if (layout.raw_width, layout.raw_height) != (layout.canvas_width, layout.canvas_height):
-        normalized = replace(layout, raw_width=layout.canvas_width, raw_height=layout.canvas_height)
+        normalized = replace(layout, raw_width=layout.canvas_width, raw_height=layout.canvas_height,
+                             safe_inset_left=safe_inset_left, safe_inset_right=safe_inset_right)
         if overlay is not None:
             sx, sy = layout.raw_per_canvas_pixel
             left, top, right, bottom = overlay
@@ -453,8 +458,7 @@ def action_layout(frame: np.ndarray | None) -> ViewportLayout | None:
     if frame.shape[:2] != (layout.canvas_height, layout.canvas_width):
         return None
     if (layout.active_width < REF_WIDTH or min(layout.safe_inset_left, layout.safe_inset_right) < 0
-            or max(layout.active_left, layout.safe_inset_left) >=
-            min(layout.active_right, layout.canvas_width - layout.safe_inset_right)):
+            or layout.safe_inset_left + layout.safe_inset_right >= layout.active_width):
         return None
     return layout
 
@@ -566,14 +570,7 @@ def controller_layout(controller: Any) -> ViewportLayout | None:
 
 
 def canvas_point_to_controller(controller: Any, x: int, y: int) -> tuple[int, int]:
-    """Scale a normalized Expand-canvas coordinate back to desktop controller raw space.
-
-    When a desktop MaaFramework controller returns a non-16:9 frame whose raw dimensions differ
-    from its isotropic Expand canvas (for example ADB ``display_short_side=720`` returning
-    ``1152x720`` on a 16:10 tablet while recognition runs on ``1280x800``), inputs must be scaled
-    back into the controller's raw pixel space. Standard 16:9 and Android ``DevicePort`` proxies
-    pass through unchanged.
-    """
+    """Invert a desktop resize. Android ports already accept normalized canvas points."""
     layout = controller_layout(controller)
     if layout is None or (layout.raw_width, layout.raw_height) == (
         layout.canvas_width,
