@@ -117,9 +117,9 @@ def _gold_footers(obs):
     return footer_faces(obs.frame, gold=True)
 
 
-def timed_loot_preview(obs, point):
+def safe_loot_preview(obs, point):
     x, _ = point
-    return (loot_clock(obs, x) and safe_card_body(obs, point, allow_footer=False)
+    return (safe_card_body(obs, point, allow_footer=False)
             and not any(l <= x < l+w for l, _, w, _ in obs.once(_gold_footers)))
 
 

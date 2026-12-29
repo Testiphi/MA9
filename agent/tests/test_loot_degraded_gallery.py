@@ -115,20 +115,23 @@ class LootDegradedGalleryTests(unittest.TestCase):
             self.assertEqual(seek_gallery(run), Go("approach"))
             self.assertEqual(port._sweep.direction, 1)
 
-    def test_only_own_countdown_qualifies_and_a_claim_footer_vetoes_preview(self):
+    def test_missing_clock_only_expires_claims_not_green_entries_or_unique_art(self):
         for viewport in VIEWPORTS:
             with self.subTest(viewport=viewport):
                 frame, rows, (x, y) = _fixture(viewport, "selected")
                 own = _row(x-65, y-212, 110, 24, "22小时03分")
                 neighbour = _row(x-256, y-212, 110, 24, "02天03小时")
                 untimed = rows[1:]+[neighbour]
-                for extra in ([], [dict(own, text="00小时00分")], [own, _row(x, 390, 84, 26, "可领取")]):
-                    seen = self.see(frame, untimed+extra)
+                for extra in ([], [own]):
+                    self.assertIn("战利品入口", self.see(frame, untimed+extra).read.controls)
+                frame[y-22:y+22, x-85:x+85] = (5, 205, 250)
+                claims = [dict(r, text="领取") if r["text"] == "进入" else r for r in untimed]
+                for extra in ([], [dict(own, text="00小时00分")], [_row(x, 390, 84, 26, "可领取")]):
+                    seen = self.see(frame, claims+extra)
                     self.assertEqual(seen.facts["entry_state"], "expired")
                     self.assertNotIn("战利品入口", seen.read.controls)
-                self.assertIn("战利品入口", self.see(frame, untimed+[own]).read.controls)
                 frame, rows, (x, _) = _fixture(viewport, "browse")
-                self.assertNotIn("战利品卡片", self.see(frame, rows[:1]+rows[2:]).read.controls)
+                self.assertIn("战利品卡片", self.see(frame, rows[:1]+rows[2:]).read.controls)
                 frame[y-16:y+16, x-80:x+80] = (5, 205, 250)
                 self.assertNotIn("战利品卡片", self.see(frame, rows).read.controls)
 

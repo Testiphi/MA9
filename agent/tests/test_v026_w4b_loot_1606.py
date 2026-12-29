@@ -267,7 +267,7 @@ class RecordedLootTests(unittest.TestCase):
         self.assertLess(max(x, y), club.obs.frame.shape[0] / 5)
         back = at_loot_hub(run, club)
         self.review(club, back, "返回", Effect.BACK)
-        self.assertEqual(back.then, "approach")
+        self.assertIsNone(back.then)
         back.on_dispatch({}, True)
         self.assertIsInstance(at_loot_hub(run, club), Wait)
 

@@ -118,7 +118,8 @@ def at_daily_gallery(run: Run, now) -> Any:
         return Go("gallery_seek")
     if "战利品入口" in controls and not expired:
         label = controls["战利品入口"].label
-        if label != "进入" and not (label == "领取" and now.facts.get("entry_state") == "claim_ready"):
+        state = now.facts.get("entry_state")
+        if label != "进入" and not (label == "领取" and state in (None, "claim_ready")):
             return Go("gallery_seek")
         if getattr(memo, "entry_attempts", 0) >= 2:
             return Fail(Fault.HOST, "loot_entry_unconfirmed")
@@ -126,7 +127,8 @@ def at_daily_gallery(run: Run, now) -> Any:
         def entered_gallery(_facts, _sent):
             memo.entry_attempts += 1
 
-        return Press("战利品入口", Effect.OPEN, then="entry_wait", on_dispatch=entered_gallery)
+        then = "entry_wait" if label == "进入" or state == "claim_ready" else None
+        return Press("战利品入口", Effect.OPEN, then=then, on_dispatch=entered_gallery)
     if now.facts.get("loot_selected"):
         if run.streak < 2:
             return Wait("waiting_for_loot_title")
@@ -229,7 +231,8 @@ def at_loot_hub(run: Run, now) -> Any:
             return Wait("leaving_expired_club")
         def leaving(_facts, _sent):
             run.memo.leaving_club = True
-        return Press("返回", Effect.BACK, then="approach", on_dispatch=leaving)
+        # The observed gallery relocates hub to approach after the back transition.
+        return Press("返回", Effect.BACK, on_dispatch=leaving)
     run.purse.monitor(now.facts)
     controls = now.read.controls if now.read else {}
     # A slow recognizer may finish long after a pre-transition capture.
@@ -470,7 +473,7 @@ LOOT_STATES = {
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on=dict(loot_hub=at_loot_hub, loot_garage=arrived_at_garage, reveal=at_loot_reveal,
                     receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu),
-            exits=F({"choose", "approach"}),
+            exits=F({"choose"}),
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(90, inputs=12),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),

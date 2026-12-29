@@ -26,7 +26,7 @@ from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Ris
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
-    loot_clock, passive_reward_row, timed_loot_preview, unlabelled_carousel,
+    loot_clock, passive_reward_row, safe_loot_preview, unlabelled_carousel,
 )
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
@@ -199,8 +199,9 @@ def _art_preview(obs, images):
         # A window covers one card, with enough overlap for a scaled logo across a seam.
         peaks = (peak((x, top, min(x+180, right), bottom)) for x in range(left, right, 72))
         return next((hit.center for hit in peaks
-                     if hit and hit.score >= .88 and timed_loot_preview(obs, hit.center)), None)
-    return art.center if art and art.score >= .88 and timed_loot_preview(obs, art.center) else None
+                     if hit and hit.score >= .88 and loot_clock(obs, hit.center[0])
+                     and safe_loot_preview(obs, hit.center)), None)
+    return art.center if art and art.score >= .88 and safe_loot_preview(obs, art.center) else None
 
 
 def _gallery_prompt(obs):
@@ -255,12 +256,14 @@ def _gallery_entry(obs, images, read_line):
     if obs.once(navigation_modal):
         return None, "title_without_action"
     h = frame.shape[0]
-    if any(w.text == "可领取" and .43*h < w.y < .63*h for w in obs.evidence.words):
+    timed = loot_clock(obs)
+    if not timed and any(w.text == "可领取" and .43*h < w.y < .63*h for w in obs.evidence.words):
         return None, "expired"
     green, gold = footer_faces(frame), footer_faces(frame, gold=True)
     # A live pack can glow green above its gold footer. Neighbouring gold faces
     # must not hide a genuine green entry on the selected card.
-    timed = loot_clock(obs)
+    green = [face for face in green if not any(
+        left <= face[0]+face[2]/2 < left+width and top > face[1] for left, top, width, _ in gold)]
     claim = _live_claim(obs, images, gold) if gold and timed else None
     if claim:
         face, label = claim, "领取"
@@ -304,8 +307,6 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
     entry, state = _gallery_entry(obs, images, read_line) if title else (None, None)
     # The host stops scrolling on loot_selected. A stale title must not hide a live neighbour.
-    if title and not loot_clock(obs) and not (entry and loot_clock(obs, entry.point[0])):
-        entry, state = None, "expired"
     expired = state == "expired"
     if not expired and _is_dimmed_claim_guide(obs, images, layout):
         for ref in ((200, 128), (320, 128), (160, 164)):
@@ -337,7 +338,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
         elif semantic and tile_pt is None and not _gallery_prompt(obs):
             for i, point in enumerate(slots):
-                if not timed_loot_preview(obs, point):
+                if not safe_loot_preview(obs, point):
                     continue
                 controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
 
