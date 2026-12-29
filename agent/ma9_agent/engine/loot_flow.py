@@ -9,6 +9,7 @@ from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, 
 from .evidence import Car, Control, Risk, Sighting
 from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
+from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, start_barrier
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
     entered, go, loaded, press, result, returned,
@@ -219,7 +220,7 @@ def at_loot_approach_menu(base_handler):
 
 
 def at_loot_hub(run: Run, now) -> Any:
-    if now.facts.get("cost_unconfirmed"):
+    if now.facts.get("cost_unconfirmed") or conflicting_cost(now.facts):
         return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
     if now.facts.get("reward_tabs"):
         if run.memo.solo_at is None and "单人奖励" in now.read.controls:
@@ -377,10 +378,8 @@ def at_loot_detail(run: Run, now) -> Any:
                 playable=facts.get("playable") is True, ready=balance is not None,
                 blue_read=type(facts.get("blue_tokens")) is int, coins_read=type(facts.get("coins")) is int,
                 samples=run.purse.samples, rechecked=bool(facts.get("wallet_rechecked")))
-    if facts.get("price"):
-        return Fail(Fault.SPENDING, "unexpected_ticket_cost")
-    if facts.get("zero_ticket_verified") is not True:
-        return Wait("zero_ticket_unconfirmed")
+    if barrier := start_barrier(facts):
+        return barrier
     if (type(facts.get("fuel")) is not int or facts["fuel"] < 1
             or (not memo.preview and facts.get("touchdrive") is not True)):
         return Fail(Fault.HOST, "car_not_ready")
@@ -409,7 +408,7 @@ def at_loot_detail(run: Run, now) -> Any:
             before=balance,
             car=car.or_else(chosen),
             score=score,
-            price=0,
+            price=TICKETS_PER_RACE,
             zero_ticket_verified=True,
             vehicle_title=sel_facts.get("vehicle_title"),
         ),
@@ -524,7 +523,8 @@ LOOT_STATES = {
     )
 }
 
-LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3))
+LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3),
+                       purchase=Interrupt(dismiss_loot_purchase, limit=6))
 
 LOOT_CHART = Chart("daily_loot", "approach", LOOT_STATES, LOOT_INTERRUPTS,
                    reconcile="reconcile", taken="conflict", visits=24)

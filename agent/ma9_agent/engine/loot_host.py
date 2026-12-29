@@ -18,6 +18,7 @@ from ..loot_replay import load_loot_rules
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
 from .fuel_fast_forward import handle_fuel_fast_forward
+from .loot_ticket_policy import picker_popup
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
@@ -192,12 +193,12 @@ class LootHost:
             scroller,
             policy,
             tap_fn=self.host.tap,
-            fuel_popup=lambda car, seen: handle_fuel_fast_forward(
+            fuel_popup=picker_popup(self.host.gateway, lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen,
                 allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,
                 refill_counts=self._free_fuel_counts,
                 exhausted_cars=self._free_fuel_exhausted,
-            ),
+            )),
             fuel_skipped=self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),

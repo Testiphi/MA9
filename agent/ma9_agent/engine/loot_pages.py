@@ -29,6 +29,7 @@ from .gallery_semantics import (
     loot_clock, passive_reward_row, safe_loot_preview, unlabelled_carousel,
 )
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
+from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost
 from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation, navigation_modal
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
@@ -492,7 +493,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     wallet_obs = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
     ready, auto = play is not None, auto_claim is not None
     facts = dict(page_wallet(wallet_obs, obs.once(_wallet), read_line, visible=ready or auto),
-                 nav_node="daily.loot_hub", ready=ready, auto_claim=auto)
+                 nav_node="daily.loot_hub", ready=ready, auto_claim=auto, ticket_cost=TICKETS_PER_RACE if ready else None)
     return PageRead(("loot_hub", ready, auto), facts, controls, explained, prefer_full_ocr=not (ready or auto))
 
 
@@ -568,6 +569,7 @@ class LootDetailCatalog(PageCatalog):
         if (seen.page != "detail" or seen.raw.level != Risk.CLEAR or seen.read.provisional
                 or not obs.complete or obs.ocr_reused or obs.reused_from is not None
                 or facts.get("zero_ticket_verified") is not False or facts.get("price") is not None
+                or conflicting_cost(facts) or facts.get("cost_unconfirmed")
                 or facts.get("blocked") or facts.get("playable") is not True or "发车" not in seen.read.controls
                 or not self.read_line or not self._aligned_zero(obs)):
             return seen

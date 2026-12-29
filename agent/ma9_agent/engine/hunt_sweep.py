@@ -5,11 +5,12 @@ No card or control coordinates from the resulting board authorize a later tap.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ..screen_evidence import compact
-from ..screen_risk import dialog_conflict, event_menu_warning
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, dialog_conflict, event_menu_warning
 from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, Tracker, assess_risk
 from .gallery_ticket import _stable_gallery
@@ -26,11 +27,84 @@ class _Incomplete(Exception):
     """No further input is allowed on an uncertain board."""
 
 
+def _recover_progress(obs, card, layout, read_line):
+    """Verify a fraction merged with the rotating arrow on a complete green badge."""
+    from .hunt_objectives import _green_counter
+    from .hunt_objectives_geometry import Panel, progress_tone
+
+    if (card.done is not None or card.total is not None or card.locked or not callable(read_line)
+            or card.reward not in ("blueprint", "key") or card.kind in ("other", "unknown")):
+        return card
+    x, y, w, h = card.box
+    if x < layout.active_left or x+w > layout.active_right:
+        return card
+    panel = Panel(x, y, x+w, y+h)
+    if progress_tone(obs.frame, panel) != "green":
+        return card
+    field = panel.rect(.34, .617, .66, .757)
+    overlay = capture_overlay(obs.frame)
+    l, t, r, b = field
+    if overlay and overlay[0] < r and overlay[2] > l and overlay[1] < b and overlay[3] > t:
+        return card
+    words = tuple(obs.evidence.region(field, 0))
+    if len(words) != 1:
+        return card
+    word = words[0]
+    match = re.fullmatch(r"([^\W\d_])([0-9]{1,3}/[0-9]{1,3})", word.text)
+    if (not match or word.text[0].isnumeric() or word.x-word.width/2 > x+.43*w
+            or SPEND.search(word.text.upper()) or PRICE_OR_CONFIRMATION.search(word.text)):
+        return card
+    # Both icon-free crops must independently reproduce every visible digit.
+    pair = _green_counter(obs.frame, (), panel, read_line)
+    if not pair or match[2] != f"{pair[0]}/{pair[1]}":
+        return card
+    return replace(card, done=pair[0], total=pair[1], met=False)
+
+
 def _read_view(port, title, obs):
     from .hunt_objectives import read_hunt_objectives
 
-    return read_hunt_objectives(obs.frame, obs.rows, port._vehicles, expected_title=title,
+    view = read_hunt_objectives(obs.frame, obs.rows, port._vehicles, expected_title=title,
                                 read_line=port.host.read_line, read_part=port.host.read_part)
+    if not view:
+        return None
+    layout = action_layout(obs.frame)
+    return replace(view, cards=tuple(_recover_progress(obs, c, layout, port.host.read_line) for c in view.cards))
+
+
+def _strip_edges(seen, view, layout):
+    """A game-inset strip may end at the HUD gutters even on a capture with no cutout."""
+    from .hunt_objectives_geometry import locate_panels
+
+    if not layout.is_ultrawide or (view.left_edge and view.right_edge):
+        return view
+    controls = seen.read.controls
+    if "返回" not in controls or "主页" not in controls:
+        return view
+    left, y = controls["返回"].point
+    right, top = controls["主页"].point
+    if (not 0 < left-layout.active_left < .10*layout.active_width
+            or not 0 < layout.active_right-right < .10*layout.active_width
+            or max(y, top) > .14*layout.canvas_height or abs(top-y) > .04*layout.canvas_height):
+        return view
+    hud = replace(layout, safe_inset_left=left, safe_inset_right=layout.canvas_width-right)
+    # Reuse both border tests and the adjacent sliver veto. Never change input coordinates.
+    panels, start, end = locate_panels(seen.obs.frame, hud)
+    if tuple((p.left, p.top, p.width, p.height) for p in panels) != tuple(c.box for c in view.cards):
+        return view
+    return replace(view, left_edge=view.left_edge or start, right_edge=view.right_edge or end)
+
+
+def _strip_sighting(seen, view):
+    """The hub summary can include an extra caption on a clipped card."""
+    key = seen.read.identity
+    if (len(key) >= 3 and key[0] == "hunt_hub" and "hunt_badges" in seen.facts
+            and key[2] == tuple(sorted(seen.facts["hunt_badges"].items()))):
+        labels = {compact(card.label) for card in view.cards}
+        badges = tuple(pair for pair in key[2] if pair[0] in labels)
+        identity = (*key[:2], badges, *key[3:], seen.facts.get("ticket_cost"))
+        return replace(seen, read=replace(seen.read, identity=identity))
+    return seen
 
 
 def _identity(card):
@@ -187,7 +261,7 @@ class _Sweep:
         host.gateway.purse.monitor(facts)
         view = _read_view(self.port, self.title, obs)
         _check_view(view, self.title, layout)
-        return seen, view
+        return seen, _strip_edges(seen, view, layout)
 
     def settled(self):
         host = self.port.host
@@ -195,7 +269,7 @@ class _Sweep:
         for _ in range(3):
             host.clock.sleep(.2)
             seen, view = self._observe()
-            if _stable_gallery(last, seen) and _stable(previous, view):
+            if _stable(previous, view) and _stable_gallery(_strip_sighting(last, previous), _strip_sighting(seen, view)):
                 return seen, view
             last, previous = seen, view
         raise _Incomplete("unstable_strip")
