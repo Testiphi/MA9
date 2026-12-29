@@ -10,6 +10,15 @@ import java.io.File
 import java.nio.file.Files
 
 class OverlayDiagnosticSummaryTest {
+    @Test fun indicatorsDistinguishUnverifiedFromFailureAndNeverInventLatency() {
+        assertEquals(listOf("窗口全屏归位态：未核实", "触控通道存活/延迟：在线，延迟未测"),
+            DiagnosticEnvironmentHealth.indicators(null, true, null))
+        val blocked = DiagnosticEnvironmentHealth.indicators(false, false, 15)
+        assertTrue("副屏" in blocked.first() && blocked.last().endsWith("离线"))
+        val healthy = DiagnosticEnvironmentHealth.indicators(true, true, 3)
+        assertTrue("未见异常" in healthy.first() && "<10ms" in healthy.last())
+    }
+
     @Test fun environmentChecksUseOnlyCoarseWarningsAndHandleUnavailableSignals() {
         val warning = DiagnosticEnvironmentHealth.describe(5, true, 1600, 720, intArrayOf(200, 0, 800, 500))
         assertTrue("过低" in warning[0] && "虚拟屏" in warning[1] && "可能遮挡" in warning[2])
@@ -167,6 +176,7 @@ class OverlayDiagnosticSummaryTest {
                 captureWidth = 1600,
                 captureHeight = 720,
                 inputChannelLabel = "免 Root 无障碍",
+                touchOnline = true,
                 gamePackage = "com.aligames.kuang.kybc.huawei",
                 gameChannelLabel = "华为",
                 frameSample = frameSample,
@@ -176,6 +186,7 @@ class OverlayDiagnosticSummaryTest {
         )
 
         assertTrue(card.contains("【MA9 诊断摘要】"))
+        assertTrue("窗口全屏归位态" in card && "触控通道存活/延迟：在线" in card)
         assertTrue(card.contains("版本：0.5.76-gui (101)"))
         assertTrue(card.contains("机型：Xiaomi 2304FPN6DC · Android 14 (API 34)"))
         assertTrue(card.contains("屏幕：2400×1080 / 440dpi → 归一 1600×720"))

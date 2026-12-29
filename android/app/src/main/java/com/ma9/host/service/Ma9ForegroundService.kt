@@ -20,6 +20,7 @@ import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.InputMode
+import com.ma9.host.overlay.DiagnosticEnvironmentHealth
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.ActionBanner
@@ -101,6 +102,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         private const val MAX_LOG_LINES = 150
 
         @Volatile private var activeInput: InputChannelSuspendController? = null
+        internal fun continueAvailable() = activeInput?.canContinue() == true
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
 
         internal val routeRecorder = LightweightRouteRecorder()
@@ -298,12 +300,84 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     @Volatile private var lastStopReason: String = ""
     @Volatile private var userShutdownRequested: Boolean = false
 
+    @Volatile private var recoveryTarget: String? = null
+    private var probing = false
+    @Volatile private var visibleHost: MainActivity? = null
+    private val hostWindows = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(a: android.app.Activity) { if (a is MainActivity) visibleHost = a }
+        override fun onActivityStopped(a: android.app.Activity) { if (visibleHost === a) visibleHost = null }
+        override fun onActivityDestroyed(a: android.app.Activity) = onActivityStopped(a)
+        override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) = Unit
+        override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) = Unit
+        override fun onActivityStarted(a: android.app.Activity) = Unit
+        override fun onActivityPaused(a: android.app.Activity) = Unit
+    }
+
+    private fun windowBlocked(window: String? = null): Boolean {
+        val host = visibleHost
+        return GameRunStart.blocked(overlayController.hostDisplayId, host?.isInMultiWindowMode == true, window) ||
+            GameRunStart.blocked(host?.window?.decorView?.display?.displayId, false, null)
+    }
+
+    // The engine worker is parked. Sample only display/focus on a separate worker, including
+    // one fresh sample after a tap. A watchdog result never carries user consent.
+    private fun checkRecovery(byUser: Boolean) {
+        val controller = inputSuspendController
+        if (byUser && !controller.canContinue()) {
+            Toast.makeText(this, controller.waitingPrompt(), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!byUser && probing) return
+        if (!byUser) probing = true
+        val ticket = controller.probeGeneration()
+        val requestedAt = android.os.SystemClock.elapsedRealtime()
+        val target = recoveryTarget
+        val router = Ma9Application.inputRouter
+        val mode = router.mode
+        configExecutor.execute {
+            val shell = Ma9Application.shizukuBackend
+            val accessibility = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
+                if (router.isDegradedToAccessibility) -1 else shell.remoteUid()
+            }.usesAccessibility
+            val game = runCatching {
+                if (target == null || !EmergencyStopBus.isWaitingForInput() || MainActivity.isForeground ||
+                    !controller.isCurrentlyReady()) return@runCatching null
+                if (accessibility) Ma9AccessibilityService.instance?.foregroundWindow else shell.recoveryWindow()
+            }.getOrNull()
+            mainHandler.post {
+                if (!byUser) probing = false
+                if (activeInput !== controller || !EmergencyStopBus.isWaitingForInput() ||
+                    ticket != controller.probeGeneration()) return@post
+                val blocked = windowBlocked(game)
+                val geometry = runCatching { captureManager.readLiveDisplayGeometry() }.getOrNull()
+                val verified = geometry != null && target == recoveryTarget && router.mode == mode &&
+                    GameRunStart.recoveryAllowed(target, game, overlayController.hostDisplayId, blocked,
+                        geometry.displayWidth, geometry.displayHeight) &&
+                    !MainActivity.isForeground && isProjectionReady && captureManager.isActive() &&
+                    !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked &&
+                    getSystemService(android.os.PowerManager::class.java).isInteractive &&
+                    android.os.SystemClock.elapsedRealtime() - requestedAt < 3000L &&
+                    (if (accessibility) Ma9AccessibilityService.instance?.foregroundWindow == game
+                    else shell.remoteUid() >= 0 && !router.isDegradedToAccessibility)
+                DiagnosticEnvironmentHealth.recordWindow(blocked, verified && !accessibility)
+                val stable = controller.observeGame(ticket, if (verified) Triple(game, geometry, accessibility) else null)
+                if (byUser && stable) {
+                    overlayController.prepareRun()
+                    if (controller.resumeByUser()) return@post
+                }
+                val hint = if (blocked) GameRunStart.FULLSCREEN_REQUIRED else controller.waitingPrompt()
+                if (hint != currentSnapshot.detail) publishState(HostRunState.WAITING_INPUT, hint)
+            }
+        }
+    }
+
     private val inputWatchdogRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!::inputSuspendController.isInitialized) return
             if (EmergencyStopBus.currentState() == HostRunState.WAITING_INPUT) {
                 inputSuspendController.evaluateNow()
                 if (EmergencyStopBus.currentState() == HostRunState.WAITING_INPUT) {
+                    checkRecovery(false)
                     mainHandler.postDelayed(this, 1000L)
                 }
             }
@@ -363,6 +437,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             }
             HostRunState.WAITING_INPUT -> {
                 captureManager.cancelPendingCapture()
+                overlayController.setCaptureStealth(false)
                 publishState(HostRunState.WAITING_INPUT, inputSuspendController.waitingPrompt())
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 mainHandler.postDelayed(inputWatchdogRunnable, 1000L)
@@ -441,6 +516,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     override fun onCreate() {
         super.onCreate()
+        application.registerActivityLifecycleCallbacks(hostWindows)
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
             isInputReady = Ma9Application.inputRouter::isReady,
@@ -825,10 +901,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (inputSuspendController.activeRunRequiresInput) inputSuspendController.resumeByUser()
                 else EmergencyStopBus.resume("user_resume")
             }
-            HostRunState.WAITING_INPUT -> {
-                overlayController.prepareRun()
-                inputSuspendController.resumeByUser()
-            }
+            HostRunState.WAITING_INPUT -> checkRecovery(true)
             else -> Unit
         }
     }
@@ -955,6 +1028,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             return
         }
         val needsScreen = items.any { GameRunStart.requiresScreen(it.taskId) }
+        if (needsScreen && windowBlocked()) {
+            DiagnosticEnvironmentHealth.recordWindow(true, false)
+            broadcastLog(GameRunStart.FULLSCREEN_REQUIRED)
+            Toast.makeText(this, GameRunStart.FULLSCREEN_REQUIRED, Toast.LENGTH_LONG).show()
+            return
+        }
         // Resolve packages off the UI thread before any binding, confirmation or run is started.
         if (needsScreen && checkedPackages == null) {
             if (runningFlag.get()) {
@@ -1139,6 +1218,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     Ma9AccessibilityService.lastObservedTargetPackage,
                     startupWindow(),
                 )
+                recoveryTarget = boundGame
+                var shellFocus: String? = null
+                var blocked = false
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
@@ -1149,12 +1231,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     EmergencyStopBus::isStopping,
                     gameForeground = {
                         channels.foreground(boundGame, startupWindow()) {
-                            shell.startupWindow(mode)
+                            shell.startupWindow(mode).also { shellFocus = it }
                         }
                     },
                     accessibilityOnly = channels.accessibilityOnly,
                     autoAccessibility = channels.autoAccessibility,
                     targetInstalled = boundGame in installed,
+                    windowBlocked = { windowBlocked(shellFocus).also { blocked = it } },
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = retry@{
                         if (!shell.allowStartup(mode)) return@retry false
@@ -1165,13 +1248,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         sent
                     },
                 )
-                if (needsScreen) android.util.Log.i("MA9-Start", "target=$boundGame ready=$ready")
+                if (needsScreen) {
+                    DiagnosticEnvironmentHealth.recordWindow(blocked, ready && shellFocus in BoundGameClient.MAINLAND_CHANNELS)
+                    android.util.Log.i("MA9-Start", "target=$boundGame ready=$ready")
+                }
                 if (EmergencyStopBus.isStopping()) {
                     finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
                     return@execute
                 }
                 if (!ready) {
-                    finalDetail = if (channels.usesAccessibility && !Ma9AccessibilityService.isConnected())
+                    finalDetail = if (blocked) GameRunStart.FULLSCREEN_REQUIRED
+                    else if (channels.usesAccessibility && !Ma9AccessibilityService.isConnected())
                         QueueRunPolicy.ACCESSIBILITY_LOST else QueueRunPolicy.LANDSCAPE
                     broadcastLog("[启动] $finalDetail")
                     return@execute
@@ -1445,6 +1532,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
                     RunningMarker.clear(File(dataRootPath()))
                 }
+                recoveryTarget = null
                 inputSuspendController.endRun()
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
@@ -1460,7 +1548,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!policy.canReplay || defense != null || cycleRequest != null || rankClaim || grants.isNotEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
-                    if (finalDetail != QueueRunPolicy.LANDSCAPE && finalDetail != QueueRunPolicy.ACCESSIBILITY_LOST) {
+                    if (finalDetail !in listOf(QueueRunPolicy.LANDSCAPE, QueueRunPolicy.ACCESSIBILITY_LOST, GameRunStart.FULLSCREEN_REQUIRED)) {
                         finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
                     }
                 }
@@ -1649,7 +1737,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         } else if (state == HostRunState.WAITING_INPUT) {
-            if (inputSuspendController.isCurrentlyReady()) {
+            if (continueAvailable()) {
                 builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             } else {
                 builder.addAction(android.R.drawable.ic_menu_preferences, "配置触控", openIntent)
@@ -1660,6 +1748,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     override fun onDestroy() {
+        application.unregisterActivityLifecycleCallbacks(hostWindows)
+        visibleHost = null
         if (activeInput === inputSuspendController) activeInput = null
         huntAdvice.close()
         refillConfirmation.cancel()

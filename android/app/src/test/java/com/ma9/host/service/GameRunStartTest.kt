@@ -420,6 +420,35 @@ class GameRunStartTest {
 
     private val huaweiFocus = "  mFocusedApp=ActivityRecord{233607036 u0 $game/.MainActivity t367, isEmbedded=false}"
 
+    @Test fun settingsOverTheLastGameActivityCannotAuthorizeContinue() {
+        val focus = "mCurrentFocus=Window{abc u0 com.android.settings/.Settings}"
+        assertEquals("", ShizukuInputBackend.focusedGame(sequenceOf(huaweiFocus, focus)))
+        assertFalse(GameRunStart.recoveryAllowed(game, "", 0, false, 1600, 720))
+        assertFalse(GameRunStart.recoveryAllowed(game, vivo, 0, false, 1600, 720))
+        assertFalse(GameRunStart.recoveryAllowed(game, game, 1, false, 1600, 720))
+        assertFalse(GameRunStart.recoveryAllowed(game, game, 0, true, 1600, 720))
+        assertFalse(GameRunStart.recoveryAllowed(game, game, 0, false, 720, 1600))
+        assertTrue(GameRunStart.recoveryAllowed(game, game, 0, false, 1600, 720))
+    }
+
+    @Test fun nonFullscreenFocusCannotFallThroughToLaunchOrCachedGame() {
+        fun read(vararg lines: String) = ShizukuInputBackend.focusedGame(lines.asSequence())
+        val blocked = BoundGameClient.WINDOW_BLOCKED
+        assertEquals(game, read("Display: mDisplayId=0", huaweiFocus, "Display: mDisplayId=4", "mFocusedApp=null"))
+        assertEquals(blocked, read("Display: mDisplayId=4", huaweiFocus))
+        assertEquals(blocked, read(huaweiFocus.replace("false", "true")))
+        assertEquals(blocked, read(huaweiFocus, "mFocusedRootTask=Task{abc #367 mode=split-screen}"))
+        assertTrue(GameRunStart.blocked(1, false, null))
+        assertTrue(GameRunStart.blocked(0, true, null))
+        val channels = GameRunStart.Channels(InputMode.SHIZUKU, true) { 0 }
+        var window: String? = null
+        assertFalse(GameRunStart.awaitScreenReady(game, { false }, { true }, { false },
+            { channels.foreground(game, game) { blocked.also { window = it } } },
+            { error("launch") }, { error("retry") }, windowBlocked = { GameRunStart.blocked(0, false, window) }
+        ) { error("wait") })
+        assertEquals(blocked, window)
+    }
+
     @Test fun y700AlreadyFocusedGameRefreshesPortraitGrantAndStartsAgainWithoutAnyLaunch() {
         var cached = tablet(DisplayGeometryResolver.ROTATION_0)
         val live = tablet(DisplayGeometryResolver.ROTATION_90)

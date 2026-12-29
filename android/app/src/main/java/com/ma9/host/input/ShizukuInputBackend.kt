@@ -23,6 +23,8 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun privilegedUid(uid: Int) = uid == 2000 || uid == 0
+
 /**
  * Phase 2 active multi-touch input backend powered by Shizuku UserService.
  *
@@ -81,11 +83,24 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
         // Keep only a unique, user-0 game identity. Null is inconclusive, "" a known non-game.
         internal fun focusedGame(lines: Sequence<String>): String? {
-            val fields = lines.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }.toList()
+            val snapshot = lines.toList()
+            val fields = snapshot.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }
             val pattern = if (fields.any { "mFocusedApp=" in it }) focusedApp else currentWindow
-            val record = fields.mapNotNull { pattern.find(it) }.singleOrNull() ?: return null
-            val (user, pkg, activity) = record.destructured
-            return if (user == "0") BoundGameClient.windowGame(pkg, activity) else null
+            val records = fields.filter(pattern::containsMatchIn)
+            for (line in records) {
+                val (user, pkg) = pattern.find(line)!!.destructured
+                if (user == "0" && pkg in BoundGameClient.MAINLAND_CHANNELS &&
+                    BoundGameClient.unsafeWindow(snapshot, line, pkg)) return BoundGameClient.WINDOW_BLOCKED
+            }
+            val line = records.singleOrNull() ?: return null
+            val (user, pkg, activity) = pattern.find(line)!!.destructured
+            if (user != "0") return null
+            // A settings/permission window may hold focus over the last resumed activity.
+            if (fields.any { field ->
+                val current = currentWindow.find(field) ?: return@any false
+                current.groupValues[1] != user || current.groupValues[2] != pkg
+            }) return ""
+            return BoundGameClient.windowGame(pkg, activity)
         }
     }
 
@@ -94,7 +109,10 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     override val name: String = "shizuku_multitouch"
     override val supportsMultitouch: Boolean = true
 
-    private class Session(val remote: ITouchInjectorService, val uid: Int)
+    private class Session(val remote: ITouchInjectorService, val uid: Int) {
+        @Volatile var probeMs: Long? = null
+    }
+    internal val lastProbeMs get() = session.get()?.probeMs
     private val session = java.util.concurrent.atomic.AtomicReference<Session?>()
     private val remoteUidValue get() = session.get()?.uid ?: -1
     internal var onDisconnected: () -> Unit = {}
@@ -180,7 +198,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             .daemon(false)
             .processNameSuffix("touch_injector")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 100 + 4) // Rebind when the AIDL contract changes.
+            .version(BuildConfig.VERSION_CODE * 100 + 5) // Refresh the remote window checks.
     }
 
     private val connection = object : ServiceConnection {
@@ -192,9 +210,10 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
                 BinderDeadline.call(500L) {
                     check(binder != null && binder.pingBinder())
                     val svc = ITouchInjectorService.Stub.asInterface(binder)
-                    check(svc.ping())
+                    val uid = svc.uid
+                    check(privilegedUid(uid) && privilegedUid(Shizuku.getUid()) && svc.ping())
                     svc.releaseAll()
-                    Session(svc, svc.uid)
+                    Session(svc, uid)
                 }
             }.onFailure { lastBindError = "ping:" + (it.cause ?: it).javaClass.simpleName }.getOrNull()
             if (bound != null && enabled) {
@@ -518,7 +537,8 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     // Don't reconcile binders, wait for a service or touch the input session just to decide a retry.
     internal fun allowStartup(mode: InputMode): Boolean = enabled && allowStartup(mode) {
-        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&
+            privilegedUid(Shizuku.getUid())
     }
 
     fun diagnosticSummary(): String {
@@ -571,8 +591,11 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     override fun isReady(): Boolean {
         if (!enabled) return false
         val bound = session.get() ?: return false
+        if (!privilegedUid(bound.uid)) return false
         return ipc(bound, false, 250L) {
+            val start = System.nanoTime()
             check(it.asBinder().pingBinder() && it.ping())
+            bound.probeMs = (System.nanoTime() - start) / 1_000_000L
             true
         }
     }
@@ -608,13 +631,13 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             EmergencyStopBus.inputStillCurrent(epoch)
         return startupCall(2600) {
             if (!current() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return@startupCall null
-            if (bound != null && bound.uid != 2000 && bound.uid != 0) return@startupCall null
+            if (!privilegedUid(Shizuku.getUid()) || (bound != null && !privilegedUid(bound.uid))) return@startupCall null
             preferService(if (bound == null) null else {
                 { if (current()) remote(bound.remote) else null }
             }) {
                 if (!current()) return@preferService null
                 val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@preferService null
-                if (server.uid == 2000 && server.checkSelfPermission() && current()) legacy(server) else null
+                if (privilegedUid(server.uid) && server.checkSelfPermission() && current()) legacy(server) else null
             }
         }?.takeIf { current() }
     }
@@ -643,15 +666,26 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
     }
 
+    // Suspension invalidates all input epochs. Only this read-only transaction is allowed here.
+    internal fun recoveryWindow(): String? {
+        val bound = session.get() ?: return null
+        fun waiting() = enabled && session.get() === bound && EmergencyStopBus.isWaitingForInput()
+        return startupCall(2100) {
+            if (waiting() && privilegedUid(bound.uid) && privilegedUid(Shizuku.getUid()) &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bound.remote.startupWindow()
+            else null
+        }?.takeIf { waiting() }
+    }
+
     override fun inspectCurrentGame(boundGame: String): String {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
-        if (epoch < 0L || bound.uid != 2000 || !enabled) return ""
+        if (epoch < 0L || !privilegedUid(bound.uid) || !enabled) return ""
         // A read timeout is not a failed gesture. Keep the stricter runtime check independent.
         return runCatching {
             BinderDeadline.call(1800L) {
                 if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                    Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
+                    !privilegedUid(Shizuku.getUid()) || !EmergencyStopBus.inputStillCurrent(epoch)) return@call ""
                 val window = bound.remote.inspectCurrentGame().orEmpty()
                 if (enabled && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch))
                     BoundGameClient.gameForWindow(window, boundGame) else ""

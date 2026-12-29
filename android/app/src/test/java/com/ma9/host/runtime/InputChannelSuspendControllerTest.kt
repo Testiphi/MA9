@@ -44,6 +44,42 @@ class InputChannelSuspendControllerTest {
     )
     private lateinit var controller: InputChannelSuspendController
 
+    @Test fun recoveredTouchNeedsStableGameAndExplicitConsentAndRejectsStaleSamples() {
+        a11y.ready = false
+        controller.evaluateNow()
+        a11y.ready = true
+        controller.onChannelStateChanged()
+        assertEquals(InputChannelSuspendController.RETURN_TO_GAME, controller.waitingPrompt())
+        assertFalse(controller.resumeByUser())
+        fun sample(key: String?) = controller.observeGame(controller.probeGeneration(), key)
+        assertFalse(sample(null))
+        assertFalse(sample("game90"))
+        nowMs += 750
+        assertFalse(sample("game270"))
+        nowMs += 749
+        assertFalse(sample("game270"))
+        nowMs++
+        assertTrue(sample("game270"))
+        assertEquals("触控已恢复，点击继续运行", controller.waitingPrompt())
+        assertTrue(EmergencyStopBus.isWaitingForInput())
+        val stale = controller.probeGeneration()
+        assertFalse(sample(null))
+        assertFalse(controller.observeGame(stale, "game270"))
+        assertFalse(controller.resumeByUser())
+        assertFalse(sample("game270"))
+        nowMs += 1000
+        assertTrue(sample("game270"))
+        assertTrue(controller.resumeByUser())
+        assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
+    }
+
+    private fun returnToStableGame() {
+        assertFalse(controller.resumeByUser())
+        assertFalse(controller.observeGame(controller.probeGeneration(), "game"))
+        nowMs += 750L
+        assertTrue(controller.observeGame(controller.probeGeneration(), "game"))
+    }
+
     @Before
     fun setUp() {
         nowMs = 10_000L
@@ -206,6 +242,7 @@ class InputChannelSuspendControllerTest {
         a11y.ready = true
         controller.onChannelStateChanged()
         assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        returnToStableGame()
         assertEquals(InputChannelSuspendController.CAPSULE_READY_ZH, controller.waitingPrompt())
         assertTrue(controller.resumeByUser())
         assertFalse(EmergencyStopBus.inputStillCurrent(beforeEpoch))
@@ -228,6 +265,7 @@ class InputChannelSuspendControllerTest {
         shizuku.ready = true
         controller.onChannelStateChanged()
         assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        returnToStableGame()
         assertTrue(controller.resumeByUser())
     }
 
@@ -256,13 +294,15 @@ class InputChannelSuspendControllerTest {
         controller.onChannelStateChanged()
         assertFalse(finished.await(80, TimeUnit.MILLISECONDS))
         assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        returnToStableGame()
         assertEquals(InputChannelSuspendController.CAPSULE_READY_ZH, controller.waitingPrompt())
         assertTrue(controller.resumeByUser())
 
         assertTrue(finished.await(2, TimeUnit.SECONDS))
         assertFalse(returnedStopping.get())
         assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
-        assertEquals(45_000L, EmergencyStopBus.totalSuspendedMillis())
+        // The task stays parked throughout both permission repair and the stable-screen interval.
+        assertEquals(45_000L + 750L, EmergencyStopBus.totalSuspendedMillis())
         // Stale frame from before disconnect remains rejected; fresh capture succeeds.
         assertFalse(EmergencyStopBus.inputAllowedSince(beforeEpoch))
         assertTrue(EmergencyStopBus.inputAllowedSince(EmergencyStopBus.captureEpoch()))

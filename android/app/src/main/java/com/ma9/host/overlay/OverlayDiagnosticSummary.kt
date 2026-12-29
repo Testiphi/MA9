@@ -64,6 +64,9 @@ internal object OverlayDiagnosticSummary {
         val frameSample: FrameSampleSummary? = null,
         val lastStopReason: String = "",
         val recentLogs: List<String> = emptyList(),
+        val windowNormal: Boolean? = null,
+        val touchOnline: Boolean = false,
+        val probeMs: Long? = null,
     )
 
     private const val REF_ASPECT = 16.0 / 9.0
@@ -353,6 +356,8 @@ internal object OverlayDiagnosticSummary {
             appendLine("屏幕：$screenLine")
             appendLine("输入通道：${input.inputChannelLabel.ifBlank { "未连接" }}")
             appendLine("游戏渠道：$channelLine")
+            DiagnosticEnvironmentHealth.indicators(input.windowNormal, input.touchOnline, input.probeMs)
+                .forEach { appendLine(it) }
             appendLine(sampleLine)
             if (stopClean.isNotEmpty()) {
                 appendLine("最近停机：$stopClean")
@@ -369,6 +374,16 @@ internal object OverlayDiagnosticSummary {
         }
     }
 
+    internal fun liveIndicators(): List<String> {
+        val router = Ma9Application.inputRouter
+        val shell = Ma9Application.shizukuBackend
+        val a11y = router.mode != com.ma9.host.input.InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()
+        val remote = router.mode != com.ma9.host.input.InputMode.ACCESSIBILITY && shell.remoteUid() >= 0 &&
+            !(a11y && router.isDegradedToAccessibility)
+        return DiagnosticEnvironmentHealth.indicators(DiagnosticEnvironmentHealth.windowStatus, remote || a11y,
+            if (remote) shell.lastProbeMs else null)
+    }
+
     fun buildForAndroidHost(
         context: Context,
         captureManager: ScreenCaptureManager,
@@ -383,7 +398,7 @@ internal object OverlayDiagnosticSummary {
         val capH = if (captureManager.isCaptureCurrent()) captureManager.captureHeight else live.captureHeight
         val router = Ma9Application.inputRouter
         val inputLabel = resolveInputChannelLabel(
-            shizukuReady = Ma9Application.shizukuBackend.remoteUid() >= 0,
+            shizukuReady = router.mode != com.ma9.host.input.InputMode.ACCESSIBILITY && Ma9Application.shizukuBackend.remoteUid() >= 0,
             accessibilityReady = router.mode != com.ma9.host.input.InputMode.SHIZUKU && Ma9AccessibilityService.isConnected(),
             degradedToAccessibility = router.isDegradedToAccessibility,
         )
@@ -397,7 +412,9 @@ internal object OverlayDiagnosticSummary {
             appendLine("屏幕 ${dw}×${dh} / ${dpi}dpi · 识别画布 ${width}×${height}")
             appendLine("输入通道 $inputLabel")
             append("游戏渠道 ${channel ?: "未指定"}")
-            DiagnosticEnvironmentHealth.read(context, dw, dh, overlayBounds).forEach { append("\n$it") }
+            val (brightness, screens, overlay) = DiagnosticEnvironmentHealth.read(context, dw, dh, overlayBounds)
+            val (window, touch) = liveIndicators()
+            append("\n$brightness\n$screens · $window\n$overlay · $touch")
             RunningMarker.previousExitSummary(dataRoot)?.let { append("\n$it") }
         }
     }

@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BoundGameClientTest {
+    @Test fun onlyTheResumedGameTaskDeterminesWindowSafety() {
+        second = "Task{a #33 mode=fullscreen displayId=0}\nTask{b #34 mode=freeform displayId=1}"
+        assertEquals(game, client.inspect(user))
+        for (mode in listOf("freeform", "split-screen-primary", "multi-window", "magicWindow", "parallel", "6")) {
+            second = "Task{a #33 mode=$mode}"
+            assertEquals(mode, "", client.inspect(user))
+        }
+        second = "Task{a #33 mode=fullscreen displayId=3}"
+        assertEquals("", client.inspect(user))
+    }
+
     private val host = "com.ma9.host.debug"
     private var game = "com.aligames.kuang.kybc.vivo"
     private val user = 10336

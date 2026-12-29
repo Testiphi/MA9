@@ -33,6 +33,7 @@ import com.ma9.host.capture.PrimaryDisplayReader
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
+import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
@@ -116,6 +117,7 @@ class FloatingOverlayController(
 
     @Volatile
     private var rootFrame: FrameLayout? = null
+    internal val hostDisplayId get() = rootFrame?.display?.displayId
     private var layoutParams: WindowManager.LayoutParams? = null
     private var dockBall: DockBallView? = null
     private val banner = ActionBanner()
@@ -472,6 +474,7 @@ class FloatingOverlayController(
             val ball = DockBallView(
                 context = themedContext,
                 touchListener = createBallTouchListener(),
+                onContinue = { if (Ma9ForegroundService.continueAvailable()) callbacks.onPauseOrResume() },
             )
             val tabs = createTabsController()
             consoleTabs = tabs
@@ -549,7 +552,9 @@ class FloatingOverlayController(
         startGuard.onStateChanged(state)
         mainHandler.post {
             // Ignore queued run updates overtaken by a pause or stop on another thread.
-            if (state == HostRunState.RUNNING && EmergencyStopBus.currentState() != state) return@post
+            if ((state == HostRunState.RUNNING || state == HostRunState.WAITING_INPUT) &&
+                EmergencyStopBus.currentState() != state) return@post
+            if (state == HostRunState.WAITING_INPUT && mode == OverlayMode.RACE_PEEK) setMode(OverlayMode.BALL)
             val prevState = currentState
             currentState = state
             if (detail != null) currentDetail = detail
@@ -962,11 +967,11 @@ class FloatingOverlayController(
         display: OverlayDisplayGeometry.DisplayBounds,
     ) {
         val rect = OverlayDisplayGeometry.computeBallRect(display, prefs.ballOnRightEdge, prefs.ballYRatio)
-        ball.resize(display, rect.width)
-        lp.width = rect.width
-        lp.height = rect.height
-        lp.x = rect.x
-        lp.y = rect.y
+        ball.resize(display, rect.width, currentState == HostRunState.WAITING_INPUT && Ma9ForegroundService.continueAvailable())
+        lp.width = ball.root.layoutParams.width
+        lp.height = ball.root.layoutParams.height
+        lp.x = if (prefs.ballOnRightEdge) rect.x + rect.width - lp.width else rect.x
+        lp.y = rect.y.coerceAtMost((display.heightPx - lp.height).coerceAtLeast(0))
     }
 
     private fun clampToScreen(
@@ -1448,13 +1453,19 @@ class FloatingOverlayController(
         val qTag = if (queueTotal > 1 && queueIndex > 0) " $queueIndex/$queueTotal" else ""
 
         dockBall?.render(currentState, queueIndex, queueTotal)
+        val ready = currentState == HostRunState.WAITING_INPUT && Ma9ForegroundService.continueAvailable()
+        if (mode == OverlayMode.BALL && dockBall?.showingContinue != ready) {
+            val lp = layoutParams ?: return
+            applyBallLayout(lp, dockBall ?: return, readDisplayBounds())
+            rootFrame?.let { runCatching { windowManager.updateViewLayout(it, lp) } }
+        }
 
         val (pillText, pillBg, pillFg) = when (currentState) {
             HostRunState.IDLE -> Triple("待命", OverlayTheme.STATE_IDLE_SOFT, OverlayTheme.STATE_IDLE)
             HostRunState.RUNNING -> Triple("运行中$qTag", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             HostRunState.PAUSED -> Triple("已暂停$qTag", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             HostRunState.WAITING_INPUT -> Triple(
-                if (Ma9ForegroundService.inputReadyForTask()) "待继续" else "触控已断开",
+                if (ready) "待继续" else if (Ma9ForegroundService.inputReadyForTask()) "待回游戏" else "触控已断开",
                 OverlayTheme.STATE_PAUSED_SOFT,
                 OverlayTheme.STATE_PAUSED_TEXT,
             )
@@ -1605,7 +1616,11 @@ class FloatingOverlayController(
                 priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
-                        label = if (connected) "继续" else "配置触控",
+                        label = when {
+                            Ma9ForegroundService.continueAvailable() -> InputChannelSuspendController.CAPSULE_READY_ZH
+                            connected -> "请返回横屏游戏"
+                            else -> "配置触控"
+                        },
                         bgHex = OverlayTheme.STATE_PAUSED_SOFT,
                         pressedHex = "#FF5C3409",
                         fgHex = OverlayTheme.STATE_PAUSED_TEXT,
@@ -1652,7 +1667,8 @@ class FloatingOverlayController(
 
         val (chipText, chipBg, chipFg) = when {
             degraded && a11yOk -> Triple("无障碍降级", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
-            sz.isReady() -> Triple("Shizuku 多指", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
+            Ma9Application.inputRouter.mode != com.ma9.host.input.InputMode.ACCESSIBILITY && sz.isReady() ->
+                Triple("Shizuku 多指", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             a11yOk -> Triple("免 Root 无障碍", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             else -> Triple("触控未就绪", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }

@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.ma9.host.runtime.HostRunState
+import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.service.Ma9ForegroundService
 
 /**
@@ -16,7 +17,21 @@ import com.ma9.host.service.Ma9ForegroundService
 internal class DockBallView(
     private val context: Context,
     touchListener: View.OnTouchListener,
+    onContinue: () -> Unit,
 ) {
+    private val resume = TextView(context).apply {
+        text = InputChannelSuspendController.CAPSULE_READY_ZH
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(OverlayTheme.color(OverlayTheme.BG_BALL))
+        background = OverlayTheme.roundedBg(context, OverlayTheme.STATE_RUNNING, 20f)
+        val pad = OverlayTheme.dp(context, 10f)
+        setPadding(pad, pad / 2, pad, pad / 2)
+        visibility = View.GONE
+        setOnClickListener { onContinue() }
+    }
+    val showingContinue get() = resume.visibility == View.VISIBLE
     val root: FrameLayout
     private val orbView: FrameLayout
     private val labelView: TextView
@@ -54,15 +69,25 @@ internal class DockBallView(
         orbView.addView(labelView)
         root.addView(orbView)
         root.addView(subDot)
+        root.addView(resume)
     }
 
-    fun resize(display: OverlayDisplayGeometry.DisplayBounds, sizePx: Int) {
-        if (ballDisplay.densityDpi == display.densityDpi && root.layoutParams.width == sizePx) return
+    fun resize(display: OverlayDisplayGeometry.DisplayBounds, sizePx: Int, ready: Boolean) {
         ballDisplay = display
         applySize(sizePx)
+        resume.visibility = if (ready) View.VISIBLE else View.GONE
+        if (!ready) return
+        resume.minHeight = sizePx
+        resume.maxWidth = (display.widthPx - sizePx - display.safeLeft - display.safeRight).coerceAtLeast(1)
+        val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        resume.layoutParams = FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER_VERTICAL).apply { marginStart = sizePx }
+        resume.measure(0, 0)
+        root.layoutParams = FrameLayout.LayoutParams(sizePx + resume.measuredWidth, maxOf(sizePx, resume.measuredHeight))
+        subDot.visibility = View.GONE
     }
 
     private fun applySize(sizePx: Int) {
+        subDot.visibility = View.VISIBLE
         root.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
         orbView.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
         val dot = ballDisplay.dp(8f)
@@ -91,7 +116,7 @@ internal class DockBallView(
         labelView.text = when {
             state == HostRunState.RUNNING && queueTotal > 1 && queueIndex > 0 -> "$queueIndex/$queueTotal"
             state == HostRunState.PAUSED -> "暂停"
-            state == HostRunState.WAITING_INPUT -> if (Ma9ForegroundService.inputReadyForTask()) "待续" else "断连"
+            state == HostRunState.WAITING_INPUT -> if (Ma9ForegroundService.inputReadyForTask()) "暂停" else "断连"
             else -> "M9"
         }
         updateLabelSize()

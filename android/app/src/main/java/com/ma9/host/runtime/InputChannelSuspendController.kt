@@ -19,7 +19,8 @@ class InputChannelSuspendController(
         const val REASON_RECOVERED = "input_channel_recovered"
         const val REASON_TIMEOUT = "input_channel_timeout"
         const val CAPSULE_PROMPT_ZH = "输入通道已断开，请重新连接 Shizuku 或开启无障碍"
-        const val CAPSULE_READY_ZH = "输入通道已恢复，请回到游戏后点「继续」"
+        const val CAPSULE_READY_ZH = "触控已恢复，点击继续运行"
+        const val RETURN_TO_GAME = "触控已恢复，请回到主屏全屏横屏游戏"
         const val TIMEOUT_STOP_ZH = "输入通道断开超时，已安全停机"
         const val MULTITOUCH_PROMPT_ZH = "Shizuku 多指输入已断开，请重新连接 Shizuku"
     }
@@ -39,6 +40,37 @@ class InputChannelSuspendController(
     val activeRunRequiresMultitouch: Boolean get() = inputRequirement == InputRequirement.MULTITOUCH
 
     private var disconnectedSinceMs: Long? = null
+    private var stableSince: Long? = null
+    private var lastGame: Any? = null
+    private var generation = 0L
+    @Volatile private var stable = false
+
+    private fun invalidateGame() {
+        generation++
+        stable = false
+        stableSince = null
+        lastGame = null
+    }
+
+    fun probeGeneration() = synchronized(lock) { generation }
+    fun canContinue() = EmergencyStopBus.isWaitingForInput() && stable
+
+    // The key includes the game and live rotation. A sample can only arm the prompt.
+    internal fun observeGame(ticket: Long, key: Any?): Boolean = synchronized(lock) {
+        if (ticket != generation || !EmergencyStopBus.isWaitingForInput()) return@synchronized false
+        if (key == null || !isCurrentlyReady()) {
+            invalidateGame()
+            return@synchronized false
+        }
+        val now = clockMs()
+        if (key != lastGame) {
+            generation++
+            stableSince = now
+        }
+        lastGame = key
+        stable = now - (stableSince ?: now) >= 750L
+        stable
+    }
 
     fun beginRun(requiresInput: Boolean, requiresMultitouch: Boolean = false) {
         synchronized(lock) {
@@ -54,6 +86,7 @@ class InputChannelSuspendController(
     fun endRun() {
         synchronized(lock) {
             inputRequirement = InputRequirement.NONE
+            invalidateGame()
             disconnectedSinceMs = null
         }
     }
@@ -66,7 +99,7 @@ class InputChannelSuspendController(
         if (activeRunRequiresMultitouch) MULTITOUCH_PROMPT_ZH else CAPSULE_PROMPT_ZH
 
     fun waitingPrompt(): String =
-        if (isCurrentlyReady()) CAPSULE_READY_ZH else disconnectedPrompt()
+        if (!isCurrentlyReady()) disconnectedPrompt() else if (canContinue()) CAPSULE_READY_ZH else RETURN_TO_GAME
 
     fun resumeByUser(): Boolean = synchronized(lock) {
         if (!isCurrentlyReady()) {
@@ -74,7 +107,11 @@ class InputChannelSuspendController(
             return@synchronized false
         }
         val resumed = when (EmergencyStopBus.currentState()) {
-            HostRunState.WAITING_INPUT -> EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)
+            HostRunState.WAITING_INPUT -> {
+                if (!canContinue()) return@synchronized false
+                invalidateGame()
+                EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)
+            }
             HostRunState.PAUSED -> EmergencyStopBus.resume("user_resume")
             else -> false
         }
@@ -97,6 +134,7 @@ class InputChannelSuspendController(
             return@synchronized !EmergencyStopBus.isWaitingForInput()
         }
 
+        if (disconnectedSinceMs == null || lastGame != null) invalidateGame()
         val startedAt = disconnectedSinceMs ?: clockMs().also { disconnectedSinceMs = it }
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING, HostRunState.PAUSED -> {

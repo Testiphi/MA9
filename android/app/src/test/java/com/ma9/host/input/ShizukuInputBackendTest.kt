@@ -7,6 +7,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShizukuInputBackendTest {
+    @Test fun onlyRootAndShellCanProvidePrivilegedServices() {
+        assertTrue(privilegedUid(0))
+        assertTrue(privilegedUid(2000))
+        for (uid in listOf(-1, 1000, 10000, 10305, 102000)) assertFalse(privilegedUid(uid))
+    }
+
     @Test fun autoNeedsALiveGrantBeforeWaitingOrLaunching() {
         assertFalse(ShizukuInputBackend.allowStartup(InputMode.AUTO) { false })
         assertFalse(ShizukuInputBackend.allowStartup(InputMode.AUTO) { throw SecurityException() })

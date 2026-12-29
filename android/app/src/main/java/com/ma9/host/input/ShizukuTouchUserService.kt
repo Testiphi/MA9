@@ -66,15 +66,15 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         }.getOrNull()
     }
 
-    override fun ping(): Boolean = injectorInstance != null && injectMethod != null
+    override fun ping(): Boolean = privilegedUid(Process.myUid()) && injectorInstance != null && injectMethod != null
 
     override fun getUid(): Int = Process.myUid()
 
-    // Only the normally granted shell service, with an idle input stream.
+    // Require an authorized privileged service and an idle input stream.
     private val client = BoundGameClient(BuildConfig.APPLICATION_ID) { localQuery(it) }
 
     override fun inspectCurrentGame(): String = synchronized(lock) {
-        if (Process.myUid() != 2000 || activePointers.isNotEmpty()) ""
+        if (!privilegedUid(Process.myUid()) || activePointers.isNotEmpty()) ""
         else client.inspect(Binder.getCallingUid())
     }
 
@@ -87,7 +87,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     private fun checkStartupCaller() {
         val uid = Binder.getCallingUid()
         val pkg = BuildConfig.APPLICATION_ID
-        if (Process.myUid() !in listOf(0, 2000) || uid !in 10000..99999 ||
+        if (!privilegedUid(Process.myUid()) || uid !in 10000..99999 ||
             localQuery(listOf("cmd", "package", "list", "packages", "-U", "--user", "0", pkg), 400)
                 ?.lineSequence()?.any { it.trim() == "package:$pkg uid:$uid" } != true ||
             localQuery(listOf("cmd", "activity", "get-current-user"), 400)?.trim() != "0")

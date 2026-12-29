@@ -96,6 +96,7 @@ internal class OverlayConsoleTabs(
     private var logFilterHolder: LinearLayout? = null
     private var logBodyView: TextView? = null
     private var logCountView: TextView? = null
+    private var healthView: TextView? = null
 
     // Tab 4 helper
     private val toolsHelper by lazy {
@@ -993,6 +994,11 @@ internal class OverlayConsoleTabs(
             addView(actionBar)
         }
         root.addView(actionScroll)
+        healthView = TextView(context).apply {
+            textSize = 11f
+            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
+            root.addView(this)
+        }
 
         val scroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -1047,6 +1053,7 @@ internal class OverlayConsoleTabs(
     }
 
     fun renderLogText() {
+        healthView?.text = OverlayDiagnosticSummary.liveIndicators().joinToString("\n")
         val tv = logBodyView ?: return
         val scroll = tv.parent as? ScrollView
         val follow = scroll != null && !scroll.canScrollVertically(1)

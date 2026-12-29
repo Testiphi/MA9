@@ -17,7 +17,21 @@ internal object DiagnosticEnvironmentHealth {
     private val overlay = listOf(
         "悬浮窗：未能检查", "悬浮窗：未见 MA9 遮挡中央区域", "悬浮窗：MA9 可能遮挡游戏，请收起面板并将悬浮球移到屏幕边缘",
     )
-    val allowedLines = (brightness + screens + overlay).toSet()
+    private val windows = listOf("未核实", "上次检查未见异常", "小窗/分屏或副屏，请回主屏全屏")
+        .map { "窗口全屏归位态：$it" }
+    private val touch = listOf("离线", "在线，延迟未测", "在线，上次探活 <10ms", "在线，上次探活 10–99ms", "在线，上次探活 ≥100ms")
+        .map { "触控通道存活/延迟：$it" }
+    @Volatile var windowStatus: Boolean? = null
+        private set
+    fun recordWindow(blocked: Boolean, checked: Boolean) {
+        windowStatus = if (blocked) false else if (checked) true else null
+    }
+    fun indicators(normal: Boolean?, online: Boolean, probeMs: Long?) = listOf(
+        windows[when (normal) { null -> 0; true -> 1; false -> 2 }],
+        touch[when { !online -> 0; probeMs == null -> 1; probeMs < 10 -> 2; probeMs < 100 -> 3; else -> 4 }],
+    )
+    val allowedLines = (brightness + screens + overlay + screens.flatMap { s -> windows.map { "$s · $it" } } +
+        overlay.flatMap { o -> touch.map { "$o · $it" } }).toSet()
 
     fun read(context: Context, width: Int, height: Int, bounds: IntArray?): List<String> {
         val level = runCatching {

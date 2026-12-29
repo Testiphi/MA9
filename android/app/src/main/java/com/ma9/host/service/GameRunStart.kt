@@ -6,6 +6,13 @@ import org.json.JSONObject
 import java.io.File
 
 internal object GameRunStart {
+    const val FULLSCREEN_REQUIRED = "检测到游戏处于小窗/分屏或副屏模式，请先切换为主屏全屏后再启动"
+    fun blocked(displayId: Int?, multiWindow: Boolean, window: String?) =
+        (displayId != null && displayId != 0) || multiWindow || window == BoundGameClient.WINDOW_BLOCKED
+
+    fun recoveryAllowed(target: String?, game: String?, displayId: Int?, blocked: Boolean, width: Int, height: Int) =
+        !blocked && displayId == 0 && width > height && height > 0 && target != null &&
+            game in BoundGameClient.MAINLAND_CHANNELS && (target.isEmpty() || game == target)
     const val LANDSCAPE_REQUIRED = "未进入横屏游戏，请手动打开目标游戏，横屏后从悬浮窗重新开始"
     private const val POLL_MS = 150L
     private const val STABLE_LANDSCAPE_MS = 750L
@@ -45,10 +52,9 @@ internal object GameRunStart {
             fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
                 (target.isEmpty() || pkg == target)
             return when {
+                !usesAccessibility -> shellWindow()?.let(::matches) ?: window?.takeIf(::matches)?.let { true }
                 window != null && matches(window) -> true
-                usesAccessibility ->
-                    if (window == "") null else false // null service is offline, not a missing window event
-                else -> shellWindow()?.let(::matches)
+                else -> if (window == "") null else false // null service is offline, not a missing window event
             }
         }
     }
@@ -65,6 +71,7 @@ internal object GameRunStart {
         accessibilityOnly: Boolean = false,
         autoAccessibility: Boolean = false,
         targetInstalled: Boolean = false,
+        windowBlocked: () -> Boolean = { false },
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
@@ -86,13 +93,14 @@ internal object GameRunStart {
             if (elapsed > TIMEOUT_MS) break
             val host = hostForeground()
             val wide = landscape()
+            if (windowBlocked()) return false
             val retryDue = !usesAccessibility && requested && !retried && !observed && elapsed >= retryAfter
             if (host || !wide) stableSince = null
             // Event-only reads are cheap. Keep Binder probes on their existing cadence.
             if (!host && (usesAccessibility || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
-                if (stopping() || nowMs() - started > TIMEOUT_MS) return false
+                if (windowBlocked() || stopping() || nowMs() - started > TIMEOUT_MS) return false
                 focusPending = focused == null
                 if (focused == false) conflictingWindow = true
                 // Bringing an already focused game forward may produce no window change.
@@ -101,13 +109,13 @@ internal object GameRunStart {
                     if (nowMs() - since >= STABLE_LANDSCAPE_MS) {
                         if (!landscape() || hostForeground()) stableSince = null
                         else if (gameForeground() == false) conflictingWindow = true
-                        else return !stopping() && nowMs() - started <= TIMEOUT_MS
+                        else return !windowBlocked() && !stopping() && nowMs() - started <= TIMEOUT_MS
                     }
                 }
                 if (focused == true) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
-                    if (wide && !hostForeground() && landscape()) return !stopping()
+                    if (wide && !hostForeground() && landscape()) return !windowBlocked() && !stopping()
                 }
             }
             wasWide = wide

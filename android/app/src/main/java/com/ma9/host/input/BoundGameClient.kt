@@ -23,6 +23,38 @@ internal class BoundGameClient(
 
     companion object {
         const val HUAWEI_GAME = "com.aligames.kuang.kybc.huawei"
+        // A non-package result for startupWindow(). Never return raw platform output across IPC.
+        const val WINDOW_BLOCKED = "!non_fullscreen"
+        private val display = Regex("""(?i)\b(?:m?displayId\s*[:=]\s*|Display\s+#)(-?\d+)""")
+        private val partial = Regex(
+            """(?i)\b(?:(?:m?windowingMode|mode)\s*[:=]\s*(?:freeform|split[-_]?screen\w*|multi[-_]?window|pinned|pictureInPicture|magic[-_]?window|parallel\w*|[2-6]|10[0-3])\b|(?:isEmbedded|inMultiWindowMode)=true)"""
+        )
+        private val taskId = Regex("""\bt(\d+)\b""")
+        private val taskNumber = Regex("""Task\{[^}]*?#(\d+)\b""")
+        private val displayHeader = Regex("""^\s*(?:Display(?:\s+#\d+|:)|m?displayId\s*=)""", RegexOption.IGNORE_CASE)
+
+        // Only inspect the game and its focused task. A projection display or an unrelated
+        // background freeform task is not evidence that the game is on that display.
+        fun unsafeWindow(lines: List<String>, focus: String, pkg: String): Boolean {
+            val index = lines.indexOf(focus)
+            if (index < 0) return false
+            val start = (index downTo 0).firstOrNull { displayHeader.containsMatchIn(lines[it]) } ?: 0
+            val id = taskId.find(focus)?.groupValues?.get(1)
+            for (i in start until lines.size) {
+                val line = lines[i].trimStart()
+                val header = displayHeader.containsMatchIn(line)
+                if (header && i > index) break
+                val gameTask = line.contains("Task{") && when (id) {
+                    null -> line.contains("=$pkg ")
+                    else -> taskNumber.find(line)?.groupValues?.get(1) == id
+                }
+                val focused = line.startsWith("mFocusedRootTask=") || line.startsWith("mCurrentFocus=") && "$pkg/" in line
+                if (i != index && !header && !gameTask && !focused) continue
+                if (display.find(line)?.groupValues?.get(1)?.let { it != "0" } == true || partial.containsMatchIn(line))
+                    return true
+            }
+            return false
+        }
         private val hmsCompanions = setOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket")
 
         // Keep the actual companion identity across IPC/window events. Only the host
@@ -133,6 +165,11 @@ internal class BoundGameClient(
         val raw = query(listOf("dumpsys", "activity", "activities")) ?: return null
         val records = top.findAll(raw).toList()
         if (records.isEmpty() || records.any { it.groupValues[1] != "0" }) return null
+        val lines = raw.lines()
+        if (records.any { record ->
+            val focus = lines.firstOrNull { record.value in it } ?: return@any true
+            unsafeWindow(lines, focus, record.groupValues[2].substringBefore('/'))
+        }) return null
         return records.map { fullName(it.groupValues[2]) }.distinct().singleOrNull()
     }
 
