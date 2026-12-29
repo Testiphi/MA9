@@ -8,6 +8,7 @@ import java.io.File
 internal object GameRunStart {
     const val LANDSCAPE_REQUIRED = "未进入横屏游戏，请手动打开目标游戏，横屏后从悬浮窗重新开始"
     private const val POLL_MS = 150L
+    private const val STABLE_LANDSCAPE_MS = 750L
     private const val TIMEOUT_MS = 15_000L
 
     fun target(
@@ -63,6 +64,7 @@ internal object GameRunStart {
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         accessibilityOnly: Boolean = false,
         autoAccessibility: Boolean = false,
+        targetInstalled: Boolean = false,
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
@@ -73,6 +75,8 @@ internal object GameRunStart {
         var focusPending = false
         var requested = false
         var launchedPortrait = false
+        var stableSince: Long? = null
+        var conflictingWindow = false
         val retryAfter = if (fromHost) 3000L else 1500L
         var retried = false
         var wasWide = false
@@ -83,16 +87,24 @@ internal object GameRunStart {
             val host = hostForeground()
             val wide = landscape()
             val retryDue = requested && !retried && !observed && elapsed >= retryAfter
-            // A dispatch, a paused host and a landscape desktop are all insufficient.
-            // Remember a transition to suppress duplicate launches, never to admit a stale frame.
-            if (!host && (elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
+            if (host || !wide) stableSince = null
+            // Event-only reads are cheap. Keep Binder probes on their existing cadence.
+            if (!host && (accessibilityOnly || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
                 if (stopping() || nowMs() - started > TIMEOUT_MS) return false
-                // A missing accessibility event can persist until the host brings the task forward.
                 focusPending = focused == null
-                // Some accessibility services lose the activity event during an SDK splash.
-                if (focused == true || (focusPending && (accessibilityOnly || autoAccessibility) && launchedPortrait && wide)) {
+                if (focused == false) conflictingWindow = true
+                // Bringing an already focused game forward may produce no window change.
+                if (accessibilityOnly && requested && targetInstalled && wide && focusPending && !conflictingWindow) {
+                    val since = stableSince ?: nowMs().also { stableSince = it }
+                    if (nowMs() - since >= STABLE_LANDSCAPE_MS) {
+                        if (!landscape() || hostForeground()) stableSince = null
+                        else if (gameForeground() == false) conflictingWindow = true
+                        else return !stopping() && nowMs() - started <= TIMEOUT_MS
+                    }
+                }
+                if (focused == true || (focusPending && autoAccessibility && launchedPortrait && wide && !conflictingWindow)) {
                     observed = true
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) return !stopping()
@@ -107,8 +119,7 @@ internal object GameRunStart {
                 if (!requested) {
                     requested = launch(target)
                     launchedPortrait = requested && !wide
-                    // One launcher request is enough. Require actual foreground evidence
-                    // if we started in landscape; an accepted intent alone proves nothing.
+                    // Never repeat a bring-to-front request on an inconclusive window event.
                     if (wide && focusPending && (accessibilityOnly || autoAccessibility)) {
                         retried = true
                         nextCheck = elapsed + POLL_MS

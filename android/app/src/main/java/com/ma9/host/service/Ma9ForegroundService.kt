@@ -1070,25 +1070,33 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 val channels = GameRunStart.Channels(mode, Ma9AccessibilityService.isConnected()) {
                     Ma9Application.shizukuBackend.remoteUid()
                 }
+                val initialService = Ma9AccessibilityService.instance
                 fun startupWindow(): String? {
                     val service = Ma9AccessibilityService.instance ?: return null
-                    return if (needsScreen && (channels.accessibilityOnly || channels.autoAccessibility))
-                        service.startupGame() else service.foregroundWindow
+                    if (!needsScreen || !(channels.accessibilityOnly || channels.autoAccessibility))
+                        return service.foregroundWindow
+                    // A rebind during launch loses history; require a fresh game event.
+                    return service.observedPkg ?: if (service === initialService) "" else null
                 }
+                val installed = HostChannelAndRulesHelper.detectInstalledMainlandPackages(this).toMutableSet()
                 val boundGame = GameRunStart.target(
-                    File(dataRootPath()), HostChannelAndRulesHelper.detectInstalledMainlandPackages(this),
+                    File(dataRootPath()), installed.toList(),
                     Ma9AccessibilityService.lastObservedTargetPackage,
                     startupWindow(),
                 ) { component ->
                     val name = android.content.ComponentName.unflattenFromString(component) ?: return@target false
                     @Suppress("DEPRECATION")
                     val info = packageManager.getActivityInfo(name, 0)
-                    info.enabled && info.exported && info.applicationInfo.enabled
+                    val enabled = info.enabled && info.exported && info.applicationInfo.enabled
+                    if (enabled) installed.add(name.packageName)
+                    enabled
                 }
                 val ready = !needsScreen || GameRunStart.awaitScreenReady(
                     boundGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
-                        captureManager.refreshGeometryAndCheckLandscape().also { EmergencyStopBus.awaitComposition() }
+                        val wide = captureManager.refreshGeometryAndCheckLandscape()
+                        EmergencyStopBus.awaitComposition()
+                        wide && captureManager.isActive() && captureManager.captureWidth > captureManager.captureHeight
                     },
                     EmergencyStopBus::isStopping,
                     gameForeground = {
@@ -1098,6 +1106,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     },
                     accessibilityOnly = channels.accessibilityOnly,
                     autoAccessibility = channels.autoAccessibility,
+                    targetInstalled = boundGame in installed,
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = {
                         val sent = Ma9Application.shizukuBackend.launchGame(it)

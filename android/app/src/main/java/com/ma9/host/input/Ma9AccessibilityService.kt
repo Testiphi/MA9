@@ -12,8 +12,6 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.ui.MainActivity
@@ -22,29 +20,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Startup only needs package identity. Keep the stricter activity checks for in-run actions.
-internal fun startupEventPackage(previous: String, host: String, hostVisible: Boolean, pkg: String?, cls: String?): String =
+// null means no external event since binding. Never retain unrelated application names.
+internal fun startupEventPackage(previous: String?, host: String, hostVisible: Boolean, pkg: String?, cls: String?): String? =
     when {
-        pkg == host && !hostVisible && cls?.substringAfterLast('.') != "MainActivity" -> previous
-        pkg in BoundGameClient.MAINLAND_CHANNELS -> pkg.orEmpty()
-        else -> ""
+        pkg.isNullOrBlank() -> previous
+        pkg == host && (previous == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> previous
+        pkg in BoundGameClient.MAINLAND_CHANNELS -> pkg
+        else -> "<other>"
     }
-
-internal fun startupApplication(
-    host: String, cached: String, windows: Sequence<Pair<Int, () -> String?>>, active: () -> String?,
-): String? {
-    fun ignored(pkg: String?) = pkg == host || pkg == "com.android.systemui"
-    fun game(pkg: String?) = pkg?.takeIf { it in BoundGameClient.MAINLAND_CHANNELS }
-    // Windows arrive in descending layer order. Never search behind another application.
-    for ((type, read) in windows) {
-        if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-        val pkg = read() ?: break
-        if (!ignored(pkg)) return game(pkg)
-    }
-    val pkg = active()
-    if (pkg != null && !ignored(pkg)) return game(pkg)
-    return game(cached).orEmpty()
-}
 
 // The host's focusable overlay can emit a window change when opening or closing the IME.
 // A real keyboard/system package still goes through the normal foreground check.
@@ -108,14 +91,10 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        canReadWindows = false
+        observedPkg = null
         runCatching {
             serviceInfo = serviceInfo?.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-                canReadWindows = capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT != 0
-                if (canReadWindows) {
-                    flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-                }
             }
         }
         instance = this
@@ -124,46 +103,14 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     @Volatile internal var foregroundWindow = ""
         private set
-    @Volatile private var startupEvent = ""
-    private var canReadWindows = false
-
-    @Suppress("DEPRECATION")
-    private fun AccessibilityNodeInfo.readPackage(): String? =
-        try { packageName?.toString() } finally { recycle() }
-
-    @Suppress("DEPRECATION")
-    internal fun startupGame(): String? {
-        if (instance !== this || MainActivity.isForeground) return null
-        if (!canReadWindows) return startupEvent
-        val current = runCatching { windows }.getOrNull().orEmpty()
-        try {
-            val layers = current.asSequence().map { window ->
-                window.type to {
-                    runCatching {
-                        val root = if (Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
-                        root?.readPackage()
-                    }.getOrNull()
-                }
-            }
-            val result = startupApplication(packageName, startupEvent, layers) {
-                if (current.any { it.isActive && it.type != AccessibilityWindowInfo.TYPE_APPLICATION })
-                    return@startupApplication null
-                runCatching {
-                    val root = if (Build.VERSION.SDK_INT >= 33) getRootInActiveWindow(0) else rootInActiveWindow
-                    root?.readPackage()
-                }.getOrNull()
-            }
-            return result.takeIf { instance === this && !MainActivity.isForeground }
-        } finally {
-            current.forEach { it.recycle() }
-        }
-    }
+    @Volatile internal var observedPkg: String? = null
+        private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()
         val cls = event.className?.toString()
-        startupEvent = startupEventPackage(startupEvent, packageName, MainActivity.isForeground, pkg, cls)
+        observedPkg = startupEventPackage(observedPkg, packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(
             foregroundWindow, packageName, MainActivity.isForeground, pkg, cls,
         )
@@ -186,7 +133,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
-        startupEvent = ""
+        observedPkg = null
         foregroundWindow = ""
         releaseAllTouches()
         if (instance === this) {
