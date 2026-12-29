@@ -3,11 +3,30 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .chart import Fail, Press, Wait
+from .chart import Fail, Go, Press, Wait
 from .gateway import Effect, Verdict
 from .recovery import Fault
 
 TICKETS_PER_RACE = 0
+
+
+def gallery_entry(memo, label, state):
+    """A timed pass claim can award cards and return to a separate Enter action."""
+    claim = label == "领取" and state == "claim_ready"
+    if label != "进入" and not claim and not (label == "领取" and state is None):
+        return Go("gallery_seek")
+    attempts = getattr(memo, "claim_attempts" if claim else "entry_attempts", 0)
+    if attempts >= 2:
+        return Fail(Fault.HOST, "loot_entry_unconfirmed")
+
+    def dispatched(_facts, _sent):
+        if claim:
+            memo.claim_attempts += 1
+        else:
+            memo.entry_attempts += 1
+
+    then = "entry_wait" if label == "进入" or claim else None
+    return Press("战利品入口", Effect.OPEN, then=then, on_dispatch=dispatched)
 
 
 def conflicting_cost(facts):

@@ -9,7 +9,7 @@ from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, 
 from .evidence import Car, Control, Risk, Sighting
 from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
-from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, start_barrier
+from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, gallery_entry, start_barrier
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
     entered, go, loaded, press, result, returned,
@@ -59,6 +59,7 @@ class LootRound:
     preview_requested: bool = False
     preview_target: Control | None = None
     entry_attempts: int = 0
+    claim_attempts: int = 0
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
     preview_retries: int = 0
@@ -118,18 +119,7 @@ def at_daily_gallery(run: Run, now) -> Any:
     if expired and not card:
         return Go("gallery_seek")
     if "战利品入口" in controls and not expired:
-        label = controls["战利品入口"].label
-        state = now.facts.get("entry_state")
-        if label != "进入" and not (label == "领取" and state in (None, "claim_ready")):
-            return Go("gallery_seek")
-        if getattr(memo, "entry_attempts", 0) >= 2:
-            return Fail(Fault.HOST, "loot_entry_unconfirmed")
-
-        def entered_gallery(_facts, _sent):
-            memo.entry_attempts += 1
-
-        then = "entry_wait" if label == "进入" or state == "claim_ready" else None
-        return Press("战利品入口", Effect.OPEN, then=then, on_dispatch=entered_gallery)
+        return gallery_entry(memo, controls["战利品入口"].label, now.facts.get("entry_state"))
     if now.facts.get("loot_selected"):
         if run.streak < 2:
             return Wait("waiting_for_loot_title")
@@ -282,7 +272,7 @@ def at_loot_reveal(run: Run, now: Sighting) -> Any:
     previous, memo.reveal_sample = memo.reveal_sample, None
     button = now.read.controls.get("跳过")
     if (not button or not now.complete or now.read.provisional or now.obs.ocr_reused
-            or now.obs.reused_from is not None or now.raw.level != Risk.CLEAR
+            or now.obs.reused_from is not None or now.risk.level != Risk.CLEAR
             or button.label not in ("点击任意位置跳过", "点击任意位置继续", "点按任意位置继续")):
         return Wait("reveal")
     memo.reveal_sample = (now.obs.seq, button)
@@ -324,6 +314,8 @@ def at_hub_menu(run: Run, now) -> Any:
 
 
 def _await_loot_hub(run: Run, now) -> Any:
+    if run.memo.claim_attempts and now.facts.get("entry_state") == "enter_ready" and run.streak >= 2:
+        return Go("approach")
     if run.watched < 10 or run.streak < 3:
         return Wait("entering_loot_hub")
     return Go("approach")
@@ -464,7 +456,7 @@ LOOT_STATES = {
         State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
         State(
             "entry_wait", frames=1, poll=.20, single_frame_transition=True, probe_pages=("loot_hub",),
-            on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal),
+            on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal, receipt=at_hub_receipt),
             waits=F({"menu"}), exits=F({"hub", "approach"}), effects=F({Effect.CONTINUE}),
             budget=Budget(45), exhausted=Fail(Fault.HOST, "loot_entry_unconfirmed"),
         ),

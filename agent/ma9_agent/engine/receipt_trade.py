@@ -6,6 +6,7 @@ import re
 import cv2
 import numpy as np
 
+from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import center, compact
 from ..viewport import layout_of_frame
 from .evidence import Control, Observation
@@ -89,6 +90,66 @@ def single_receipt_continue(obs: Observation, button: Control) -> bool:
         return False
     a, b, w, h = faces[0]
     return a <= x < a+w and b <= y-top < b+h
+
+
+_REVEAL_AMOUNT = re.compile(r"(?:[1-9]\d{0,4}|[1-9]\d?,\d{3})")
+
+
+def _conversion_ink(frame, x, y, width, height):
+    """Both the strip and the token fade in. Require magenta even during the fade."""
+    patch = frame[round(y-height/2):round(y+height/2), round(x-width/2):round(x+width/2)]
+    if not patch.size:
+        return 0., False
+    b, g, r = cv2.split(patch.astype(np.int16))
+    pink = (r > 65) & (r > 3*g) & (b > g) & (r > 1.35*b)
+    gold = (r > 65) & (g > 1.6*b) & (g > .55*r)
+    return pink.mean(), gold.mean() > .025 and pink.any() and np.where(pink)[1].mean() < np.where(gold)[1].mean()
+
+
+def reveal_trade_pairs(obs):
+    """Explain only caption/value pairs on awarded blueprints, never a standalone price."""
+    if (obs.frame is None or not obs.has("恭喜", "图纸", "你获得了这些奖励")
+            or _FORBID_REAL_MONEY_RE.search(obs.text.upper()) or "蓝币" in obs.text):
+        return ()
+    words = obs.evidence.words
+    layout = layout_of_frame(obs.frame)
+    h = layout.canvas_height
+    verified = []
+    for cap in words:
+        if not (.55*h < cap.y < .82*h and cap.score >= .7):
+            continue
+        caption = [cap]
+        if cap.text in ("价格", "价格:"):
+            prefix = [w for w in words if w.text == "交易" and w.score >= .8
+                      and abs(w.x-cap.x) < .08*h and -.01*h < cap.y-w.y < .04*h]
+            if len(prefix) != 1:
+                continue
+            caption += prefix
+        elif not _TRADE_CAPTION_RE.fullmatch(cap.text):
+            continue
+        x = sum(w.x for w in caption)/len(caption)
+        if not layout.active_left+.09*h < x < layout.active_right-.09*h:
+            continue
+        if not any(w.text == "图纸" and abs(w.x-x) < .18*h and .18*h < cap.y-w.y < .5*h for w in words):
+            continue
+        if _conversion_ink(obs.frame, x, cap.y, .10*h, .026*h)[0] < .32:
+            continue
+        below = sorted((w for w in words if abs(w.x-x) < .08*h and .012*h < w.y-cap.y < .065*h),
+                       key=lambda w: w.x)
+        if not below or len(below) > 2 or any(w.score < .5 for w in below):
+            continue
+        if len(below) == 2 and (abs(below[0].y-below[1].y) > .012*h
+                                or not _TRADE_ICON_ONLY_RE.fullmatch(below[0].text)):
+            continue
+        if has_blue_token_pixels(obs.frame, (round(x-.09*h), round(cap.y-.02*h), round(.18*h), round(.1*h)))[0]:
+            continue
+        value = "".join(w.text for w in below)
+        if not value or not _TRADE_ICON_ONLY_RE.fullmatch(value[0]) or not _REVEAL_AMOUNT.fullmatch(value[1:]):
+            continue
+        pink, gold = _conversion_ink(obs.frame, x, below[0].y, .13*h, .024*h)
+        if pink > .035 and gold:
+            verified.extend(caption + below)
+    return _rows_matching_words(obs, verified)
 
 
 def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None) -> tuple:

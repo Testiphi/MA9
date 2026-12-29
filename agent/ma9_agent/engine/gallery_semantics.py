@@ -119,8 +119,10 @@ def _gold_footers(obs):
 
 def safe_loot_preview(obs, point):
     x, _ = point
-    return (safe_card_body(obs, point, allow_footer=False)
-            and not any(l <= x < l+w for l, _, w, _ in obs.once(_gold_footers)))
+    gold = any(l <= x < l+w for l, _, w, _ in obs.once(_gold_footers))
+    if gold and not loot_clock(obs, x):
+        return False
+    return safe_card_body(obs, point, allow_footer=gold)
 
 
 def carousel_slots(obs):
@@ -142,7 +144,7 @@ def carousel_slots(obs):
         if 60 <= h-145-clock.y <= 165 and not any(abs(x-old) < 100 for old in candidates):
             candidates.append(x)
     # Timers alone cannot distinguish a selected card from a neighbouring reward.
-    slots = [(x, h-145) for x in sorted(candidates) if safe_card_body(obs, (x, h-145), allow_footer=False)]
+    slots = [(x, h-145) for x in sorted(candidates) if safe_loot_preview(obs, (x, h-145))]
 
     def blue_area(point):
         # Prioritize a blue body when its artwork was unreadable. Color grants no authority.

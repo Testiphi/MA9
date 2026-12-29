@@ -43,7 +43,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_trade import receipt_stats, single_receipt_continue
+from .receipt_trade import receipt_stats, reveal_trade_pairs, single_receipt_continue
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -554,8 +554,11 @@ def dynamic_reward(obs: Observation, root: Path | None = None):
 def reveal(obs: Observation):
     if not any(prompt in obs.text for prompt in REVEAL_PROMPTS):
         return None
-    btn = _reveal_skip(obs)
-    return PageRead((btn.label if btn else "",), {}, {"跳过": btn} if btn else {}, prefer_full_ocr=True)
+    explained = reveal_trade_pairs(obs)
+    clean = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
+    btn = _reveal_skip(clean)
+    return PageRead((btn.label if btn else "",), {}, {"跳过": btn} if btn else {},
+                    explained if btn else (), prefer_full_ocr=True)
 
 
 COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
