@@ -263,6 +263,8 @@ class _EngineProgressReporter:
                 self._say("领取未结战利品奖励…")
             elif control == "赛事入口" or control == "战利品入口" and label == "进入":
                 self._say("已确认入口，进入赛事主页…")
+        elif control == "选车":
+            self._say("进入车库选车…", "choose")
         elif control == "继续" and page in ("solo_result", "standings", "rewards", "triple_offer", "receipt"):
             self._say("正在确认结算奖励…", "settle")
         elif not self.preview and (effect == "start_race" or control in ("发车", "票券发车")):
@@ -283,9 +285,9 @@ class _EngineProgressReporter:
         elif event == "press":
             self._press(**fields)
         elif event in ("state", "state_enter") and name == "hub":
-            self._say("已进入活动主页，准备选车…")
+            self._say("已进入活动主页，准备选车…", "hub")
         elif event in ("state", "state_enter") and name == "choose":
-            self._say("进入车库选车…")
+            self._say("进入车库选车…", "choose")
         elif event == "picker_step":
             action, count = fields.get("action"), fields.get("swipes")
             if action == "scroll_next":
