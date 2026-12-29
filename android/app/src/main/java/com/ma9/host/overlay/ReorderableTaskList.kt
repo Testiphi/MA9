@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Typeface
 import android.text.InputFilter
 import android.text.InputType
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -229,8 +228,8 @@ internal class ReorderableTaskList(
                 textSize = 12.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                isSingleLine = false
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     if (config.selectedTaskId == taskId) {
                         editingTaskId = taskId
@@ -250,8 +249,7 @@ internal class ReorderableTaskList(
             text = config.badgeSummaryFor(taskId)
             textSize = 10.5f
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            isSingleLine = false
             setPadding(0, OverlayTheme.dp(context, 2f), 0, 0)
         }
         onSummaryViewBound(taskId, summaryView)
@@ -534,8 +532,7 @@ internal class ReorderableTaskList(
                     text = config.displayTitleFor(hiddenId)
                     textSize = 11.5f
                     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
+                    isSingleLine = false
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 },
             )

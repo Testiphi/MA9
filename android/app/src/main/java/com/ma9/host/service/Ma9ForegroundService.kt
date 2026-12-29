@@ -21,6 +21,7 @@ import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.InputMode
 import com.ma9.host.overlay.DiagnosticEnvironmentHealth
+import com.ma9.host.overlay.DiagnosticEnvironmentHealth.StartBlock
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.ActionBanner
@@ -582,7 +583,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
 
                 override fun onRestartLast() {
-                    restartLastTask()
+                    restartLastTask(fromOverlay = true)
                 }
 
                 override fun onClearLogs() {
@@ -910,7 +911,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         taskId !in setOf("screen_probe", "clear_interrupted", "latency_probe", "webhook_test") &&
             params.optString("mode") != "inspect"
 
-    private fun restartLastTask() {
+    private fun restartLastTask(fromOverlay: Boolean = false) {
         if (lastQueue.isEmpty()) {
             broadcastLog("[宿主] 暂无上次任务记录，请在悬浮控制台勾选任务后点击运行")
             return
@@ -920,7 +921,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             val params = JSONObject(it.params.toString())
             if (params.has("account_conflict_policy")) params.put("account_conflict_policy", currentPolicy)
             OverlayConfigStore.QueuedTask(it.taskId, params)
-        })
+        }, fromOverlay = fromOverlay, fromTaskPicker = false)
     }
 
     private fun currentActiveLabel(): String {
@@ -1029,6 +1030,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
         val needsScreen = items.any { GameRunStart.requiresScreen(it.taskId) }
         if (needsScreen && windowBlocked()) {
+            DiagnosticEnvironmentHealth.recordStartup(StartBlock.WINDOW)
             DiagnosticEnvironmentHealth.recordWindow(true, false)
             broadcastLog(GameRunStart.FULLSCREEN_REQUIRED)
             Toast.makeText(this, GameRunStart.FULLSCREEN_REQUIRED, Toast.LENGTH_LONG).show()
@@ -1056,11 +1058,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     if (worker.isShutdown || userShutdownRequested || runningFlag.get() || mode != Ma9Application.inputRouter.mode ||
                         state != EmergencyStopBus.currentState() || stopping != EmergencyStopBus.isStopping()) return@post
                     if (selection == null) {
+                        DiagnosticEnvironmentHealth.recordStartup(StartBlock.CHANNEL)
                         Toast.makeText(this, "无法核对游戏版本，请返回主界面检查游戏渠道", Toast.LENGTH_LONG).show()
                         return@post
                     }
                     val (packages, ambiguous) = selection
                     if (ambiguous) {
+                        DiagnosticEnvironmentHealth.recordStartup(StartBlock.CHANNEL)
                         broadcastLog("[启动] ${QueueRunPolicy.MULTIPLE_CHANNELS}")
                         Toast.makeText(this, QueueRunPolicy.MULTIPLE_CHANNELS, Toast.LENGTH_LONG).show()
                         overlayController.setExpanded(false)
@@ -1078,6 +1082,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         for (item in items) {
             val lbl = taskLabelOf(item.taskId, item.params)
             if (item.taskId != "webhook_test" && !isProjectionReady) {
+                DiagnosticEnvironmentHealth.recordStartup(StartBlock.PROJECTION)
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在主界面点击「启动录屏与悬浮窗」")
                 return
             }
@@ -1104,6 +1109,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     return
                 }
                 val hint = OnboardingGuideHelper.missingInput(mode)
+                DiagnosticEnvironmentHealth.recordStartup(StartBlock.INPUT)
                 broadcastLog("[宿主] 无法启动「$lbl」，$hint")
                 Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
                 return
@@ -1237,6 +1243,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     accessibilityOnly = channels.accessibilityOnly,
                     autoAccessibility = channels.autoAccessibility,
                     targetInstalled = boundGame in installed,
+                    fromOverlay = fromOverlay || fromTaskPicker,
                     windowBlocked = { windowBlocked(shellFocus).also { blocked = it } },
                     launch = { launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = retry@{
@@ -1257,12 +1264,18 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     return@execute
                 }
                 if (!ready) {
-                    finalDetail = if (blocked) GameRunStart.FULLSCREEN_REQUIRED
-                    else if (channels.usesAccessibility && !Ma9AccessibilityService.isConnected())
-                        QueueRunPolicy.ACCESSIBILITY_LOST else QueueRunPolicy.LANDSCAPE
+                    val offline = channels.usesAccessibility && !Ma9AccessibilityService.isConnected()
+                    val (reason, hint) = when {
+                        blocked -> StartBlock.WINDOW to GameRunStart.FULLSCREEN_REQUIRED
+                        offline -> StartBlock.INPUT to QueueRunPolicy.ACCESSIBILITY_LOST
+                        else -> StartBlock.LANDSCAPE to QueueRunPolicy.LANDSCAPE
+                    }
+                    DiagnosticEnvironmentHealth.recordStartup(reason)
+                    finalDetail = hint
                     broadcastLog("[启动] $finalDetail")
                     return@execute
                 }
+                if (needsScreen) DiagnosticEnvironmentHealth.recordStartup(null)
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }

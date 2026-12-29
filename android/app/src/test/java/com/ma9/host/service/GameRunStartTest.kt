@@ -5,6 +5,7 @@ import com.ma9.host.input.BoundGameClient
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.ShizukuInputBackend
 import com.ma9.host.input.startupEventPackage
+import com.ma9.host.overlay.DiagnosticEnvironmentHealth
 import com.ma9.host.ui.HostChannelAndRulesHelper
 import org.junit.Assert.*
 import org.junit.Rule
@@ -38,6 +39,7 @@ class GameRunStartTest {
         target: String = game, installed: Boolean = true, accepted: Boolean = true,
         hostVisible: () -> Boolean = { false }, wide: () -> Boolean = { true },
         mode: InputMode = InputMode.ACCESSIBILITY,
+        fromOverlay: Boolean = false,
         window: () -> String? = { "" },
     ): Boolean {
         val channels = GameRunStart.Channels(mode, true) { check(mode == InputMode.AUTO); -1 }
@@ -48,7 +50,7 @@ class GameRunStartTest {
             { channels.foreground(target, window()) { error("shell probe") } },
             { calls.add(it); accepted }, { error("shell launch") }, { elapsed },
             accessibilityOnly = channels.accessibilityOnly, autoAccessibility = channels.autoAccessibility,
-            targetInstalled = installed,
+            targetInstalled = installed, fromOverlay = fromOverlay,
         ) { elapsed += it }
     }
 
@@ -66,6 +68,56 @@ class GameRunStartTest {
             assertFalse(landscapeStart(mode = mode) { null })
             assertFalse(landscapeStart(mode = mode, accepted = false, wide = { false }))
         }
+    }
+
+    @Test fun y700OverlaySurvivesRejectedBringToFrontWithNoGameEventAndNoShell() {
+        val canvas = tablet(DisplayGeometryResolver.ROTATION_90)
+        assertEquals(1280 to 802, canvas.captureWidth to canvas.captureHeight)
+        val host = "com.ma9.host"
+        val banner = startupEventPackage(null, host, false, "com.zui.gameassistant", ".Banner")
+        val hms = startupEventPackage(banner, host, false, "com.huawei.hwid", ".TransparentActivity")
+        assertNull(hms)
+        for (mode in listOf(InputMode.AUTO, InputMode.ACCESSIBILITY)) {
+            assertTrue(landscapeStart(mode = mode, fromOverlay = true, accepted = false,
+                wide = { canvas.captureWidth > canvas.captureHeight }) { hms.orEmpty() })
+            assertEquals(750L, elapsed)
+            assertEquals(listOf(game), calls)
+            assertTrue(landscapeStart(mode = mode, fromOverlay = true, accepted = false) { game })
+            assertTrue(calls.isEmpty())
+            assertEquals(0L, elapsed)
+        }
+    }
+
+    @Test fun rejectedOverlayCannotOverrideLauncherSettingsPortraitOrLostAccessibility() {
+        fun start(wide: Boolean = true, installed: Boolean = true, window: () -> String? = { "" }) =
+            landscapeStart(installed = installed, accepted = false, wide = { wide },
+                mode = InputMode.AUTO, fromOverlay = true, window = window)
+        for (pkg in listOf("com.zui.launcher", "com.android.settings", "other.app")) {
+            val foreign = startupEventPackage(game, "com.ma9.host", false, pkg, ".MainActivity")
+            assertFalse(start { foreign })
+            assertFalse(start { if (elapsed >= 750L) foreign else "" })
+        }
+        assertFalse(start(wide = false))
+        assertFalse(start(installed = false))
+        assertFalse(start { null })
+        assertFalse(landscapeStart(accepted = false, fromOverlay = true, hostVisible = { elapsed == 0L }))
+        assertTrue(landscapeStart(accepted = false, fromOverlay = true, wide = { elapsed != 300L }))
+        assertEquals(1200L, elapsed)
+    }
+
+    @Test fun blockedStartupLeavesOneSanitizedRingEntryEvenBeforeTheFirstEngineEvent() {
+        val health = DiagnosticEnvironmentHealth
+        try {
+            health.recordStartup(DiagnosticEnvironmentHealth.StartBlock.LANDSCAPE)
+            assertEquals("页面 启动前 · 风险 未确认横屏游戏 · 动作 启动拦截", health.transitions("").single())
+            val events = (1..6).joinToString("\n") { """{"event":"state","name":"step$it"}""" }
+            val ring = health.transitions(events)
+            assertEquals(6, ring.size)
+            assertTrue("step2" in ring.first() && "启动拦截" in ring.last())
+        } finally {
+            health.recordStartup(null)
+        }
+        assertTrue(health.transitions("").isEmpty())
     }
 
     @Test fun noHistoryNeedsOneAcceptedLaunchOfInstalledGameAndStableLandscape() {

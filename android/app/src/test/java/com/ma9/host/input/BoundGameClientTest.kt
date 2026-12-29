@@ -99,9 +99,8 @@ class BoundGameClientTest {
             }
             val companion = accessibilityWindowIdentity(current, app, false, "com.huawei.hwid", ".TransparentActivity")
             val retained = accessibilityWindowIdentity(companion, app, false, app, "android.widget.EditText")
-            assertEquals("com.huawei.hwid", retained)
-            assertEquals("", BoundGameClient.gameForWindow(retained, game))
-            assertEquals(BoundGameClient.HUAWEI_GAME, BoundGameClient.gameForWindow(retained, BoundGameClient.HUAWEI_GAME))
+            assertEquals(game, retained)
+            assertEquals(game, BoundGameClient.gameForWindow(retained, game))
         }
     }
 
@@ -113,12 +112,29 @@ class BoundGameClientTest {
         assertEquals("", accessibilityWindowIdentity(game, host, true, host, null))
     }
 
+    @Test fun hmsAndZuiBannersPreserveBothGameAndMissingHistoryWithoutInventingFocus() {
+        val huawei = BoundGameClient.HUAWEI_GAME
+        val banners = listOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket",
+            "com.zui.game.service", "com.zui.gameassistant", "com.miui.securitycenter", "com.xiaomi.gamecenter.sdk",
+            "com.oplus.games", "com.coloros.gamespaceui", "com.vivo.gamewatch", "com.huawei.gameassistant",
+            "com.hihonor.gameassistant", "android", "com.android.systemui")
+        val windows = banners.map { it to ".TransparentActivity" } + listOf(
+            "com.android.inputmethod.latin" to ".LatinIME", "com.example" to "android.widget.FrameLayout",
+            "other.app" to "android.view.View", "other.ime" to "android.inputmethodservice.SoftInputWindow")
+        for ((pkg, cls) in windows) {
+            for (previous in listOf(huawei, "<other>", null))
+                assertEquals(pkg, previous, startupEventPackage(previous, host, false, pkg, cls))
+            for (previous in listOf(huawei, ""))
+                assertEquals(pkg, previous, accessibilityWindowIdentity(previous, host, false, pkg, cls))
+        }
+    }
+
     @Test fun foreignWindowsClearIdentityAndLaterOverlayFocusCannotResurrectIt() {
-        for (pkg in listOf("com.android.launcher3", "com.android.settings", "com.android.systemui",
-                "com.eg.android.AlipayGphone", "com.tencent.mm", "com.android.inputmethod.latin",
-                "com.ma9.host", "other.app", null)) {
-            val cleared = accessibilityWindowIdentity(game, host, false, pkg, "android.widget.FrameLayout")
+        for (pkg in listOf("com.android.launcher3", "com.zui.launcher", "com.android.settings",
+                "com.eg.android.AlipayGphone", "com.tencent.mm", "com.ma9.host", "other.app", null)) {
+            val cleared = accessibilityWindowIdentity(game, host, false, pkg, ".MainActivity")
             assertEquals(pkg, "", cleared)
+            if (pkg != null) assertEquals(pkg, "<other>", startupEventPackage(game, host, false, pkg, ".MainActivity"))
             assertEquals("", accessibilityWindowIdentity(cleared, host, false, host, "android.widget.EditText"))
         }
         assertEquals("", accessibilityWindowIdentity(game, host, false, game, ".UnknownActivity"))

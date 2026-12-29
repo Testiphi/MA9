@@ -56,8 +56,23 @@ internal class BoundGameClient(
             return false
         }
         private val hmsCompanions = setOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket")
+        private val gameBanners = listOf(
+            "com.zui.game", "com.xiaomi.gamecenter", "com.oplus.games", "com.coloros.gamespace",
+            "com.vivo.game", "com.huawei.gameassistant", "com.hihonor.gameassistant",
+        )
 
-        // Keep the actual companion identity across IPC/window events. Only the host
+        // Window-state events include transient views. Never turn a banner into proof of a game.
+        fun transientWindow(pkg: String, cls: String?): Boolean {
+            if (pkg == "com.android.settings" || pkg.contains(".launcher") || pkg.endsWith(".home")) return false
+            if (pkg in hmsCompanions || pkg == "android" || pkg == "com.android.systemui" ||
+                pkg == "com.miui.securitycenter" || gameBanners.any(pkg::startsWith)) return true
+            if (cls?.endsWith("Activity") == true) return false
+            return cls?.startsWith("android.widget.") == true || cls?.startsWith("android.view.") == true ||
+                cls?.startsWith("android.inputmethodservice.") == true || pkg.contains(".inputmethod") ||
+                pkg.endsWith(".ime") || pkg.contains(".keyboard.") || pkg == "com.samsung.android.honeyboard"
+        }
+
+        // Keep the actual companion identity across IPC. Only the host
         // knows the current run's binding, which may change without a window event.
         fun windowIdentity(pkg: String?, activity: String?): String {
             if (pkg != null && pkg in hmsCompanions && !activity.isNullOrBlank()) return pkg

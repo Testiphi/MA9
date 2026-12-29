@@ -25,12 +25,12 @@ internal fun startupEventPackage(previous: String?, host: String, hostVisible: B
     when {
         pkg.isNullOrBlank() -> previous
         pkg == host && (previous == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> previous
+        pkg != host && BoundGameClient.transientWindow(pkg, cls) -> previous
         pkg in BoundGameClient.MAINLAND_CHANNELS -> pkg
         else -> "<other>"
     }
 
 // The host's focusable overlay can emit a window change when opening or closing the IME.
-// A real keyboard/system package still goes through the normal foreground check.
 internal fun accessibilityWindowIdentity(
     previous: String,
     hostPackage: String,
@@ -40,6 +40,8 @@ internal fun accessibilityWindowIdentity(
 ): String {
     if (eventPackage == hostPackage && !mainActivityForeground &&
         eventClass?.substringAfterLast('.') != "MainActivity") return previous
+    if (eventPackage != null && eventPackage != hostPackage &&
+        BoundGameClient.transientWindow(eventPackage, eventClass)) return previous
     return BoundGameClient.windowIdentity(eventPackage, eventClass)
 }
 
@@ -92,6 +94,11 @@ class Ma9AccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         observedPkg = null
+        foregroundWindow = ""
+        homePackage = runCatching {
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .resolveActivity(packageManager)?.packageName?.takeUnless { it == "android" }
+        }.getOrNull()
         runCatching {
             serviceInfo = serviceInfo?.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
@@ -101,6 +108,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         notifyConnectionChanged(true)
     }
 
+    private var homePackage: String? = null
     @Volatile internal var foregroundWindow = ""
         private set
     @Volatile internal var observedPkg: String? = null
@@ -109,6 +117,11 @@ class Ma9AccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()
+        if (pkg != null && pkg == homePackage) {
+            observedPkg = "<other>"
+            foregroundWindow = ""
+            return
+        }
         val cls = event.className?.toString()
         observedPkg = startupEventPackage(observedPkg, packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(

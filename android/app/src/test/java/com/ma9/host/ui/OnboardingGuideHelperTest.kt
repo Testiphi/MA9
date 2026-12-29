@@ -9,6 +9,14 @@ import javax.xml.parsers.DocumentBuilderFactory
 class OnboardingGuideHelperTest {
     private val guide = OnboardingGuideHelper
 
+    @Test fun lenovoPhonesAndTabletsHaveBatteryAndRecentTaskInstructions() {
+        for (name in listOf("LENOVO", "Legion", "联想", "拯救者", "ZUI", "ZUXOS")) {
+            for (text in listOf(guide.backgroundGuide(name, ""), guide.backgroundGuide("", name))) {
+                assertTrue("拯救者" in text && "无限制" in text && "最近任务" in text && "锁定" in text)
+            }
+        }
+    }
+
     @Test fun firstMissingStepWinsAndOnlyNewAndroidPromptsForFullDisplay() {
         assertTrue(guide.nextStep(false, true, true, 37).contains("①"))
         assertTrue(guide.nextStep(true, false, true, 37).startsWith("②"))

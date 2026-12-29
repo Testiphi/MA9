@@ -24,6 +24,8 @@ internal object OnboardingGuideHelper {
         val device = "$brand $manufacturer".lowercase()
         fun matches(vararg names: String) = names.any { it in device }
         val battery = when {
+            matches("lenovo", "legion", "联想", "拯救者", "zui", "zuxos") ->
+                "联想 / 拯救者（ZUI / ZUXOS）：在手机或平板上长按 MA9 图标，打开「应用信息」→「电池」或「省电策略」，选择「无限制」，允许后台运行。"
             matches("xiaomi", "redmi", "小米", "红米") ->
                 "小米 / 红米：在 MA9 应用信息的「省电策略」中选「无限制」，并允许后台自启动。"
             matches("oppo", "oplus", "oneplus", "realme", "一加", "真我") ->

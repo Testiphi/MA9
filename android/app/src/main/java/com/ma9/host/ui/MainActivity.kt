@@ -544,9 +544,14 @@ class MainActivity : AppCompatActivity() {
         Button(this).apply {
             text = label
             setTextSize(TypedValue.COMPLEX_UNIT_PX, btnAppUpdate.textSize)
+            isSingleLine = false
+            ellipsize = null
+            minimumHeight = btnAppUpdate.minimumHeight
             visibility = View.GONE
             setOnClickListener { action() }
-            cardAppUpdate.addView(this, LinearLayout.LayoutParams(btnAppUpdate.layoutParams as LinearLayout.LayoutParams))
+            cardAppUpdate.addView(this, LinearLayout.LayoutParams(btnAppUpdate.layoutParams as LinearLayout.LayoutParams).apply {
+                height = LinearLayout.LayoutParams.WRAP_CONTENT
+            })
         }
 
     private fun openAppUpdatePage(page: URI) {

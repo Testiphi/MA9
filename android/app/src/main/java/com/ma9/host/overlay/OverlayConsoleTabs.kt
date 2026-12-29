@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
@@ -133,10 +132,11 @@ internal class OverlayConsoleTabs(
             )
         }
 
+        val listWeight = if (context.resources.configuration.fontScale > 1.15f) 0.50f else 0.44f
         val leftCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = if (isLandscape) {
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.44f)
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, listWeight)
             } else {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.46f)
             }
@@ -215,7 +215,7 @@ internal class OverlayConsoleTabs(
         val detailScroll = ScrollView(context).apply {
             clipToPadding = false
             layoutParams = if (isLandscape) {
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.56f).apply {
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f - listWeight).apply {
                     marginStart = OverlayTheme.dp(context, 8f)
                 }
             } else {
@@ -841,6 +841,7 @@ internal class OverlayConsoleTabs(
             addView(
                 TextView(context).apply {
                     text = key
+                    isSingleLine = false
                     textSize = 11f
                     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
                     layoutParams = LinearLayout.LayoutParams(OverlayTheme.dp(context, 92f), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -852,8 +853,7 @@ internal class OverlayConsoleTabs(
                     textSize = 11.5f
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(OverlayTheme.color(valueHex))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
+                    isSingleLine = false
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 },
             )

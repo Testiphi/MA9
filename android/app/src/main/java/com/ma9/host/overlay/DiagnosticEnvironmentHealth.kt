@@ -59,7 +59,15 @@ internal object DiagnosticEnvironmentHealth {
             screens[index(extra)], overlay[index(covered)])
     }
 
-    // The sole input is DiagnosticEngineJournal.collect's bounded, allowlisted projection.
+    // A refused start never reaches the engine. Keep only a fixed reason for the latest
+    // attempt, clearing it when a subsequent game start succeeds.
+    enum class StartBlock(val label: String) {
+        WINDOW("非主屏全屏"), CHANNEL("渠道未确认"), PROJECTION("录屏未就绪"),
+        INPUT("触控未就绪"), LANDSCAPE("未确认横屏游戏"),
+    }
+    @Volatile private var startBlock: StartBlock? = null
+    fun recordStartup(reason: StartBlock?) { startBlock = reason }
+
     // Reconstruct from the rotated and current logs so the ring also survives a process kill.
     fun transitions(projected: String): List<String> {
         val ring = ArrayDeque<String>(6)
@@ -94,6 +102,10 @@ internal object DiagnosticEnvironmentHealth {
             if (ring.lastOrNull() == snapshot) continue
             if (ring.size == 6) ring.removeFirst()
             ring.addLast(snapshot)
+        }
+        startBlock?.let {
+            if (ring.size == 6) ring.removeFirst()
+            ring.addLast("页面 启动前 · 风险 ${it.label} · 动作 启动拦截")
         }
         return ring.toList()
     }

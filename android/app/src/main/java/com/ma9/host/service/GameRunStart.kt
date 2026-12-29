@@ -53,7 +53,7 @@ internal object GameRunStart {
                 (target.isEmpty() || pkg == target)
             return when {
                 !usesAccessibility -> shellWindow()?.let(::matches) ?: window?.takeIf(::matches)?.let { true }
-                window != null && matches(window) -> true
+                window != null && matches(BoundGameClient.gameForWindow(window, target)) -> true
                 else -> if (window == "") null else false // null service is offline, not a missing window event
             }
         }
@@ -71,6 +71,7 @@ internal object GameRunStart {
         accessibilityOnly: Boolean = false,
         autoAccessibility: Boolean = false,
         targetInstalled: Boolean = false,
+        fromOverlay: Boolean = false,
         windowBlocked: () -> Boolean = { false },
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
@@ -82,6 +83,7 @@ internal object GameRunStart {
         var focusPending = false
         var requested = false
         val usesAccessibility = accessibilityOnly || autoAccessibility
+        val overlayStart = fromOverlay && !fromHost && allowed
         var stableSince: Long? = null
         var conflictingWindow = false
         val retryAfter = if (fromHost) 3000L else 1500L
@@ -103,8 +105,9 @@ internal object GameRunStart {
                 if (windowBlocked() || stopping() || nowMs() - started > TIMEOUT_MS) return false
                 focusPending = focused == null
                 if (focused == false) conflictingWindow = true
-                // Bringing an already focused game forward may produce no window change.
-                if (usesAccessibility && requested && targetInstalled && wide && focusPending && !conflictingWindow) {
+                // On ZUI a foreground game may emit no event and reject a redundant bring-to-front.
+                if (usesAccessibility && (requested || overlayStart) && targetInstalled && wide &&
+                    focusPending && !conflictingWindow) {
                     val since = stableSince ?: nowMs().also { stableSince = it }
                     if (nowMs() - since >= STABLE_LANDSCAPE_MS) {
                         if (!landscape() || hostForeground()) stableSince = null
@@ -136,7 +139,7 @@ internal object GameRunStart {
                     retried = true
                     if (stopping()) return false
                     val dispatched = !usesAccessibility && fallback(target)
-                    if (!dispatched && !requested) return false
+                    if (!dispatched && !requested && stableSince == null) return false
                 }
             }
             if (elapsed >= TIMEOUT_MS || stopping()) break
