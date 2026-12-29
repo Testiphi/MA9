@@ -187,6 +187,22 @@ class Observation:
     def has(self, *labels: str) -> bool:
         return all(label in self.text for label in labels)
 
+    def read_digits(self, read_line, roi):
+        """Retry an empty crop only. Never discard a conflicting or low-score line."""
+        from .roi_contrast import enhanced
+
+        rows = read_line(self.frame, roi)
+        if rows or not self.complete or self.ocr_reused or self.reused_from is not None:
+            return rows
+        crop = enhanced(self.frame, roi)
+        if crop is None:
+            return rows
+        x, y, w, h = roi
+        local = read_line(crop, (0, 0, w, h)) or ()
+        if len(local) == 1 and tuple(local[0].get("box") or ()) == (0, 0, w, h):
+            return [dict(local[0], box=roi)]
+        return None
+
     def word(self, labels, area, *, anchor="left", v_anchor="top", threshold=.85):
         """The only confident word in a 720p reference area, projected onto this canvas."""
         from ..viewport import layout_of_frame
@@ -265,6 +281,8 @@ class PageCatalog:
     """All pages are evaluated against one frame. Order never decides between two matches."""
 
     def __init__(self, pages: Iterable[PageSpec], *, visual=None):
+        from .purse import SettlementVote
+        self._settlement = SettlementVote()
         self.pages = {p.name: p for p in pages}
         self.visual = visual or purchase_visual   # Also asked about frames that were not read.
         for page in self.pages.values():
@@ -273,6 +291,12 @@ class PageCatalog:
                 raise ValueError(f"{page.name} covers unknown pages {sorted(unknown)}")
 
     def read(self, obs: Observation) -> Sighting:
+        seen = self._classify(obs)
+        if obs.seq > 0 and obs.ocr_done is not None:
+            return self._settlement.observe(seen)
+        return seen
+
+    def _classify(self, obs):
         if obs.frame is not None and obs.rows:
             cleaned = strip_system_edge_noise(obs.rows, obs.frame)
             if cleaned is not obs.rows:
@@ -285,6 +309,19 @@ class PageCatalog:
                 return Sighting(obs, note=f"reader_error:{spec.name}:{type(exc).__name__}")
             if found is not None:
                 hits.append((spec, found))
+        if not hits and obs.frame is not None and ("race" in self.pages or "loading" in self.pages):
+            from .roi_contrast import race_view
+            if ((view := race_view(obs.frame)) is not None
+                    and assess_risk(obs.rows, obs.frame, visual=self.visual).level == Risk.CLEAR):
+                retry = replace(obs, frame=view)
+                for name in ("race", "loading"):
+                    if (spec := self.pages.get(name)) is not None:
+                        try:
+                            found = spec.read(retry)
+                        except Exception as exc:
+                            return Sighting(obs, note=f"reader_error:{name}:{type(exc).__name__}")
+                        if found is not None and not found.controls:
+                            hits.append((spec, found))
         layer = [h for h in hits if h[0].modal] or hits
         best = [h for h in layer if not any(h[0].name in o[0].covers for o in layer if o is not h)]
         if len(best) != 1:

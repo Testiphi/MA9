@@ -1,14 +1,15 @@
 """The two balances of the account, as one uninterrupted sign-in saw them.
 
-Balances are display telemetry. Payment and refill decisions need their own
-local evidence. A sequence of OCR values is never a spending verdict.
+Only independent, verified captures can advance the wallet baseline.
+An authorized refill consumes its own receipt before changing that baseline.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Mapping
 import uuid
 
-from .evidence import Sighting, Vote
+from .evidence import Risk, Sighting, Vote
 from .ledger import Balance
 from .recovery import Fault, FaultError
 
@@ -35,8 +36,68 @@ def verified_cost(facts: Mapping) -> bool:
                                 or type(tickets) is int and price <= tickets <= 10)
 
 
+def _confident(seen, key, amount):
+    score = seen.facts.get(key, 1.)
+    if type(score) not in (int, float) or not .9 <= score <= 1:
+        return False
+    # The reader may have verified a clipped field independently. A matching
+    # low-score source row must not shorten the confirmation window.
+    if type(amount) is not int:
+        return True
+    height = getattr(seen.obs.frame, "shape", (0,))[0]
+    for word in seen.obs.evidence.words:
+        top_bar = word.y < height*.12
+        if height and top_bar != (seen.page != "rewards"):
+            continue
+        if word.score < .9 and word.text.rstrip("+十").replace(",", "").replace(".", "") == str(amount):
+            return False
+    return True
+
+
+class SettlementVote:
+    """Keep optional earnings out of the receipt until two independent captures agree."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.seq, self.count, self.since = None, 0, None
+        self.vote = Vote(2)
+
+    def observe(self, seen):
+        obs = seen.obs
+        if (seen.page != "rewards" or not seen.spec or seen.spec.modal or seen.spec.hazard
+                or seen.raw.level >= Risk.OFFER):
+            if self.seq is not None:
+                self.reset()
+            return seen
+        if self.seq is None or obs.seq < self.seq or obs.seq > self.seq+1 or obs.at < self.since:
+            self.reset()
+            self.since = obs.at
+        fresh = obs.complete and not obs.ocr_reused and obs.reused_from is None and not seen.read.provisional
+        amount = seen.facts.get("coins_earned")
+        if not fresh or type(amount) is not int or amount < 0 or not _confident(seen, "coins_confidence", amount):
+            amount = None
+        if obs.seq != self.seq:
+            self.seq = obs.seq
+            self.count += 1
+            self.vote.push(amount, obs.at, obs.done, obs.ocr_done)
+        elif amount != self.vote.value:
+            self.vote.push(None)
+        if amount is not None and self.vote.count >= 2:
+            return seen
+        # Bound only the statistical wait. Never manufacture an amount or clear another veto.
+        wait = self.count < 3 and (obs.ocr_done or obs.at)-self.since < 4.
+        facts = dict(seen.facts, coins_earned=None)
+        # A rolling counter is not a page transition. Keep any other identity anchors.
+        identity = seen.read.identity
+        if identity == (seen.facts.get("coins_earned"),):
+            identity = (None,)
+        return replace(seen, read=replace(seen.read, identity=identity, facts=facts, provisional=not fresh or wait))
+
+
 class Purse:
-    STEADY = 3       # Equal readings in a row before a number is believed.
+    STEADY = 3       # Standalone telemetry has no verified capture identity.
 
     def __init__(self):
         self._capture: int | float | None = None
@@ -47,6 +108,7 @@ class Purse:
         account since, so the first steady reading becomes the baseline and earlier receipts expire."""
         self.session = uuid.uuid4().hex[:12]
         self.known: Balance | None = None
+        self._blue = None
         self.interrupt()
 
     @property
@@ -61,6 +123,7 @@ class Purse:
     def interrupt(self) -> None:
         """Whatever was read before does not count towards a steady balance any more."""
         self._vote, self._latest, self._steady = Vote(self.STEADY), None, None
+        self._tokens = Vote(2)
 
     def watch(self, sighting: Sighting) -> None:
         """Every frame that was read, also one of an unknown page, of a popup or after a gap. Those start over."""
@@ -75,11 +138,30 @@ class Purse:
             if not fresh or capture != self._capture or sighting.facts is not self._latest:
                 self.interrupt()
             return
+        if isinstance(sighting, Sighting) and self._capture is not None and capture != self._capture+1:
+            self.interrupt()
         self._capture = capture
         if not fresh or (self._vote.at is not None and obs.at < self._vote.at):
             self.interrupt()
             return
-        self._push(sighting.facts, obs.at, obs.done, obs.ocr_done)
+        facts = sighting.facts
+        verified = isinstance(sighting, Sighting) and sighting.spec is not None
+        if verified != (self._vote.need == 2):
+            self.interrupt()
+        if verified:
+            blue, coins = observed_wallet(facts)
+            if (sighting.read.provisional or sighting.spec.modal or sighting.spec.hazard
+                    or not _confident(sighting, "wallet_confidence", blue)):
+                self.interrupt()
+                return
+            self._vote.need = 2
+            blue = self._tokens.push(blue, obs.at, obs.done, obs.ocr_done)
+            if blue is not None:
+                self._check_blue(blue)
+            if not _confident(sighting, "coins_confidence", coins):
+                self._vote, self._steady, self._latest = Vote(2), None, None
+                return
+        self._push(facts, obs.at, obs.done, obs.ocr_done)
 
     def _push(self, facts: Mapping, at: float | None = None, done: float | None = None,
               ocr_done: float | None = None) -> None:
@@ -94,7 +176,7 @@ class Purse:
         elif self._capture is not None and balance_of(facts) != self._vote.value:
             self.interrupt()  # A mutated mapping is no longer the pair read from this capture.
             return None
-        if self._steady is not None:
+        if self._steady is not None and self._vote.need == 2:
             self.check(self._steady)
         return self._steady
 
@@ -103,13 +185,19 @@ class Purse:
         if self._capture is not None and facts is not self._latest:
             return None, None
         pair = observed_wallet(facts)
-        if self._steady is not None and pair == self._steady:
-            self.known = pair
+        if self._steady is not None and pair == self._steady and self._vote.need == 2:
+            self.check(pair)
         return pair
 
+    def _check_blue(self, blue):
+        if self._blue is not None and blue < self._blue:
+            raise FaultError(Fault.WALLET, "blue_tokens_dropped")
+        self._blue = blue
+
     def check(self, balance: Balance) -> None:
-        """Record a complete observation without deriving permissions from a counter delta."""
+        """Record an independently verified pair, never authorize a spend by a delta."""
         if balance and len(balance) == 2 and all(type(n) is int and n >= 0 for n in balance):
+            self._check_blue(balance[0])
             self.known = tuple(balance)
 
     def accept_refill(self, before, after, service) -> None:
@@ -124,3 +212,4 @@ class Purse:
             raise FaultError(Fault.WALLET, "refill_unconfirmed")
         self.interrupt()
         self.known = tuple(after.balance)
+        self._blue = self.known[0]

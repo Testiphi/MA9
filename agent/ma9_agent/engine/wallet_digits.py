@@ -13,6 +13,7 @@ from ..screen_risk import SPEND
 from ..viewport import capture_overlay, layout_of_frame
 from .closeup import NOISE
 from .evidence import Risk, assess_risk
+from .roi_contrast import enhanced
 
 
 @dataclass(frozen=True)
@@ -84,10 +85,10 @@ def _agrees(text, word, line):
         return False
     source = word.text
     if source.endswith(("+", "十")):
-        source = source[:-1]
+        source = source.removesuffix(source[-1])
     elif (category(source[-1]) in ("Pd", "Po") and bidirectional(source[-1]) != "ET"
           and word.x+word.width/2 >= line.plus[0]):
-        source = source[:-1]
+        source = source.removesuffix(source[-1])
     if source == text:
         return True
     if not (word.x-word.width/2 < line.icon_end and len(source) == len(text)+1 and source[1:] == text):
@@ -132,7 +133,7 @@ def _review(obs, roi, words, raw, read_line, *, coins):
     rows = []
 
     def reread(roi):
-        found = read_line(obs.frame, roi) or []
+        found = obs.read_digits(read_line, roi) or []
         rows.extend(found)
         return found
 
@@ -144,7 +145,7 @@ def _review(obs, roi, words, raw, read_line, *, coins):
 
 
 def _dimmed_field(obs, roi, word, raw, read_line, *, coins):
-    """Use a local white reference only to locate the digits. Both reads use original pixels."""
+    """Locate digits with a field-local reference and confirm them at two margins."""
     import numpy as np
 
     if (type(raw) is not int or word.score < .90 or not read_line or not obs.complete
@@ -154,18 +155,25 @@ def _dimmed_field(obs, roi, word, raw, read_line, *, coins):
         return None
     x, y, w, h = roi
     top = obs.frame[:y+h, :, :3]
-    sample = top[:, max(0, x-h):x+w]
+    left, right = max(0, x-round(h*1.65)), min(top.shape[1], x+w+round(h*.35))
+    sample = top[y:, left:right]
     if not sample.size:
         return None
     peak = np.percentile(sample, 99.5, axis=(0, 1))
-    if peak.min() < 115 or peak.max() > 228:
+    if peak.max() > 228:
         return None
-    calibrated = np.clip(top.astype(np.float32) * (255.0 / peak), 0, 255).astype(np.uint8)
+    calibrated = top.copy()
+    patch = enhanced(obs.frame, (left, y, right-left, h))
+    if patch is None:
+        if peak.min() < 115:
+            return None
+        patch = np.clip(sample.astype(np.float32) * (255.0 / peak), 0, 255).astype(np.uint8)
+    calibrated[y:, left:right] = patch
     line = _line(calibrated, roi, coins=coins)
     if (not line or line.count != len(str(raw)) or word.x-word.width/2 > line.left
             or word.x+word.width/2 < line.right or line.left <= line.icon_end or line.right >= line.plus[0]):
         return None
-    values = verified_lines(lambda area: read_line(obs.frame, area), line.crops())
+    values = verified_lines(lambda area: obs.read_digits(read_line, area), line.crops())
     if values and values[0] == values[1] and _agrees(values[0], word, line):
         return raw
     return None
