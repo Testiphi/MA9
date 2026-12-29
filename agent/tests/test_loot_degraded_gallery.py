@@ -102,9 +102,11 @@ class LootDegradedGalleryTests(unittest.TestCase):
             self.assertEqual(self.see(frame, rows+timers).page, "daily_gallery")
             for x in range(220, 1350, 188):
                 frame[475:690, x:x+176] = (190, 115, 60)
-            for bad in ([], rows+[_row(720, 360, 145, 35, "确认购买")]):
+            title = _row(205, 220, 210, 45, "冬至庆典")
+            for bad in ([], rows, [title], rows+[dict(title, confidence=.2)], rows+[dict(title, text="!")],
+                        rows+[title, _row(720, 360, 145, 35, "确认购买")]):
                 self.assertNotEqual(self.see(frame, bad).page, "daily_gallery")
-            seen = self.see(frame, rows)
+            seen = self.see(frame, rows+[title])
             self.assertEqual((seen.page, seen.facts["loot_selected"]), ("daily_gallery", False))
             port = Mock(searching_art=True, _sweep=GallerySweep())
             run = Mock(memo=LootRound(port), inputs=0, streak=2)
