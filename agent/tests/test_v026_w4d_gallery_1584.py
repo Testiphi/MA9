@@ -2,15 +2,18 @@
 from dataclasses import replace
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
-from engine_kit import Rig, Screen, spec
-from ma9_agent.engine.daily_event_flow import CupsEventJob
+from engine_kit import Rig, Screen, VirtualClock, spec
+from ma9_agent.engine.chart import Go
+from ma9_agent.engine.daily_event_flow import CUPS_EVENT_CHART, CupsEventJob, CupsRound
 from ma9_agent.engine.daily_event_host import DailyEventHost
 from ma9_agent.engine.evidence import Observation, Sighting
 from ma9_agent.engine.gallery_navigation import GallerySweep, gallery_failure
+from ma9_agent.engine.gateway import Effect
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.recovery import Fault
 
@@ -26,6 +29,73 @@ def gallery(width, height):
 
 
 class CupsGalleryTests(unittest.TestCase):
+    def test_fast_scan_requires_fresh_full_gallery_and_cannot_certify_absence(self):
+        host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock())
+        port = DailyEventHost(host, Mock(bundle={}), event_arg="cups", preview=True)
+        sweep, seen = port._sweep, gallery(1584, 720)
+        host.observer.seq = seen.obs.seq
+        host.observer.glance.return_value = seen.obs
+        host.observer.last_roi_mode = "roi"
+        self.assertFalse(sweep.can_scan_cups(port, seen))
+        host.observer.last_roi_mode = "full"
+        for weak in (replace(seen, obs=replace(seen.obs, ocr_reused=True)),
+                     replace(seen, read=replace(seen.read, provisional=True)),
+                     replace(seen, spec=spec("daily_gallery", modal=True))):
+            self.assertFalse(sweep.can_scan_cups(port, weak))
+        sweep.direction, sweep.edges = 1, 1
+        with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", return_value=True):
+            self.assertTrue(sweep.scan_cups(port, seen))
+        self.assertFalse(sweep.complete)
+        self.assertFalse(sweep.can_scan_cups(port, seen))
+        self.assertEqual((sweep.direction, sweep.edges), (-1, 1))
+        sweep.reset()
+        self.assertTrue(sweep.can_scan_cups(port, seen))
+
+    def test_full_hub_return_then_left_edge_scans_right_until_cup_art(self):
+        for grade in ("c", "b"):
+            with self.subTest(grade=grade):
+                host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock())
+                port = DailyEventHost(host, Mock(bundle={}), event_arg="cups", preview=True)
+                back = (("condition_event_hub", ()), "返回", Effect.BACK)
+                run = Mock(memo=CupsRound(port), inputs=1, last_press=(back, 0.), streak=1)
+                approach = CUPS_EVENT_CHART.states["approach"]
+                self.assertEqual(approach.frames, 1)
+                seek = CUPS_EVENT_CHART.states["gallery_seek"].run
+                host.observer.last_roi_mode = "full"
+                first, middle, target = (gallery(1584, 720) for _ in range(3))
+                for view, shade in zip((first, middle, target), (45, 75, 105)):
+                    view.obs.frame[530:620] = shade
+                    view.obs.frame[482:510, 281:404] = (67, 0, 249)
+                art = cv2.imdecode(np.fromfile(port._ev_dir / f"cup_{grade}.png", np.uint8), 1)
+                h, w = art.shape[:2]
+                target.obs.frame[543:543+h, 326:326+w] = art
+                port._sweep.pending_art = np.zeros((24, 80, 3), np.uint8)
+                directions = []
+
+                def drag(host, start, end, duration):
+                    directions.append(start[0] > end[0])
+                    return True
+
+                with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", drag):
+                    for seq, (view, after) in enumerate(((first, first), (first, middle),
+                                                          (middle, target), (target, None)), 1):
+                        host.observer.seq = seq
+                        view = replace(view, obs=replace(view.obs, seq=seq))
+                        host.gateway.look.return_value = view
+                        if after:
+                            host.observer.glance.return_value = after.obs
+                        self.assertEqual(approach.on["daily_gallery"](run, view), Go("gallery_seek"))
+                        self.assertEqual(seek(run), Go("approach"))
+                        run.inputs = 0
+                        if after:
+                            host.gateway.look.assert_not_called()
+                            host.tap.assert_not_called()
+                            self.assertIsNone(port._sweep.pending_art)
+                self.assertEqual(directions, [False, True, True])
+                host.gateway.look.assert_called_once_with(force_full=True)
+                host.tap.assert_called_once_with(362, 575)
+                self.assertIsNotNone(port._sweep.pending_art)
+
     def run_preview(self, seen, destination, *, repeat=False):
         pages = DEFAULT_REGISTRY.catalog_for(("daily.cups",)).pages.values()
         specs = [spec(p.name, modal=p.modal, hazard=p.hazard) for p in pages]

@@ -83,11 +83,13 @@ class GallerySweep:
     complete: bool = False
     unconfirmed: bool = False
     pending_art: np.ndarray | None = None
+    cup_slots: bool = False
 
     def reset(self):
         self.edges = 0
         self.complete = self.unconfirmed = False
         self.pending_art = None
+        self.cup_slots = False
         self.blocked = ""
 
     def _unsettled(self):
@@ -104,6 +106,34 @@ class GallerySweep:
         # Opening a hub proves the tap took effect. Back can restore the very same poster.
         if self.pending_art is not None and _fresh_gallery(seen) and not gallery_blocked(seen):
             self.pending_art = None
+
+    def can_scan_cups(self, port, seen) -> bool:
+        return (not self.cup_slots and self.pending_art is None and getattr(port, "cups_rotation", None) is not None
+                and port._ev_dir is not None and _fresh_gallery(seen)
+                and getattr(port.host.observer, "last_roi_mode", None) == "full" and can_scroll_gallery(seen)
+                and not gallery_blocked(seen))
+
+    def scan_cups(self, port, seen):
+        """Use the chart's current full read only for movement. Recheck all taps in the host."""
+        def candidate(view):
+            return (port._match_gallery_entry(view.obs) is not None
+                    or port.cups_rotation.preview_tile(view.obs.frame, port._ev_dir, port._inspected_tiles,
+                                                       allow_slots=False, rows=list(view.obs.rows)) is not None)
+
+        def stop_at(check):
+            return check is not seen and _fresh_gallery(check) and candidate(check)
+
+        if seen.obs.seq != port.host.observer.seq or candidate(seen):
+            return port.seek_gallery()
+        port.last_error_facts = {}
+        moved = self.scroll(port.host, seen, 520, stop_at=stop_at)
+        if self.blocked:
+            port.last_error_facts = dict(phase=self.blocked)
+        if self.complete:
+            # Missing artwork is not proof of absence. Inspect generic slots on the return pass.
+            self.complete, self.edges, self.cup_slots = False, 1, True
+            return True
+        return moved
 
     def confirm_preview(self, seen):
         if self.pending_art is None:

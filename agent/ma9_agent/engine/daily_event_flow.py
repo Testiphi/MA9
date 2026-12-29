@@ -8,7 +8,7 @@ Only a verified ticket button can start a race. The inventory meter is telemetry
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus
@@ -18,7 +18,8 @@ from .daily_condition_parser import (CarTimedStopLoss, ConditionCard, ConditionP
                                      parse_race_time_ms as _parse_race_time_ms, plan_condition_round,
                                      record_condition_adaptation)
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
-from .evidence import Car, Risk
+from .evidence import Car, Risk, Sighting
+from .gallery_navigation import GallerySweep
 from .gateway import Effect, Gateway
 from .ledger import ARMED, PRESSED, REJECTED
 from .hunt_rank_detail import HuntRankDetail
@@ -103,16 +104,25 @@ class CupsRound(_DailyRoundBase):
     before_goals: tuple[Any, ...] = ()
     pending_cars: tuple[str, ...] = ()
     rotation_track: str | None = None
+    gallery_frame: Sighting | None = None
 
 
 def _at_gallery(run: Run, now: Any) -> Any:
+    sweep = getattr(run.memo.port, "_sweep", None)
     if "blue_tokens" in now.facts or "coins" in now.facts:
         run.purse.read(now.facts)
     if run.inputs and run.last_press:  # last_press alone can be from a previous approach.
         ((origin, _), _, effect), _ = run.last_press
-        if effect is Effect.BACK and origin in _EVENT_HUBS and (sweep := getattr(run.memo.port, "_sweep", None)):
+        if effect is Effect.BACK and origin in _EVENT_HUBS and sweep:
             sweep.confirm_hub_return(now)
     controls = now.read.controls if now.read is not None else {}
+    if (isinstance(run.memo, CupsRound) and isinstance(sweep, GallerySweep)
+            and "关闭引导" not in controls and "赛事入口" not in controls
+            and sweep.can_scan_cups(run.memo.port, now)):
+        run.memo.gallery_frame = now
+        return Go("gallery_seek")
+    if run.streak < 2:
+        return Wait("gallery_settling")
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
     if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
@@ -129,7 +139,12 @@ def _seek_gallery(run: Run) -> Any:
     cups_rot = getattr(memo.port, "cups_rotation", None)
     if memo.gallery_sweeps > (20 if (rotation or cups_rot) else 10):
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
-    if not memo.port.seek_gallery():
+    if isinstance(memo, CupsRound) and memo.gallery_frame is not None:
+        seen, memo.gallery_frame = memo.gallery_frame, None
+        moved = memo.port._sweep.scan_cups(memo.port, seen)
+    else:
+        moved = memo.port.seek_gallery()
+    if not moved:
         sweep = getattr(memo.port, "_sweep", None)
         error = getattr(memo.port, "last_error_facts", None) or {}
         if error.get("phase") in ("gallery_risk", "gallery_input_unconfirmed"):
@@ -499,6 +514,15 @@ def _build_daily_event_chart(
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4,
         ),
     )}
+    if cups:
+        # Only the gallery may hand off a single observation for a drag.
+        approach = states["approach"]
+
+        def guarded(handler):
+            return lambda run, now: handler(run, now) if run.streak >= approach.frames else Wait("settling")
+
+        handlers = {page: fn if page == "daily_gallery" else guarded(fn) for page, fn in approach.on.items()}
+        states["approach"] = replace(approach, on=handlers, frames=1, single_frame_transition=True)
     if hunt:
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
     if condition:

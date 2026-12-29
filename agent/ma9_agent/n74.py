@@ -978,18 +978,30 @@ class Season(DailyEvents):
         return title == "HYUNDAINVISION74"
 
     def stage(self):
+        layout = self.layout()
+        sx0, sy0 = layout.point_to_canvas((45, 220), "left", "center")
+        sx1, sy1 = layout.point_to_canvas((135, 380), "left", "center")
+        t = self._stage_label(sx0, sy0, sx1, sy1)
+        if not t:
+            # Expanded reward panels put the sidebar halfway from the safe left
+            # anchor to the centred one. Never replace a conflicting reading.
+            extra = layout.extra_width - layout.safe_inset_left - layout.safe_inset_right
+            dx = round(max(0, extra) / 4)
+            if dx:
+                t = self._stage_label(sx0 + dx, sy0, sx1 + dx, sy1)
+        self.record("stage_read", label=t)
+        m = re.fullmatch(r"阶段(\d+)", t)
+        return int(m[1]) if m else None
+
+    def _stage_label(self, sx0, sy0, sx1, sy1):
         import cv2
 
-        sx0, sy0, sx1, sy1 = self._bounds((45, 220, 135, 380), "left", "center")
         canvas = self.frame.copy()
         canvas[250:430, 250:570] = cv2.resize(
             cv2.rotate(self.frame[sy0:sy1, sx0:sx1], cv2.ROTATE_90_CLOCKWISE), (320, 180)
         )
         rows = self.reader.read(self.ctx, canvas, (250, 250, 320, 180))
-        t = screen.text_in(rows, (0, 0, canvas.shape[1], canvas.shape[0]), 0.6)
-        self.record("stage_read", label=t)
-        m = re.fullmatch(r"阶段(\d+)", t)
-        return int(m[1]) if m else None
+        return screen.text_in(rows, (0, 0, canvas.shape[1], canvas.shape[0]), 0.6)
 
     def condition_page(self):
         return (self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text

@@ -20,6 +20,35 @@ def word(x, y, text):
 
 
 class N74Tests(unittest.TestCase):
+    def test_special_stage_sidebar_uses_safe_span_and_keeps_mismatch(self):
+        from unittest.mock import Mock
+        import numpy as np
+        from ma9_agent.season_special import SpecialEventSession
+        from ma9_agent.viewport import bind_capture, ViewportLayout
+
+        s = object.__new__(SpecialEventSession)
+        s.ctx, s.record, s.reader, s.stable, s.level = None, Mock(), Mock(), Mock(), 1
+
+        def read(ctx, frame, roi):
+            x, y, w, h = roi
+            tile = frame[y:y+h, x:x+w]
+            return [word(x, y, "阶段1")] if tile.max() else []
+
+        for width, height in ((1280, 720), (1280, 802), (1584, 720), (1600, 720), (1606, 720)):
+            for inset in (0, 32) if width > 1280 else (0,):
+                with self.subTest(size=(width, height), inset=inset):
+                    s.frame = np.zeros((height, width, 3), np.uint8)
+                    layout = ViewportLayout.from_frame(s.frame, safe_inset_left=inset, safe_inset_right=inset)
+                    bind_capture(s.frame, layout=layout)
+                    x = round(inset + 90 + (width - 2*inset - 1280)*.25)
+                    y = height//2 - 60
+                    s.frame[y-5:y+5, x-5:x+5] = 255
+                    s.reader.read.side_effect = read
+                    self.assertEqual(s.stage(), 1)
+                    s.reader.read.side_effect = [[word(300, 300, "阶段2")], [word(300, 300, "阶段1")]]
+                    with self.assertRaisesRegex(RuntimeError, "阶段与目标不符"):
+                        s.snapshot()
+
     def test_faraday_detail_disambiguates_two_verified_plates_only_on_its_stages(self):
         from unittest.mock import patch
         from ma9_agent.daily_events import DailyEvents
