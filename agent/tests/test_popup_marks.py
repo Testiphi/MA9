@@ -53,6 +53,47 @@ class DefaultReplay(TestCase):
         frame, _ = to_height_720p(cv2.imdecode(np.fromfile(path, np.uint8), 1))
         return read(frame, self.ocr(frame))
 
+    def test_single_token_reward_continue(self):
+        from dataclasses import replace
+        from ma9_agent.engine.mp_flow import MULTIPLAYER
+        from ma9_agent.viewport import bind_capture
+
+        path = _fixture("beta_group_feedback_20261229/Ori_89dd94aba6b7da7e70259ce8f4ca2e33.jpg")
+        raw = cv2.imdecode(np.fromfile(path, np.uint8), 1)
+        for source in (raw, cv2.resize(raw, (1584, 720))):
+            canvas, layout = to_height_720p(source)
+            frame = bind_capture(canvas, layout=replace(layout, safe_inset_left=71))
+            clock, taps = VirtualClock(), []
+            observer = Observer(lambda: frame, self.ocr, CATALOG, clock, lambda: False)
+            gate = Gateway(observer, lambda x, y: taps.append((x, y)) or True, StartLedger(None, clock.wall))
+            seen = gate.look(force_ocr=True)
+            self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("receipt", Risk.NOUN, Risk.CLEAR))
+            self.assertEqual([r["text"] for r in seen.read.explained], ["蓝币"])
+            self.assertEqual(list(seen.read.controls), ["继续"])
+            action = MULTIPLAYER.states["settle"].on[seen.page](None, seen)
+            self.assertEqual((action.control, action.effect), ("继续", Effect.CONTINUE))
+            self.assertEqual(gate.press(action.control, action.effect).verdict, Verdict.SENT)
+            (label,) = (w for w in seen.obs.evidence.words if w.text == "继续")
+            self.assertEqual(taps, [label.point])
+            x, y = label.point
+            self.assertTrue(x > .8*frame.shape[1] and y > .8*frame.shape[0])
+
+        def blocked(image, rows, case):
+            bad = read(image, rows)
+            self.assertNotIn("继续", bad.read.controls, case)
+            self.assertNotEqual(review(bad, "继续", Effect.CONTINUE), Verdict.SENT, case)
+
+        rows = seen.obs.rows
+        for cue in (*VETOES, "¥6", "商店", "解锁", "特惠"):
+            blocked(frame, (*rows, dict(word(cue, x//2, y//2), confidence=.05)), cue)
+        for missing in ("恭喜！", "你获得了这些奖励", "38"):
+            blocked(frame, tuple(r for r in rows if r["text"] != missing), missing)
+        blocked(frame, (*rows, word("50", x-90, y)), "button price")
+        for dx, color in ((-80, (245, 120, 20)), (-145, (245, 120, 20)), (70, (20, 190, 240))):
+            priced = frame.copy()
+            cv2.circle(priced, (x+dx, y), 10, color, -1)
+            blocked(priced, rows, (dx, color))
+
     def test_server_three_with_fuel_toast(self):
         from types import SimpleNamespace
         from ma9_agent.engine.mp_flow import MULTIPLAYER

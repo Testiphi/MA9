@@ -13,7 +13,7 @@ from ..mp_interruptions import (
     QUEUE_EMPTY, _blocked_control, _explicit_control, _match_error_x, empty_queue_notice, server_error_code,
 )
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
-from ..popup_marks import activity_notice
+from ..popup_marks import activity_notice, unverified_token_receipt
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
 from ..screen_evidence import center, compact, merged, only
@@ -335,6 +335,8 @@ def _ticket_prompt(obs):
 
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
+    if unverified_token_receipt(obs) and not _ELSEWHERE.search(obs.text):
+        return PageRead(("unverified_receipt_control",), dict(reason="unverified_receipt_control"))
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
     if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):
