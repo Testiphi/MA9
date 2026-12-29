@@ -84,17 +84,20 @@ def conflict_policy_label_zh(policy: Any) -> str:
 
 def account_conflict_from_ocr(words: list[dict[str, Any]]) -> dict[str, Any]:
     """Require both the conflict title and its other-device explanation."""
+    from .engine.channel_login_overlay import joined, other_device
+
     reliable = [row["text"] for row in words if row.get("confidence", 0) >= .60]
-    text = re.sub(r"\s+", "", "".join(reliable))
+    text = joined(words, .60)
     title = concurrent_login_title(text)
-    other_device = bool(re.search(r"(?:另一台|其他)设备(?:上)?登录", text))
+    elsewhere = other_device(text)
+    detected = elsewhere and (title or bool(re.search("系统提示|账号冲突|异地登录|登录提示", text)))
     return {
-        "status": "account_logged_in_elsewhere" if title and other_device else "not_detected",
-        "detected": title and other_device,
+        "status": "account_logged_in_elsewhere" if detected else "not_detected",
+        "detected": detected,
         "title_found": title,
-        "other_device_found": other_device,
+        "other_device_found": elsewhere,
         "observed": reliable,
-        "recommended_action": "click_close_and_reenter_duel" if title and other_device else None,
+        "recommended_action": "click_close_and_reenter_duel" if title and elsewhere else None,
     }
 
 
@@ -122,7 +125,8 @@ def verified_conflict_close_target(
     Works across 16:9 (1280x720), 16:10 (1280x802), 3:2 (1280x853), and 20:9 (1600x720)
     while vetoing any frame containing spend/confirm controls or active race HUD.
     """
-    if frame is None or not account_conflict_from_ocr(words)["detected"]:
+    conflict = account_conflict_from_ocr(words)
+    if frame is None or not conflict["detected"] or not conflict["title_found"]:
         return None
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
@@ -168,17 +172,12 @@ def handle_account_conflict_reconnect(
     sleep_chunk_s: float = 1.0,
     on_stable_wallet: Callable[[tuple[int, int]], None] | None = None,
 ) -> tuple[bool, str]:
-    """Execute the configured 4-mode account-conflict policy (``stop`` / ``immediate`` / ``30m`` / ``60m``).
+    """Stop without input or perform bounded, cancellable recovery.
 
-    Safety guarantees:
-    - ``stop`` (``不顶``): performs ZERO taps and returns ``(False, "account_conflict_stopped")``.
-    - ``immediate`` / ``30m`` / ``60m``:
-      1. Enforces ``attempt <= max_reconnects`` to prevent infinite multi-device ping-pong.
-      2. Requires two stationary confirmations before waiting and two fresh stationary
-         confirmations after waiting before tapping the pink close ``[X]`` once.
-      3. Waits in cancellable chunks via ``port.sleep(...)`` so Pause / Emergency Stop work instantly.
-      4. Polls until two consecutive clean observations of the same game lobby confirm re-entry.
+    Verify stationary frame pairs before and after a wait, and for each channel
+    action. Only two consecutive clean lobby observations prove re-entry.
     """
+    from .engine.channel_login_overlay import ChannelReconnect, session_warning
     from .nav_index import identify_screen
 
     emit = log_fn or (lambda _msg: None)
@@ -303,7 +302,7 @@ def handle_account_conflict_reconnect(
         return False, "tap_failed"
     emit("[顶号处理] 已点击关闭顶号提示，正在等待重新连接回游戏大厅...")
 
-    # 4. Bounded lobby re-entry. Only dedicated verified close controls can leave a startup offer.
+    channel = ChannelReconnect()
     previous_lobby = None
     if context is None:
         context = getattr(port, "context", None)
@@ -322,9 +321,14 @@ def handle_account_conflict_reconnect(
             if cf is None:
                 return False, "reconnect_offer_unverified"
             rf = port.ocr(cf, (0, 0, int(cf.shape[1]), int(cf.shape[0])))
-            if account_conflict_from_ocr(rf)["detected"]:
+            if session_warning(rf) or account_conflict_from_ocr(rf)["detected"]:
                 emit("[顶号处理] 重连过程中再次检测到另一设备在线登录")
                 return False, "re_kicked_during_reconnect"
+            if step := channel.observe(port, cf, rf, cycle):
+                previous_lobby = promo_frame = pending_promo_pt = None
+                if step != "wait":
+                    return False, step
+                continue
             if overlay.hidden or "每日超能礼包" in merged(rf):
                 from .common_popups import DAILY_AD_CHECK, classify_common_popup, close_verified_daily_ad
 

@@ -23,6 +23,7 @@ from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .page_pack import PagePack
+from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
 _NO_OPPONENTS = re.compile(r"未(?:能)?找到对手|NOOPPONENTS(?:WERE)?FOUND")
@@ -78,15 +79,24 @@ def league_change(obs: Observation):
 
 def conflict(obs: Observation):
     popup = obs.once(_popup)
-    return PageRead() if (popup and popup.kind == Kind.CONCURRENT_LOGIN) or _ELSEWHERE.search(obs.text) else None
+    if (popup and popup.kind == Kind.CONCURRENT_LOGIN) or channel.session_warning(obs.rows):
+        return PageRead(prefer_full_ocr=True)
+
+
+def _reserved(obs):
+    return obs.once(conflict) or obs.once(channel.channel_login) or obs.once(channel.close_only)
 
 
 def connection_error(obs: Observation):
+    if obs.once(_reserved) or obs.once(channel.network_notice) or not channel.fresh(obs):
+        return None
     popup = obs.once(_popup)
     if not popup or popup.kind != Kind.CONNECTION_ERROR or _ELSEWHERE.search(obs.text):
         return None
     point = _explicit_control(obs.frame, obs.rows, Kind.CONNECTION_ERROR)
-    return PageRead((), {}, {"重试": _icon("重试", point, (140, 50))} if point else {})
+    if obs.once(channel.system_title) and not obs.once(channel.system_message):
+        point = None
+    return PageRead((), {}, {"重试": _icon("重试", point, (140, 50))} if point else {}, prefer_full_ocr=True)
 
 
 def _safe_close_point(frame, point, *, radius=34) -> bool:
@@ -152,7 +162,7 @@ def _server_close_control(obs: Observation, code: str) -> Control | None:
 
 def server_error(obs: Observation):
     """Recognize server/match errors with explicit body text and a verified safe close control."""
-    if _ELSEWHERE.search(obs.text) or account_conflict_from_ocr(obs.rows)["detected"]:
+    if obs.once(_reserved) or obs.once(channel.network_notice) or account_conflict_from_ocr(obs.rows)["detected"]:
         return None
     if obs.frame is not None and (is_race_hud_alive(obs.frame, bgr=True).alive or purchase_visual(obs.frame)):
         return None
@@ -161,7 +171,8 @@ def server_error(obs: Observation):
         return None
     queue_empty = bool(obs.frame is not None and _match_error_x(obs.frame)
                        and empty_queue_notice(obs.frame, obs.rows, settled=True))
-    code = (QUEUE_EMPTY if queue_empty else
+    message = obs.once(channel.system_message)
+    code = (QUEUE_EMPTY if queue_empty else message[2] if message else
             server_error_code(popup.observed_text if popup and popup.kind == Kind.SERVER_ERROR else obs.rows))
     if not code and not (popup and popup.kind == Kind.SERVER_ERROR) and not _NO_OPPONENTS.search(obs.text.upper()):
         return None
@@ -171,11 +182,16 @@ def server_error(obs: Observation):
             or _SERVER_CONFIRM_BLOCK.search(merged(rest_rows).upper())):
         return None
     ctrl = _server_close_control(obs, code) if code else None
+    if not ctrl and message and code:
+        ctrl = channel.title_cross(obs, message[0])
+    if (not channel.fresh(obs) or (obs.once(channel.system_title) and not message
+                                  and code not in (QUEUE_EMPTY, "no_opponents"))):
+        ctrl = None
     if ctrl is not None and ctrl.label == "X" and obs.frame is not None and _blocked_control(obs.frame, rest_rows):
         ctrl = None
     dismissible = bool(code and ctrl is not None)
     return PageRead((code,), dict(code=code, dismissible=dismissible),
-                    {"X": ctrl} if dismissible else {}, wait_rows)
+                    {"X": ctrl} if dismissible else {}, wait_rows, prefer_full_ocr=True)
 
 
 def _reveal_skip(obs: Observation) -> Control | None:
@@ -335,6 +351,10 @@ def _ticket_prompt(obs):
 
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
+    if obs.once(conflict) or obs.once(channel.channel_login):
+        return None
+    if panel := obs.once(channel.close_only):
+        return panel
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
     if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):
@@ -470,6 +490,9 @@ def handle_notice(run, now):
     from .gateway import Effect
 
     controls = now.read.controls if now.read is not None else {}
+    if now.facts.get("kind") in {"channel_blocked", "channel_login"}:
+        # Agreement is not a dismissal. Only DevicePort recovery owns that transition.
+        return Wait("channel_reconnect_required")
     if now.facts.get("kind") == "no_more_rewards":
         if _task_has_remaining_goal(run):
             return Press("仍然挑战", Effect.DISMISS) if "仍然挑战" in controls else Wait("no_more_rewards_unreadable")
@@ -486,6 +509,16 @@ def handle_notice(run, now):
 
 def notice(obs: Observation):
     """Guides and announcements. Closed by their mark, or by a button that says so."""
+    if obs.once(conflict):
+        return None
+    if login := obs.once(channel.channel_login):
+        return login
+    if obs.once(channel.close_only):
+        return None
+    if network := obs.once(channel.network_notice):
+        return network
+    if obs.once(channel.system_message) or (obs.frame is not None and obs.once(channel.system_title)):
+        return None
     if "补充票券" in obs.text:
         return None
     popup = obs.once(_popup)
