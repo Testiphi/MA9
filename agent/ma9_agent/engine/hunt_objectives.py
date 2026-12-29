@@ -59,10 +59,10 @@ def _title_candidates(words, rect, vehicles):
     """The timer and recharge meter can touch the header ROI from above."""
     readings = set()
     for y, x, text in screen.region(list(words), rect, .76):
-        if not re.match(r"^寻车赛事(?!包)", text) or x > rect[0] + (rect[2] - rect[0]) * .45:
+        if not re.match(screen.HUNT_PREFIX + r"(?!包)", text) or x > rect[0] + (rect[2] - rect[0]) * .45:
             continue
         baseline = rect[0], y - 14, rect[2], y + 14
-        match = re.fullmatch(r"寻车赛事:?([^\u3400-\u9fff]+)", read_header_text(words, baseline, .76))
+        match = re.fullmatch(screen.HUNT_PREFIX + r":?([^\u3400-\u9fff]+)", read_header_text(words, baseline, .76))
         if match and (title := screen.identify(match[1], vehicles)):
             readings.add(title)
     return readings
@@ -166,7 +166,7 @@ def _reward(frame, rows, panel, read_part):
     def labels(words):
         found = set()
         for y, x, text in screen.region(list(words), rect, .71):
-            if re.fullmatch(r"寻车赛事包[+十]?", text):
+            if re.fullmatch(screen.HUNT_PREFIX + r"包[+十]?", text):
                 found.add("pack")
             elif text == "车钥匙":
                 found.add("key")

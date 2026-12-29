@@ -32,6 +32,7 @@ class CupsGalleryTests(unittest.TestCase):
     def test_recorded_gallery_and_upcoming_title_variants(self):
         import os
         from ma9_agent import daily_event_screen as screen
+        from ma9_agent.engine.daily_event_pages import match_gallery_daily_entry
         from ma9_agent.engine.gallery_navigation import can_scroll_gallery
         from ma9_agent.viewport import capture_canvas
         from tools.replay_android_ocr import AndroidReplayOcr, DEFAULT_MODELS
@@ -46,7 +47,8 @@ class CupsGalleryTests(unittest.TestCase):
         catalog = DEFAULT_REGISTRY.catalog_for(("daily.cups",), root=ROOT)
         self.assertEqual(sum(r["text"] == "冬至庆典" for r in rows), 1)
         self.assertEqual(catalog.read(Observation(1, 0., frame, rows)).page, "daily_gallery")
-        # Only the selected title is simulated. Keep the real HUD, countdowns and controls.
+        vehicles = screen.catalog(ROOT)
+        # Vary the selected heading and rules. Keep real HUD, countdowns and controls.
         for heading, hunt in (("寻车赛事：Nissan GT-R Nismo", "Nissan GT-R Nismo"),
                               ("史诗寻车：Mazda RX-7 Spirit R", "Mazda RX-7 Spirit R"),
                               ("巅峰赛事：Nissan GT-R Nismo", None), ("新年登录礼", None),
@@ -58,9 +60,27 @@ class CupsGalleryTests(unittest.TestCase):
                 seen = catalog.read(obs)
                 self.assertEqual(seen.page, "daily_gallery")
                 self.assertTrue(can_scroll_gallery(seen))
-                self.assertEqual(screen.event_title(variant, screen.catalog(ROOT), True, frame=frame), hunt)
+                self.assertEqual(screen.event_title(variant, vehicles, True, frame=frame), hunt)
+                entry = match_gallery_daily_entry(obs, hunt_any=True, vehicles=vehicles)
+                self.assertEqual(getattr(entry, "title", None), hunt)
+                self.assertEqual(match_gallery_daily_entry(obs) is not None, heading.startswith("极速回溯"))
+                self.assertIsNone(match_gallery_daily_entry(obs, ranking=True, vehicles=vehicles))
+                if hunt:
+                    self.assertEqual(match_gallery_daily_entry(obs, car_name=hunt, vehicles=vehicles), entry)
+                    self.assertIsNone(match_gallery_daily_entry(obs, car_name="Nissan Z GT4", vehicles=vehicles))
+                    self.assertIsNone(match_gallery_daily_entry(obs, keyword=hunt))
+                for rule in ("寻车竞赛", "专属排名赛事", "史诗寻车活动规则", "寻车赛事活动规则"):
+                    detail = tuple(dict(r, text=rule) if "参与活动" in r["text"] else r for r in variant)
+                    ruled = replace(obs, rows=detail)
+                    self.assertIsNone(match_gallery_daily_entry(ruled))
+                    ranked = match_gallery_daily_entry(ruled, ranking=True, vehicles=vehicles)
+                    self.assertEqual(ranked is not None, rule == "寻车竞赛" and heading.startswith("巅峰赛事"))
+                    if hunt and rule.startswith(heading[:4]):
+                        self.assertEqual(match_gallery_daily_entry(ruled, hunt_any=True, vehicles=vehicles), entry)
                 dialog = dict(text="确认购买", confidence=.99, box=[745, 320, 90, 30])
-                self.assertFalse(can_scroll_gallery(catalog.read(replace(obs, rows=(*variant, dialog)))))
+                blocked = replace(obs, rows=(*variant, dialog))
+                self.assertFalse(can_scroll_gallery(catalog.read(blocked)))
+                self.assertIsNone(match_gallery_daily_entry(blocked, hunt_any=True, vehicles=vehicles))
 
     def test_fast_scan_requires_fresh_full_gallery_and_cannot_certify_absence(self):
         host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock())

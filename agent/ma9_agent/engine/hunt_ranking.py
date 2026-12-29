@@ -12,6 +12,9 @@ from ..screen_risk import CRITICAL, event_menu_warning, spend_text
 from ..viewport import capture_overlay, layout_of_frame
 from .evidence import Observation, Risk, assess_risk
 
+_HUNT_RULES = tuple(p + "活动规则" for p in screen.HUNT_TITLES)
+_HUNT_PACKS = tuple(p + "包" for p in screen.HUNT_TITLES)
+
 
 @dataclass(frozen=True)
 class HuntRank:
@@ -59,11 +62,23 @@ def _heading(ev, layout, *, gallery, ranking, vehicles, car_name):
         (45, 148, 810, 270) if gallery else (37, 118, 978, 171),
         "left", v_anchor="center" if gallery else "top",
     )
+    if gallery:
+        _, top, _, bottom = screen.event_heading_bounds(layout, True)
+        area = (*area[:3], max(area[3], bottom))
     words = sorted(ev.region(area, .7), key=lambda w: w.y)
-    prefix = "巅峰赛事" if ranking else "寻车赛事"
-    if not words or len(words) > 9 or any(w.score < .8 for w in words):
+    if gallery:
+        # A countdown and its ticket badge can share the top of the title crop.
+        words = [w for w in words if w.y >= top or not re.fullmatch(r"\d+天\d+小时|\d+小时\d+分|\d+分\d+秒|A?\d|A", w.text)]
+    if not words:
         return None
     first = words[0]
+    if gallery and vehicles:
+        # A wrapped model suffix may sit just below the title band.
+        tail = area[0], area[3], area[2], first.y + 1.55 * first.height
+        words.extend(w for w in ev.region(tail, .7) if .7 * first.height <= w.height <= 1.55 * first.height
+                     and re.fullmatch(r"[A-Za-z0-9 .'/&()-]+", w.text))
+    if len(words) > 9 or any(w.score < .8 for w in words):
+        return None
     lines = [[]]
     for word in words:
         if lines[-1] and abs(word.y - lines[-1][0].y) > .4 * first.height:
@@ -79,7 +94,8 @@ def _heading(ev, layout, *, gallery, ranking, vehicles, car_name):
     text = [_line(line) for line in lines]
     if not all(text):
         return None
-    match = re.fullmatch(prefix + r":([^\u3400-\u9fff]+)", "".join(text))
+    prefix = "巅峰赛事:" if ranking else screen.HUNT_PREFIX + ":?"
+    match = re.fullmatch(prefix + r"([^\u3400-\u9fff]+)", "".join(text))
     if not match or not re.search("[A-Za-z]", match[1]):
         return None
     name = screen.identify(match[1], vehicles) if vehicles else match[1]
@@ -93,7 +109,7 @@ def _gallery_name(rows, frame, ranking, vehicles, car_name):
     ev = Evidence.for_frame(rows, frame)
     subtitle = layout.bounds_ltrb_to_canvas((45, 242, 815, 358), "left", v_anchor="center")
     if ranking:
-        if ev.unique(subtitle, {"寻车竞赛"}, .85) is None or "寻车赛事活动规则" in ev.all_text:
+        if ev.unique(subtitle, {"寻车竞赛"}, .85) is None or any(p in ev.all_text for p in _HUNT_RULES):
             return None
     elif "巅峰赛事" in ev.all_text or "寻车竞赛" in ev.all_text:
         return None
@@ -104,13 +120,13 @@ def hunt_gallery_title(obs: Observation, *, ranking=False, car_name=None, vehicl
                        read_line=None, read_part=None) -> str | None:
     """Identify the selected gallery heading. No entry, ticket or spending permission."""
     if (obs.frame is None or not obs.complete or obs.ocr_reused
-            or not any(p in obs.text for p in ("巅峰赛事", "寻车赛事"))
+            or not any(p in obs.text for p in ("巅峰赛事", *screen.HUNT_TITLES))
             or not obs.word("精选奖励", (978, 138, 1265, 295), anchor="right", v_anchor="center")
             or _blocked(obs.frame, obs.rows) or "排名奖励" in obs.text):
         return None
     if ranking != ("巅峰赛事" in obs.text):
         return None
-    if ranking and "寻车赛事活动规则" in obs.text:
+    if ranking and any(p in obs.text for p in _HUNT_RULES):
         return None
     name = _gallery_name(obs.rows, obs.frame, ranking, vehicles, None)
     if name:
@@ -152,7 +168,7 @@ def _prize_rows(obs, layout, read_line):
                     if abs(t.y-amount.y) <= 22 and re.fullmatch(r"前(?:[1-9]\d?|100)%", t.text)):
             continue
         if not only(p for p in obs.evidence.region(packs, .85)
-                    if abs(p.y-amount.y) <= 17 and p.text == "寻车赛事包"):
+                    if abs(p.y-amount.y) <= 17 and p.text in _HUNT_PACKS):
             continue
         if len(list(obs.evidence.region((x-7, y+3, x+w+55, y+h+2), 0))) == 1:
             explained.append(row)
@@ -239,6 +255,6 @@ def hunt_rank_hub(obs: Observation, *, car_name=None, vehicles=(), read_line=Non
         return HuntRank(name, "unknown")
     packs = layout.bounds_ltrb_to_canvas((620, 230, 890, 622), "right", v_anchor="center")
     if status == "new" and not explained and not any(
-            word.text == "寻车赛事包" for word in obs.evidence.region(packs, .85)):
+            word.text in _HUNT_PACKS for word in obs.evidence.region(packs, .85)):
         return HuntRank(name, "unknown")
     return HuntRank(name, status, explained)

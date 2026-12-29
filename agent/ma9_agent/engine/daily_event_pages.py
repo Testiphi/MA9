@@ -43,7 +43,7 @@ _PASS_LOCK_RE = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通�
 _REFILL_OVERLAY_RE = re.compile(r"补充票券|补满票券|购买票券|补充活动票")
 _CUP_TITLE_RE = re.compile(r"([DCBAS])级杯")
 _EVENT_GARAGE_MARKERS = (
-    "寻车赛事",
+    *screen.HUNT_TITLES,
     "试驾赛事",
     "惊艳亮相",
     "条件赛",
@@ -157,7 +157,7 @@ def condition_event_hub(
 ) -> PageRead | None:
     """Declarative reader for Daily Condition Event hubs (e.g. PS Dragon dual-condition cards)."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
-            or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or "寻车赛事" in obs.text
+            or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or any(p in obs.text for p in screen.HUNT_TITLES)
             or "精选奖励" in obs.text or "排名奖励" in obs.text and "单人奖励" not in obs.text
             or obs.once(_result).confirmed
             or _REFILL_OVERLAY_RE.search(obs.text)):
@@ -233,15 +233,15 @@ def daily_hunt_hub(
         rank = hunt_rank_hub(obs, vehicles=veh, read_line=read_line, read_part=read_part)
         if rank is None:
             return None
-    elif "寻车赛事" not in obs.text or "排名奖励" in obs.text:
+    elif not any(p in obs.text for p in screen.HUNT_TITLES) or "排名奖励" in obs.text:
         return None
     car_title = rank.car_title if rank else read_hunt_title(obs.frame, obs.rows, veh, read_part=read_part)
     if not car_title:
         layout = layout_of_frame(obs.frame)
         hdr = read_header_text(obs.rows, _uw_left_rect(layout, (37, 112, 978, 178), v_anchor="top"),
                                0.75, left_aligned=True)
-        m = re.fullmatch(r"寻车赛事[:：]?(.+)", hdr)
-        if not m or re.search(r"[\u3400-\u9fff]", m.group(1)):
+        m = re.fullmatch(screen.HUNT_PREFIX + r":?([^\u3400-\u9fff]+)", hdr)
+        if veh or not m or not re.search("[A-Za-z]", m[1]):
             return None
         car_title = m.group(1).strip()
 
@@ -345,7 +345,7 @@ def daily_cups_hub(
 ) -> PageRead | None:
     """Declarative reader for Daily Class Cup hubs (``D/C/B/A/S级杯``)."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
-            or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or "寻车赛事" in obs.text
+            or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or any(p in obs.text for p in screen.HUNT_TITLES)
             or "精选奖励" in obs.text or obs.once(_result).confirmed
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
@@ -472,11 +472,10 @@ def match_gallery_daily_entry(
         return None
     layout = layout_of_frame(obs.frame)
     hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
-    if not hdr or ("巅峰赛事" in hdr or "寻车竞赛" in obs.text or "巅峰赛" in obs.text
-                   or "专属排名赛事" in obs.text) and not ranking:
+    if not ranking and any(p in obs.text for p in ("寻车竞赛", "巅峰赛", "专属排名赛事")):
         return None
     title = None
-    if ranking or (vehicles and (car_name is not None or hunt_any)):
+    if ranking or car_name is not None or hunt_any:
         title = hunt_gallery_title(obs, ranking=ranking, car_name=car_name, vehicles=vehicles,
                                    read_line=read_line, read_part=read_part)
         if not title:
@@ -491,23 +490,11 @@ def match_gallery_daily_entry(
                 return None
         elif found_grade != cup_grade.upper():
             return None
-    elif car_name is not None or hunt_any:
-        found_car = screen.event_title(list(obs.rows), vehicles, gallery=True, frame=obs.frame) if vehicles else None
-        if found_car in tuple(screen.GRADES):
-            found_car = None
-        if not found_car and "寻车赛事" in hdr:
-            candidate = hdr.split(":", 1)[-1].split("：", 1)[-1]
-            if candidate and not re.search(r"[\u3400-\u9fff]", candidate):
-                found_car = candidate
-        if not found_car:
+    else:
+        left, top, right, _ = screen.event_heading_bounds(layout, True)
+        desc = screen.text_in(obs.rows, (left, top, right, layout.y_to_canvas(420, "center")))
+        if is_excluded_condition_title(hdr, desc) or (keyword is not None and screen.compact(keyword) not in hdr):
             return None
-        if car_name is not None and screen.key(found_car) != screen.key(car_name):
-            return None
-    elif keyword is not None:
-        if is_excluded_condition_title(hdr) or screen.compact(keyword) not in hdr:
-            return None
-    elif is_excluded_condition_title(hdr):
-        return None
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
     if btn is not None and title:
         return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
