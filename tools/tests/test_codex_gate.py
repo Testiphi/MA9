@@ -112,6 +112,42 @@ class Ownership(Repository):
 
 
 class StaticScan(Repository):
+    def test_fixed_chinese_copy_slices(self):
+        self.write("agent/a.py", "CAPTION = '试驾赛事'\n")
+        self.commit()
+        for expr in ("_TRIAL_INTRO[:-1]", "CAPTION[: -2]", "'试驾赛事'[:-1]"):
+            with self.subTest(expr=expr):
+                self.write("agent/a.py", f"CAPTION = '试驾赛事'\nmatched = text == {expr}\n")
+                self.gate(error="fixed Chinese copy slice")
+
+    def test_exact_screen_word_count(self):
+        for code in ("ok = len(words) == len(rows)", "ok = (len(matched_rows)\n == len(obs.evidence.words))",
+                     "def check():\n    if len(words) != len(rows) or unsafe:\n        return None"):
+            with self.subTest(code=code):
+                self.write("agent/new.py", code)
+                self.gate(error="exact screen word count")
+
+    def test_only_length_operator_changed(self):
+        code = "ok = (len(risk_words)\n      <= len(rows))\n"
+        self.write("agent/a.py", code)
+        self.commit()
+        self.write("agent/a.py", code.replace("<=", "=="))
+        self.gate(error="exact screen word count")
+
+    def test_whitelist_rules_ignore_old_lines_tests_and_normal_operations(self):
+        old = "prefix = _TRIAL_INTRO[:-1]\nok = len(words) == len(rows)\n"
+        self.write("agent/a.py", old)
+        self.commit()
+        self.write("agent/a.py", old + "TEXT = 'abc'\nDATA = (1, 2, 3)\n"
+                   "items = rows[:-1], DATA[:-2], TEXT[:-1], _TRIAL_INTRO[-1], _TRIAL_INTRO[:-3]\n"
+                   "ok = len(words) <= len(rows) and len(items) == len(rows)\n"
+                   "aligned = len(local_words) == len(local_rows)\n"
+                   "different = len(words) != len(rows)\n# _TRIAL_INTRO[:-2]\n"
+                   "example = 'len(words) == len(rows)'\n")
+        self.write("agent/tests/example.py", old)
+        self.write("agent/test_example.py", old)
+        self.gate()
+
     def test_image_hashes(self):
         for code in ("hashlib.sha256(frame.tobytes())", "md5(pixels)", "hashlib.new('md5', img)"):
             with self.subTest(code=code):

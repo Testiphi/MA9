@@ -121,12 +121,65 @@ def bypass(line):
     return False
 
 
+def screen_whitelists(path, tree, added):
+    # Resolve local constants first. Imported copy such as _TRIAL_INTRO has no local value.
+    constants = {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id.isupper():
+                    constants[target.id] = stmt.value
+
+    def chinese_copy(expr):
+        name = getattr(expr, "id", getattr(expr, "attr", ""))
+        if isinstance(expr, ast.Name) and name in constants:
+            expr = constants[name]
+        elif re.fullmatch(r"(?:[A-Z0-9_]*_)?(?:INTRO|TEXT|COPY|TITLE|LABEL|PROMPT|DESC|MESSAGE)", name):
+            return True
+        return isinstance(expr, ast.Constant) and re.search(r"[\u3400-\u9fff]", str(expr.value))
+
+    def length_of(expr):
+        if not isinstance(expr, ast.Call) or getattr(expr.func, "id", None) != "len" or len(expr.args) != 1:
+            return None
+        arg = expr.args[0]
+        name = getattr(arg, "id", getattr(arg, "attr", ""))
+        if re.fullmatch(r"(?:(?:all|full|screen|risk|ocr)_)*words", name):
+            return "words"
+        if re.fullmatch(r"(?:\w+_)?rows", name):
+            return "rows"
+
+    # A mismatch followed by an early rejection enforces the same equality.
+    rejected = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and isinstance(node.body[0], ast.Return):
+            result = node.body[0].value
+            if result is None or (isinstance(result, ast.Constant) and result.value in (None, False)):
+                test = node.test
+                disjunction = isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or)
+                rejected.update(test.values if disjunction else [test])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            if (not added.isdisjoint(range(node.lineno, node.end_lineno + 1))
+                    and ast.unparse(node.slice) in (":-1", ":-2") and chinese_copy(node.value)):
+                raise ValueError(f"{path}:{node.lineno}: fixed Chinese copy slice")
+        if isinstance(node, ast.Compare):
+            left = node.left
+            for op, right in zip(node.ops, node.comparators):
+                equality = isinstance(op, ast.Eq) or (isinstance(op, ast.NotEq) and node in rejected)
+                if equality and not added.isdisjoint(range(left.lineno, right.end_lineno + 1)):
+                    if {length_of(left), length_of(right)} == {"words", "rows"}:
+                        raise ValueError(f"{path}:{left.lineno}: exact screen word count")
+                left = right
+
+
 def python_expressions(path, source, lines, added):
     """Check complete expressions even when only one argument changed."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return False
+    screen_whitelists(path, tree, added)
     agent = path.startswith("agent/")
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Call, ast.Compare, ast.Tuple, ast.List)):
