@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+import json
+import os
+from pathlib import Path
+import time
+from tempfile import NamedTemporaryFile
+from typing import Sequence
 
 from .policy import candidate_keys
 from .types import CarCandidate, PolicyAction, ScanSummary
@@ -22,34 +27,136 @@ class ColumnBookmark:
     candidate: CarCandidate | None = None
 
 
-class EventColumnMemory:
-    """In-memory per-event bookmark table (never shared across distinct events)."""
+_MINUTES = dict(D=5, C=15, B=30, A=60, S=120)
+_TANKS = dict(D=6, C=5, B=4, A=3, S=3)
 
-    def __init__(self) -> None:
-        self._bookmarks: dict[str, list[ColumnBookmark]] = {}
-        self._last: dict[str, ColumnBookmark] = {}
+
+class EventColumnMemory:
+    """Store only hints. Project a fresh ranking on each visit, never a tap."""
+
+    def __init__(self, path=None, *, data_root=None):
+        if isinstance(data_root, (str, os.PathLike)):
+            path = Path(data_root) / "config" / "column_bookmarks.json"
+        self.path = Path(path) if path else None
+        self.width, self.height = 1280, 720
+        self.catalog, self.events = {}, {}
+        self.refresh()
+
+    def refresh(self):
+        if not self.path:
+            return
+        try:
+            doc = json.loads(self.path.read_text("utf8"))
+            if type(doc["version"]) is not int or doc["version"] != 1 or not isinstance(doc["events"], dict):
+                raise ValueError
+            events = dict(list(doc["events"].items())[-64:])
+            for key, rows in events.items():
+                if key.startswith("classic:"):
+                    if (not isinstance(rows["model"], str) or rows["league"] != key[8:]
+                            or any(type(rows[k]) is not int for k in ("page", "rating"))):
+                        raise ValueError
+                    continue
+                if not isinstance(rows, list):
+                    raise ValueError
+                for row in rows:
+                    self._decode(key, row)
+            self.events = events
+        except FileNotFoundError:
+            self.events = {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            self.path = None
+
+    def _save(self, key, rows):
+        self.events.pop(key, None)
+        if rows:
+            self.events[key] = rows
+        while len(self.events) > 64:
+            self.events.pop(next(iter(self.events)))
+        if not self.path:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = None
+            try:
+                with NamedTemporaryFile("w", dir=self.path.parent, suffix=".tmp", delete=False, encoding="utf8") as f:
+                    tmp = Path(f.name)
+                    json.dump(dict(version=1, events=self.events), f, ensure_ascii=False)
+                os.replace(tmp, self.path)
+            finally:
+                if tmp:
+                    tmp.unlink(missing_ok=True)
+        except (OSError, ValueError, TypeError):
+            self.path = None
+
+    def viewport(self, frame, reader):
+        self.height, self.width = frame.shape[:2]
+        self.catalog = reader.catalog if isinstance(getattr(reader, "catalog", None), dict) else {}
+
+    @staticmethod
+    def _fuel(row):
+        elapsed = max(0, time.time() - row["updated_at"])
+        units = int(elapsed // (60 * _MINUTES.get(row["grade"], 120)))
+        return min(row["fuel_capacity"], row["fuel_remaining"] + units)
+
+    def _decode(self, key, row):
+        x, y, w = (row[k] for k in ("col_x_norm", "row_y_norm", "col_w_norm"))
+        if (not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1)
+                or type(row["swipes_from_origin"]) is not int or row["swipes_from_origin"] < 0
+                or type(row["survey_complete"]) is not bool or type(row["regulated"]) is not bool
+                or any(row[k] is not None and not isinstance(row[k], str) for k in ("grade", "tier", "title", "vehicle_id"))
+                or type(row["updated_at"]) not in (float, int) or not 0 <= row["updated_at"] < float("inf")
+                or any(type(row[k]) is not int for k in ("fuel_capacity", "fuel_remaining"))
+                or not 0 <= row["fuel_remaining"] <= row["fuel_capacity"]
+                or any(row[k] is not None and type(row[k]) is not int
+                       for k in ("score", "max_score", "stars", "max_stars"))):
+            raise ValueError
+        point, width = (round(x*self.width), round(y*self.height)), round(w*self.width)
+        fuel = self._fuel(row)
+        car = CarCandidate(row["vehicle_id"], row["title"], row["score"], row["max_score"], fuel,
+                           row["fuel_capacity"], row["stars"], row["max_stars"], point, (0, 0, width, 0),
+                           fuel > 0, False, tier=row["tier"], regulated=row["regulated"])
+        keys = candidate_keys(car)
+        if not keys or sorted(keys) != row["car_keys"]:
+            raise ValueError
+        return ColumnBookmark(key, keys, row["swipes_from_origin"], *point, width, row["survey_complete"], car)
+
+    def _encode(self, key, car, offset, complete):
+        grade = car.tier if car.tier in _MINUTES else self.catalog.get(car.vehicle_id, {}).get("class")
+        updated = time.time()
+        if car.fuel == 0:
+            # Repeated empty scans must not postpone a predicted refill indefinitely.
+            updated = next((r["updated_at"] for r in self.events.get(key, ())
+                            if not self._fuel(r) and candidate_keys(car).intersection(r["car_keys"])), updated)
+        return dict(car_keys=sorted(candidate_keys(car)), vehicle_id=car.vehicle_id, title=car.title,
+                    score=car.score, max_score=car.max_score, stars=car.stars, max_stars=car.max_stars,
+                    tier=car.tier, grade=grade, regulated=car.regulated, swipes_from_origin=max(0, int(offset)),
+                    survey_complete=complete, col_x_norm=car.point[0]/self.width, row_y_norm=car.point[1]/self.height,
+                    col_w_norm=car.box[2]/self.width, fuel_remaining=car.fuel, updated_at=updated,
+                    fuel_capacity=max(car.fuel, car.capacity or _TANKS.get(grade, 3)))
 
     def offset(self, event_key, snap):
         if snap.at_left_edge:
             return 0
-        last = self._last.get(event_key)
-        if last and any(last.car_keys & candidate_keys(c) and abs(c.point[0]-last.col_x) <= 14
-                        and abs(c.point[1]-last.row_y) <= 14 for c in snap.candidates_seen):
-            return last.swipes_from_origin
-        return None
+        hints = (self._decode(event_key, r) for r in self.events.get(event_key, ()))
+        offsets = {b.swipes_from_origin for b in hints if any(
+            b.car_keys & candidate_keys(c) and abs(c.point[0]-b.col_x) <= 14 and abs(c.point[1]-b.row_y) <= 14
+            for c in snap.candidates_seen)}
+        return offsets.pop() if len(offsets) == 1 else None
 
-    def get(self, event_key: str) -> ColumnBookmark | None:
-        rows = self._bookmarks.get(event_key)
-        return rows[0] if rows else None
+    def get(self, event_key):
+        rows = self.events.get(event_key, ())
+        row = next((r for r in rows if self._fuel(r)), rows[0] if rows else None)
+        return self._decode(event_key, row) if row else None
+
+    def tracked_keys(self, key, ledger=None):
+        """A dated observation supersedes the host's permanent drained flag."""
+        self.reconcile_trial(ledger)
+        return {k for row in self.events.get(key, ()) for k in row["car_keys"]}
 
     def target(self, event_key, policy, skipped):
-        """Rank hints with today's constraints. Only a live card may authorize a tap."""
-        self.invalidate_car(set(getattr(policy, "drained_ids", ())) | skipped, event_key=event_key)
-        first = self.get(event_key)
-        if not first or not first.survey_complete:
-            return first
-        rows = self._bookmarks[event_key]
-        pool = [b.candidate for b in rows if policy.is_eligible(b.candidate)]
+        excluded = set(getattr(policy, "drained_ids", ())) | skipped
+        rows = [self._decode(event_key, r) for r in self.events.get(event_key, ())]
+        pool = [b.candidate for b in rows if not excluded.intersection(b.car_keys) and policy.is_eligible(b.candidate)]
         if pool:
             action, best, _ = policy.decide(pool, ScanSummary(0, True, True, True, 0, candidates_seen=tuple(pool)))
             if action is PolicyAction.PICK:
@@ -57,39 +164,138 @@ class EventColumnMemory:
         return None
 
     def save_survey(self, event_key, policy, selected, offset, summary, positions):
-        self.invalidate(event_key)
         complete = summary.swept_to_end and not summary.uncertain_count
-        for car in reversed(summary.candidates_seen):
+        selected_keys = candidate_keys(selected) if selected else frozenset()
+        pool = [c for c in summary.candidates_seen if candidate_keys(c) in positions
+                and not candidate_keys(c) & selected_keys
+                and (policy.is_eligible(c) or c.fuel == 0 and c.reason in ("empty", "no_fuel"))]
+        rows = [self._encode(event_key, selected, offset, complete)] if selected_keys else []
+        while pool:
+            _, best, _ = policy.decide(pool, ScanSummary(0, True, True, True, 0, candidates_seen=tuple(pool)))
+            car = best or pool[0]
+            rows.append(self._encode(event_key, car, positions[candidate_keys(car)], complete))
+            pool.remove(car)
+        if not complete:
+            known = {k for r in rows for k in r["car_keys"]}
+            rows.extend(r for r in self.events.get(event_key, ()) if not known.intersection(r["car_keys"]))
+        self._save(event_key, rows)
+
+    def remember(self, event_key, candidate, swipes_from_origin, *, survey_complete=False):
+        if not event_key or not candidate or not (keys := candidate_keys(candidate)):
+            return
+        row = self._encode(event_key, candidate, swipes_from_origin, survey_complete)
+        rows = self.events.get(event_key, [])
+        for i, prior in enumerate(rows):
+            if keys.intersection(prior["car_keys"]):
+                rows[i] = row
+                break
+        else:
+            rows.insert(0, row)
+        self._save(event_key, rows)
+
+    def cooling(self, key):
+        return tuple(k for row in self.events.get(key, ()) if not self._fuel(row) for k in row["car_keys"])
+
+    def observe(self, key, cars):
+        changed = False
+        for car in cars:
+            if car.uncertain or type(car.fuel) is not int or car.reason == "locked_or_upgrade":
+                continue
             keys = candidate_keys(car)
-            if keys in positions and policy.is_eligible(car):
-                self.remember(event_key, car, positions[keys], survey_complete=complete)
-        self.remember(event_key, selected, offset, survey_complete=complete)
+            for row in self.events.get(key, ()):
+                if (not keys.isdisjoint(row["car_keys"]) and
+                        (self._fuel(row) != car.fuel or car.capacity and car.capacity != row["fuel_capacity"])):
+                    row.update(fuel_remaining=car.fuel, fuel_capacity=car.capacity or max(car.fuel, row["fuel_capacity"]),
+                               updated_at=time.time())
+                    changed = True
+        if changed:
+            self._save(key, self.events[key])
+        return changed
 
-    def remember(self, event_key: str, candidate: CarCandidate, swipes_from_origin: int, *, survey_complete=False) -> None:
-        if not event_key or candidate is None:
+    def consume(self, keys, fuel, tank=None, at=None):
+        if type(fuel) is not int or fuel < 1:
             return
-        keys = frozenset(candidate_keys(candidate))
-        if not keys:
-            return
-        self.invalidate_car(keys, event_key=event_key)
-        bookmark = ColumnBookmark(event_key, keys, max(0, int(swipes_from_origin)), *candidate.point,
-                                  max(140, candidate.box[2]), survey_complete, candidate)
-        self._bookmarks.setdefault(event_key, []).insert(0, bookmark)
-        self._last[event_key] = bookmark
+        self.refresh()
+        changed = None
+        for key, rows in self.events.items():
+            if key.startswith("classic:"):
+                continue
+            for r in rows:
+                if keys.intersection(r["car_keys"]) and (not at or r["updated_at"] <= at):
+                    r.update(fuel_remaining=fuel-1, fuel_capacity=tank or max(fuel, r["fuel_capacity"]),
+                             updated_at=at or time.time())
+                    changed = key
+                    break
+        if changed:
+            self._save(changed, self.events[changed])
 
-    def invalidate(self, event_key: str) -> None:
-        if event_key:
-            self._bookmarks.pop(event_key, None)
-            self._last.pop(event_key, None)
+    def invalidate(self, event_key):
+        self._save(event_key, [])
 
-    def invalidate_car(self, car_keys: Iterable[str], *, event_key: str | None = None) -> None:
-        target = set(car_keys)
-        if not target:
+    def invalidate_car(self, car_keys, *, event_key=None):
+        for key in [event_key] if event_key else list(self.events):
+            if not key.startswith("classic:"):
+                self._save(key, [r for r in self.events.get(key, ()) if set(car_keys).isdisjoint(r["car_keys"])])
+
+    def trial_pending(self, key, ledger, session, car, candidate):
+        rows = self.events.get(key)
+        if rows and isinstance(ledger.entries, dict) and isinstance(session, str):
+            rows[0]["pending"] = [max(ledger.entries, default=0)+1, session, car, sorted(candidate_keys(candidate))]
+            self._save(key, rows)
+
+    def reconcile_trial(self, ledger):
+        from ..ledger import BOOKED
+        self.refresh()
+        if not ledger:
             return
-        keys_to_check = [event_key] if event_key else list(self._bookmarks)
-        for ev in keys_to_check:
-            if ev in self._bookmarks:
-                self._bookmarks[ev] = [b for b in self._bookmarks[ev] if b.car_keys.isdisjoint(target)]
+        for key, rows in list(self.events.items()):
+            if not key.startswith("series.trial:") or not rows:
+                continue
+            pending = rows[0].get("pending")
+            if not isinstance(pending, list) or len(pending) != 4 or type(pending[0]) is not int:
+                continue
+            number, session, car, keys = pending
+            if not any(r["car_keys"] == keys for r in rows):
+                continue
+            entry = ledger.entries.get(number)
+            if (entry and entry.phase == BOOKED and entry.job == "series.trial"
+                    and entry.facts.get("session") == session and isinstance(car, (tuple, list)) and len(car) == 4
+                    and json.dumps(entry.facts.get("car")) == json.dumps(car)):
+                del rows[0]["pending"]
+                self._save(key, rows)
+                self.consume(set(keys), car[3], car[2], getattr(entry, "opened", None))
+
+    def classic(self, league, selected=None):
+        key = "classic:" + league
+        if selected is None:
+            return self.events.get(key)
+        perf, page = selected.get("performance") or {}, selected.get("page")
+        if (selected.get("status") == "selected_ready" and selected.get("owned_anchor")
+                and selected["league"] == league and type(page) is int and page > 0
+                and perf.get("model") and type(perf.get("rating")) is int
+                and not selected["card"].get("is_event_free_try") and (selected["detail"].get("fuel_cur") or 0) > 0):
+            self.refresh()
+            self._save(key, dict(league=league, page=page, model=perf["model"], rating=perf["rating"]))
+        return selected
+
+
+def jump_plan(pages, planner):
+    """Plan one long flick in the normal garage lane. The driver still validates and settles it."""
+    def plan(frame, direction, wide):
+        from ...viewport import layout_of_frame
+        from ..canvas_gestures import garage_gutter
+        layout = layout_of_frame(frame)
+        if planner:
+            (_, y), _, _ = planner(frame, direction, wide)
+        else:
+            from ...vehicle_screen import detect_cards
+            y = garage_gutter(layout, detect_cards(frame))
+        margin = round(layout.active_width * .09)
+        left = max(layout.active_left, layout.safe_inset_left) + margin
+        right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right) - margin
+        a, b = (right, left) if direction == "next" else (left, right)
+        return (a, y), (b, y), max(200, round(420 / pages ** .6))
+    return plan
 
 
 def match_in_columns(
@@ -103,8 +309,8 @@ def match_in_columns(
     Returns ``(candidate, zone)`` where ``zone`` is ``"same_col"``, ``"adjacent_col"``,
     ``"adjacent_viewport"``, or ``""`` when no verified match is present.
     """
-    col_tol = max(110, round(bookmark.col_width * 0.65))
-    adj_tol = max(320, round(bookmark.col_width * 1.85))
+    col_tol = round(bookmark.col_width * 0.65)
+    adj_tol = round(bookmark.col_width * 1.65)
     matches: list[tuple[int, int, CarCandidate, str]] = []
     for cand in visible:
         if cand.uncertain or not bookmark.car_keys.intersection(candidate_keys(cand)):

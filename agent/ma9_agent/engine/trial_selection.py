@@ -20,7 +20,6 @@ from .car_picker import (
     PickerStatus,
     TrialCarPolicy,
     TrialCardReader,
-    candidate_keys,
     is_trial_left_origin,
     trial_swipe_points,
 )
@@ -103,7 +102,8 @@ def _open_trial_garage(host: Any) -> Selection | None:
 def _trial_memory(host, key):
     session = host.gateway.purse.session
     if getattr(host, "_trial_memory_session", None) != session or not hasattr(host, "_trial_memory"):
-        host._trial_memory_session, host._trial_memory = session, EventColumnMemory()
+        host._trial_memory_session, host._trial_memory = session, EventColumnMemory(data_root=getattr(host, "data_root", None))
+    host._trial_memory.reconcile_trial(host.ledger)
     pending = getattr(host, "_trial_last_fuel", None)
     host._trial_last_fuel = None
     if pending:
@@ -111,7 +111,7 @@ def _trial_memory(host, key):
         entry = host.ledger.entries.get(expected)
         if (previous == key and entry and entry.phase == BOOKED and entry.job == "series.trial"
                 and entry.facts.get("session") == session and entry.facts.get("car") == car):
-            host._trial_memory.invalidate_car(keys, event_key=key)
+            host._trial_memory.consume(keys, car.fuel, car.tank)
     return host._trial_memory
 
 
@@ -165,8 +165,7 @@ def choose_trial_car(
     res = picker.pick()
     if res.status is PickerStatus.READY and res.car is not None and res.candidate is not None:
         cand = res.candidate
-        if res.car.fuel == 1:
-            host._trial_last_fuel = max(host.ledger.entries, default=0)+1, key, res.car, candidate_keys(cand)
+        host._trial_memory.trial_pending(key, host.ledger, host.gateway.purse.session, res.car, cand)
         score = res.car.score or cand.score
         max_score = cand.max_score
         weak = bool(

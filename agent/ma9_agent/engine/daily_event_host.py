@@ -170,7 +170,7 @@ class DailyEventHost:
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
-    _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
+    _column_memory: EventColumnMemory = field(init=False)
     _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
@@ -178,6 +178,7 @@ class DailyEventHost:
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
+        self._column_memory = EventColumnMemory(data_root=self.host.data_root)
         self.condition_rotation = (ConditionRotation(self.completed_condition_events, self.exhausted_condition_events,
                                                      screen.compact(self.condition_keyword or "").upper(),
                                                      rules=load_live_events(self.host.root, self.host.data_root))
@@ -345,18 +346,21 @@ class DailyEventHost:
         return policy, CardReader(self.host.root)
 
     def _event_memory_key(self, run: Run) -> str:
-        if self.mode_key == "daily.condition":
-            ident = getattr(getattr(run, "memo", None), "event_identity", "") or ""
-            return f"daily.condition:{ident}" if ident else ""
+        memo = getattr(run, "memo", None)
+        ident = getattr(memo, "event_identity", None) or getattr(memo, "event_title", None)
         if self.mode_key == "daily.cups":
-            grade = getattr(getattr(run, "memo", None), "grade", None) or self.cup_grade or "cups"
-            return f"daily.cups:{grade}"
-        if self.mode_key in ("daily.hunt", "daily.hunt_native"):
-            return f"{self.mode_key}:{self.hunt_car or self.event_arg or 'hunt'}"
-        return self.mode_key
+            grade = getattr(memo, "grade", None) or self.cup_grade
+            goals = tuple(g.car for g in getattr(memo, "before_goals", ()))
+            ident = (grade, ident, getattr(memo, "rotation_track", None), goals)
+        elif self.mode_key in ("daily.hunt", "daily.hunt_native"):
+            ident = ident or getattr(memo, "car_title", None) or self.hunt_session.title or self.hunt_car
+            return f"{self.mode_key}:{self.event_arg}:{ident}" if ident else ""
+        return f"{self.mode_key}:{ident}" if ident else ""
 
     def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
         self.last_error_facts = {}
+        key = self._event_memory_key(run)
+        self._drained.difference_update(self._column_memory.tracked_keys(key, getattr(self.host, "ledger", None)))
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         policy = events.apply_policy(policy, events.daily(self), self.host)
         scroller = GarageScrollDriver(
@@ -374,7 +378,7 @@ class DailyEventHost:
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
-            column_memory=self._column_memory, event_key=self._event_memory_key(run),
+            column_memory=self._column_memory, event_key=key,
         )
         self.host.observer.invalidate_cache()
         picked = picker.pick(run)
@@ -448,12 +452,14 @@ class DailyEventHost:
         car_key = canonical_car_key(title)
         if car_key:
             fuel_before = detail.get("fuel")
+            self._column_memory.consume({car_key}, fuel_before, detail.get("tank"))
             if fuel_before == 1:
                 self._drained.add(car_key)
             elif type(fuel_before) is int and fuel_before > 1:
                 self._drained.discard(car_key)
         if self.mode_key == "daily.cups" and rec.cup_win is False and title:
             self.skipped_cup_cars.add(title)
+        self._fuel_skipped.clear()
         if self.hunt_session:
             self.hunt_session.settled(self, out_facts, rec, _parse_race_time_ms(out_facts.get("race_time")))
         if callable(self.on_progress):

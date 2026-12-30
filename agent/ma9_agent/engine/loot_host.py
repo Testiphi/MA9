@@ -134,12 +134,13 @@ class LootHost:
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
-    _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
+    _column_memory: EventColumnMemory = field(init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
+        self._column_memory = EventColumnMemory(data_root=self.host.data_root)
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._card_reader = _LootCards(self.host.root, use_loot_templates=True)
@@ -191,6 +192,7 @@ class LootHost:
 
     def choose(self, run: Run) -> PickerResult:
         """Select a fuelled Daily Car Loot vehicle via ``CarPicker`` without pressing Start."""
+        self._drained.difference_update(self._column_memory.tracked_keys("daily.loot", getattr(self.host, "ledger", None)))
         self.last_error_facts = {}
         priority_ids, slot_order = _resolve_loot_policy_config(self.host, self.options)
         policy = _LootPolicy(
@@ -328,6 +330,7 @@ class LootHost:
         if not car_key:
             return
         fuel_before = detail.get("fuel")
+        self._column_memory.consume({car_key}, fuel_before, detail.get("tank"))
         if fuel_before == 1:
             self._drained.add(car_key)
         elif type(fuel_before) is int and fuel_before > 1:

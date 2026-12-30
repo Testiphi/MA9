@@ -375,11 +375,6 @@ def select_mp_car_smart(
 ) -> dict[str, Any]:
     """Select the best playable car with fuel across ``player_league`` down to BRONZE.
 
-    Selection order per league:
-      1. Optional fast reuse on the current viewport.
-      2. Configured priority order, then descending current rating.
-      3. Lower league fallback if allowed. Prefer >90%, then re-locate a known lower-rated car.
-
     Stops cleanly on the verified car detail screen (TouchDrive ON, fuel > 0,
     PLAY button confirmed, NOT Star-Up/Unlock). Never clicks Start Race.
     """
@@ -748,7 +743,10 @@ def select_mp_car_smart(
                             starts_race=False, league=league_label, attempts=attempts, star_up_skips=star_up_skips)
         return None
 
-    hint = None if direct else strat.get("_position_hint")
+    from .engine.car_picker.column_memory import EventColumnMemory
+    root = getattr(getattr(capture_fn, "__self__", context), "data_root", None)
+    positions = EventColumnMemory(data_root=root if not direct and strat.get("fuel_policy") != "rotate" else None)
+    hint = None if direct else strat.get("_position_hint") or positions.classic(player_league.label)
     if hint and exclusions.excludes(player_league.label, hint["model"]):
         hint = None
     # 0. Fast 0-swipe check on current viewport when already inside player_league
@@ -1090,7 +1088,7 @@ def select_mp_car_smart(
             if chosen is None and strat.get("_car_slots"):
                 chosen = numbered_search(target_league, prio_list)
             if isinstance(chosen, dict):
-                return {**chosen, "ordered_search": search_log, **position}
+                return positions.classic(player_league.label, {**chosen, "ordered_search": search_log, **position})
             if chosen == "ordered_anchor_unconfirmed" and allow_lower_fallback and int(target_league) > min_rank:
                 if selected_league(capture_fn(context)) is not None:
                     continue
@@ -1160,8 +1158,8 @@ def select_mp_car_smart(
                     league_lost = True
                     break
                 if isinstance(res, dict):
-                    return {**res, **position, "owned_anchor": bool(anchor.get("via_next_tab")
-                            and is_owned_filter_enabled_visual(frame))}
+                    res["owned_anchor"] = bool(anchor.get("via_next_tab") and is_owned_filter_enabled_visual(frame))
+                    return positions.classic(player_league.label, {**res, **position})
                 rejected_on_page = True
                 if not _norm_car_key(card.vehicle_title) and card.rating is not None:
                     local_nameless.add((page, card.rating))
