@@ -1,10 +1,12 @@
 """Offline v0.3.6 regression tests. No device, queue or real clock required."""
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -13,15 +15,19 @@ from ma9_agent import android_host, free_rewards, nav_index, navigation
 from ma9_agent.engine import bridge
 from ma9_agent.engine.car_picker.column_memory import EventColumnMemory
 from ma9_agent.engine.common_pages import receipt, reveal
-from ma9_agent.engine.evidence import PageCatalog, PageRead, PageSpec, Risk
+from ma9_agent.engine.evidence import Observation, PageCatalog, PageRead, PageSpec, Risk, assess_risk
 from ma9_agent.engine.fast_roi_probe import probe_plan_for
 from ma9_agent.engine.loot_pages import loot_hub
+from ma9_agent.engine.menu_evidence import _two_buttons, positive_spend_modal
 from ma9_agent.engine.nav import DEFAULT_NAV_GRAPH, EdgeKind
 from ma9_agent.engine.observer import Observer
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, MODAL_GUARD_ROIS
-from ma9_agent.viewport import layout_of_frame
+from ma9_agent.engine.portal_pages import _shop_surface
+from ma9_agent.screen_risk import store_grid
+from ma9_agent.viewport import capture_canvas, layout_of_frame
 from test_car_picker_column_memory import _cand
 from test_v026_track3_viewport_nav import word
+from tools.replay_android_ocr import AndroidReplayOcr
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -114,13 +120,11 @@ def test_foreground_can_take_four_seconds():
     assert report.status == "completed" and clock.now == 4
 
 
-@pytest.mark.parametrize("status", ["nav_stalled", "step_limit_stopped"])
-@pytest.mark.parametrize("label", ["", "确认购买", "¥30"])
-def test_queue_handoff_rechecks_live_risk(tmp_path, status, label):
+def _handoff(tmp_path, status, frame, rows, current):
     session = android_host.AndroidHostSession(ROOT, tmp_path)
     report = free_rewards.FreeRewardsReport("claim", status=status)
     exp = Mock()
-    exp.observe.return_value = canvas(), [word(label, 640, 340)] if label else [], nav_index.ScreenObservation("home.daily")
+    exp.observe.return_value = frame, rows, current
     with (patch.object(android_host, "NavExplorer", return_value=exp),
           patch("ma9_agent.engine.host.Host") as host, patch("ma9_agent.engine.nav.navigator.reset_portal") as reset,
           patch.object(free_rewards.FreeRewardsSession, "run_verified", return_value=report)):
@@ -128,10 +132,67 @@ def test_queue_handoff_rechecks_live_risk(tmp_path, status, label):
         result = session._run_free_rewards({}, 0.)
     reset.assert_called_once_with(host.return_value)
     assert result.report["navigation_status"] == status
+    return result
+
+
+@pytest.mark.parametrize("status", ["nav_stalled", "step_limit_stopped"])
+@pytest.mark.parametrize("label", ["", "确认购买", "¥30"])
+def test_queue_handoff_rechecks_live_risk(tmp_path, status, label):
+    rows = [word(label, 640, 340)] if label else []
+    result = _handoff(tmp_path, status, canvas(), rows, nav_index.ScreenObservation("home.daily"))
     assert result.ok == (not label)
     assert result.status == ("safety_stopped" if label else "completed")
     if not label:
         assert "安全跳过" in result.summary == result.report["summary"]
+
+
+def test_onnx_m124_pack_shelf_allows_exit_and_handoff(tmp_path):
+    path = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1/m124_stall1.png"
+    frame = capture_canvas(cv2.imread(str(path)))[0]
+    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT.parents[2]/"assets/resource/model/ocr"))
+    rows = tuple(ocr(frame))
+    obs = Observation(1, 0., frame, rows)
+    current = nav_index.identify_screen(frame, rows, root=ROOT)
+    assert current.node_id == "shop.packs" and store_grid(rows, frame=frame)
+    assert _two_buttons(frame, layout_of_frame(frame))
+    assert not positive_spend_modal(obs, exit_only=True) and not positive_spend_modal(obs)
+    explained = _shop_surface(obs)
+    assert explained and assess_risk(rows, frame).level >= Risk.OFFER
+    assert assess_risk(rows, frame, explained=explained).level == Risk.CLEAR
+    assert nav_index.control_allowed(frame, rows, (38, 28), shop_exit=True)
+    result = _handoff(tmp_path, "nav_stalled", frame, rows, current)
+    assert result.ok and result.status == "completed" and "安全跳过" in result.summary
+
+    # The same price label can only be explained inside a proven shelf.
+    for y, safe in ((580, True), (40, False)):
+        extra = (*rows, word("售价", 1020, y))
+        result = _handoff(tmp_path, "step_limit_stopped", frame, extra, current)
+        assert result.ok == safe
+        assert result.status == ("completed" if safe else "safety_stopped")
+    for cue in ("确认", "确定", "取消", "是否购买", "花费"):
+        prompt = replace(obs, rows=(*rows, word(cue, 640, 340)))
+        assert positive_spend_modal(prompt, exit_only=True), cue
+        assert not nav_index.control_allowed(frame, prompt.rows, (38, 28), shop_exit=True), cue
+    with patch("ma9_agent.popup_vision.modal_close_evidence", return_value=SimpleNamespace(candidate=True)):
+        assert positive_spend_modal(Observation(2, 0., frame, rows), exit_only=True)
+
+
+@pytest.mark.parametrize("caption", ["确认购买", "取消", "花费", ""])
+def test_shop_rail_never_overrides_a_centered_purchase_dialog(tmp_path, caption):
+    frame = canvas()
+    frame[460:524, 300:585] = 245
+    frame[460:524, 695:980] = (15, 230, 180)
+    rows = [word(label, 110, 130+i*100) for i, label in enumerate(("卡牌包", "传奇商店", "货币"))]
+    rows.append(word("￥65", 640, 330))
+    if caption:
+        rows.append(word(caption, 450, 490))
+    obs = Observation(1, 0., frame, tuple(rows))
+    assert store_grid(rows, frame=frame) and _two_buttons(frame, layout_of_frame(frame))
+    assert positive_spend_modal(obs, exit_only=True) and positive_spend_modal(obs)
+    assert not _shop_surface(obs)
+    assert not nav_index.control_allowed(frame, rows, (38, 28), shop_exit=True)
+    result = _handoff(tmp_path, "nav_stalled", frame, rows, nav_index.ScreenObservation("shop.packs"))
+    assert not result.ok and result.status == "safety_stopped"
 
 
 @pytest.mark.parametrize("source", ["car.detail", "mp.classic_lobby"])

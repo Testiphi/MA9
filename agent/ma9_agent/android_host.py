@@ -1442,6 +1442,7 @@ class AndroidHostSession:
             rep = session.report
             rep.status = "nav_stalled"
         rep_status = rep.status
+        stalled = rep_status in ("nav_stalled", "step_limit_stopped")
         if mode == "inspect":
             summary = f"只读巡检完成，未执行领取{hold_note}" if rep_status == "completed" else "未确认返回主页，已停止巡检"
         else:
@@ -1451,21 +1452,22 @@ class AndroidHostSession:
             if "pass" in targets:
                 parts.append(f"通行证 {int(rep.legend_pass_claimed)}")
             counts = " · ".join(parts) + hold_note
-            if rep_status in ("nav_stalled", "step_limit_stopped"):
-                summary = f"导航受阻已安全终止（{counts}）"
-            else:
-                summary = counts
+            summary = f"导航受阻已安全终止（{counts}）" if stalled else counts
         report = rep.to_dict()
-        if rep_status in ("nav_stalled", "step_limit_stopped") and not self._stop_fn():
+        if stalled and not self._stop_fn():
             from .engine.evidence import Observation, Risk, assess_risk
             from .engine.menu_evidence import positive_spend_modal
+            from .engine.portal_pages import _shop_surface
             from .currency_guard import is_forbidden_purchase_visual
+            from .screen_evidence import merged
             from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION
             frame, rows, current = explorer.observe()
             obs = Observation(0, 0., frame, tuple(rows))
+            explained = (_shop_surface(obs) or ()) if current.node_id == "shop.packs" else ()
+            remaining = merged(r for r in obs.rows if not any(r is e for e in explained))
             if (host.ledger.in_flight or is_forbidden_purchase_visual(frame) or positive_spend_modal(obs)
-                    or assess_risk(rows, frame).level >= Risk.OFFER or CRITICAL.search(obs.text)
-                    or PRICE_OR_CONFIRMATION.search(obs.text.upper())):
+                    or assess_risk(obs.rows, frame, explained=explained).level >= Risk.OFFER
+                    or CRITICAL.search(obs.text) or PRICE_OR_CONFIRMATION.search(remaining)):
                 rep_status, summary = "safety_stopped", "存在待核对的发车、消费或确认提示，已安全停止"
             elif (current.node_id not in ("unknown", "shop.pack_detail") and current.modal_close_x is None
                   and not current.node_id.startswith(("modal.", "reward.", "race."))
