@@ -59,7 +59,7 @@ from .n74_cards import (
 )
 from .n74_options import refill_budget, ticket_wait_budget, wait_budget
 from .season_entry import (
-    featured_vehicle, guard_reason, is_mp_weekend_showdown, match_catalog_car, open_season_event, season_label,
+    featured_vehicle, guard_reason, is_mp_weekend_showdown, match_catalog_car, neighbor_tabs, open_season_event, season_label,
 )
 from .viewport import try_to_height_720p
 
@@ -473,6 +473,8 @@ class DynamicSeasonBase(Season):
         from .vision import stable_control
         before = snapshot_canvas(self.frame)
         self.read(.25)
+        if self.season_kind != "daily_condition" and season_label(self.rows, frame=self.frame):
+            return None
         self.safe()
         require(self.car_list(), "复核时已离开车辆列表")
         matches = [c for c in screen.fueled_cards(self.frame, self.rows)
@@ -488,11 +490,13 @@ class DynamicSeasonBase(Season):
             self.save()
         return card
 
-    def _pick_from_car_list(self) -> bool:
+    def _pick_from_car_list(self) -> bool | None:
         """Select a fueled eligible support car if a stage opens ``车辆选择`` instead of a single detail."""
         previous = None
         reversed_once = False
         for step in range(10):
+            if season_label(self.rows, frame=self.frame):
+                return None
             self.safe()
             require(self.car_list(), "车辆列表未出现或已变化")
             cards = screen.fueled_cards(self.frame, self.rows)
@@ -517,10 +521,13 @@ class DynamicSeasonBase(Season):
                 self.swipe(self._pt((1001, 311), "center", "center"), self._pt((254, 311), "center", "center"), 620)
             else:
                 self.swipe(self._pt((254, 311), "center", "center"), self._pt((1001, 311), "center", "center"), 620)
+        if season_label(self.rows, frame=self.frame):
+            return None
         self.skip_reason = "缺油或无可用车辆"
         return False
 
-    def inspect_car(self):
+    def _open_stage_car(self):
+        """Return a candidate, False for a skipped stage, or None for a possible home interruption."""
         self.last_unit_due = None
         self.car_stars = None
         self.opened_from_car_list = False
@@ -528,6 +535,8 @@ class DynamicSeasonBase(Season):
             self.assigned = self.star_blocked[self.level]
             self.skip_reason = "前置条件不足"
             return False
+        if season_label(self.rows, frame=self.frame):
+            return None
         self.base = self.snapshot()
         if getattr(self, "returned_ticket", None) is not None:
             require(self.base == self.returned_ticket, "补票前赛事或票数变化")
@@ -545,7 +554,10 @@ class DynamicSeasonBase(Season):
             self.read(0.4)
         if self.car_list():
             self.opened_from_car_list = True
-            if not self._pick_from_car_list():
+            picked = self._pick_from_car_list()
+            if picked is None:
+                return None
+            if not picked:
                 self.back()
                 return False
             self.save()
@@ -555,15 +567,44 @@ class DynamicSeasonBase(Season):
                 self.back()
             self.skip_reason = "前置条件不足"
             return False
-        self.safe()
-        car = candidate_car(self.rows, self.vehicles, frame=getattr(self, "frame", None))
-        for _ in range(8):
-            if car:
-                break
-            self.read(0.45)
+        for attempt in range(9):
+            if attempt:
+                self.read(0.45)
+            if season_label(self.rows, frame=self.frame):
+                self.read(.45)
+                if season_label(self.rows, frame=self.frame):
+                    return None
             self.safe()
-            car = candidate_car(self.rows, self.vehicles, frame=getattr(self, "frame", None))
-        require(car, "指定车型未确认")
+            if car := candidate_car(self.rows, self.vehicles, frame=getattr(self, "frame", None)):
+                return car
+        raise RuntimeError("指定车型未确认")
+
+    def inspect_car(self):
+        ledger = getattr(self, "ledger", None)
+        for attempt in range(3):
+            require(ledger is None or ledger.current is None, "上局发车未结算，禁止重新选车")
+            car = self._open_stage_car()
+            if car is not None:
+                break
+            require(attempt < 2, "选车反复回到主页，停止重入")
+            self.read(.45)
+            require(season_label(self.rows, frame=self.frame) and neighbor_tabs(self.rows, self.layout()),
+                    "未复核赛季主页，停止重入")
+            level, assigned = self.level, self.assigned
+            target = self.featured_car or self.target_car
+            require(target and (ledger is None or ledger.current is None), "赛事身份或发车状态未确认")
+            entered = open_season_event(
+                self, kind=self.season_kind, target_car=target,
+                inside_predicate=lambda: self.condition_page() or self.has_overview() and self.is_overview(),
+            )
+            require(entered in (None, target), "重入赛事车型变化")
+            if self.has_overview() and self.is_overview():
+                require(self.enter(level), "原阶段重入失败")
+            self.stable(expected=level)
+            require(self.stage() == level and self.featured_car == target, "重入赛事或阶段不符")
+            self.assigned = assigned
+        if car is False:
+            return False
         require(self.assigned in (None, car) or self.opened_from_car_list, "同阶段的指定车辆变化")
         self.assigned = car
         self.record("assigned", car=car, stage=self.level, from_list=self.opened_from_car_list)
@@ -841,7 +882,7 @@ class DynamicSeasonBase(Season):
         raise RuntimeError("条件读数与阶段进度不符，未继续")
 
     def has_overview(self) -> bool:
-        return True
+        return self.season_kind == "special_event"
 
     def setup(self):
         from .drive_recovery import DriveSession
@@ -1403,9 +1444,6 @@ class WeekendRampageSession(DynamicSeasonBase):
 
     def valid_stage(self, level) -> bool:
         return level == 1
-
-    def has_overview(self) -> bool:
-        return False
 
     def stage(self):
         return 1 if self.condition_page() else None

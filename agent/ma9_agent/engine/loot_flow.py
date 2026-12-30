@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping, Protocol
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .evidence import Car, Control, Risk, Sighting
+from .gallery_navigation import GalleryRecovery, gallery_approach, gallery_search, hub_home
 from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
 from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, gallery_entry, start_barrier
@@ -20,6 +21,7 @@ from .recovery import Fault, FaultError
 F = frozenset
 _APPROACH_BUDGET = Budget(360, inputs=40)
 _MAX_SWEEPS = 16
+_TARGETS = {"战利品入口", "战利品卡片"}
 
 
 class LootPort(Protocol):
@@ -53,6 +55,7 @@ class LootRound:
     reveal_attempts: int = 0
     reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
+    recovery: GalleryRecovery = field(default_factory=GalleryRecovery)
     leaving_club: bool = False
     solo_at: float | None = None
     gallery_since: float | None = None
@@ -70,6 +73,16 @@ class LootRound:
     driven: bool = False
     _awards: set[tuple[int, int]] = field(default_factory=set)
     _unconfirmed: set[tuple[int, int]] = field(default_factory=set)
+
+    def reset_approach(self):
+        self.garage_request_input = self.garage_arrival = self.gallery_since = None
+        self.legacy_hub_entry = self.leaving_club = False
+        self.solo_at = self.preview_target = self.preview_uncertain_at = None
+        self.preview_requested = self.preview_uncertain = False
+        self.entry_attempts = self.preview_retries = 0
+        self.inspected.clear()
+        if getattr(self.port, "event_context_verified", None) is True:
+            self.port.event_context_verified = False
 
     @property
     def awards_uncertain(self) -> bool:
@@ -301,6 +314,8 @@ def at_hub_receipt(run: Run, now) -> Any:
 
 
 def at_hub_menu(run: Run, now) -> Any:
+    if now.page == "home":
+        return hub_home(run, now)
     if run.memo.garage_request_input is not None:
         return Wait("entering_loot_garage")
     if run.memo.auto_claim_dispatched and not run.memo.auto_claim_done:
@@ -394,19 +409,9 @@ def at_loot_detail(run: Run, now) -> Any:
     if memo.before_launch is not None:
         if veto := memo.before_launch({}, picked, facts, balance):
             return Finish("cycle_withheld", dict(facts, phase=veto))
-    return Press(
-        "发车",
-        Effect.START_RACE,
-        then="drive",
-        facts=dict(
-            before=balance,
-            car=car.or_else(chosen),
-            score=score,
-            price=TICKETS_PER_RACE,
-            zero_ticket_verified=True,
-            vehicle_title=sel_facts.get("vehicle_title"),
-        ),
-    )
+    return Press("发车", Effect.START_RACE, then="drive", facts=dict(
+        before=balance, car=car.or_else(chosen), score=score, price=TICKETS_PER_RACE,
+        zero_ticket_verified=True, vehicle_title=sel_facts.get("vehicle_title")))
 
 
 def drive_loot(run: Run) -> Any:
@@ -470,8 +475,8 @@ def _loot_approach() -> State:
 LOOT_STATES = {
     s.name: s
     for s in (
-        _loot_approach(),
-        State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
+        gallery_approach(_loot_approach(), _TARGETS),
+        State("gallery_seek", run=gallery_search(seek_gallery, _TARGETS), exits=F({"approach"})),
         State(
             "entry_wait", frames=1, poll=.20, single_frame_transition=True, probe_pages=("loot_hub",),
             on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal, receipt=at_hub_receipt),
@@ -481,13 +486,10 @@ LOOT_STATES = {
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on=dict(loot_hub=at_loot_hub, loot_garage=arrived_at_garage, reveal=at_loot_reveal,
-                    receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu),
-            exits=F({"choose"}),
-            effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
-            budget=Budget(90, inputs=12),
-            exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
-            probe_pages=("loot_hub",),
-            next_probes={"loot_hub": _AFTER_HUB},
+                    receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu, home=at_hub_menu),
+            exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
+            budget=Budget(90, inputs=12), exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
+            probe_pages=("loot_hub",), next_probes={"loot_hub": _AFTER_HUB},
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),
         State(
