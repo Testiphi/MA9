@@ -76,7 +76,6 @@ internal fun addRaceTargetControls(
     config: OverlayConfigStore,
     taskId: String,
     selected: String,
-    actions: OverlayConsoleTabs.TabActions,
     changed: () -> Unit,
 ) {
     val context = host.context
@@ -88,17 +87,6 @@ internal fun addRaceTargetControls(
             config.conditionTarget = it
             changed()
         })
-        host.inlineRow().field("赛事名关键词 · 留空全部", config.conditionTarget, actions, null) {
-            config.conditionTarget = it
-            actions.onConfigMutated()
-        }
-    }
-    if (config.card(taskId) != null && selected == "condition") {
-        host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛关键词"))
-        host.inlineRow().field("赛事名关键词", config.option(taskId, "condition_keyword"), actions, null) {
-            config.option(taskId, "condition_keyword", it)
-            actions.onConfigMutated()
-        }
     }
     if (selected == "special") {
         val position = config.stageFor(taskId)
@@ -116,6 +104,29 @@ internal fun addRaceTargetControls(
             })
             changed()
         })
+    }
+}
+
+internal fun addRaceTargetInputs(
+    host: LinearLayout, config: OverlayConfigStore, taskId: String, selected: String,
+    actions: OverlayConsoleTabs.TabActions,
+) {
+    val context = host.context
+    if (taskId == "daily_condition" && selected == "condition") {
+        host.inlineRow().field("赛事名关键词 · 留空全部", config.conditionTarget, actions, null) {
+            config.conditionTarget = it
+            actions.onConfigMutated()
+        }
+    }
+    if (config.card(taskId) != null && selected == "condition") {
+        host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛关键词"))
+        host.inlineRow().field("赛事名关键词", config.option(taskId, "condition_keyword"), actions, null) {
+            config.option(taskId, "condition_keyword", it)
+            actions.onConfigMutated()
+        }
+    }
+    if (selected == "special") {
+        val position = config.stageFor(taskId)
         host.inlineRow().field("直达阶段", if (position > 0) "$position" else "", actions, OverlayConfigStore.MAX_SPECIAL_STAGE) {
             config.setStageFor(taskId, it.toIntOrNull() ?: 0)
             actions.onConfigMutated()

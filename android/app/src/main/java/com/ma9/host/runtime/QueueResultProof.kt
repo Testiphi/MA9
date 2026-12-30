@@ -39,7 +39,8 @@ internal object QueueResultProof {
             if (status == "skipped") return starts == 0 && settled == 0 && rows.isEmpty()
             val row = rows.singleOrNull() ?: return false
             return starts == 1 && settled == 1 && row.opt("ticket_cost") == 1 &&
-                row.opt("solo_finish") == true && (row.opt("coins") as? Int ?: 0) > 0
+                row.opt("solo_finish") == true &&
+                (row.opt("coins_known") == false || (row.opt("coins") as? Int ?: 0) > 0)
         }
         if (mode == "preview") return starts == 0 && settled == 0
         val limit = params.opt("rounds") as? Int ?: return false

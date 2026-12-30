@@ -12,6 +12,10 @@ import java.io.File
 internal class MpLeagueSlotStore(private val file: File) {
     constructor(context: Context) : this(File(context.filesDir, "ma9_data/config/car-slots.json"))
 
+    fun hasOverrides(): Boolean = synchronized(lock) {
+        readDoc()?.keys()?.asSequence()?.any { it.startsWith("classic.") } == true
+    }
+
     fun readLeagueSpec(league: String): String = synchronized(lock) {
         val obj = readDoc() ?: return@synchronized ""
         val raw = obj.opt("classic.$league") ?: return@synchronized ""

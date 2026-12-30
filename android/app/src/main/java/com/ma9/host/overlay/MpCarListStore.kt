@@ -89,6 +89,8 @@ internal class MpCarListStore(context: Context) {
         MpRacePickNames(map)
     }
 
+    fun hasOverrides() = local.isFile
+
     fun load(): MpCarLists = synchronized(writeLock) { lists(readLocal()) }
 
     fun save(expected: MpCarLists, next: MpCarLists) = synchronized(writeLock) {

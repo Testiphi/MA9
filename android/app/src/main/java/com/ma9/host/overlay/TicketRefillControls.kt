@@ -51,7 +51,7 @@ internal fun addTicketRefillControls(
     val left = when (mode) {
         "free" -> "只点左侧免费补满。"
         "blue" -> "只点左侧补满，优先用免费次数。"
-        else -> "开启后只点左侧补满。"
+        else -> return
     }
     host.addView(OverlayWidgets.makeNote(context, left + "右侧一律不点，包括免费单票和广告。"))
     if (mode != "blue" || limit == null) return
@@ -109,7 +109,6 @@ private fun refillCountInput(
     imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
     contentDescription = "本次蓝币补票次数，1 至 99"
     minWidth = OverlayTheme.dp(context, 66f)
-    maxWidth = minWidth
     minHeight = OverlayTheme.dp(context, 34f)
     gravity = Gravity.CENTER
     textSize = 13f

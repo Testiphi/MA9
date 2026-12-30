@@ -68,8 +68,8 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         private const val STELLAR_MANAGER_PACKAGE = "roro.stellar.manager"
 
         internal fun leftTarget(target: String, window: String?, holding: Boolean): Boolean = when {
-            BoundGameClient.session(target) != null -> window != target
             window == null -> false
+            BoundGameClient.session(target) != null -> window != target
             window.isEmpty() -> !holding
             window == BoundGameClient.WINDOW_BLOCKED -> true
             else -> target.isNotEmpty() && window != target
@@ -119,31 +119,55 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{""" + focusFields)
         private val currentWindow = Regex("""^\s*mCurrentFocus=Window\{""" + focusFields)
 
+        // Scope all focus evidence (including SystemUI and task mode) to one display.
+        private fun focusDisplay(lines: Sequence<String>): List<String> {
+            val displays = linkedMapOf<String?, MutableList<String>>()
+            var display: String? = null
+            for (line in lines) {
+                if (BoundGameClient.isDisplayHeader(line)) {
+                    display = BoundGameClient.displayId(line)
+                } else if ("mFocusedApp=" in line || "mCurrentFocus=" in line) {
+                    // Inline display IDs also scope subsequent untagged current-window and task rows.
+                    BoundGameClient.displayId(line)?.let { display = it }
+                }
+                displays.getOrPut(display) { mutableListOf() }.add(line)
+            }
+            return displays["0"] ?: displays.values.firstOrNull { group -> group.any(focusedApp::containsMatchIn) }
+                ?: displays.values.firstOrNull { group -> group.any { "mCurrentFocus=" in it } }.orEmpty()
+        }
+
         // Keep normal startup restricted to games. Only explicit session probes can return a container.
         internal fun focusedGame(lines: Sequence<String>, session: Boolean = false): String? {
-            val snapshot = lines.toList()
+            val snapshot = focusDisplay(lines)
             val fields = snapshot.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }
             // SystemUI's panel often has no package/activity pair. Never accept the game behind it.
             if (fields.any { it.trimStart().startsWith("mCurrentFocus=Window{") &&
                     (shadeName.containsMatchIn(it) || "com.android.systemui/" in it) }) return SHADE_WINDOW
             val pattern = if (fields.any { "mFocusedApp=" in it }) focusedApp else currentWindow
-            val records = fields.filter(pattern::containsMatchIn)
-            for (line in records) {
-                val pkg = pattern.find(line)!!.groupValues[2]
-                if ((session || BoundGameClient.known(pkg)) &&
-                    BoundGameClient.unsafeWindow(snapshot, line, pkg)) return BoundGameClient.WINDOW_BLOCKED
-            }
-            val line = records.singleOrNull() ?: return null
-            val (user, pkg, activity) = pattern.find(line)!!.destructured
+            val records = fields.mapNotNull { field -> pattern.find(field)?.let { field to it.groupValues.drop(1) } }
+            val parts = records.firstOrNull()?.second ?: return null
+            // Repeated dumps are harmless. Conflicting identities on one display remain ambiguous.
+            if (records.any { (_, other) -> other != parts }) return null
+            val (user, pkg, activity) = parts
             val userId = user.toIntOrNull() ?: return null
-            // A settings/permission window may hold focus over the last resumed activity.
-            if (fields.any { field ->
-                val current = currentWindow.find(field) ?: return@any false
-                current.groupValues[1] != user || current.groupValues[2] != pkg
-            }) return ""
+            if ((session || BoundGameClient.known(pkg)) &&
+                records.any { (line, _) -> BoundGameClient.unsafeWindow(snapshot, line, pkg) }) return BoundGameClient.WINDOW_BLOCKED
+            val game = BoundGameClient.windowGame(pkg, activity)
+            for (field in fields) {
+                val (currentUser, owner, cls) = currentWindow.find(field)?.destructured ?: continue
+                if (currentUser != user) return ""
+                if (owner == pkg) {
+                    if (BoundGameClient.known(pkg) && BoundGameClient.windowGame(pkg, cls).isEmpty()) return ""
+                    continue
+                }
+                if (session && BoundGameClient.gameBanner(owner)) continue
+                // A companion can preserve an independently identified Huawei game, never establish one.
+                val identity = BoundGameClient.windowIdentity(owner, cls)
+                if (game != BoundGameClient.HUAWEI_GAME || BoundGameClient.gameForWindow(identity, game) != game)
+                    return ""
+            }
             if (session) return if (BoundGameClient.manualCandidate(pkg, BuildConfig.APPLICATION_ID, null))
                 BoundGameClient.SessionTarget(userId, pkg).key else ""
-            val game = BoundGameClient.windowGame(pkg, activity)
             return if (game.isEmpty() || userId == 0) game else BoundGameClient.SessionTarget(userId, game).key
         }
     }

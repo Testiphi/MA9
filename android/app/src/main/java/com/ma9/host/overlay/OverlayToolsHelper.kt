@@ -33,11 +33,8 @@ internal class OverlayToolsHelper(
     private var etWebhookUrl: EditText? = null
     private var etWebhookSecret: EditText? = null
     private var tvWebhookFeedback: TextView? = null
-    private var tvRouteShareStatus: TextView? = null
-    private var tvRouteShareFeedback: TextView? = null
     private var latencySamplesHolder: LinearLayout? = null
     private var webhookLoaded = false
-    private var experienceHolder: LinearLayout? = null
 
     private val dataRoot = java.io.File(rawContext.filesDir, "ma9_data")
     private var album: LinearLayout? = null
@@ -138,6 +135,10 @@ internal class OverlayToolsHelper(
             )
         }
 
+        inner.addView(OverlayWidgets.makeButton(context, "↻ 同步赛季规则", OverlayTheme.ACCENT_SKY_SOFT,
+            OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY, heightDp = 32f) {
+            syncSeasonRules()
+        }, OverlayWidgets.vMargin(context, bottomDp = 8f))
         album = makeCard().also { inner.addView(it, OverlayWidgets.vMargin(context, bottomDp = 10f)) }
         // Card 1: Read-only probes
         val diagCard = makeCard()
@@ -199,38 +200,6 @@ internal class OverlayToolsHelper(
         sampleRow.addView(sHolder)
         diagCard.addView(sampleRow)
 
-        val bundleBtns = OverlayWidgets.actionRow(context).apply {
-            layoutParams = OverlayWidgets.vMargin(context, topDp = 8f)
-        }
-        bundleBtns.addView(
-            OverlayWidgets.makeButton(
-                context, label = "复制诊断摘要",
-                bgHex = OverlayTheme.ACCENT_SKY_SOFT, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.SHIELD, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
-                strokeHex = OverlayTheme.BORDER_ACTIVE, strokeDp = 1f,
-                onClick = {
-                    val summary = OverlayDiagnosticSummary.sanitizeDiagnosticText(actions.buildDiagnosticSummary())
-                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
-                    Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
-                },
-            ),
-        )
-        bundleBtns.addView(
-            OverlayWidgets.makeButton(
-                context, label = "导出诊断包 (.zip)",
-                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.STATE_RUNNING_TEXT, icon = OverlayIcon.EXPORT, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
-                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
-                onClick = {
-                    Toast.makeText(rawContext, "正在本地打包脱敏诊断包...", Toast.LENGTH_SHORT).show()
-                    actions.onExportDiagnosticBundle { _, msg ->
-                        Toast.makeText(rawContext, msg, Toast.LENGTH_LONG).show()
-                    }
-                },
-            ),
-        )
-        diagCard.addView(bundleBtns)
         diagCard.addView(
             OverlayWidgets.makeButton(
                 context, label = "复制浓缩诊断码（MA9D1，可直接电脑粘贴发群）",
@@ -274,13 +243,6 @@ internal class OverlayToolsHelper(
             )
         }
         inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
-        val feedback = makeCard()
-        feedback.addView(OverlayWidgets.makeSectionHeader(context, "匿名体验改进（预留）"))
-        feedback.addView(OverlayWidgets.makeNote(context,
-            "可匿名发送卡点诊断或赛道完赛表现，不含账号、余额和截图。服务未启用时自动跳过。"))
-        experienceHolder = LinearLayout(context).also { feedback.addView(it) }
-        inner.addView(feedback, OverlayWidgets.vMargin(context, bottomDp = 10f))
-
         // Card 2: Webhook push
         val pushCard = makeCard()
         pushCard.addView(OverlayWidgets.makeSectionHeader(context, "挂机消息推送"))
@@ -342,63 +304,6 @@ internal class OverlayToolsHelper(
         tvWebhookFeedback = tvFb
         inner.addView(pushCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
-        // Card 3: Route share code (MA9R1) import, copy and reset
-        val routeCard = makeCard()
-        routeCard.addView(OverlayWidgets.makeSectionHeader(context, "路线分享码（MA9R1）"))
-        val tvRouteStatus = TextView(context).apply {
-            text = "正在读取当前路线状态..."
-            textSize = 11f
-            setTextColor(OverlayTheme.color(OverlayTheme.ACCENT_SKY))
-            background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_SUBTLE, 1f)
-            setPadding(
-                OverlayTheme.dp(context, 9f),
-                OverlayTheme.dp(context, 6f),
-                OverlayTheme.dp(context, 9f),
-                OverlayTheme.dp(context, 6f),
-            )
-        }
-        val tvRouteFb = OverlayWidgets.makeNote(context, "手动驾驶，进入加载页前开启。只记录本局动作，不代操作。")
-        routeCard.addView(tvRouteStatus, OverlayWidgets.vMargin(context, topDp = 4f))
-        routeCard.addView(tvRouteFb, OverlayWidgets.vMargin(context, topDp = 4f))
-        fun routeButton(label: String, click: () -> Unit) = OverlayWidgets.makeButton(
-            context, label = label, bgHex = OverlayTheme.BTN_SECONDARY,
-            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED, fgHex = OverlayTheme.ACCENT_SKY,
-            icon = OverlayIcon.IMPORT, heightDp = 34f, onClick = click,
-        ).also { routeCard.addView(it, OverlayWidgets.vMargin(context, topDp = 6f)) }
-        routeButton("打开路线工作台") { actions.onSelectTab(OverlayConsoleTabs.ConsoleTab.ROUTES) }
-        routeButton("还原全部默认路线") {
-            actions.onResetRouteShare { _, message, _ -> tvRouteFb.post {
-                tvRouteFb.text = message
-                refreshRouteShareStatus()
-            } }
-        }
-        routeCard.addView(
-            OverlayWidgets.makeButton(
-                context, label = "复制当前路线码（MA9R1）",
-                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.EXPORT, heightDp = 32f,
-                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
-                onClick = { copyActiveRoute(tvRouteFb) },
-            ), OverlayWidgets.vMargin(context, topDp = 6f),
-        )
-        routeCard.addView(
-            OverlayWidgets.makeButton(
-                context, label = "导出最近一局录制路线码（MA9R1）",
-                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.STATE_RUNNING_TEXT, icon = OverlayIcon.EXPORT, heightDp = 32f,
-                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
-                onClick = { exportRecordedRoute(tvRouteFb) },
-            ), OverlayWidgets.vMargin(context, topDp = 6f),
-        )
-        tvRouteShareStatus = tvRouteStatus
-        tvRouteShareFeedback = tvRouteFb
-        inner.addView(routeCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
-
-        val carListCard = makeCard()
-        carListCard.addView(MpCarListPanel(context, rawContext, actions::onSetImeFocusable).build())
-        inner.addView(carListCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
-
-        // Card 4: Config share codec
         val codecCard = makeCard()
         codecCard.addView(OverlayWidgets.makeSectionHeader(context, "方案导入与导出"))
         val etImp = makeEdit("粘贴配置码或直接点剪贴板导入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
@@ -486,27 +391,9 @@ internal class OverlayToolsHelper(
         )
     }
 
-    private fun refreshExperience(request: String? = null) {
-        val holder = experienceHolder ?: return
-        val root = java.io.File(rawContext.filesDir, "ma9_data").absolutePath
-        PythonBridge.experienceMode(config, root, request) { selected ->
-            holder.post {
-                if (holder !== experienceHolder) return@post
-                if (selected == null) {
-                    Toast.makeText(context, "暂时无法更新设置，请稍后再试", Toast.LENGTH_SHORT).show()
-                    return@post
-                }
-                holder.safeRemoveAllViews()
-                holder.addView(OverlayWidgets.makeSegmentedControl(
-                    context, OverlayConfigStore.EXPERIENCE_MODES, selected,
-                ) { refreshExperience(it) })
-            }
-        }
-    }
-
     private var syncing = false
 
-    fun syncSeasonRules() {
+    private fun syncSeasonRules() {
         if (syncing) return
         syncing = true
         Toast.makeText(context, "正在同步活动与赛道规则…", Toast.LENGTH_SHORT).show()
@@ -517,8 +404,6 @@ internal class OverlayToolsHelper(
     }
 
     fun ensureWebhookLoaded() {
-        refreshExperience()
-        refreshRouteShareStatus()
         if (webhookLoaded) return
         actions.onLoadWebhook { cfg ->
             etWebhookUrl?.post {
@@ -530,97 +415,6 @@ internal class OverlayToolsHelper(
                 }
             }
         }
-    }
-
-    private fun copyActiveRoute(feedback: TextView) {
-        actions.onSetImeFocusable(false)
-        feedback.text = "正在读取当前路线…"
-        val bundle = java.io.File(rawContext.noBackupFilesDir, "ma9_bundle")
-        val data = java.io.File(rawContext.filesDir, "ma9_data")
-        PythonBridge.exportCurrentRouteShare(bundle.absolutePath, data.absolutePath) { result ->
-            feedback.post {
-                if (feedback !== tvRouteShareFeedback || !feedback.isAttachedToWindow) return@post
-                val msg = if (result == null) "暂时无法读取路线，请稍后重试" else OverlayRouteShareUi.copyCurrent(
-                    result.optBoolean("ok"), result.optString("code"), result.optString("title"),
-                ) { code ->
-                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("MA9 路线码", code))
-                }
-                feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
-                feedback.text = msg
-            }
-        }
-    }
-
-    private fun exportRecordedRoute(feedback: TextView) {
-        actions.onSetImeFocusable(false)
-        val recorder = com.ma9.host.service.Ma9ForegroundService.routeRecorder
-        val (city, track) = recorder.currentTrack()
-        val count = recorder.eventCount()
-        if (city.isBlank() || track.isBlank() || count <= 0) {
-            feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-            feedback.text = "暂无最近一局录制动作，请先完成一局实车比赛"
-            return
-        }
-        val eventsJson = recorder.toEventsJson()
-        feedback.text = "正在生成录制路线码（$city · $track，$count 步）…"
-        feedback.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
-        PythonBridge.encodeRecordedRouteShareAsync(city, track, eventsJson) { result ->
-            feedback.post {
-                if (feedback !== tvRouteShareFeedback || !feedback.isAttachedToWindow) return@post
-                val ok = result?.optBoolean("ok", false) == true
-                val code = result?.optString("code").orEmpty()
-                if (ok && code.startsWith("MA9R1:")) {
-                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("MA9 录制路线码", code))
-                    val steps = result?.optInt("action_count", count) ?: count
-                    val msg = "已复制录制路线码：$city · $track（${steps} 步，待实测确认）"
-                    feedback.setTextColor(OverlayTheme.color(OverlayTheme.STATE_RUNNING_TEXT))
-                    feedback.text = msg
-                    Toast.makeText(rawContext, msg, Toast.LENGTH_SHORT).show()
-                } else {
-                    val msg = result?.optString("message_zh").orEmpty().ifBlank { "生成录制路线码失败，请稍后重试" }
-                    feedback.setTextColor(OverlayTheme.color(OverlayTheme.STATE_STOPPED_TEXT))
-                    feedback.text = msg
-                }
-            }
-        }
-    }
-
-    fun refreshRouteShareStatus() {
-        actions.onLoadRouteShareStatus { st ->
-            tvRouteShareStatus?.post {
-                if (st != null) {
-                    renderRouteStatus(st)
-                } else {
-                    tvRouteShareStatus?.text = "当前使用内置默认路线（未覆写赛道 / 战利品）"
-                }
-            }
-        }
-    }
-
-    private fun renderRouteStatus(st: JSONObject) {
-        val text = OverlayRouteShareUi.formatStatusLine(
-            active = st.optBoolean("active", false),
-            valid = st.optBoolean("valid", true),
-            strategyTracks = st.optInt("strategy_tracks", 0),
-            lootRoutes = st.optInt("loot_routes", 0),
-            fileCount = st.optInt("file_count", 0),
-            packVersion = st.optString("pack_version", "builtin"),
-            statusZh = st.optString("status_zh", ""),
-        )
-        val valid = st.optBoolean("valid", true)
-        val hasRoutes = st.optInt("strategy_tracks", 0) > 0 || st.optInt("loot_routes", 0) > 0
-        tvRouteShareStatus?.text = text
-        tvRouteShareStatus?.setTextColor(
-            OverlayTheme.color(
-                when {
-                    !valid -> OverlayTheme.STATE_STOPPED_TEXT
-                    hasRoutes -> OverlayTheme.STATE_RUNNING_TEXT
-                    else -> OverlayTheme.ACCENT_SKY
-                },
-            ),
-        )
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(context).apply {

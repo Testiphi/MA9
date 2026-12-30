@@ -127,7 +127,7 @@ class OverlayConfigStore internal constructor(
         val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
         internal const val WEEKEND_TITLE = "周末对决"
         internal val weekendLabels = setOf(WEEKEND_TITLE, "周末联赛", "多人下", "多人右")
-        val manualIds = setOf("daily_hunt", "daily_condition", "season_special")
+        val manualIds = setOf("daily_condition", "season_special")
 
         // Keep v0.3.2 preference and clipboard keys while exposing distinct panel slots.
         fun storageId(id: String) = when (id) {

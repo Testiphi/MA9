@@ -81,6 +81,12 @@ internal class BoundGameClient(
         private val taskNumber = Regex("""Task\{[^}]*?#(\d+)\b""")
         private val displayHeader = Regex("""^\s*(?:Display(?:\s+#\d+|:)|m?displayId\s*=)""", RegexOption.IGNORE_CASE)
 
+        fun displayId(line: String): String? = display.find(line)?.groupValues?.get(1)
+        fun isDisplayHeader(line: String) = displayHeader.containsMatchIn(line)
+
+        private val baseApk = Regex("""package:/(?:data|mnt/expand/[a-zA-Z0-9-]+)/app/(?:[^/\s]+/)+base\.apk""")
+        internal fun installedBase(path: String) = baseApk.matches(path) && "/../" !in path && "/./" !in path
+
         // Only inspect the game and its focused task. A projection display or an unrelated
         // background freeform task is not evidence that the game is on that display.
         fun unsafeWindow(lines: List<String>, focus: String, pkg: String): Boolean {
@@ -98,7 +104,7 @@ internal class BoundGameClient(
                 }
                 val focused = line.startsWith("mFocusedRootTask=") || line.startsWith("mCurrentFocus=") && "$pkg/" in line
                 if (i != index && !header && !gameTask && !focused) continue
-                if (display.find(line)?.groupValues?.get(1)?.let { it != "0" } == true || partial.containsMatchIn(line))
+                if (displayId(line)?.let { it != "0" } == true || partial.containsMatchIn(line))
                     return true
             }
             return false
@@ -106,14 +112,19 @@ internal class BoundGameClient(
         private val hmsCompanions = setOf("com.huawei.hwid", "com.huawei.hms.core", "com.huawei.appmarket")
         private val gameBanners = listOf(
             "com.zui.game", "com.xiaomi.gamecenter", "com.oplus.games", "com.coloros.gamespace",
+            "com.samsung.android.game.", "com.asus.gamewidget", "cn.nubia.game",
+            "com.blackshark.game", "com.meizu.gamecenter",
             "com.vivo.game", "com.huawei.gameassistant", "com.hihonor.gameassistant",
         )
+
+        fun gameBanner(pkg: String) = gameBanners.any(pkg::startsWith) &&
+            !pkg.contains(".launcher") && !pkg.endsWith(".home")
 
         // Window-state events include transient views. Never turn a banner into proof of a game.
         fun transientWindow(pkg: String, cls: String?): Boolean {
             if (pkg == "com.android.settings" || pkg.contains(".launcher") || pkg.endsWith(".home")) return false
             if (pkg in hmsCompanions || pkg == "android" || pkg == "com.android.systemui" ||
-                pkg == "com.miui.securitycenter" || gameBanners.any(pkg::startsWith)) return true
+                pkg == "com.miui.securitycenter" || gameBanner(pkg)) return true
             if (cls?.endsWith("Activity") == true) return false
             return cls?.startsWith("android.widget.") == true || cls?.startsWith("android.view.") == true ||
                 cls?.startsWith("android.inputmethodservice.") == true || pkg.contains(".inputmethod") ||
@@ -258,7 +269,7 @@ internal class BoundGameClient(
         if (home.substringBefore('/') in supported.keys + hostPackage + "android") return false
         val paths = query(listOf("cmd", "package", "path", "--user", user.toString(), pkg)) ?: return false
         val base = paths.lineSequence().map(String::trim)
-            .singleOrNull { it.startsWith("package:/data/app/") && it.endsWith("/base.apk") }
+            .singleOrNull { installedBase(it) }
         return base != null && uid(pkg, user) != null
     }
 
