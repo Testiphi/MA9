@@ -4242,6 +4242,10 @@
               35
             ],
             [
+              60,
+              62
+            ],
+            [
               70,
               82
             ]
@@ -4250,6 +4254,10 @@
             [
               21,
               36
+            ],
+            [
+              60,
+              62
             ],
             [
               72,
@@ -4304,6 +4312,19 @@
             "not_after": 65,
             "action": "nitro_orange",
             "note": "Airborne orange/SW acceleration off center flat ramp (p=55%..63%, center icon auto-selected)"
+          },
+          {
+            "id": "mid_flat_ramp_air_cut",
+            "progress_gte": 60,
+            "not_after": 62,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "mid_flat_ramp_land_blue",
+            "progress_gte": 63,
+            "not_after": 68,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 450
           },
           {
             "id": "final_bend_drift_sw",
