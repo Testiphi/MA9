@@ -1,16 +1,138 @@
 """Check the actual swipe lane and dialog geometry. A swipe never grants a tap."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from ..viewport import action_layout, capture_overlay, layout_of_frame
+from .chart import Fail, Go, Press, Wait
+from .evidence import Risk
+from .gateway import Effect
+from .recovery import Fault
 from .canvas_gestures import (
     correction, gallery_purchase_button, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto,
 )
 
 CARD_WAIT = .55
+
+
+@dataclass
+class GalleryRecovery:
+    poster: bool = False
+    poster_moves: int = 0
+    stalls: int = 0
+    exits: int = 0
+    leaving: bool = False
+    visit: int = -1
+
+    def reset(self, memo):
+        self.poster = self.leaving = False
+        self.poster_moves = self.stalls = memo.gallery_sweeps = 0
+        memo.reset_approach()
+        port = memo.port
+        if isinstance(sweep := getattr(port, "_sweep", None), GallerySweep):
+            sweep.reset()
+            sweep.direction = 1
+            if isinstance(tiles := getattr(port, "_inspected_tiles", None), list):
+                tiles.clear()
+            port.last_error_facts = {}
+
+    def escape(self, run, seen):
+        from .menu_evidence import button_risk
+
+        if self.leaving:
+            return Wait("leaving_gallery") if run.watched < 6 else Fail(Fault.HOST, "gallery_uncertain")
+        layout = action_layout(seen.obs.frame)
+        if (self.exits >= 2 or not layout or not _fresh_gallery(seen) or gallery_blocked(seen)
+                or not can_scroll_gallery(seen) or seen.risk.level > Risk.OFFER):
+            return Fail(Fault.HOST, "gallery_uncertain")
+        for name in ("返回", "主页"):
+            ctrl = seen.read.controls.get(name)
+            if not ctrl or ctrl.label not in (name, "<"):
+                continue
+            x, y = ctrl.point
+            if (layout.active_left + layout.safe_inset_left <= x < layout.active_right - layout.safe_inset_right
+                    and 0 <= y < layout.y_to_canvas(80, "top")
+                    and not button_risk(seen.obs, ctrl.point, size=ctrl.size, label=ctrl.label)):
+                def dispatched(_facts, _sent):
+                    self.exits += 1
+                    self.leaving = True
+                return Press(name, Effect.BACK, on_dispatch=dispatched)
+        return Fail(Fault.HOST, "gallery_uncertain")
+
+
+def hub_home(run, now):
+    run.memo.recovery.reset(run.memo)
+    return Go("approach")
+
+
+def gallery_approach(state, targets):
+    """A return from a sweep must retain its cursor. A relocated hub must not."""
+    def guard(handler):
+        def handle(run, now):
+            memo = run.memo
+            recovery = memo.recovery
+            if (recovery.visit == -1 or now.page == "home" or recovery.visit != run.state_visits and (
+                    getattr(memo, "hub_seen", False) or getattr(memo, "garage_request_input", None) is not None)):
+                recovery.reset(memo)
+            recovery.visit = run.state_visits
+            if now.page == "daily_gallery" and not now.facts.get("guide"):
+                if now.risk.level > Risk.OFFER:
+                    return Fail(Fault.HOST, "gallery_risk")
+                target = targets.intersection(now.read.controls)
+                if target:
+                    recovery.stalls = 0
+                escape = recovery.leaving or not target and (recovery.stalls >= 3 or recovery.poster_moves >= 16)
+                poster = now.risk.level == Risk.OFFER and not target
+                if (escape or poster) and (run.launched or run.permit):
+                    return Wait("nav_start_pending")
+                if escape:
+                    return recovery.escape(run, now)
+                if poster:
+                    if "blue_tokens" in now.facts or "coins" in now.facts:
+                        run.purse.read(now.facts)
+                    recovery.poster = True
+                    return Go("gallery_seek")
+                recovery.poster_moves = 0
+            return handler(run, now)
+        return handle
+    return replace(state, on={k: guard(fn) for k, fn in state.on.items()})
+
+
+def gallery_search(search, targets):
+    """Recheck a poster independently and bypass every card-preview path, including rotations."""
+    def seek(run):
+        memo = run.memo
+        recovery, port = memo.recovery, memo.port
+        sweep = getattr(port, "_sweep", None)
+        if not recovery.poster or not isinstance(sweep, GallerySweep):
+            recovery.poster = False
+            decision = search(run)
+            if (isinstance(sweep, GallerySweep) and sweep.blocked == "gallery_uncertain"
+                    and (port.last_error_facts or {}).get("phase") == "gallery_uncertain"):
+                recovery.stalls += 1
+                return Go("approach")
+            recovery.stalls = 0
+            return decision
+        recovery.poster = False
+        recovery.poster_moves += 1
+        host = port.host
+        seen = host.gateway.look(force_full=True, force_ocr=True)
+        if not _fresh_gallery(seen) or targets.intersection(seen.read.controls):
+            return Go("approach")
+        if seen.risk.level > Risk.OFFER or gallery_blocked(seen) or not can_scroll_gallery(seen):
+            return Fail(Fault.HOST, "gallery_risk")
+        if "blue_tokens" in seen.facts or "coins" in seen.facts:
+            host.gateway.purse.read(seen.facts)
+        sweep.direction, sweep.directed = 1, True
+        sweep.pending_art = None
+        moved = sweep.scroll(host, seen, 480, poster=True)
+        if sweep.blocked and sweep.blocked != "gallery_uncertain":
+            return Fail(Fault.HOST, sweep.blocked)
+        recovery.stalls = 0 if moved else recovery.stalls + 1
+        return Go("approach")
+    return seek
 
 
 def _kind(text):
@@ -308,7 +430,21 @@ class GallerySweep:
         port._inspected_tiles.append(tile.copy())
         return True
 
-    def scroll(self, host, seen, duration_ms: int, *, stop_at=None) -> bool:
+    def _drag(self, frame, layout, fast, duration_ms, poster):
+        left = layout.point_to_canvas((160 if fast else 280, 585), "center", v_anchor="bottom")
+        right = layout.point_to_canvas((1120 if fast else 1000, 585), "center", v_anchor="bottom")
+        start, end = (right, left) if self.direction > 0 else (left, right)
+        drag = horizontal_drag(frame, start, end, 280 if fast else duration_ms, gallery=True)
+        if drag:
+            a, b, _ = drag
+            if (min(a[0], b[0]) < layout.active_left + layout.safe_inset_left
+                    or max(a[0], b[0]) >= layout.active_right - layout.safe_inset_right):
+                return None
+            if poster and not layout.y_to_canvas(530, "bottom") <= a[1] <= layout.y_to_canvas(620, "bottom"):
+                return None
+        return drag
+
+    def scroll(self, host, seen, duration_ms: int, *, stop_at=None, poster=False) -> bool:
         self.complete, self.blocked = False, ""
         for attempt in range(3):
             veto = swipe_veto(seen)
@@ -336,12 +472,7 @@ class GallerySweep:
         frame = seen.obs.frame
         layout = action_layout(frame)
         fast = self._fast_cups(seen)
-        if fast:
-            duration_ms = 280
-        left = layout.point_to_canvas((160 if fast else 280, 585), "center", v_anchor="bottom")
-        right = layout.point_to_canvas((1120 if fast else 1000, 585), "center", v_anchor="bottom")
-        start, end = (right, left) if self.direction > 0 else (left, right)
-        drag = horizontal_drag(frame, start, end, duration_ms, gallery=True)
+        drag = self._drag(frame, layout, fast, duration_ms, poster)
         if not drag:
             # Only an actual obstruction can exhaust the usable swipe lanes.
             self.blocked = "gallery_uncertain"
@@ -360,12 +491,12 @@ class GallerySweep:
                 return self._reject("gallery_input_unconfirmed")
             frame = settled_frame(host.observer, host.clock, _gallery_strip, threshold=2.2)
             if frame is None or action_layout(frame) != layout:
-                return self._unsettled()
+                return self._reject("gallery_uncertain") if poster else self._unsettled()
             after = _gallery_strip(frame)
             comparable = not turn and capture_overlay(frame) == capture_overlay(seen.obs.frame)
             shift = horizontal_shift(before, after, p1[0] - p2[0]) if comparable else None
             self._advance(shift)
-            trim = None if fast else correction(frame, p1, p2, shift)
+            trim = None if fast or poster else correction(frame, p1, p2, shift)
             if not trim:
                 break
             check = host.gateway.look(force_full=True)
@@ -391,6 +522,8 @@ class GallerySweep:
                 left, right = max(shift, 0), max(-shift, 0)
                 before, after = before[:, left:left+width], after[:, right:right+width]
             if cv2.absdiff(before, after).mean() < (8 if stationary else 2.2):
+                if poster:
+                    return False
                 self.direction *= -1
                 self.edges += 1
                 if self.edges >= 2:

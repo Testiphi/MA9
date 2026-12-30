@@ -12,11 +12,15 @@ internal object GameRunStart {
 
     fun recoveryAllowed(target: String?, game: String?, displayId: Int?, blocked: Boolean, width: Int, height: Int) =
         !blocked && displayId == 0 && width > height && height > 0 && target != null &&
-            if (BoundGameClient.session(target) != null) game == target
+            if (BoundGameClient.scoped(target)) game == target
             else BoundGameClient.known(game) && (target.isEmpty() || game == target)
     const val MANUAL_HINT = "请切入分身内的横屏游戏，从悬浮窗点击开始"
 
+    fun inputsOffline(accessibility: Boolean, remoteUid: Int) = !accessibility && remoteUid < 0
+    const val INPUT_OFFLINE = "无障碍触控已离线，Shizuku 未连接。" + com.ma9.host.runtime.QueueRunPolicy.ACCESSIBILITY_LOST
+
     fun bindSession(window: String?, selected: String, host: String, home: String?): String? {
+        if (selected == BoundGameClient.MANUAL && window == selected) return selected
         val candidate = BoundGameClient.session(window) ?: return null
         if (selected != BoundGameClient.MANUAL && candidate.packageName != selected) return null
         return window.takeIf { BoundGameClient.manualCandidate(candidate.packageName, host, home) }
@@ -85,6 +89,7 @@ internal object GameRunStart {
         targetInstalled: Boolean = false,
         fromOverlay: Boolean = false,
         windowBlocked: () -> Boolean = { false },
+        paused: () -> Boolean = { false },
         sleep: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (stopping()) return false
@@ -92,7 +97,7 @@ internal object GameRunStart {
         val manual = target == BoundGameClient.MANUAL
         if (manual && (!fromOverlay || fromHost)) return false
         val allowed = BoundGameClient.known(target)
-        val started = nowMs()
+        var started = nowMs()
         var observed = false
         var focusPending = false
         var requested = false
@@ -105,6 +110,16 @@ internal object GameRunStart {
         var wasWide = false
         var nextCheck = 0L
         while (!stopping()) {
+            if (paused()) {
+                val hold = nowMs()
+                do {
+                    sleep(POLL_MS)
+                    if (stopping()) return false
+                } while (paused())
+                started += nowMs() - hold
+                stableSince = null
+                continue
+            }
             val elapsed = nowMs() - started
             if (elapsed > TIMEOUT_MS) break
             val host = hostForeground()

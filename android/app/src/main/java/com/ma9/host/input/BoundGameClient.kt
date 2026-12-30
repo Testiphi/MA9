@@ -37,6 +37,8 @@ internal class BoundGameClient(
             return SessionTarget(user.toIntOrNull() ?: return null, pkg)
         }
 
+        fun scoped(target: String?) = target == MANUAL || session(target) != null
+
         fun manualCandidate(pkg: String?, host: String, home: String?): Boolean {
             if (pkg == null || !packagePattern.matches(pkg) || pkg == host || pkg == home) return false
             val name = pkg.lowercase()
@@ -126,6 +128,7 @@ internal class BoundGameClient(
         }
 
         fun gameForWindow(identity: String, boundGame: String): String = when {
+            boundGame == MANUAL -> if (identity == MANUAL) MANUAL else ""
             session(boundGame) != null -> if (identity == boundGame) session(boundGame)!!.packageName else ""
             known(identity) -> identity
             boundGame == HUAWEI_GAME && identity in hmsCompanions -> HUAWEI_GAME

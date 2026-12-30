@@ -152,6 +152,16 @@ class ScreenCaptureManager(
     @Volatile internal var frameGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
         private set
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
+    @Volatile private var landscapeFrameNs = 0L
+
+    // The reader drains frames before the engine requests pixels. Retain only orientation
+    // evidence from this reader and the current overlay composition.
+    internal fun hasFreshLandscapeFrame(): Boolean {
+        val stamp = landscapeFrameNs
+        val now = System.nanoTime()
+        return stamp > 0 && now - stamp in 0L..1_000_000_000L && EmergencyStopBus.acceptsFrame(stamp, now)
+    }
+
     @Volatile private var lastUpdateMs = 0L
     private val channelTracker = CaptureGeometry.ChannelEvidenceTracker()
 
@@ -286,6 +296,8 @@ class ScreenCaptureManager(
                 val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
                     lastUpdateMs = android.os.SystemClock.elapsedRealtime()
+                    landscapeFrameNs = if (img.width > img.height && img.height > 0)
+                        frameTimeNs(img.timestamp, System.nanoTime()) else 0L
                     if (request == null) return@setOnImageAvailableListener
                     if (img.width != cw || img.height != ch) {
                         request.dropped = "capture_size"
@@ -451,6 +463,7 @@ class ScreenCaptureManager(
         capW: Int,
         capH: Int,
     ) {
+        landscapeFrameNs = 0L
         lastCapturedFrame = null
         lastUpdateMs = 0L
         guard.resetFrames()
@@ -480,6 +493,7 @@ class ScreenCaptureManager(
         projection = null
         frameGeometry = null
         primaryDisplayReader.resetCachedWindowManager()
+        landscapeFrameNs = 0L
         lastCapturedFrame = null
         frames.cancel()
         runCatching { virtualDisplay?.release() }

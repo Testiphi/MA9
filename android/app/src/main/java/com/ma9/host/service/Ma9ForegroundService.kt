@@ -192,7 +192,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val event = when (params?.optString("event")) {
                         "classic" -> "多人上"
                         "trial" -> "多人中"
-                        "weekend" -> "周末对决"
+                        "weekend" -> "周末联赛"
                         else -> "多人游戏"
                     }
                     event + when (mode) {
@@ -359,8 +359,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         if (epoch < 0 || !inputSuspendController.activeRunRequiresInput) return
         val accessibility = usesAccessibility()
         val lost = if (accessibility) {
-            val session = BoundGameClient.session(target) ?: return
-            MainActivity.isForeground || Ma9AccessibilityService.instance?.sessionWindow != session.key
+            if (!BoundGameClient.scoped(target)) return
+            MainActivity.isForeground || Ma9AccessibilityService.instance?.windowFor(target) != target
         } else Ma9Application.shizukuBackend.targetLost(target, epoch, ::recoverShade)
         if (lost && recoveryTarget == target && accessibility == usesAccessibility() &&
             EmergencyStopBus.inputStillCurrent(epoch))
@@ -1228,6 +1228,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             return
         }
         val needsScreen = items.any { GameRunStart.requiresScreen(it.taskId) }
+        fun inputsOffline() = GameRunStart.inputsOffline(Ma9AccessibilityService.isConnected(), shell.remoteUid())
+        if (needsScreen && inputsOffline()) {
+            DiagnosticEnvironmentHealth.recordStartup(StartBlock.INPUT)
+            broadcastLog("[启动] ${GameRunStart.INPUT_OFFLINE}")
+            Toast.makeText(this, GameRunStart.INPUT_OFFLINE, Toast.LENGTH_LONG).show()
+            return
+        }
         if (needsScreen && windowBlocked()) {
             DiagnosticEnvironmentHealth.recordStartup(StartBlock.WINDOW)
             DiagnosticEnvironmentHealth.recordWindow(true, false)
@@ -1452,18 +1459,32 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 var boundSessionTarget: String? = null
                 var shellFocus: String? = null
                 var blocked = false
-                val ready = !needsScreen || GameRunStart.awaitScreenReady(
+                var offline = needsScreen && inputsOffline()
+                val ready = !needsScreen || !offline && GameRunStart.awaitScreenReady(
                     selectedGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
                         val wide = captureManager.refreshGeometryAndCheckLandscape()
                         EmergencyStopBus.awaitComposition()
-                        wide && captureManager.isActive() && captureManager.captureWidth > captureManager.captureHeight
+                        isProjectionReady && captureManager.isActive() && if (manual) {
+                            wide || captureManager.hasFreshLandscapeFrame()
+                        } else wide && captureManager.captureWidth > captureManager.captureHeight
                     },
-                    EmergencyStopBus::isStopping,
+                    stopping = {
+                        offline = inputsOffline() || channels.usesAccessibility && !Ma9AccessibilityService.isConnected()
+                        EmergencyStopBus.isStopping() || offline
+                    },
+                    paused = EmergencyStopBus::isPaused,
                     gameForeground = {
                         if (scoped) {
-                            val window = if (channels.usesAccessibility) Ma9AccessibilityService.instance?.sessionWindow
-                                else shell.startupWindow(mode, scoped = true).also { shellFocus = it }
+                            val window = if (channels.usesAccessibility) {
+                                val service = Ma9AccessibilityService.instance
+                                when {
+                                    !manual -> service?.manualWindow?.focus
+                                    service == null || MainActivity.isForeground || !isProjectionReady -> null
+                                    boundSessionTarget != null -> service.windowFor(boundSessionTarget)
+                                    else -> service.manualWindow.start()
+                                }
+                            } else shell.startupWindow(mode, scoped = true).also { shellFocus = it }
                             val candidate = GameRunStart.bindSession(window, selectedGame, packageName, home)
                             if (candidate != null && boundSessionTarget == null) boundSessionTarget = candidate
                             candidate != null && candidate == boundSessionTarget
@@ -1497,10 +1518,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     return@execute
                 }
                 if (!ready) {
-                    val offline = channels.usesAccessibility && !Ma9AccessibilityService.isConnected()
                     val (reason, hint) = when {
                         blocked -> StartBlock.WINDOW to GameRunStart.FULLSCREEN_REQUIRED
-                        offline -> StartBlock.INPUT to QueueRunPolicy.ACCESSIBILITY_LOST
+                        offline -> StartBlock.INPUT to if (inputsOffline()) GameRunStart.INPUT_OFFLINE else QueueRunPolicy.ACCESSIBILITY_LOST
                         manual -> StartBlock.LANDSCAPE to GameRunStart.MANUAL_HINT
                         else -> StartBlock.LANDSCAPE to QueueRunPolicy.LANDSCAPE
                     }

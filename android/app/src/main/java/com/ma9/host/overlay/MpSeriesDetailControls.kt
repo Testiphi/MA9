@@ -16,12 +16,13 @@ import org.json.JSONObject
  * Extracted MFA-style independent detail controls for the 3 first-class multiplayer tasks:
  * - `mp_classic` (多人上)
  * - `mp_trial`   (多人中)
- * - `mp_weekend` (多人下·周末)
+ * - `mp_weekend` (周末联赛)
  *
  * Keeps `OverlayConsoleTabs.kt` compact while giving each multiplayer series its own
  * independent round limit (including custom 1~999), stop target, and car selection options.
  */
 internal object MpSeriesDetailControls {
+    private val expandedSelection = mutableSetOf<String>()
 
     fun append(
         context: Context,
@@ -36,14 +37,6 @@ internal object MpSeriesDetailControls {
         onRefresh: () -> Unit,
         onSummaryRefresh: () -> Unit,
     ) {
-        host.addView(OverlayWidgets.makeFieldLabel(context, "游戏爱心车组过滤"))
-        host.addView(OverlayWidgets.makeSegmentedControl(context,
-            (0..7).map { it.toString() to if (it == 0) "不切(全部)" else "❤$it" },
-            config.favoriteGroup(taskId).toString()) {
-            config.setFavoriteGroup(taskId, it.toInt())
-            actions.onConfigMutated()
-            onRefresh()
-        })
         val roundsMode = config.mpRoundsMode(taskId)
 
         host.addView(OverlayWidgets.makeFieldLabel(context, "局数设置"))
@@ -75,6 +68,24 @@ internal object MpSeriesDetailControls {
             "mp_weekend" -> appendWeekendOptions(
                 context, host, config, actions, onRefresh,
             )
+        }
+        val expanded = taskId in expandedSelection
+        val fav = config.favoriteGroup(taskId)
+        val label = if (expanded) "高级选车 ▴" else "高级选车" + (if (fav > 0) "（已选 ❤$fav）" else "") + " ▾"
+        host.addView(OverlayWidgets.makeButton(context, label, OverlayTheme.BTN_SECONDARY,
+            OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY) {
+            if (expanded) expandedSelection.remove(taskId) else expandedSelection.add(taskId)
+            onRefresh()
+        }, OverlayWidgets.vMargin(context, topDp = 8f))
+        if (expanded) {
+            host.addView(OverlayWidgets.makeNote(context, "对应游戏选车界面左上角的红心收藏分组（1～7 号），开启后仅从该红心组选车；未设置过请保持「不限」。"))
+            host.addView(OverlayWidgets.makeSegmentedControl(context,
+                listOf("0" to "不限(全部)") + (1..7).map { it.toString() to "❤$it" },
+                fav.toString()) {
+                config.setFavoriteGroup(taskId, it.toInt())
+                actions.onConfigMutated()
+                onRefresh()
+            })
         }
 
         val lane = LinearLayout(context).apply {

@@ -124,13 +124,15 @@ class OverlayConfigStore internal constructor(
         private const val KEY_MP_REWARD_POOL_CHOICES = "mp_reward_pool_choices_v1"
         const val MAX_REWARD_CHOICES = 96
 
-        val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_lower", "mp_weekend")
+        val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
+        internal val weekendLabels = setOf("周末联赛", "周末对决", "多人下", "多人右")
         val manualIds = setOf("daily_hunt", "daily_condition", "season_special")
 
         // Keep v0.3.2 preference and clipboard keys while exposing distinct panel slots.
         fun storageId(id: String) = when (id) {
             "mp_upper" -> "mp_classic"
             "mp_middle" -> "mp_trial"
+            "mp_lower" -> "mp_weekend"
             "season_special" -> "season_events"
             else -> id
         }
@@ -138,14 +140,13 @@ class OverlayConfigStore internal constructor(
         private fun panelId(id: String) = when (id) {
             "mp_classic" -> "mp_upper"
             "mp_trial" -> "mp_middle"
+            "mp_lower" -> "mp_weekend"
             "season_events" -> "season_special"
             else -> id
         }
         val MP_TASK_TO_EVENT = linkedMapOf(
             "mp_classic" to "classic",
             "mp_trial" to "trial",
-            // The built-in event catalog lists 多人下 as a second trial series alias.
-            "mp_lower" to "trial",
             "mp_weekend" to "weekend",
         )
         val MP_EVENT_TO_TASK = mapOf(
@@ -222,7 +223,7 @@ class OverlayConfigStore internal constructor(
             "season_events" to RaceOptions("season_event", SEASON_EVENTS),
             "gauntlet" to RaceOptions("duel_event", linkedMapOf("ranked" to "已进组进攻")),
             "multiplayer" to RaceOptions("mp_event", linkedMapOf(
-                "classic" to "多人上", "trial" to "多人中", "weekend" to "周末对决")),
+                "classic" to "多人上", "trial" to "多人中", "weekend" to "周末联赛")),
         ) + DAILY_TASK_IDS.associateWith { id ->
             RaceOptions(id, DAILY_EVENTS.filterKeys { dailyCard(it) == id })
         }
@@ -272,8 +273,7 @@ class OverlayConfigStore internal constructor(
             TaskSlot("season_events", "赛季特赛", "每日", unlocked = true),
             TaskSlot("mp_classic", "多人上", "多人", unlocked = true),
             TaskSlot("mp_trial", "多人中", "多人", unlocked = true),
-            TaskSlot("mp_lower", "多人下", "多人", true, subtitle = "当前与多人中共用试驾赛事入口，局数与选车偏好独立保存"),
-            TaskSlot("mp_weekend", "周末对决", "每周", true, subtitle = "每周周末轮换，非开放日自动跳过"),
+            TaskSlot("mp_weekend", "周末联赛", "多人", true, subtitle = "每周周末轮换，非开放日自动跳过"),
             TaskSlot("season_rampage", "周末爆冲", "每周", true, subtitle = "周末开放，非开放日自动跳过"),
             TaskSlot("gauntlet", "擂台", "多人", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
@@ -311,6 +311,7 @@ class OverlayConfigStore internal constructor(
             if (raw.isNullOrBlank()) return emptyList()
             val out = mutableListOf<QueuedTask>()
             val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+            var migratedWeekend = -1
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val tid = obj.optString("task_id", "").trim()
@@ -319,7 +320,18 @@ class OverlayConfigStore internal constructor(
                 val id = obj.optString("task_instance_id", "").trim()
                     .takeUnless { it.isBlank() || it == "daily_events" } ?: slotId(tid, params)
                 val name = obj.optString("display_name", "").lineSequence().first().trim().take(MAX_CUSTOM_TITLE_LEN)
-                out.add(QueuedTask(tid, JSONObject(params.toString()), id, name))
+                val lower = tid == "multiplayer" && id == "multiplayer:lower"
+                if (lower) params.put("event", "weekend")
+                // A saved queue can contain both old cards. Prefer explicit weekend settings.
+                if (lower && out.any { it.taskInstanceId == "multiplayer:weekend" }) continue
+                if (lower) migratedWeekend = out.size
+                if (tid == "multiplayer" && id == "multiplayer:weekend" && migratedWeekend >= 0) {
+                    out.removeAt(migratedWeekend)
+                    migratedWeekend = -1
+                }
+                val normalizedId = if (lower) "multiplayer:weekend" else id
+                val title = if (normalizedId == "multiplayer:weekend" && name in weekendLabels) "周末联赛" else name
+                out.add(QueuedTask(tid, params, normalizedId, title))
             }
             return out
         }
@@ -365,6 +377,11 @@ class OverlayConfigStore internal constructor(
     init {
         // A retired selection must not activate a hidden round limit or a saved refill.
         val saved = prefs.all
+        if (saved.containsKey("queue_mp_lower")) {
+            val migration = prefs.edit().remove("queue_mp_lower")
+            if (saved["queue_mp_lower"] == true) migration.putBoolean("queue_mp_weekend", true)
+            migration.apply()
+        }
         var editor: SharedPreferences.Editor? = null
         for ((task, key) in RACE_MODE_KEYS) {
             val mode = saved["${key}_mode"]
@@ -451,14 +468,14 @@ class OverlayConfigStore internal constructor(
     }
 
     fun isTaskChecked(taskId: String): Boolean = when (taskId) {
-        "mp_upper", "mp_middle", "season_special" -> isTaskChecked(storageId(taskId))
+        "mp_upper", "mp_middle", "mp_lower", "season_special" -> isTaskChecked(storageId(taskId))
         "free_rewards" -> prefs.getBoolean(KEY_FREE_ENABLED, true)
         "treasure_hunt" -> false
         in MP_TASK_TO_EVENT -> {
             val key = "queue_$taskId"
             if (prefs.contains(key)) {
                 prefs.getBoolean(key, false)
-            } else if (taskId != "mp_lower" && prefs.getBoolean("queue_multiplayer", false)) {
+            } else if (prefs.getBoolean("queue_multiplayer", false)) {
                 multiplayerAllSeries || MP_TASK_TO_EVENT[taskId] == raceEvent("multiplayer")
             } else {
                 false
@@ -1219,7 +1236,9 @@ class OverlayConfigStore internal constructor(
         val raw = prefs.getString("named_preset.$slot", null) ?: return null
         return runCatching {
             val row = JSONObject(raw)
-            fun ids(key: String) = row.getJSONArray(key).let { list -> List(list.length()) { list.getString(it) }.distinct() }
+            fun ids(key: String) = row.getJSONArray(key).let { list ->
+                List(list.length()) { panelId(list.getString(it)) }.distinct()
+            }
             NamedPreset(row.getString("name"), ids("order"), ids("checked").toSet())
         }.getOrNull()
     }
@@ -1343,7 +1362,7 @@ class OverlayConfigStore internal constructor(
     }
 
     fun buildParamsFor(taskId: String): JSONObject = when (taskId) {
-        "mp_upper", "mp_middle", "season_special" -> buildParamsFor(storageId(taskId))
+        "mp_upper", "mp_middle", "mp_lower", "season_special" -> buildParamsFor(storageId(taskId))
         "free_rewards" -> {
             val targets = JSONArray()
             for (target in resolveFreeRewardTargets(
@@ -1537,14 +1556,13 @@ class OverlayConfigStore internal constructor(
             if (taskId.startsWith("live:") && live == null) continue
             val item = QueuedTask(runtimeId(taskId), buildParamsFor(taskId),
                 displayName = titles[taskId] ?: live?.title.orEmpty())
-            out.add(if (taskId == "mp_lower") item.copy(taskInstanceId = "multiplayer:lower",
-                displayName = displayTitleFor(taskId)) else item)
+            out.add(item)
         }
         return out
     }
 
     fun badgeSummaryFor(taskId: String): String = when (taskId) {
-        "mp_upper", "mp_middle", "season_special" -> badgeSummaryFor(storageId(taskId))
+        "mp_upper", "mp_middle", "mp_lower", "season_special" -> badgeSummaryFor(storageId(taskId))
         "free_rewards" -> {
             val modeText = if (freeRewardsMode == "inspect") "巡检" else "领取"
             val parts = mutableListOf<String>()

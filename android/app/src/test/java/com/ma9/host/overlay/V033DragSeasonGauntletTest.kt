@@ -119,7 +119,7 @@ class V033DragSeasonGauntletTest {
         val config = store()
         config.applyPreset("clear")
         assertTrue(config.defaultBusinessTaskOrder().containsAll(listOf(
-            "mp_upper", "mp_middle", "mp_lower", "mp_weekend", "season_rampage", "season_special")))
+            "mp_upper", "mp_middle", "mp_weekend", "season_rampage", "season_special")))
         assertFalse("live:off" in config.defaultBusinessTaskOrder())
         assertEquals("限时", config.taskSlots().first { it.taskId == "live:a" }.subtitle)
         assertEquals("LEAF", config.option("live:a", "car_keyword"))
@@ -158,7 +158,7 @@ class V033DragSeasonGauntletTest {
         assertTrue(store().buildBusinessQueue().isEmpty())
     }
 
-    @Test fun legacyChecksAndBothTrialSlotsRetainTheirOwnSettings() {
+    @Test fun legacyChecksAndTrialAndWeekendRetainTheirOwnSettings() {
         val prefs = InMemorySharedPreferences()
         prefs.edit().putBoolean("queue_daily_hunt", true).putBoolean("queue_daily_condition", true)
             .putBoolean("queue_season_events", true).putString("season_event", "rampage")
@@ -173,12 +173,14 @@ class V033DragSeasonGauntletTest {
         assertEquals(5, config.raceRounds("season_rampage"))
         assertEquals("2-4", config.carSlotSpecFor("season_rampage"))
         assertFalse(config.isTaskChecked("season_special"))
-        config.setTaskChecked("mp_lower", true)
-        config.setMpRoundsMode("mp_lower", "1")
+        config.setTaskChecked("mp_weekend", true)
+        config.setMpRoundsMode("mp_weekend", "1")
         val series = config.buildBusinessQueue().filter { it.taskId == "multiplayer" }
-        assertEquals(listOf("multiplayer:trial", "multiplayer:lower"), series.map { it.taskInstanceId })
+        assertEquals(listOf("multiplayer:trial", "multiplayer:weekend"), series.map { it.taskInstanceId })
         assertEquals(listOf(5, 1), series.map { it.params.getInt("rounds") })
-        assertTrue(series.all { it.params.getString("event") == "trial" })
+        assertEquals(listOf("trial", "weekend"), series.map { it.params.getString("event") })
+        assertTrue(OverlayConfigStore.closedOnWeekday(series.last(), Instant.parse("2026-12-30T10:00:00Z")))
+        assertFalse(OverlayConfigStore.closedOnWeekday(series.last(), Instant.parse("2027-01-01T16:00:00Z")))
     }
 
     @Test fun riskBoundariesPersistOnlyAValidLeadAndWorkerStillHasSixKeys() {

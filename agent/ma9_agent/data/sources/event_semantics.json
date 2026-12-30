@@ -24,8 +24,8 @@
   "weekend_titles": ["周末对决", "周末系列赛"],
   "arena_titles": ["对决", "擂台"],
   "upper_aliases": ["多人上", "多人左", "多人做", "多人1", "世界系列赛", "幽灵系列赛"],
-  "trial_aliases": ["多人中", "多人下", "多人2"],
-  "weekend_aliases": ["多人右"],
+  "trial_aliases": ["多人中", "多人2"],
+  "weekend_aliases": ["多人右", "多人下"],
   "tabs": [
     ["多人", "多人游戏"],
     ["通行证", "传奇通行证"],

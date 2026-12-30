@@ -124,12 +124,16 @@ def _state_handler(state: State, now: Sighting):
     if now.spec is not None and not now.spec.modal and not now.spec.hazard:
         covered = [state.on[p] for p in now.spec.covers if p in state.on]
         if len(covered) == 1:
+            from .nav import DEFAULT_NAV_GRAPH  # The navigator itself imports Engine.
+            if any(node.is_home_tab and node.page == now.page for node in DEFAULT_NAV_GRAPH.nodes.values()):
+                return None  # Unexpected navigation roots need stray-page recovery.
             return covered[0]
     return None
 
 
 class Engine:
     STRAY_FRAMES = 3
+    HAZARD_NO_CONTROL_FRAMES = 3
     COOLDOWN = .24       # Short transition pause. A repeated action still needs new evidence.
     REPEAT_GAP = 1.25
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
@@ -321,6 +325,7 @@ class Engine:
                 return self._withheld(reason)
             run.entered = clock.monotonic()
             run.inputs = 0
+            self._hazard_no_control = 0
             run.last_input_at = float("-inf")
             run.state_visits += 1
             carried = self._can_preserve_handoff(run)
@@ -417,7 +422,14 @@ class Engine:
             held += 1
             if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                 self.journal("hold", state=state.name, page=now.page, reason=result.reason)
+            if now.spec is not None and now.spec.hazard and result.reason.startswith("no_control"):
+                self._hazard_no_control += 1
+                if self._hazard_no_control >= self.HAZARD_NO_CONTROL_FRAMES:
+                    return Fail(Fault.SPENDING, f"{now.page}:{result.reason}"), inputs, held, dismissed_hazard
+            else:
+                self._hazard_no_control = 0
             return None, inputs, held, dismissed_hazard
+        self._hazard_no_control = 0
         run.last_press = key, self.clock.monotonic()
         if result.verdict is Verdict.UNSURE and run.race is not None:
             run.input_unconfirmed = True
@@ -505,6 +517,8 @@ class Engine:
             polls += 1
             now = self.gateway.look(force_ocr=Effect.START_RACE in state.effects)
             streak = self.gateway.tracker.streak
+            if streak <= 1:  # Tracker restarts on a new page, an unknown frame or a capture gap.
+                self._hazard_no_control = 0
             if (now.page, now.note) != last_seen:
                 if last_seen and now.page != last_seen[0]:
                     owner = None  # A shared handler cannot carry its watched time across pages.
@@ -537,6 +551,7 @@ class Engine:
                 continue
             decision = handler(run, now)
             if isinstance(decision, Wait):
+                self._hazard_no_control = 0
                 continue
             if isinstance(decision, (Go, Fail, Finish)):
                 if interrupt is not None and isinstance(decision, Go):
@@ -578,20 +593,6 @@ class Engine:
 
 
 __all__ = [
-    "Budget",
-    "Chart",
-    "ChartError",
-    "Decision",
-    "Effect",
-    "Engine",
-    "Fail",
-    "Finish",
-    "Go",
-    "Handler",
-    "Interrupt",
-    "Outcome",
-    "Press",
-    "Run",
-    "State",
-    "Wait",
+    "Budget", "Chart", "ChartError", "Decision", "Effect", "Engine", "Fail", "Finish",
+    "Go", "Handler", "Interrupt", "Outcome", "Press", "Run", "State", "Wait",
 ]

@@ -1,5 +1,8 @@
 package com.ma9.host.overlay
 
+import com.ma9.host.input.BoundGameClient
+import com.ma9.host.input.ManualSessionWindow
+import com.ma9.host.service.GameRunStart
 import com.ma9.host.runtime.*
 import com.ma9.host.runtime.OverlayConfigStorePolicyTest.InMemorySharedPreferences
 import com.ma9.host.service.Ma9ForegroundService
@@ -48,22 +51,79 @@ class V034CleanRoomEnhancementsTest {
         assertTrue(restored.shadowQueue(4).isEmpty())
     }
 
-    @Test fun favoriteGroupsAreIsolatedEvenBetweenBothTrialCards() {
+    @Test fun disconnectedInputStopsBeforeTheFirstLandscapeProbe() {
+        assertFalse(GameRunStart.inputsOffline(true, -1))
+        assertFalse(GameRunStart.inputsOffline(false, 2000))
+        assertFalse(GameRunStart.awaitScreenReady(BoundGameClient.MANUAL, { false },
+            { error("landscape") }, { GameRunStart.inputsOffline(false, -1) },
+            { error("focus") }, { error("launch") }, { error("fallback") }, fromOverlay = true))
+        assertTrue("无障碍" in GameRunStart.INPUT_OFFLINE && "省电" in GameRunStart.INPUT_OFFLINE)
+    }
+
+    @Test fun manualLandscapeStartSurvivesSystemUiWithoutAnotherWindowEvent() {
+        val host = "com.ma9.host"
+        val manual = BoundGameClient.MANUAL
+        val state = ManualSessionWindow()
+        fun observe(pkg: String) = state.observe(pkg, host, "vendor.desktop", 10)
+        fun start() = GameRunStart.bindSession(state.start(), manual, host, "vendor.desktop")
+        observe("vendor.first")
+        observe("com.android.systemui")
+        assertEquals("", state.focus)
+        var target: String? = null
+        var elapsed = 0L
+        assertTrue(GameRunStart.awaitScreenReady(manual, { false }, { true }, { false }, {
+            if (target == null) target = start()
+            target != null && state.current(target!!) == target
+        }, { error("launch") }, { error("fallback") }, { elapsed }, accessibilityOnly = true,
+            fromOverlay = true) { elapsed += it })
+        assertEquals(0L, elapsed)
+        assertEquals("u10:vendor.first", target)
+        observe("vendor.second")
+        assertNotEquals(target, state.current(target!!))
+        assertEquals("u10:vendor.second", start())
+        observe("vendor.desktop")
+        assertNull(start())
+        observe(host)
+        observe("com.android.systemui")
+        assertEquals(manual, start())
+        observe("vendor.repacked")
+        assertEquals(manual, state.current(manual))
+        assertTrue(GameRunStart.recoveryAllowed(manual, state.current(manual), 0, false, 1600, 720))
+        observe("com.android.settings")
+        assertNull(start())
+        assertFalse(GameRunStart.recoveryAllowed(manual, state.current(manual), 0, false, 1600, 720))
+        temp.newFolder("config").resolve("game_channel.json").writeText("""{"selected_package":"$manual"}""")
+        assertEquals(manual to "框架分身 / 手动前台", OverlayDiagnosticSummary.readSelectedGameChannel(temp.root))
+    }
+
+    @Test fun longInspectionDoesNotSpendTheManualStartBudget() {
+        var time = 0L
+        var probes = 0
+        assertTrue(GameRunStart.awaitScreenReady(BoundGameClient.MANUAL, { false },
+            { time >= 18_000 }, { false }, { probes++; true },
+            { error("launch") }, { error("fallback") }, { time },
+            accessibilityOnly = true, fromOverlay = true, paused = { time in 150L..17_999L },
+        ) { time += it })
+        assertEquals(18_000L, time)
+        assertEquals(2, probes)
+    }
+
+    @Test fun favoriteGroupsAreIsolatedBetweenThreeSeries() {
         val prefs = InMemorySharedPreferences()
         val store = OverlayConfigStore(prefs)
-        val ids = listOf("mp_upper", "mp_middle", "mp_lower", "mp_weekend")
+        val ids = listOf("mp_upper", "mp_middle", "mp_weekend")
         store.setBusinessTaskOrder(ids)
         ids.forEachIndexed { i, id ->
             store.setTaskChecked(id, true)
-            store.setFavoriteGroup(id, listOf(-1, 1, 6, 8)[i])
+            store.setFavoriteGroup(id, listOf(-1, 1, 8)[i])
         }
         val fresh = OverlayConfigStore(prefs)
         val series = fresh.buildCheckedQueue().filter { it.taskId == "multiplayer" }
-        assertEquals(listOf(0, 1, 6, 7), series.map { it.params.get("favorite_group") })
-        assertEquals(4, series.map { it.taskInstanceId }.distinct().size)
+        assertEquals(listOf(0, 1, 7), series.map { it.params.get("favorite_group") })
+        assertEquals(3, series.map { it.taskInstanceId }.distinct().size)
         for (group in 0..7) {
-            fresh.setFavoriteGroup("mp_lower", group)
-            assertEquals(group, fresh.buildParamsFor("mp_lower").get("favorite_group"))
+            fresh.setFavoriteGroup("mp_weekend", group)
+            assertEquals(group, fresh.buildParamsFor("mp_weekend").get("favorite_group"))
             assertEquals(1, fresh.favoriteGroup("mp_middle"))
         }
     }

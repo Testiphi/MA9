@@ -14,7 +14,7 @@ from .daily_condition_parser import (CarTimedStopLoss, ConditionCard, ConditionP
                                      record_condition_adaptation)
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car, Risk, Sighting
-from .gallery_navigation import GallerySweep
+from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home
 from .gateway import Effect, Gateway
 from .ledger import ARMED, PRESSED, REJECTED
 from .hunt_rank_detail import HuntRankDetail
@@ -28,6 +28,7 @@ from .solo_finish import record_ticket_return
 
 F = frozenset
 _EVENT_HUBS = ("condition_event_hub", "daily_hunt_hub", "daily_cups_hub")
+_TARGETS = {"赛事入口"}
 
 class ConditionEventPort(Protocol):
     def seek_gallery(self) -> bool: ...
@@ -53,6 +54,7 @@ class _DailyRoundBase:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     hub_seen: bool = False
     gallery_sweeps: int = 0
+    recovery: GalleryRecovery = field(default_factory=GalleryRecovery)
     event_identity: str | None = None
     ticket_cost: int = 1
     tickets_before: int | None = None
@@ -64,6 +66,17 @@ class _DailyRoundBase:
     refill_request: RefillRequest | None = None
     refill_attempted: bool = False
     refill_home: Any = None
+
+    def reset_approach(self):
+        self.hub_seen = False
+        self.event_identity = self.tickets_before = self.selection = self.refill_request = None
+        if isinstance(self, CupsRound):
+            self.gallery_frame = None
+        elif isinstance(self, ConditionRound):
+            self.surveyed = self.plan = None
+            self.board_visible = False
+        elif isinstance(self, HuntRound):
+            self.rank_detail = HuntRankDetail()
 
 @dataclass
 class ConditionRound(_DailyRoundBase):
@@ -105,11 +118,11 @@ def _at_gallery(run: Run, now: Any) -> Any:
         return Press("关闭引导", Effect.DISMISS)
     if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
         return Press("赛事入口", Effect.OPEN)
-    if run.streak >= (3 if isinstance(run.memo, HuntRound) else 2):
-        if isinstance(run.memo, CupsRound) and isinstance(sweep, GallerySweep):
-            run.memo.gallery_frame = now
-        return Go("gallery_seek")
-    return Wait("gallery_settling")
+    if run.streak < (3 if isinstance(run.memo, HuntRound) else 2):
+        return Wait("gallery_settling")
+    if isinstance(run.memo, CupsRound) and isinstance(sweep, GallerySweep):
+        run.memo.gallery_frame = now
+    return Go("gallery_seek")
 
 def _seek_gallery(run: Run) -> Any:
     memo = run.memo
@@ -119,11 +132,10 @@ def _seek_gallery(run: Run) -> Any:
     if memo.gallery_sweeps > (26 if isinstance(memo, HuntRound) else 20 if rotation or cups_rot else 10):
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     sweep = getattr(memo.port, "_sweep", None)
-    if isinstance(memo, CupsRound) and (seen := memo.gallery_frame) is not None:
+    seen = memo.gallery_frame if isinstance(memo, CupsRound) else None
+    if seen is not None:
         memo.gallery_frame = None
-        moved = sweep.scan_cups(memo.port, seen)
-    else:
-        moved = memo.port.seek_gallery()
+    moved = sweep.scan_cups(memo.port, seen) if seen is not None else memo.port.seek_gallery()
     if not moved:
         error = getattr(memo.port, "last_error_facts", None) or {}
         if error.get("phase") in ("gallery_risk", "gallery_input_unconfirmed"):
@@ -235,6 +247,8 @@ def at_cups_hub(run: Run, now: Any) -> Any:
     return Press("选车", Effect.OPEN)
 
 def _at_hub_menu(run: Run, now: Any) -> Any:
+    if now.page == "home":
+        return hub_home(run, now)
     return Wait("entering_event_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
 
 def _at_event_garage(run: Run, now: Any) -> Any:
@@ -455,56 +469,44 @@ def _build_daily_event_chart(
 ) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
     detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
-    hub_exits = (
-        F({"choose", "hunt_scan", "launch", "refill_check"}) if hunt else
-        F({"choose", "launch", "approach", "condition_scan"}) if condition else F({"choose", "approach"})
-    )
+    hub_exits = {"hunt_scan", "launch", "refill_check"} if hunt else {"launch", "condition_scan"} if condition else set()
     states = {s.name: s for s in (
-        make_navigate_state(
+        gallery_approach(make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
             extra_on=dict(_EVENT_RESULTS, daily_gallery=_at_gallery,
                           **{hub_page: go("hub"), "daily_event_garage": press("返回", Effect.BACK),
                              "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"reveal", "matching", "loading", "race"}),
-            exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS,
-            budget=Budget(150, inputs=20),
-        ),
-        State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),
+            exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS, budget=Budget(150, inputs=20),
+        ), _TARGETS),
+        State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on={hub_page: hub_handler, "daily_event_garage": _at_event_garage, "loot_garage": _at_event_garage,
-                "detail": detail, "menu": _at_hub_menu},
-            exits=hub_exits,
-            effects=F({Effect.OPEN, Effect.BACK}),
+                "detail": detail, "menu": _at_hub_menu, "home": _at_hub_menu},
+            exits=F({"choose", "approach"} | hub_exits), effects=F({Effect.OPEN, Effect.BACK}),
             budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
         State("choose", run=_choose_hunt if hunt else _choose_event, exits=F({"hub", "launch", "refill_check"})),
         State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
               budget=Budget(25), exhausted=Fail(Fault.HOST, "refill_detail_unconfirmed")),
         State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
-        State(
-            "launch", on=dict(detail=_at_ticketed_detail), exits=F({"drive"}),
-            effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
-            exhausted=Fail(Fault.TRANSIENT, "start_not_ready"),
-        ),
+        State("launch", on=dict(detail=_at_ticketed_detail), exits=F({"drive"}),
+              effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
+              exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
         State("drive", run=_run_drive, exits=F({"settle", "reconcile"})),
         State(
             "settle", on=dict(_EVENT_RESULTS, **BUSY, **{p: return_handler for p in _EVENT_ALL_MENUS}),
-            waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
-            frames=1, poll=.20, single_frame_transition=True,
+            waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS, frames=1, poll=.20,
+            single_frame_transition=True, budget=Budget(240, inputs=16), exhausted=Go("reconcile"),
             probe_pages=("solo_result", "rewards", "triple_offer", "offer"),
             next_probes={"solo_result": ("rewards", "triple_offer", "offer"),
                          "rewards": ("triple_offer", "offer"), "triple_offer": (), "offer": ()},
-            budget=Budget(240, inputs=16), exhausted=Go("reconcile"),
         ),
-        State(
-            "reconcile",
-            on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
+        State("reconcile", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
                     **{p: go("settle") for p in _EVENT_RESULTS}, **{p: return_handler for p in _EVENT_ALL_MENUS}),
-            exits=F({"drive", "settle"}), budget=Budget(120),
-            exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4,
-        ),
+              exits=F({"drive", "settle"}), budget=Budget(120), exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4),
     )}
     if hunt:
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
