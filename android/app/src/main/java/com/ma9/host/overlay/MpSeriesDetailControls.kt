@@ -166,6 +166,7 @@ internal object MpSeriesDetailControls {
                 mode = mode,
                 currentScope = cycleScope,
                 onScopeChange = onCycleScopeChange,
+                actions = actions,
                 onLaunchBasicCycle = { payload -> actions.onRunSingleTask("basic_cycle", payload) },
             )
         }

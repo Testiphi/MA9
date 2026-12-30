@@ -789,14 +789,14 @@ internal object OverlayConfigCodec {
             }
             if (dl.has("rounds")) {
                 val r = dl.optInt("rounds", config.dailyLootRounds)
-                val clean = if (r == -1) -1 else r.coerceIn(1, 20)
+                val clean = if (r == -1) -1 else r.coerceIn(1, 999)
                 if (clean != config.dailyLootRounds) {
                     diffs.add("战利品局数：${roundsLabel(config.dailyLootRounds)} → ${roundsLabel(clean)}")
                     config.dailyLootRounds = clean
                 }
             }
             val budget = dl.optInt("budget_minutes", config.lootBudgetMinutes)
-            if (budget in setOf(0, 15, 30, 60, 120) && budget != config.lootBudgetMinutes) {
+            if (budget >= 0 && budget != config.lootBudgetMinutes) {
                 diffs.add("战利品发车时限改为 " + if (budget == 0) "不限" else "$budget 分钟")
                 config.lootBudgetMinutes = budget
             }
@@ -826,7 +826,7 @@ internal object OverlayConfigCodec {
             // Legacy dock_mode and run_collapse_mode values (including "pill")
             // are accepted but cannot override the single ball dock.
             if (ov.has("panel_alpha")) {
-                val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.70f, 1.0f)
+                val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.60f, 1.0f)
                 if (kotlin.math.abs(a - config.panelAlpha) >= 0.02f) {
                     diffs.add("面板透明度：${(config.panelAlpha * 100).toInt()}% → ${(a * 100).toInt()}%")
                     config.panelAlpha = a
@@ -837,7 +837,7 @@ internal object OverlayConfigCodec {
             }
             if (ov.has("low_battery_pct")) {
                 val rawPct = ov.optInt("low_battery_pct", 0)
-                val clean = if (rawPct in setOf(0, 20, 30, 40)) rawPct else 0
+                val clean = if (rawPct in 10..60) rawPct else 0
                 if (clean != prefs.lowBatteryStopPct) {
                     diffs.add("低电量停机：${batteryLabel(prefs.lowBatteryStopPct)} → ${batteryLabel(clean)}")
                     prefs.lowBatteryStopPct = clean
@@ -845,7 +845,7 @@ internal object OverlayConfigCodec {
             }
             if (ov.has("account_conflict_policy")) {
                 val rawPol = ov.optString("account_conflict_policy", OverlayPrefs.CONFLICT_STOP).trim()
-                val clean = if (rawPol in OverlayPrefs.VALID_CONFLICT_POLICIES) rawPol else OverlayPrefs.CONFLICT_STOP
+                val clean = if (OverlayConfigStore.validConflict(rawPol)) rawPol else OverlayPrefs.CONFLICT_STOP
                 if (clean != prefs.accountConflictPolicy) {
                     diffs.add("顶号处理：${conflictLabel(prefs.accountConflictPolicy)} → ${conflictLabel(clean)}")
                     prefs.accountConflictPolicy = clean
@@ -896,8 +896,7 @@ internal object OverlayConfigCodec {
 
     private fun conflictLabel(policy: String): String = when (policy) {
         OverlayPrefs.CONFLICT_IMMEDIATE -> "立刻"
-        OverlayPrefs.CONFLICT_30M -> "30分钟"
-        OverlayPrefs.CONFLICT_60M -> "60分钟"
-        else -> "不顶"
+        OverlayPrefs.CONFLICT_STOP -> "不顶"
+        else -> "${policy.dropLast(1)}分钟"
     }
 }

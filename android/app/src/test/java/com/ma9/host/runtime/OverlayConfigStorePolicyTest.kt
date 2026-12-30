@@ -253,6 +253,87 @@ class OverlayConfigStorePolicyTest {
         )
     }
 
+    @Test fun continuousPreferencesHaveSafeDefaultsAndPersistIntermediateValues() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val ui = com.ma9.host.overlay.OverlayPrefs(prefs)
+        assertEquals(0, ui.restSeconds)
+        for (n in 60..100) {
+            store.panelAlpha = n / 100f
+            assertEquals(n, Math.round(store.panelAlpha * 100))
+        }
+        for (n in listOf(0, 10, 17, 56, 60)) {
+            ui.lowBatteryStopPct = n
+            assertEquals(n, ui.lowBatteryStopPct)
+        }
+        ui.restSeconds = 343
+        assertEquals(300, ui.restSeconds)
+        ui.accountConflictPolicy = "17m"
+        assertEquals("17m", store.buildParamsFor("daily_loot").getString("account_conflict_policy"))
+        for (bad in listOf("0m", "-1m", "1.2m", "x", "999999999999999m")) {
+            ui.accountConflictPolicy = bad
+            assertEquals("stop", ui.accountConflictPolicy)
+        }
+    }
+
+    @Test fun dailyGroupsInheritOldOrderUntilEditedAndKeepCustomIntent() {
+        val prefs = InMemorySharedPreferences(mapOf("car_slots_daily_events" to "3,5"))
+        val store = OverlayConfigStore(prefs)
+        val id = "daily_events"
+        store.pickLive(id, "hunt")
+        store.selectRaceRounds(id, 71)
+        store.setCarSlotSpecFor(id, "7")
+        store.option(id, "car_keyword", "LEAF")
+        store.option(id, "min_rank", "3201")
+        store.option(id, "hunt_strategy", "finite")
+        store.selectRaceEvent(id, "D")
+        assertEquals("3,5", store.carSlotSpecFor(id))
+        store.setCarSlotSpecFor(id, "2")
+        store.selectRaceEvent(id, "cups_all")
+        assertEquals("2", store.carSlotSpecFor(id))
+        store.selectRaceEvent(id, "condition")
+        store.conditionTarget = "冬至庆典"
+        store.option(id, "budget_minutes", "47")
+        val params = store.buildParamsFor(id)
+        assertEquals("冬至庆典", params.getString("event_keyword"))
+        assertEquals("race", params.getString("mode"))
+        assertEquals(47, params.getInt("budget_minutes"))
+        assertEquals(71, params.getInt("custom_rounds"))
+        assertEquals(-1, params.getInt("rounds"))
+        for (key in listOf("min_rank", "car_keyword", "hunt_strategy")) assertFalse(params.has(key))
+        store.selectRaceEvent(id, "hunt")
+        val hunt = OverlayConfigStore(prefs).buildParamsFor(id)
+        assertEquals("7", hunt.getString("car_slot_spec"))
+        assertEquals(3201, hunt.getInt("min_rank"))
+        assertEquals("LEAF", hunt.getString("car_keyword"))
+        assertEquals("finite", hunt.getString("hunt_strategy"))
+        assertFalse(hunt.has("event_keyword"))
+        assertFalse(hunt.has("budget_minutes"))
+    }
+
+    @Test fun blueBudgetOnlyReducesConfirmedLimitAndIsEventScoped() {
+        val id = "season_events"
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.pickLive(id, "special")
+        store.selectTicketRefill(id, "special", -1)
+        store.selectRaceRounds(id, 999)
+        store.specialStage = 25
+        for ((budget, limit) in mapOf("" to -1, "49" to 0, "127" to 2, "oops" to 0, "50" to 1)) {
+            store.blueBudget(id, "special", budget)
+            val params = store.buildParamsFor(id)
+            assertEquals(25, params.getInt("stage"))
+            assertEquals(999, params.getInt("custom_rounds"))
+            assertEquals(limit, TicketRefillPolicy.request(id, params)!!.limit)
+        }
+        store.selectRaceEvent(id, "rampage")
+        assertFalse(store.buildParamsFor(id).has("ticket_refill"))
+        store.selectRaceEvent(id, "special")
+        assertEquals(1, store.ticketRefillLimit(id, "special"))
+        store.selectTicketRefill(id, "special", 2)
+        store.blueBudget(id, "special", "300")
+        assertEquals(2, store.ticketRefillLimit(id, "special"))
+    }
+
     private fun OverlayConfigStore.pickLive(taskId: String, event: String) {
         selectRaceEvent(taskId, event)
         selectRaceMode(taskId, "race", fromTaskPicker = true)
@@ -319,7 +400,9 @@ class OverlayConfigStorePolicyTest {
         val restored = OverlayConfigStore(prefs)
         for ((task, events) in byTask) for ((event, limit) in events) {
             restored.selectRaceEvent(task, event)
-            assertEquals("preview", restored.raceMode(task))
+            assertEquals("race", restored.raceMode(task))
+            assertEquals(limit, restored.ticketRefillLimit(task, event))
+            restored.selectRaceMode(task, "preview")
             assertFalse(restored.buildParamsFor(task).has("ticket_refill"))
             restored.selectTicketRefill(task, event, 51)
             restored.selectRaceMode(task, "race", fromTaskPicker = true)
@@ -400,7 +483,8 @@ class OverlayConfigStorePolicyTest {
         assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
         store.pickLive("season_events", "special")
         store.specialStage = 2
-        assertFalse(store.buildParamsFor("season_events").has("ticket_refill"))
+        assertEquals("race", store.raceMode("season_events"))
+        assertEquals(3, store.buildParamsFor("season_events").getJSONObject("ticket_refill").getInt("limit"))
     }
 
     @Test

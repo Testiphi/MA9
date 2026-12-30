@@ -310,6 +310,15 @@
                 android:textSize="13.5sp" />
 
             <!-- Flagship 2: Daily Car Loot -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <EditText android:id="@+id/lootRounds" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
+                    android:hint="局数 1～999（默认 1）" android:textSize="13sp" />
+                <EditText android:id="@+id/lootMinutes" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
+                    android:hint="时限（分钟，可选）" android:textSize="13sp" />
+            </LinearLayout>
             <Button
                 android:id="@+id/btnLootRaceOne"
                 android:layout_width="match_parent"
@@ -317,7 +326,7 @@
                 android:minHeight="48dp"
                 android:layout_marginTop="8dp"
                 android:backgroundTint="#0F6CBD"
-                android:text="每日车辆战利品（实车 1 局）"
+                android:text="每日车辆战利品（实车）"
                 android:textColor="#FFFFFF"
                 android:singleLine="false"
                 android:textSize="13.5sp" />

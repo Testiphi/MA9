@@ -13,6 +13,11 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
     companion object {
         private val processWindow = ConflictWindow()
+        fun enginePolicy(value: String) = when {
+            value in OverlayConfigStore.VALID_CONFLICT_POLICIES -> value
+            OverlayConfigStore.validConflict(value) -> "30m"
+            else -> "stop"
+        }
         private val skipJoin = Regex("。+\\s*，跳过")
         const val CAPTURE_STALE = "屏幕画面暂停后未及时刷新，请直接点击重新开始继续运行"
         const val HIDDEN = "已暂停，投屏应用不可见。请切回游戏后点继续，或停止后重新授权整个屏幕"
@@ -62,6 +67,42 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
                     "状态异常" in summary || summary.none { it in '一'..'鿿' } -> UNVERIFIED
                 else -> displaySummary(summary)
             }
+        }
+    }
+
+    // Android serializes live tasks. Bind only the timed policy for the lifetime of this call,
+    // keeping the engine's two-frame checks, restart count, day window and terminal halt intact.
+    fun <T> withConflictWait(params: JSONObject, run: () -> T): T {
+        val requested = params.optString("account_conflict_policy")
+        if (requested in OverlayConfigStore.VALID_CONFLICT_POLICIES || enginePolicy(requested) != "30m") return run()
+        val minutes = requested.dropLast(1).toInt()
+        val py = com.chaquo.python.Python.getInstance()
+        val recovery = py.getModule("ma9_agent.engine.recovery")
+        val account = py.getModule("ma9_agent.account_conflict")
+        val policies = checkNotNull(recovery.get("CONFLICTS"))
+        val waits = checkNotNull(account.get("_POLICY_WAIT_MINUTES"))
+        val labels = checkNotNull(account.get("_POLICY_LABELS_ZH"))
+        val key = "30m"
+        val previous = policies.callAttr("__getitem__", key)
+        val oldWait = waits.callAttr("__getitem__", key)
+        val oldLabel = labels.callAttr("__getitem__", key)
+        val builtins = py.getBuiltins()
+        val rows = builtins.callAttr("list", previous)
+        val park = rows.callAttr("__getitem__", 0)
+        val delay = builtins.callAttr("tuple", longArrayOf(minutes * 60L))
+        rows.callAttr("__setitem__", 0, recovery.callAttr("Rung", park.get("step"),
+            park.get("limit"), park.get("window"), delay))
+        try {
+            policies.callAttr("__setitem__", key, builtins.callAttr("tuple", rows))
+            waits.callAttr("__setitem__", key, minutes)
+            labels.callAttr("__setitem__", key, "${minutes}分钟")
+            params.put("account_conflict_policy", key)
+            return run()
+        } finally {
+            params.put("account_conflict_policy", requested)
+            labels.callAttr("__setitem__", key, oldLabel)
+            waits.callAttr("__setitem__", key, oldWait)
+            policies.callAttr("__setitem__", key, previous)
         }
     }
 
@@ -122,6 +163,73 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
     }
 }
 
+/** Only advance after the service has accepted the previous session's complete receipt. */
+internal class RaceBatches(
+    private val item: OverlayConfigStore.QueuedTask, rest: Int,
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val p = item.params
+    private val task = item.taskId
+    private val ranked = task == "gauntlet" && p.opt("event") == "ranked"
+    private val timed = p.optInt("budget_minutes", 0)
+    private val deadline = if (timed > 0) now() + timed * 60_000L else Long.MAX_VALUE
+    private val live = p.opt("mode") == "race" && (ranked || task in
+        setOf("daily_loot", "daily_events", "season_events", "multiplayer"))
+    private val chunk = when {
+        !live -> Int.MAX_VALUE
+        timed > 0 || rest > 0 -> 1
+        ranked -> 5
+        task == "daily_loot" -> 20
+        else -> Int.MAX_VALUE
+    }
+    private val requested = p.optInt("custom_rounds", p.optInt("rounds", 1))
+    private val split = live && (requested > chunk || requested == -1 && chunk == 1)
+    private var left = requested
+    private var paid = p.optJSONObject("ticket_refill")?.getInt("limit")
+    private val sessions = mutableSetOf<String>()
+    val completed get() = if (requested == -1) sessions.size else requested - left
+    fun expired() = now() >= deadline
+    init {
+        if (live) {
+            require(OverlayConfigStore.validRounds(requested) && (!ranked || requested > 0))
+            require(OverlayConfigStore.validHuntRank(task, p))
+            if (p.has("custom_rounds")) require(p.opt("rounds") == -1 && p.opt("custom_rounds") is Int &&
+                requested in 1..999 && task in setOf("daily_events", "season_events", "multiplayer"))
+        }
+    }
+    fun next(): OverlayConfigStore.QueuedTask {
+        if (!split) return item
+        val n = if (left == -1) 1 else minOf(left, chunk)
+        return item.snapshot().also {
+            it.params.remove("custom_rounds")
+            it.params.put("rounds", n)
+            if (ranked) it.params.put("run_limit", n.toString())
+            if (paid == 0) it.params.optJSONObject("ticket_refill")?.put("limit", 0)?.put("mode", "free")
+            else if (paid != null) it.params.getJSONObject("ticket_refill").put("limit", paid)
+        }
+    }
+
+    fun more(report: JSONObject?): Boolean {
+        if (!split || report == null) return false
+        val count = report.opt(if (ranked) "completed_challenges" else "rounds_settled") as? Int ?: return false
+        val expected = if (left == -1) 1 else minOf(left, chunk)
+        if (count !in 1..expected) return false
+        val session = report.getString("session")
+        check(session.isNotBlank() && sessions.add(session)) { "重复结算，已停止后续比赛" }
+        if (left > 0) left -= count
+        if (count != expected || left == 0 || expired()) return false
+        if (ranked) return report.opt("phase") == "stop_daily_done"
+        if (report.opt("starts_sent") != count || report.opt("race_in_flight") != false ||
+            task != "season_events" && report.opt("terminal") != "round_limit") return false
+        paid?.takeIf { it >= 0 }?.let {
+            val used = report.getJSONObject("ticket_refill").getInt("paid_used")
+            require(used in 0..it)
+            paid = it - used
+        }
+        return true
+    }
+}
+
 /** Live statistics are idempotent. They never decide whether a closed task may continue. */
 internal class LootRunLedger(
     private val requested: Int,
@@ -135,7 +243,7 @@ internal class LootRunLedger(
         observe(id, settled, earned, perHour)
 
     fun matchesFinal(report: JSONObject?): Boolean {
-        if (report == null || report.opt("engine") != "state_machine" || report.opt("mode") != "race" ||
+        if (!OverlayConfigStore.validRounds(requested) || report == null || report.opt("engine") != "state_machine" || report.opt("mode") != "race" ||
             report.opt("rounds_requested") != requested || report.opt("race_in_flight") != false ||
             report.opt("suspected_start") == true) return false
         val id = report.opt("session") as? String ?: return false
@@ -149,7 +257,7 @@ internal class LootRunLedger(
 
     fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {
         if (id !is String || id.isBlank() || session != null && id != session || settled !is Int ||
-            settled < 0 || requested != -1 && (requested !in 1..20 || settled > requested)) return false
+            settled < 0 || requested != -1 && (requested !in 1..999 || settled > requested)) return false
         if (settled <= rounds) return true
         val delta = settled - rounds
         val amount = (earned as? Int)?.takeIf { it >= coins && it.toLong()-coins <= 20_000L * delta }

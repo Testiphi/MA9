@@ -44,6 +44,8 @@ import com.ma9.host.runtime.LootRunLedger
 import com.ma9.host.runtime.QueueHotSync
 import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
+import com.ma9.host.runtime.RaceBatches
+import com.ma9.host.overlay.OverlayPrefs
 import com.ma9.host.runtime.RunningMarker
 import com.ma9.host.runtime.TicketRefillPolicy
 import com.ma9.host.ui.HostChannelAndRulesHelper
@@ -156,11 +158,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         fun taskLabelOf(taskId: String?, params: JSONObject? = null): String {
             val mode = params?.optString("mode", "") ?: ""
             val suffix = if (mode == "inspect") "（只读巡检）" else ""
-            val budget = when (params?.optInt("rounds", 1)) {
-                -1 -> "现有票油"
-                5 -> "5 局"
-                else -> "1 局"
-            }
+            val n = params?.optInt("custom_rounds", params.optInt("rounds", 1)) ?: 1
+            val budget = if (n == -1) "现有票油" else "$n 局"
             return when (taskId) {
                 "screen_probe" -> "页面自检"
                 "clear_interrupted" -> "清除中断锁"
@@ -209,7 +208,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
                 "daily_loot" -> when (mode) {
-                    "race" -> "车辆战利品（实车）"
+                    "race" -> "车辆战利品（$budget）"
                     "select" -> "车辆战利品（预演）"
                     else -> "车辆战利品（巡检）"
                 }
@@ -1385,6 +1384,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
+                val rest = OverlayPrefs(this).restSeconds
+                fun restBetween(expired: () -> Boolean = { false }) {
+                    if (rest == 0 || EmergencyStopBus.isStopping()) return
+                    overlayController.updateStatusLine("休息 $rest 秒，可随时停止")
+                    val until = android.os.SystemClock.elapsedRealtime() + rest * 1000L
+                    while (!EmergencyStopBus.waitIfPausedOrStopping() && !expired() && finishSignal?.get() != true) {
+                        val remaining = until - android.os.SystemClock.elapsedRealtime()
+                        if (remaining <= 0) break
+                        Thread.sleep(minOf(remaining, 150L))
+                    }
+                }
                 val tasks = if (cycleRequest == null) {
                     val hq = checkNotNull(hotQueue)
                     sequence {
@@ -1399,11 +1409,15 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     } else null
                     val cycle = com.chaquo.python.Python.getInstance().getModule("ma9_agent.basic_cycle")
                         .callAttr("new_cycle", sandbox.dataRoot.absolutePath, cycleRequest.getString("kind"),
-                            cycleRequest.getString("account_conflict_policy"), com.ma9.host.BuildConfig.DEBUG,
+                            QueueRunPolicy.enginePolicy(cycleRequest.getString("account_conflict_policy")), com.ma9.host.BuildConfig.DEBUG,
                             targetRaces, finishSignal, cycleRequest.optJSONObject("reward_choices")?.toString(),
                             cycleRequest.getString("scope"))
                     rotation = cycle
+                    val minutes = cycleRequest.optInt("budget_minutes", 0)
+                    if (minutes > 0 && cycleRequest.opt("kind") == "regular")
+                        cycle.callAttr("__setattr__", "duration", minutes * 60L)
                     sequence {
+                        var pendingRest = false
                         while (true) {
                             if (EmergencyStopBus.waitIfPausedOrStopping()) {
                                 rotationEmergency = true
@@ -1412,6 +1426,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                 finalDetail = "[急停] 轮转已停止（${reasonLabelOf(rotationStopReason)}）"
                                 break
                             }
+                            if (pendingRest) restBetween { cycle.callAttr("expired").toBoolean() }
+                            pendingRest = false
                             val next = JSONObject(cycle.callAttr("take_json").toString())
                             if (next.optBoolean("done")) {
                                 finalDetail = userText(next.getString("summary"))
@@ -1426,10 +1442,32 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             val task = OverlayConfigStore.QueuedTask(next.getString("task_id"), next.getJSONObject("params"))
                             broadcastLog("[轮转] 第${next.getInt("lap")}轮 · ${taskLabelOf(task.taskId, task.params)}")
                             yield(task)
+                            pendingRest = true
                         }
                     }
                 }
-                for ((idx, item) in tasks.withIndex()) {
+                var verified: JSONObject?
+                val dispatch = sequence {
+                    for ((index, original) in tasks.withIndex()) {
+                        if (rotation != null) {
+                            yield(index to original)
+                            continue
+                        }
+                        if (index > 0) restBetween()
+                        val batches = RaceBatches(original, rest)
+                        do {
+                            verified = null
+                            yield(index to batches.next())
+                            if (!batches.more(verified)) break
+                            restBetween(batches::expired)
+                        } while (!batches.expired() && !EmergencyStopBus.isStopping())
+                        if (batches.completed > 0 && !EmergencyStopBus.isStopping()) {
+                            finalDetail = "本项累计完成 ${batches.completed} 局"
+                            broadcastLog("[队列] $finalDetail")
+                        }
+                    }
+                }
+                for ((idx, item) in dispatch) {
                     val requiresInput = taskRequiresInput(item.taskId, item.params)
                     inputSuspendController.beginRun(requiresInput)
                     if (inputSuspendController.waitIfSuspendedOrStopping()) {
@@ -1494,7 +1532,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
-                            loot?.confirmed(session, rounds, coins, rate)
+                            if (loot?.confirmed(session, rounds, coins, rate) == true && rotation != null &&
+                                rounds < params.optInt("rounds")) restBetween { rotation.callAttr("expired").toBoolean() }
                         },
                         raceInFlightChanged = ::updateRaceInFlight,
                         hudProgress = overlayController::hudProgress,
@@ -1515,10 +1554,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             broadcastLog(line)
                         },
                     )
+                    val cyclePolicy = cycleRequest?.optString("account_conflict_policy")
+                    if (cyclePolicy != null && params.opt("account_conflict_policy") != "stop")
+                        params.put("account_conflict_policy", cyclePolicy)
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
                     val result = try {
-                        bridge.runTask(item.taskId, params, rotation)
+                        policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
                     } finally {
                         updateRaceInFlight(false)
                     }
@@ -1598,6 +1640,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         }
                         break
                     }
+                    verified = report.takeIf { status == "completed" }
                     if (status == "completed" && loot != null) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
                         item.taskId in setOf("daily_events", "season_events") && report != null) {
@@ -1624,7 +1667,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         val protection = rotation.callAttr("accept_json", result.toString()).toString()
                         if (protection.isNotBlank()) broadcastLog("[轮转] $protection")
                     } else {
-                        completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
+                        if (completedSummaries.size == idx) completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
                     }
                     val outcome = if (status == "skipped") "跳过" else "完成"
                     broadcastLog("[$outcome] $stepLabel · $summary")

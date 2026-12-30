@@ -940,6 +940,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchHomeTask(preset: HomePreset) {
         val task = OverlayConfigStore(this).homeTask(preset)
+        if (preset == HomePreset.LOOT_ONE) {
+            for ((id, key) in listOf(R.id.lootRounds to "rounds", R.id.lootMinutes to "budget_minutes")) {
+                val field = findViewById<EditText>(id)
+                if (field.text.isBlank()) continue
+                val value = field.text.toString().toIntOrNull() ?: 0
+                if (value < 1 || key == "rounds" && value > 999) {
+                    field.error = if (key == "rounds") "请输入 1～999 局" else "请输入有效分钟数"
+                    return
+                }
+                task.params.put(key, value)
+            }
+        }
         launchTaskWithFeedback(task.taskId, task.params, preset.limitMs)
     }
 

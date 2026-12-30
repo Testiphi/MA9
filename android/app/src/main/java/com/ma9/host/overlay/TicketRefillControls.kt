@@ -24,7 +24,7 @@ internal fun addTicketRefillControls(
     if (!OverlayConfigStore.supportsTicketRefill(taskId, event) || config.raceMode(taskId) != "race") return
     val context = host.context
     val name = OverlayConfigStore.RACE_OPTIONS.getValue(taskId).events.getValue(event)
-    val limit = config.ticketRefillLimit(taskId, event)
+    val limit = config.refillChoice(taskId, event)
     val mode = when (limit) {
         null -> "off"
         0 -> "free"
@@ -43,7 +43,7 @@ internal fun addTicketRefillControls(
         when (key) {
             "off" -> choose(null)
             "free" -> choose(0)
-            "blue" -> choose(config.ticketRefillLimit(taskId, event)?.takeIf { it != 0 } ?: 1)
+            "blue" -> choose(config.refillChoice(taskId, event)?.takeIf { it != 0 } ?: 1)
         }
     }
     host.addView(options)
@@ -63,8 +63,12 @@ internal fun addTicketRefillControls(
     fun showCost(count: Int?) {
         cost.text = when (count) {
             null -> "请输入 1 至 99 的整数。当前不补票。"
-            -1 -> "每次最多 50 蓝币，本次任务不设总额上限。"
-            else -> "每次最多 50 蓝币，本次任务最多 ${count * 50} 蓝币。"
+            else -> when (val cap = config.ticketRefillLimit(taskId, event)) {
+                null -> "未启用补票"
+                -1 -> "每次最多 50 蓝币，本次任务不设总额上限。"
+                0 -> "预算不足 50 蓝币，仅免费补满。"
+                else -> "按每次 50 蓝币预留，最多 $cap 次，共 ${cap * 50} 蓝币。"
+            }
         }
     }
     if (limit > 0) {
@@ -81,6 +85,12 @@ internal fun addTicketRefillControls(
         row.addView(field, OverlayWidgets.hMargin(context, startDp = 6f, endDp = 6f))
         row.addView(OverlayWidgets.makeNote(context, "次", OverlayTheme.TEXT_SECONDARY))
         host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
+    }
+    host.inlineRow().field("本次总蓝币上限 · 留空仅限次数", config.blueBudget(taskId, event), actions) {
+        config.blueBudget(taskId, event, it)
+        showCost(config.refillChoice(taskId, event))
+        changed(false)
+        actions.onConfigMutated()
     }
     showCost(limit)
     host.addView(cost)

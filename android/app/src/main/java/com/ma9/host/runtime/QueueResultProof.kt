@@ -28,6 +28,10 @@ internal object QueueResultProof {
         if (mode == "preview") return starts == 0 && settled == 0
         val limit = params.opt("rounds") as? Int ?: return false
         if (mode != "race" || limit !in setOf(-1, 1, 5) || (limit > 0 && maxOf(starts, settled) > limit)) return false
+        if (params.has("custom_rounds")) {
+            val custom = params.opt("custom_rounds") as? Int ?: return false
+            if (limit != -1 || custom !in 1..999 || maxOf(starts, settled) > custom) return false
+        }
         if (status == "skipped") {
             if (settled != 0) return false
             val rows = when (task) {

@@ -43,10 +43,8 @@ internal object OverlayCycleHelper {
     private val PREVIEW_KINDS = setOf("check", "preview")
     private val EXTRA_SCOPES = setOf(SCOPE_SKIP_CLASSIC, SCOPE_SKIP_TRIAL, SCOPE_LOOT_ONLY)
     private val TARGET_KINDS = setOf("once", "regular", "night")
-    private val VALID_POLICIES = setOf("stop", "immediate", "30m", "60m")
-
     fun normalizeConflictPolicy(policy: String): String =
-        if (policy in VALID_POLICIES) policy else OverlayConfigStore.DEFAULT_CONFLICT_POLICY
+        if (OverlayConfigStore.validConflict(policy)) policy else OverlayConfigStore.DEFAULT_CONFLICT_POLICY
 
     fun trialContinuousSpec(conflictPolicy: String): BasicCycleSpec = BasicCycleSpec(
         mode = "race",
@@ -61,7 +59,7 @@ internal object OverlayCycleHelper {
         if (!live && !preview) return false
         if (spec.mode != (if (live) "race" else "preview")) return false
         if (!isDebug && spec.kind in setOf("test", "preview")) return false
-        if (spec.accountConflictPolicy !in VALID_POLICIES) return false
+        if (!OverlayConfigStore.validConflict(spec.accountConflictPolicy)) return false
         val scopeOk = spec.scope == SCOPE_ALL || (spec.kind !in setOf("test", "preview") && spec.scope in EXTRA_SCOPES)
         if (!scopeOk) return false
         val target = spec.targetRaces
@@ -129,6 +127,7 @@ internal object OverlayCycleHelper {
         mode: String,
         currentScope: String,
         onScopeChange: (String) -> Unit,
+        actions: OverlayConsoleTabs.TabActions,
         onLaunchBasicCycle: (JSONObject) -> Unit,
     ) {
         val debug = BuildConfig.DEBUG && currentScope == SCOPE_ALL
@@ -220,6 +219,22 @@ internal object OverlayCycleHelper {
             addCycleBtn("night", "常规 8 小时", row2)
             host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
             host.addView(row2, OverlayWidgets.vMargin(context, topDp = 6f))
+            host.addView(OverlayWidgets.makeFieldLabel(context, "自定义轮转 · 总分钟 / 目标局数，先到即停"))
+            val fields = host.inlineRow()
+            var minutes = ""
+            var target = ""
+            fields.field("总分钟", "", actions) { minutes = it }
+            fields.field("1～100 局", "", actions, 100) { target = it }
+            host.addView(OverlayWidgets.makeButton(context, "启动自定义轮转",
+                OverlayTheme.BTN_SECONDARY, OverlayTheme.BTN_SECONDARY_PRESSED) {
+                if (config.mpMode("mp_trial") != "race" || minutes == "0" || target == "0" ||
+                    minutes.isBlank() && target.isBlank()) {
+                    android.widget.Toast.makeText(context, "请填写有效分钟数或目标局数", 0).show()
+                } else {
+                    val spec = BasicCycleSpec(mode, "regular", currentScope, config.accountConflictPolicy, target.toIntOrNull())
+                    onLaunchBasicCycle(buildPayload(spec, config.rewardChoices()).put("budget_minutes", minutes.toIntOrNull()))
+                }
+            })
         }
         if (mode == "race" && debug) {
             host.addView(OverlayWidgets.makeFieldLabel(context, "调试测试"))

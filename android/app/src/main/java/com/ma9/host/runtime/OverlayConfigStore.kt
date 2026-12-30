@@ -129,6 +129,12 @@ class OverlayConfigStore internal constructor(
         val GAUNTLET_OPTIONS = (1..5).associate { it.toString() to "${it} 券" }
 
         val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
+        fun validConflict(value: String): Boolean {
+            if (value in VALID_CONFLICT_POLICIES) return true
+            val minutes = value.removeSuffix("m").toIntOrNull() ?: return false
+            return minutes > 0 && value == "${minutes}m"
+        }
+        fun validRounds(n: Int) = n == -1 || n in 1..999
 
         val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
         val DAILY_EVENTS = linkedMapOf(
@@ -141,7 +147,8 @@ class OverlayConfigStore internal constructor(
 
         internal fun validHuntRank(taskId: String, params: JSONObject): Boolean =
             params.opt("event") != "hunt_rank" || (taskId == "daily_events" &&
-                params.opt("mode") in setOf("preview", "race") && params.opt("rounds") == 1 && !params.has("refill"))
+                params.opt("mode") in setOf("preview", "race") && params.opt("rounds") == 1 &&
+                !params.has("custom_rounds") && !params.has("refill"))
 
         // Never infer refill eligibility from the existence of a RaceOptions entry.
         internal fun supportsTicketRefill(taskId: String, event: String): Boolean = when (taskId) {
@@ -323,9 +330,28 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getString(KEY_LOOT_CAR_SLOTS, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_LOOT_CAR_SLOTS, value.trim().take(160)).apply()
 
+    private fun group(id: String) = if (id != "daily_events") id else when (raceEvent(id)) {
+        "hunt", "hunt_rank" -> "hunt"
+        "condition" -> "condition"
+        else -> "cups"
+    }
     var dailyEventCarSlotSpec: String
-        get() = prefs.getString(KEY_DAILY_CAR_SLOTS, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_DAILY_CAR_SLOTS, value.trim().take(160)).apply()
+        get() = prefs.getString("$KEY_DAILY_CAR_SLOTS.${group("daily_events")}", null)
+            ?: prefs.getString(KEY_DAILY_CAR_SLOTS, "").orEmpty()
+        set(value) = prefs.edit().putString("$KEY_DAILY_CAR_SLOTS.${group("daily_events")}", value.trim().take(160)).apply()
+
+    fun option(id: String, key: String) = prefs.getString("choice.${group(id)}.$key", "").orEmpty()
+    fun option(id: String, key: String, value: String) {
+        prefs.edit().putString("choice.${group(id)}.$key", value.trim().take(60)).apply()
+    }
+    private fun JSONObject.addChoices(id: String) {
+        option(id, "car_keyword").takeIf { it.isNotBlank() }?.let { put("car_keyword", it) }
+        option(id, "min_rank").toIntOrNull()?.takeIf { it > 0 }?.let { put("min_rank", it) }
+        if (id == "daily_events" && opt("event") == "hunt")
+            option(id, "hunt_strategy").takeIf { it in setOf("finite", "repeat") }?.let { put("hunt_strategy", it) }
+        if (opt("mode") == "race") option(id, "budget_minutes").toIntOrNull()?.takeIf { it > 0 }
+            ?.let { put("budget_minutes", it) }
+    }
 
     var seasonEventCarSlotSpec: String
         get() = prefs.getString(KEY_SEASON_CAR_SLOTS, "").orEmpty()
@@ -432,10 +458,9 @@ class OverlayConfigStore internal constructor(
         set(value) = prefs.edit().putString(KEY_HUNT_MODE, if (value == "inspect") "inspect" else "run").apply()
 
     var conditionTarget: String
-        get() = prefs.getString("condition_target", "")?.takeIf { it in CONDITION_TARGETS }.orEmpty()
+        get() = prefs.getString("condition_target", "").orEmpty()
         set(value) {
-            require(value in CONDITION_TARGETS)
-            prefs.edit().putString("condition_target", value).apply()
+            prefs.edit().putString("condition_target", value.trim().take(60)).apply()
         }
 
     fun raceEvent(taskId: String): String {
@@ -448,15 +473,13 @@ class OverlayConfigStore internal constructor(
         require(value in choice.events)
         val update = prefs.edit().putString(choice.key, value)
         val previous = raceEvent(taskId)
-        if (previous != value || taskId == "multiplayer" && multiplayerAllSeries) {
-            update.putString(choice.key + "_mode", "preview")
+        if (previous != value) {
             if (taskId == "daily_events" && value == "hunt_rank") {
-                // Ranking is opt-in. Leave the previous event's round limit untouched.
-                update.putBoolean("queue_$taskId", false).putString("daily_before_ranking", previous)
-            } else if (taskId != "daily_events" || previous != "hunt_rank" ||
-                prefs.all["daily_before_ranking"] != value) {
-                update.putInt(choice.key + "_rounds", if (taskId == "daily_events" && value == "condition") -1 else 1)
+                update.putBoolean("queue_$taskId", false)
             }
+            if (raceMode(taskId) == "race" && supportsTicketRefill(taskId, value))
+                update.putString(refillSelectionKey(taskId), value)
+            else update.remove(refillSelectionKey(taskId))
         }
         if (taskId == "multiplayer") {
             update.putBoolean(KEY_MP_ALL_SERIES, false)
@@ -490,18 +513,22 @@ class OverlayConfigStore internal constructor(
 
     fun raceRounds(taskId: String): Int {
         val key = RACE_OPTIONS.getValue(taskId).key + "_rounds"
-        val choices = roundOptions(taskId)
-        return (prefs.all[key] as? Int)?.takeIf { it.toString() in choices } ?: 1
+        if (taskId == "daily_events" && raceEvent(taskId) == "hunt_rank") return 1
+        return (prefs.all[key] as? Int)?.takeIf { validRounds(it) && (taskId != "gauntlet" || it > 0) }
+            ?: if (taskId == "daily_events" && raceEvent(taskId) == "condition") -1 else 1
     }
 
     fun selectRaceRounds(taskId: String, rounds: Int) {
-        val options = roundOptions(taskId)
-        require(rounds.toString() in options)
-        if (taskId == "daily_events" && raceEvent(taskId) == "hunt_rank") return
+        require(validRounds(rounds) && (taskId != "gauntlet" || rounds > 0))
+        if (taskId == "daily_events" && raceEvent(taskId) == "hunt_rank") {
+            require(rounds == 1)
+            return
+        }
         val edit = prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds)
         if (taskId == "multiplayer") {
             val targetTask = MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic"
-            edit.putString("${targetTask}_rounds_mode", rounds.toString())
+            if (rounds.toString() in MP_ROUND_MODES) edit.putString("${targetTask}_rounds_mode", rounds.toString())
+            else edit.putString("${targetTask}_rounds_mode", "custom").putInt("${targetTask}_custom_rounds", rounds)
         }
         edit.apply()
     }
@@ -527,7 +554,20 @@ class OverlayConfigStore internal constructor(
     private fun refillLimitKey(taskId: String, event: String) = "overlay_ticket_refill_v1.$taskId.$event.limit"
 
     /** Per-event preference only. Payment approval belongs to the service for each invocation. */
+    fun blueBudget(taskId: String, event: String) = prefs.getString(refillLimitKey(taskId, event) + ".budget", "").orEmpty()
+    fun blueBudget(taskId: String, event: String, value: String) {
+        prefs.edit().putString(refillLimitKey(taskId, event) + ".budget", value).apply()
+    }
+
     internal fun ticketRefillLimit(taskId: String, event: String): Int? {
+        val count = refillChoice(taskId, event) ?: return null
+        val budget = blueBudget(taskId, event)
+        if (count == 0 || budget.isEmpty()) return count
+        // The payment contract caps one refill at 50. Never round a partial allowance up.
+        return minOf(if (count == -1) 99 else count, (budget.toIntOrNull() ?: 0).coerceAtLeast(0) / 50)
+    }
+
+    internal fun refillChoice(taskId: String, event: String): Int? {
         if (!supportsTicketRefill(taskId, event)) return null
         val key = RACE_OPTIONS.getValue(taskId).key
         val saved = prefs.all
@@ -568,8 +608,7 @@ class OverlayConfigStore internal constructor(
         set(value) {
             require(value in 0..25)
             if (specialStage == value) return
-            prefs.edit().putInt("season_special_stage", value)
-                .putString(RACE_OPTIONS.getValue("season_events").key + "_mode", "preview").apply()
+            prefs.edit().putInt("season_special_stage", value).apply()
         }
 
     fun stageLabel() = if (specialStage == 0) "按断点" else "第 $specialStage 阶段"
@@ -582,16 +621,16 @@ class OverlayConfigStore internal constructor(
         }
 
     var dailyLootRounds: Int
-        get() = prefs.getInt(KEY_LOOT_ROUNDS, 1)
+        get() = prefs.getInt(KEY_LOOT_ROUNDS, 1).takeIf { validRounds(it) } ?: 1
         set(value) {
-            val clean = if (value == -1) -1 else value.coerceIn(1, 20)
+            val clean = if (value == -1) -1 else value.coerceIn(1, 999)
             prefs.edit().putInt(KEY_LOOT_ROUNDS, clean).apply()
         }
 
     var lootBudgetMinutes: Int
         get() = prefs.getInt("loot_budget_minutes", 0)
         set(value) {
-            require(value in setOf(0, 15, 30, 60, 120))
+            require(value >= 0)
             prefs.edit().putInt("loot_budget_minutes", value).apply()
         }
 
@@ -619,8 +658,8 @@ class OverlayConfigStore internal constructor(
         set(value) = prefs.edit().putInt(KEY_LATENCY_SAMPLES, value.coerceIn(6, 40)).apply()
 
     var panelAlpha: Float
-        get() = prefs.getFloat(KEY_PANEL_ALPHA, 0.94f).coerceIn(0.70f, 1.0f)
-        set(value) = prefs.edit().putFloat(KEY_PANEL_ALPHA, value.coerceIn(0.70f, 1.0f)).apply()
+        get() = prefs.getFloat(KEY_PANEL_ALPHA, 0.94f).coerceIn(0.60f, 1.0f)
+        set(value) = prefs.edit().putFloat(KEY_PANEL_ALPHA, value.coerceIn(0.60f, 1.0f)).apply()
 
     var selectedTaskId: String
         get() {
@@ -921,10 +960,10 @@ class OverlayConfigStore internal constructor(
         get() {
             if (!prefs.contains(KEY_ACCOUNT_CONFLICT_POLICY)) return DEFAULT_CONFLICT_POLICY
             val raw = prefs.all[KEY_ACCOUNT_CONFLICT_POLICY] as? String ?: return "stop"
-            return if (raw in VALID_CONFLICT_POLICIES) raw else "stop"
+            return if (validConflict(raw)) raw else "stop"
         }
         set(value) {
-            val clean = if (value in VALID_CONFLICT_POLICIES) value else "stop"
+            val clean = if (validConflict(value)) value else "stop"
             prefs.edit().putString(KEY_ACCOUNT_CONFLICT_POLICY, clean).apply()
         }
 
@@ -1019,23 +1058,16 @@ class OverlayConfigStore internal constructor(
             .put("rounds", if (raceMode(taskId) == "race") raceRounds(taskId) else 1)
             .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
+                addChoices(taskId)
                 if (taskId == "daily_events" && opt("event") == "condition" && conditionTarget.isNotEmpty()) {
                     put("event_keyword", conditionTarget)
                 }
                 if (taskId == "gauntlet" && raceMode(taskId) == "race") {
                     put("run_limit", raceRounds(taskId).toString())
                 }
-                if (taskId == "multiplayer" && raceEvent(taskId) == "classic") {
-                    put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
-                }
-                if (taskId == "multiplayer" && raceMode(taskId) == "race") {
-                    if (mpContinueAfterMilestone) {
-                        put("continue_after_milestone", true)
-                    }
-                    if (raceEvent(taskId) == "classic") {
-                        val choices = rewardChoices()
-                        if (choices.length() > 0) put("reward_choices", choices)
-                    }
+                if (optInt("rounds") !in setOf(1, 5, -1) && taskId != "gauntlet") {
+                    put("custom_rounds", getInt("rounds"))
+                    put("rounds", -1)
                 }
                 if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
                     put("stage", specialStage)
@@ -1061,12 +1093,13 @@ class OverlayConfigStore internal constructor(
             }
         "daily_loot" -> JSONObject()
             .put("mode", dailyLootMode)
-            .put("rounds", dailyLootRounds)
-            .put("budget_minutes", lootBudgetMinutes)
+            .put("rounds", if (dailyLootMode == "race") dailyLootRounds else 1)
+            .put("budget_minutes", if (dailyLootMode == "race") lootBudgetMinutes else 0)
             .put("skip_cooldown", skipLootCooldown)
             .put("auto_navigate", dailyLootAutoNavigate)
             .put("account_conflict_policy", accountConflictPolicy)
             .apply {
+                addChoices(taskId)
                 if (dailyLootMode == "race" && allowFreeFuelFastForward) {
                     put("allow_free_fuel_fast_forward", true)
                 }
@@ -1096,6 +1129,7 @@ class OverlayConfigStore internal constructor(
             .put("account_conflict_policy", accountConflictPolicy)
             .put("max_conflict_reconnects", 1)
             .apply {
+                addChoices(taskId)
                 if (mode == "race" && roundsMode == "custom") {
                     put("custom_rounds", mpCustomRounds(taskId))
                 }
@@ -1203,11 +1237,12 @@ class OverlayConfigStore internal constructor(
             else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
             ticketBadge(taskId) +
             (if (taskId == "daily_events" && raceEvent(taskId) == "condition")
-                " · " + CONDITION_TARGETS.getValue(conditionTarget) else "") +
+                " · " + (CONDITION_TARGETS[conditionTarget] ?: conditionTarget) else "") +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
             (if (raceMode(taskId) == "race") {
                 val options = roundOptions(taskId)
-                " · " + options.getValue(raceRounds(taskId).toString())
+                val n = raceRounds(taskId)
+                " · " + (options[n.toString()] ?: if (taskId == "gauntlet") "$n 券" else "$n 局")
             } else " · 预演") +
             (if (taskId == "multiplayer" && raceMode(taskId) == "race" && mpContinueAfterMilestone) " · 满额续刷" else "")
         "daily_loot" -> {
