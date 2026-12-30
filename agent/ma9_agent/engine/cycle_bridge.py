@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
+from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL
 from ..models import League
 from ..screen_risk import CHANNEL_CONSENT_PAUSE_PROMPT, SYSTEM_SHADE_PAUSE_PROMPT
 from ..mp_car_policy import FULL_AND_LEAGUE, _coerce_league
@@ -384,6 +385,28 @@ def _format_mp_settled(label: str, sid: str, summary: Any, facts: Mapping[str, A
     return result_cls(True, "multiplayer", "completed", text, None, elapsed, base)
 
 
+def _fuel_deadline(base, port_error, availability, max_rounds):
+    """Only the terminal survey may defer a clean, unfinished live task."""
+    facts = base["facts"]
+    if (base["terminal"] != "empty" or base["mode"] != "race" or facts.get("guard") or facts.get("rating_guard")
+            or base["starts_sent"] > base["completed_runs"]
+            or (max_rounds is not None and base["completed_runs"] >= max_rounds)):
+        return None
+    phase = facts.get("phase") or facts.get("reason") or port_error.get("phase")
+    if phase not in (None, "selection_failed:no_playable_car_found", "no_playable_car_found", "event_no_available_car"):
+        return None
+    deadline = facts.get("next_fuel_ready_at") or port_error.get("next_fuel_ready_at")
+    if availability:
+        if (availability.get("kind") != AVAIL_CONFIRMED_NO_FUEL or availability.get("stop_for_review")
+                or (availability.get("counts") or {}).get("confirmed_zero_fuel") == 0):
+            return None
+    elif not (base["event"] == "trial" and phase == "event_no_available_car"
+              and (facts.get("retry_dry") or (facts.get("picker_counts") or {}).get("no_fuel_count"))):
+        return None
+    now = int(time.time())
+    return deadline if type(deadline) is int and deadline > now else now + 300
+
+
 def format_android_mp_result(session: Any, event: str, label: str, *, live: bool, started: float,
                              summary: Any, port_error: Mapping[str, Any], cycle: Any, pilot: Any,
                              evidence_fn: Callable[..., dict], result_cls: Any,
@@ -393,10 +416,11 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     sid = f"eng-{int(time.time() * 1000)}-{uuid4().hex[:6]}"
     facts = dict(summary.facts or {})
     term = summary.terminal
+    done = int(max(summary.booked_rounds, getattr(summary, "played_rounds", 0)))
     base = {
         "engine": "state_machine", "event": event, "mode": "race" if live else "preview",
         "session": sid, "status_code": summary.status_code, "terminal": term,
-        "rounds_settled": max(summary.booked_rounds, getattr(summary, "played_rounds", 0)), "coins_earned": summary.booked_coins,
+        "rounds_settled": done, "completed_runs": done, "fuel_exhausted": False, "coins_earned": summary.booked_coins,
         "starts_sent": summary.starts_sent, "facts": facts, "race_in_flight": summary.race_in_flight,
         "start_attempted": summary.starts_sent > 0, "start_sent": summary.starts_sent > 0,
     }
@@ -416,6 +440,8 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         term == "cycle_withheld" or (term == "withheld" and "cycle_" in str(facts.get("reason")))
     )
     clean = summary.report.status == "finished" and not summary.race_in_flight
+    if clean and (deadline := _fuel_deadline(base, port_error, err_avail, max_rounds)):
+        base.update(fuel_exhausted=True, next_fuel_ready_at=deadline)
     if clean and summary.starts_sent == 0 and (is_cycle_hold or term in ("empty", "closed", "goal")):
         return _format_mp_skip(event, label, sid, term, facts, err_avail, elapsed, base, result_cls)
     if clean and not live and term == "preview" and summary.starts_sent == 0:

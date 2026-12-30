@@ -190,7 +190,7 @@ def lobby(obs: Observation, root: Path | None = None):
     facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
                  milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
-                    {**_back(obs),
+                    {**_back(obs), **_home(obs, root),
                      **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
 
 
@@ -532,7 +532,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     facts["start_lit"] = offered and start_lit(original, start)
     facts["pulse"] |= offered and not facts["start_lit"] and assess_risk(original.rows, original.frame).level == Risk.CLEAR
-    controls = {**_back(obs)}
+    controls = {**_back(obs), **_home(obs, root)}
     if offered and (zero_verified or facts["start_lit"]):
         controls["发车"] = start
     elif playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY"):

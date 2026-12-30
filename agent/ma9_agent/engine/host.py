@@ -193,6 +193,11 @@ class RaceHost:
     catalog: Any
     statuses: tuple[str, ...] = ("scouted", "verified_live")
     max_race_s: float = 220.0
+    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
+
+    @property
+    def next_fuel_ready_at(self) -> int | None:
+        return self.last_error_facts.get("next_fuel_ready_at")
 
     def __post_init__(self):
         from ..track_recognizer import TrackRecognizer, load_multiplayer_extra_tracks
@@ -275,7 +280,6 @@ class ClassicHost(RaceHost):
 
     strategy: Mapping[str, Any] | None = None
     selection_options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self):
         super().__post_init__()
@@ -301,7 +305,6 @@ class SeriesHost(RaceHost):
     event: Event = Event.TRIAL
     allow_weak: bool = True
     stop_at_limit: bool = True
-    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self):
         if type(self.allow_weak) is not bool or type(self.stop_at_limit) is not bool:
@@ -315,9 +318,10 @@ class SeriesHost(RaceHost):
             selection, err = choose_trial_car(self.host, league, allow_weak=self.allow_weak)
             self.last_error_facts = err
             return selection
-        from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, EMPTY_EVENT_STATUSES, classify_selection_outcome
+        from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN
         from ..gauntlet_guard import Halt
         from ..mp_event_runtime import EventSession
+        from .trial_selection import weekend_error
 
         self.last_error_facts = {}
         session = EventSession(self.event, self.host.root, stop_at_limit=self.stop_at_limit, allow_weak=self.allow_weak)
@@ -329,11 +333,7 @@ class SeriesHost(RaceHost):
             reason = str(exc)
             if exc.status == "stopped" or self.host.stopping():
                 raise Stopped from exc
-            verdict = (classify_selection_outcome(self.event.name.lower(), reason, row)
-                       if reason in EMPTY_EVENT_STATUSES else None)
-            info = dict(phase=reason, availability=verdict.to_dict() if verdict else None,
-                        event_pages=row.get("event_pages"), event_candidates=row.get("event_candidates"),
-                        lobby=row.get("lobby"))
+            verdict, info = weekend_error(reason, row)
             self.last_error_facts = info
             empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
             return Selection(Choice.EMPTY, reason, facts=info) if empty else replace(_unsure(reason), facts=info)

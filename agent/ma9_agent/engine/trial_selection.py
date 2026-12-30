@@ -10,8 +10,10 @@ from __future__ import annotations
 from typing import Any
 
 from .canvas_gestures import swipe_canvas
-from ..cycle_policy import classify_selection_outcome
+from ..car_slots import series_positions
+from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL, EMPTY_EVENT_STATUSES, classify_selection_outcome
 from ..mp_event_pool import Event
+from ..mp_event_screen import TRIAL_TIERS
 from ..viewport import layout_of_frame
 from .car_picker import (
     CarPicker,
@@ -23,12 +25,43 @@ from .car_picker import (
     is_trial_left_origin,
     trial_swipe_points,
 )
-from .classic_selection import switch_detail_touchdrive_on
+from .classic_selection import fuel_ready_at, switch_detail_touchdrive_on
 from .ledger import BOOKED
 from .menu_evidence import button_risk, navigation_blocked
 from .mp_flow import Choice, Selection
 from .mp_preview_explain import with_preview
 from .recovery import Fault
+
+
+def weekend_error(reason, row):
+    verdict = classify_selection_outcome("weekend", reason, row) if reason in EMPTY_EVENT_STATUSES else None
+    pages = row.get("event_pages")
+    info = dict(phase=reason, availability=verdict.to_dict() if verdict else None,
+                event_pages=pages, event_candidates=row.get("event_candidates"), lobby=row.get("lobby"))
+    if verdict and verdict.kind == AVAIL_CONFIRMED_NO_FUEL:
+        slots = row.get("event_slot_order")
+        positions = series_positions(pages, False) if slots else {}
+        info["next_fuel_ready_at"] = fuel_ready_at(
+            (card.get("grade"), None) for page in pages for card in page
+            if card["reason"] in ("no_fuel_indicator", "fuel_unverified")
+            and (not slots or positions[card["vehicle_id"]] in slots)
+        )
+    return verdict, info
+
+
+def _trial_ready_at(memory, key, league, pages):
+    """Only use bookmarks matching this survey, league and weak-fallback policy."""
+    allowed = TRIAL_TIERS[:1] if league == "未排名" else TRIAL_TIERS[:TRIAL_TIERS.index(league) + 1]
+    bookmarks = {r["vehicle_id"]: r for r in memory.events.get(key, ()) if r["fuel_remaining"] == 0}
+    dry = []
+    for page in pages:
+        for card in page:
+            if card.reason != "no_fuel" or card.fuel != 0 or card.tier not in allowed:
+                continue
+            row = bookmarks.get(card.vehicle_id, {})
+            grade = row.get("grade") or memory.catalog.get(card.vehicle_id, {}).get("class")
+            dry.append((grade, row.get("updated_at")))
+    return fuel_ready_at(dry)
 
 
 def _trial_availability(league, result, pages):
@@ -188,6 +221,8 @@ def choose_trial_car(
     if res.status is PickerStatus.EMPTY:
         verdict = _trial_availability(league, res, pages)
         info["availability"] = verdict.to_dict() if verdict else None
+        if verdict and verdict.kind == AVAIL_CONFIRMED_NO_FUEL:
+            info["next_fuel_ready_at"] = _trial_ready_at(host._trial_memory, key, league, pages)
         if not verdict or verdict.stop_for_review or not verdict.switch_item_eligible:
             info["availability"] = dict(stop_for_review=False, switch_item_eligible=True, wait_eligible=True,
                                         reason="no_usable_car_seen")
