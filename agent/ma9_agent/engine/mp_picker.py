@@ -4,6 +4,7 @@ from .canvas_gestures import swipe_canvas
 from .car_picker import (CarPicker, GarageScrollDriver, PickerStatus, TrialCarPolicy, canonical_car_key,
                          is_trial_left_origin, trial_swipe_points)
 from .evidence import Car, Risk
+from .mp_preview_explain import with_preview
 from .picker import RotatingTrialReader
 
 
@@ -13,7 +14,7 @@ def retry_trial(memo):
 
     host, league = getattr(memo.port, "host", None), memo.lobby["league"]
     if not host or memo.selection is not None:
-        return Selection(Choice.UNSURE, "trial_retry_unverified")
+        return with_preview(Selection(Choice.UNSURE, "trial_retry_unverified"))
 
     def dry_on_arrival(card, seen):
         if (seen.page == "detail" and seen.complete and not seen.obs.ocr_reused and host.gateway.tracker.streak >= 3
@@ -36,19 +37,19 @@ def retry_trial(memo):
     if result.status is PickerStatus.EMPTY:
         drained = {"fuel_temporarily_skipped", "no_fuel", "higher_league"}
         if not all(memo.rejected_trial.values()) or any(c.reason not in drained for c in result.summary.candidates_seen):
-            return Selection(Choice.UNSURE, "trial_exhaustion_unverified")
-        return Selection(Choice.EMPTY, result.reason, facts=result.facts)
+            return with_preview(Selection(Choice.UNSURE, "trial_exhaustion_unverified"), result)
+        return with_preview(Selection(Choice.EMPTY, result.reason, facts=result.facts), result)
     candidate, car = result.candidate, result.car
     if result.status is not PickerStatus.READY or not candidate or not car:
-        return Selection(Choice.UNSURE, result.reason, facts=result.facts, fault=result.fault)
+        return with_preview(Selection(Choice.UNSURE, result.reason, facts=result.facts, fault=result.fault), result)
     if candidate.vehicle_id.startswith("trial:"):
         seen = host.gateway.look(force_ocr=True, force_full=True)
         names, _ = detail_identity(seen.obs.rows, frame=seen.obs.frame)
         if (seen.page != "detail" or seen.raw.level != Risk.CLEAR or "免费试驾" not in seen.obs.text
                 or seen.facts.get("price") or seen.facts.get("score") != candidate.score or Car.of(seen.facts).doubt(car)
                 or canonical_car_key(" ".join(t for _, _, t in sorted(names))) != canonical_car_key(candidate.title)):
-            return Selection(Choice.UNSURE, "trial_detail_unverified")
+            return with_preview(Selection(Choice.UNSURE, "trial_detail_unverified"), result)
     facts = dict(result.facts, league=league, max_score=candidate.max_score, rating=car.score,
                  access="free_try" if candidate.regulated else "own",
                  weak_fallback=car.score * 10 <= candidate.max_score * 9)
-    return Selection(Choice.READY, "selected_ready", car.score, facts, car=car)
+    return with_preview(Selection(Choice.READY, "selected_ready", car.score, facts, car=car), result)
