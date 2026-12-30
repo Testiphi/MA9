@@ -4,24 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from .engine.semantic_catalog import catalog, home_neighbor_count
 from .mp_event_pool import Event, TRIAL_SUBTITLES, TRIAL_TITLES, UPPER_TITLES
 from .screen_evidence import Evidence, Word, only
 from .viewport import ViewportLayout, action_layout
 
 _CLOCK = re.compile(r"(?:(\d{1,2})天(\d{1,2})小时|(\d{1,2})小时(\d{1,2})分(?:钟)?)")
-_UNAVAILABLE = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|距离开始|敬请期待|领取|解锁|奖励已就绪")
-_TAB_HINTS = {"多人", "多人游戏", "赛季", "每日", "通行证", "单人", "俱乐部"}
-
-
-def home_neighbor_count(others):
-    """Count distinct non-MP slots. A split two-line caption is still one tab."""
-    return sum((
-        bool(others & {"通行证", "传奇通行证"}),
-        bool(others & {"赛季", "赛季赛事"}),
-        bool(others & {"每日", "每日赛事"}),
-        bool(others & {"俱乐部", "我的俱乐部"}),
-        bool(others & {"单人", "单人模式"}),
-    ))
 
 
 def selected_tab_fractions(frame):
@@ -203,27 +191,28 @@ def _hub_context(rows, frame=None) -> tuple[Evidence, int, int, int]:
                         max_b = max(max_b, b)
         ev = Evidence.read(raw_list, max_width=max_r, max_height=max_b)
 
-    dy_bot = 0
-    tall_tabs = [w.y for w in ev.words if w.text in _TAB_HINTS and w.score >= 0.85 and w.y >= 705]
+    rules = catalog()
+    dy_bot, hints = 0, rules.tab_hints
+    tall_tabs = [w.y for w in ev.words if w.text in hints and w.score >= 0.85 and w.y >= 705]
     if tall_tabs:
-        mp_tabs = [w.y for w in ev.words if w.text in {"多人", "多人游戏"} and w.score >= 0.85 and w.y >= 705]
+        mp_tabs = [w.y for w in ev.words if w.text in rules.tabs[0] and w.score >= 0.85 and w.y >= 705]
         anchor_y = min(mp_tabs) if mp_tabs else min(tall_tabs)
         dy_bot = max(0, min(300, int(round(anchor_y - 655))))
 
     dx = 0
-    wide_arenas = [w.x for w in ev.words if w.text in {"对决", "擂台"} and w.score >= 0.90 and w.x > 1101]
+    wide_arenas = [w.x for w in ev.words if w.text in rules.arena_titles and w.score >= 0.90 and w.x > 1101]
     if wide_arenas and any(w.x > 1280 for w in ev.words):
         # 4-card ultrawide arena sits at 1067 + dx; 3-card ultrawide arena only exceeds 1101 when dx > 176
-        cand_4 = wide_arenas[0] - 1067
-        dx = cand_4 if cand_4 > 0 else 0
+        dx = max(0, wide_arenas[0] - 1067)
 
     return ev, dx, dy_bot // 2, dy_bot
 
 
 def card_unavailable(rows, x, frame=None):
     """Only veto the covered panel. Its neighbor can have a live countdown."""
+    rules = catalog()
     ev, _, dy_mid, _ = _hub_context(rows, frame)
-    return any(_UNAVAILABLE.search(w.text)
+    return any(rules.card_unavailable(w.text)
                for w in ev.region((x - 120, 65, x + 121, 570 + dy_mid), 0))
 
 
@@ -247,26 +236,27 @@ def columns(arena_x, dx: int = 0):
 
 def _world_and_arena(rows, arena, dx, dy_mid, dy_bot):
     """Two cards only. Never infer the absent series from a partial three/four-card read."""
+    rules = catalog()
     x, right = 497 + dx, 783 + dx
     if (abs(arena.x - right) > 24 or abs(arena.y - (413 + dy_mid)) > 18
             or not rows.unique((615 + dx, 605 + dy_bot, 948 + dx, 720 + dy_bot),
-                               {"多人", "多人游戏"}, .85)):
+                               rules.tabs[0], .85)):
         return None
     body = tuple(rows.region((dx, 63 + dy_mid, 1280 + dx, 568 + dy_mid), 0))
-    if any(_UNAVAILABLE.search(w.text) or any(s in w.text for s in
-           ("大师系列赛", *TRIAL_TITLES, "周末", "未开放", "资格赛")) for w in body):
+    if any(rules.card_unavailable(w.text) or any(s in w.text for s in
+           (*rules.trial_labels, "周末", "未开放", "资格赛")) for w in body):
         return None
-    world = only(w for w in body if w.text == "世界系列赛")
+    world = only(w for w in body if w.text in rules.upper_subtitles)
     zone = only(w for w in body if w.text.startswith("赛区"))
     left = only(w for w in body if abs(w.x - x) <= 55 and abs(w.y - arena.y) <= 19)
-    if (not left or left.text not in UPPER_TITLES or not world or not zone
+    if (not left or left.text not in rules.upper_titles or not world or not zone
             or zone.text not in {"赛区IV", "赛区V"} or min(left.score, world.score, zone.score) < .90
             or not 21 <= world.y - left.y <= 55 or not 21 <= zone.y - arena.y <= 55
             or abs(world.y - zone.y) > 16 or abs(left.x - x) > 24 or abs(world.x - left.x) > 20
             or abs(zone.x - arena.x) > 20 or abs(arena.x - left.x - 286) > 24):
         return None
     if any(w not in (world, left, arena, zone) and
-           ("系列赛" in w.text or w.text in (*UPPER_TITLES, "对决", "擂台")) for w in body):
+           ("系列赛" in w.text or w.text in (*rules.upper_titles, *rules.arena_titles)) for w in body):
         return None
     clocks = sorted((w for w in body if _CLOCK.fullmatch(w.text)), key=lambda w: w.x)
     if len(clocks) != 2 or abs(clocks[0].y - clocks[1].y) > 8:
@@ -279,9 +269,10 @@ def _world_and_arena(rows, arena, dx, dy_mid, dy_bot):
 
 
 def read_hub(rows, frame=None):
+    rules = catalog()
     rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
     arena_r = 1240 + dx if dx > 0 else 1160 + dx
-    arena = rows.unique((735 + dx, 355 + dy_mid, arena_r, 476 + dy_mid), {"对决", "擂台"}, .90)
+    arena = rows.unique((735 + dx, 355 + dy_mid, arena_r, 476 + dy_mid), rules.arena_titles, .90)
     if arena and "赛事结束" in rows.all_text and any(
             w.text in {"赛事结束", "奖励已就绪", "领取"} for w in rows.region(
                 (arena.x-110, 64+dy_mid, arena.x+111, 564+dy_mid), 0)):
@@ -291,7 +282,7 @@ def read_hub(rows, frame=None):
     if not arena:
         return None
     strip = (30 + dx if dx == 0 else 60, 355 + dy_mid, arena.x + 120 if dx > 0 else 1250 + dx, 492 + dy_mid)
-    worlds = [w for w in rows.region(strip, 0) if w.text == "世界系列赛"]
+    worlds = [w for w in rows.region(strip, 0) if w.text in rules.upper_subtitles]
     centers = columns(arena.x, dx)
     if not centers and dx > 0 and len(worlds) == 1:
         step = (arena.x - worlds[0].x) / 3.0
@@ -313,32 +304,32 @@ def read_hub(rows, frame=None):
             return None
         left = only(w for w in rows.region((x - 50, arena.y - 18, x + 51, arena.y + 21), .90))
         if (not left or not re.fullmatch(r"[一-鿿A-Za-z0-9·+\-]{2,24}", left.text)
-                or left.text.isdigit() or left.text in {*TRIAL_TITLES, "周末对决", "对决", "擂台", "世界系列赛"}
+                or left.text.isdigit() or left.text in rules.upper_subtitles
+                or left.text in (*rules.trial_titles, rules.weekend_titles[0], *rules.arena_titles)
                 or not 19 <= world.y - left.y <= 55 or abs(left.x - world.x) > 36):
             return None
         # Reject a moving carousel, a mislabeled panel or a cropped four-card screen.
         body_l = 60 if dx > 0 else 30 + dx
         body_r = arena.x + 120 if dx > 0 else 1250 + dx
         for w in rows.region((body_l, 140 + dy_mid, body_r, 492 + dy_mid), 0):
-            if w.text in {"大师系列赛", *TRIAL_TITLES} and abs(w.x - centers[Event.TRIAL]) > 48:
+            if w.text in rules.trial_labels and abs(w.x - centers[Event.TRIAL]) > 48:
                 return None
-            if w.text in {"周末系列赛", "周末对决"} and (
+            if w.text in rules.weekend_titles and (
                     Event.WEEKEND not in centers or abs(w.x - centers[Event.WEEKEND]) > 48):
                 return None
     else:
-        # Older captures sometimes omit the subtitle. Only an already known
-        # title can establish the first panel on that layout.
-        left = rows.unique((x - 48, 355 + dy_mid, x + 49, 462 + dy_mid), UPPER_TITLES, .90)
+        # Without a subtitle only a registered title can establish the first panel.
+        left = rows.unique((x - 48, 355 + dy_mid, x + 49, 462 + dy_mid), rules.upper_titles, .90)
     if not left or abs(left.y - arena.y) > 25:
         return None
     # A weak second title can be the first visible edge of a moving card.
     # Weekend rules may reuse the World title, but a trial never does.
     trial_x = centers[Event.TRIAL]
     for word in rows.region(strip, 0):
-        if word.text in UPPER_TITLES and (abs(word.x - trial_x) <= 90
+        if word.text in rules.upper_titles and (abs(word.x - trial_x) <= 90
                                         or (abs(word.x - x) <= 90 and word is not left)):
             return None
-    if any(w.text in {"大师系列赛", *TRIAL_TITLES, "周末对决", "周末系列赛", "对决", "擂台"}
+    if any(w.text in {*rules.trial_labels, *rules.weekend_titles, *rules.arena_titles}
            for w in rows.region((x - 94, 140 + dy_mid, x + 95, 492 + dy_mid), 0)):
         return None
     return Hub(left, arena, centers, bool(worlds))
@@ -346,6 +337,7 @@ def read_hub(rows, frame=None):
 
 def world_with_closed_neighbor(rows, frame):
     """Prove the world column even if the adjacent panel is an ended reward."""
+    rules = catalog()
     if frame is None or isinstance(rows, Evidence):
         return None
     from .mp_closed import ended_right_card
@@ -353,10 +345,10 @@ def world_with_closed_neighbor(rows, frame):
         return None
     ev, dx, dy, _ = _hub_context(rows, frame)
     body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
-    if any(any(tag in w.text for tag in (*TRIAL_TITLES, "周末", "大师系列赛", "资格赛", "尚未开放")) for w in body):
+    if any(any(tag in w.text for tag in (*rules.trial_labels, "周末", "资格赛", "尚未开放")) for w in body):
         return None
-    left = only(w for w in body if w.text in UPPER_TITLES)
-    world = only(w for w in body if w.text == "世界系列赛")
+    left = only(w for w in body if w.text in rules.upper_titles)
+    world = only(w for w in body if w.text in rules.upper_subtitles)
     if (not left or not world or abs(left.x-497-dx)>22 or abs(left.x-world.x)>20
             or not 21 <= world.y-left.y <= 55 or card_unavailable(ev,left.x,frame=frame)):
         return None
@@ -375,15 +367,16 @@ def active_pair_before_reward(rows, frame):
 
 def _active_pair_labels(rows, frame):
     """Only the two series labels. Entry also requires a verified selected tab."""
+    rules = catalog()
     ev, dx, dy, _ = _hub_context(rows, frame)
     body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
-    if any(any(tag in w.text for tag in ("周末", "资格赛", "尚未开放", "擂台", "对决")) for w in body):
+    if any(any(tag in w.text for tag in ("周末", "资格赛", "尚未开放", *rules.arena_titles)) for w in body):
         return None
     def named(names):
         return only(w for w in body if w.text in names)
-    left, world = named(UPPER_TITLES), named({"世界系列赛"})
-    trial = only(w for w in body if w.text in TRIAL_TITLES and left and abs(w.y-left.y) <= 17)
-    master = only(w for w in body if w.text in TRIAL_SUBTITLES and world and abs(w.y-world.y) <= 15)
+    left, world = named(rules.upper_titles), named(rules.upper_subtitles)
+    trial = only(w for w in body if w.text in rules.trial_titles and left and abs(w.y-left.y) <= 17)
+    master = only(w for w in body if w.text in rules.trial_subtitles and world and abs(w.y-world.y) <= 15)
     clock = only(w for w in body if abs(w.x-640-dx) < 55 and 65+dy <= w.y <= 130+dy
                  and _CLOCK.fullmatch(w.text))
     if (not clock or clock.score < .90 or not _countdown([(clock.text,*clock.point)])
@@ -400,16 +393,17 @@ def _active_pair_labels(rows, frame):
 
 def reward_neighbor_pending(words, frame):
     """A pulse is a reason to wait, never evidence for an entry."""
+    rules = catalog()
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
     if frame is None or not action_layout(frame):
         return False
     rows, dx, dy, _ = _hub_context(words, frame)
     text = rows.all_text
-    if ("赛事结束" not in text or "奖励已就绪" not in text or "世界系列赛" not in text
-            or "擂台" in text or "对决" in text or text.count("领取") > 1
+    if ("赛事结束" not in text or "奖励已就绪" not in text or not any(t in text for t in rules.upper_subtitles)
+            or any(t in text for t in rules.arena_titles) or text.count("领取") > 1
             or PRICE_OR_CONFIRMATION.search(text) or risk_words(words) or store_grid(words,frame=frame)):
         return False
-    world = rows.unique((310+dx,430+dy,548+dx,480+dy), {"世界系列赛"}, .92)
+    world = rows.unique((310+dx,430+dy,548+dx,480+dy), rules.upper_subtitles, .92)
     return bool(world and any(abs(world.x-dx-x) < 19 for x in (355,497)))
 
 
@@ -437,6 +431,7 @@ def stable_neighbor_entry(frame, words, read, locate, same):
 
 def upper_entry(rows, frame=None):
     """Positive spatial evidence is required even for a familiar title."""
+    rules = catalog()
     original = rows
     rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
     hub = read_hub(rows, frame=frame)
@@ -448,7 +443,7 @@ def upper_entry(rows, frame=None):
     if Event.TRIAL not in hub.centers:
         return hub.left if not card_unavailable(rows, hub.left.x, frame=frame) else None
     x = hub.centers[Event.TRIAL]
-    trial = rows.unique((x - 48, hub.left.y - 25, x + 49, hub.left.y + 26), TRIAL_TITLES, .90)
+    trial = rows.unique((x - 48, hub.left.y - 25, x + 49, hub.left.y + 26), rules.trial_titles, .90)
     trial_closed = False
     if not trial and frame is not None:
         from .mp_closed import closed_cards
@@ -457,11 +452,9 @@ def upper_entry(rows, frame=None):
         return None
     if hub.world:
         tab_pad = 45 if dx else 0
-        if not rows.unique((630 + dx - tab_pad, 605 + dy_bot, 908 + dx + tab_pad, 720 + dy_bot), {"多人", "多人游戏"}, .85):
+        if not rows.unique((630 + dx - tab_pad, 605 + dy_bot, 908 + dx + tab_pad, 720 + dy_bot), rules.tabs[0], .85):
             return None
-        if not trial_closed and not rows.unique((x - 48, trial.y + 19, x + 49, trial.y + 56), TRIAL_SUBTITLES, .90):
+        if not trial_closed and not rows.unique((x - 48, trial.y + 19, x + 49, trial.y + 56), rules.trial_subtitles, .90):
             return None
     left = hub.left
-    if card_unavailable(rows, left.x, frame=frame):
-        return None
-    return left
+    return None if card_unavailable(rows, left.x, frame=frame) else left

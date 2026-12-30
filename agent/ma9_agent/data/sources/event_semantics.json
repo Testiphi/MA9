@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "cup_titles": ["D级杯", "C级杯", "B级杯", "A级杯", "S级杯"],
+  "hunt_titles": ["寻车赛事", "史诗寻车"],
+  "paid_tokens": ["充值", "购买", "特惠", "礼包商城"],
+  "excluded_titles": ["车辆战利品", "周末杯赛"],
+  "excluded_prefixes": ["寻车暴动", "巅峰赛事", "寻车竞赛", "周末爆冲", "狂飙寻宝", "新年登录礼"],
+  "excluded_suffixes": ["巅峰赛"],
+  "excluded_descriptions": ["寻车竞赛", "专属排名赛事"],
+  "brand_fixes": [
+    ["auiumubili", "automobili"],
+    ["auiumiub", "automobili"],
+    ["lutomobili", "automobili"],
+    ["batista", "battista"],
+    ["eoizione", "edizione"],
+    ["ineninofarina", "edizionenino farina"],
+    ["nindfarina", "ninofarina"],
+    ["gtr50byitaldesign", "gtr50italdesign"]
+  ],
+  "upper_titles": ["经典系列赛", "幽灵滑流系列赛", "幽灵系列赛", "无敌系列赛", "幽灵滑流", "幽灵", "经典", "无敌"],
+  "upper_subtitles": ["世界系列赛"],
+  "trial_titles": ["试驾挑战", "新年挑战赛", "特殊多人赛", "试驾挑战特殊多人赛"],
+  "trial_subtitles": ["大师系列赛", "特殊多人赛", "试驾挑战特殊多人赛"],
+  "weekend_titles": ["周末对决", "周末系列赛"],
+  "arena_titles": ["对决", "擂台"],
+  "upper_aliases": ["多人上", "多人左", "多人做", "多人1", "世界系列赛", "幽灵系列赛"],
+  "trial_aliases": ["多人中", "多人下", "多人2"],
+  "weekend_aliases": ["多人右"],
+  "tabs": [
+    ["多人", "多人游戏"],
+    ["通行证", "传奇通行证"],
+    ["赛季", "赛季赛事"],
+    ["每日", "每日赛事"],
+    ["俱乐部", "我的俱乐部"],
+    ["单人", "单人模式"]
+  ],
+  "unavailable": ["赛事结束", "已结束", "未开放", "不可用", "尚未开始", "即将开始", "距离开始", "敬请期待", "领取", "解锁", "奖励已就绪"],
+  "rotations": [
+    [
+      ["地铁冲刺", "Glickenhaus 004C", "Lotus Emira", "Praga R1"],
+      ["铁塔飞跃", "Ford Shelby GR-1", "Ferrari Monza SP1", "Ferrari F50"],
+      ["都市艺术", "McLaren Elva", "McLaren Artura", "Bugatti EB110"],
+      ["大桥时速", "Raesr Tachyon Speed", "Chevrolet Corvette Grand Sport", "Ferrari FXX K"],
+      ["光明大道", "Ferrari F8 Tributo", "Bugatti Veyron 16.4 Grand Sport Vitesse", "Lamborghini SC20"]
+    ],
+    [
+      ["急速之争", "Glickenhaus 004C", "Ginetta G60", "KTM X-Bow GTX"],
+      ["工业之旅", "Mercedes-Benz CLK-GTR", "Donkervoort D8 GTO Individual Series", "Arash AF10"],
+      ["樱花城堡", "McLaren 765LT", "Kepler Motion", "Lamborghini Diablo GT"],
+      ["崭露头角", "Porsche Carrera GT", "Ferrari 488 Challenge EVO", "Apollo IE"],
+      ["城市穿梭", "FV Frangivento Sorpasso GT3", "Lamborghini Egoista", "Jaguar XJ220S TWR"]
+    ],
+    [
+      ["酒店大道", "Glickenhaus 004C", "Ginetta G60", "BMW i8 Roadster"],
+      ["桥墩压力", "Arash AF8 Falcon Edition", "Jaguar XE SV Project 8", "Ferrari F50"],
+      ["天堂度假村", "Nissan R390 GT1", "Renault R.S. 01", "Ferrari 488 GTB"],
+      ["酒店大道", "Citroën GT by Citroën", "Jaguar C-X75", "McLaren P1™"],
+      ["海滩登陆", "Naran Hyper Coupe", "Ferrari LaFerrari Aperta", "Jaguar XJ220S TWR"]
+    ],
+    [
+      ["发夹弯冲刺", "Glickenhaus 004C", "Lotus Emira", "BMW i8 Roadster"],
+      ["沙漠狂奔", "Porsche Panamera Turbo S", "Nissan 370Z Nismo Neon Edition", "Bolwell MK X Nagari 500"],
+      ["长路漫漫", null, "Drako GTE", "Dodge Viper GTS"],
+      ["大坝克星", "Puritalia Berlinetta", null, "Lamborghini Aventador SV Coupe"],
+      ["蜿蜒之路", "Lamborghini Terzo Millennio", "McLaren 570S Spider", "Vanda Electrics Dendrobium"]
+    ]
+  ]
+}
