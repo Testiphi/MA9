@@ -126,3 +126,8 @@ def test_nonzero_ticket_and_shade_cannot_cancel_each_other():
     assert {"购买", "门票", "system_shade_overlay"} <= set(risk_words(rows))
     assert receipt_control_veto(rows, None)
     assert assess_risk(rows).level == Risk.DIALOG
+
+
+from pytest_adapter import pytest_suite
+
+load_tests = pytest_suite(__file__)

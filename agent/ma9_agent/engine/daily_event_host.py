@@ -1,7 +1,7 @@
 """Navigate, choose, drive and reconcile ticketed hunts, condition events and cups."""
 from __future__ import annotations
 
-from copy import deepcopy
+from . import event_runtime as events
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import time
@@ -16,7 +16,6 @@ from ..race_limits import android_round_limit
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import CARD_WAIT, GallerySweep, gallery_blocked, gallery_failure
 from .gallery_preview import preview_from_trial
-from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
@@ -122,22 +121,12 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
 
 
 def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, rating: int | None) -> Any:
-    """Pure engine adaptation for the trial Mach-E1400 drift timeout without touching shared maps."""
-    if (not doc or car_title != screen.MACH or rating != 3097
-            or (doc.get("city"), doc.get("track"), doc.get("event_id")) != ("西部牧场", "曲直高速", 33)):
+    """Compatibility adapter for callers requesting only the matching action timings."""
+    variant = events.hunt_strategy(doc, car_title, rating)
+    if variant is doc:
         return doc
-    variant = deepcopy(dict(doc))
-    targets = {"curve_drift_sw": (51, 62), "late_drift_sw": (77, 88)}
-    for act in variant.get("actions") or ():
-        name = act.get("id")
-        if (name in targets and act.get("action") == "hold_drift"
-                and (act.get("progress_gte"), act.get("until_progress_gte")) == targets[name]):
-            act["max_duration_ms"] = 5800
-            del targets[name]
-    if targets:
-        return doc
-    validate_track_strategy_v2(variant)
-    return variant
+    actions = {a["id"]: a for a in variant["actions"]}
+    return dict(doc, actions=[actions.get(a.get("id"), a) for a in doc["actions"]])
 
 
 def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tuple[str, str, str]:
@@ -214,7 +203,7 @@ class DailyEventHost:
 
     def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
         try:
-            return screen.catalog(self.host.root)
+            return screen.catalog(self.host.root, self.host.data_root)
         except (OSError, ValueError):
             return ()
 
@@ -369,6 +358,7 @@ class DailyEventHost:
     def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
         self.last_error_facts = {}
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
+        policy = events.apply_policy(policy, events.daily(self), self.host)
         scroller = GarageScrollDriver(
             self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES,
         )
@@ -416,10 +406,11 @@ class DailyEventHost:
         car_title = kwargs.get("car_title") or self._last_car_facts.get("vehicle_title")
         rating = self._last_car_facts.get("score")
         doc, _source = (None, "joining") if joining else self._bind_loading_strategy(entered, grade=grade)
-        if doc is not None and self.mode_key == "daily.condition":
+        payload = events.route_payload(self.host, events.daily(self), doc, car_title, rating)
+        if variant := events.strategy(doc, payload):
+            doc, _source = variant, "event_playbook"
+        elif doc is not None and self.mode_key == "daily.condition":
             doc = adapt_condition_strategy(doc, plan)
-        elif doc is not None and self.mode_key in ("daily.hunt", "daily.hunt_native"):
-            doc = adapt_hunt_strategy(doc, str(car_title or ""), rating if type(rating) is int else None)
         record_event_route(self.host.journal, doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
                              detect_minimap=(doc is None))

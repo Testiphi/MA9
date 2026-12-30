@@ -82,8 +82,8 @@ class NoticeTests(TestCase):
             one[166+dy:193+dy,639:670] = 0
             self.assertIs(settled_hub_capture(one,lambda:self.fail("单星不适用"),lambda _:None),one)
 
-            # Leaving the hub must use the same acquisition as entering it.
-            # No OCR from the crest animation can count toward either proof.
+            # Only multiplayer navigation waits for the crest.
+            # Daily navigation still checks both frames for modal risks.
             tabs = [ui.word("每日", 566, h-65), ui.word("多人", 780, h-65)]
             for extra in ([], [ui.word("确认购买", 505, 370), ui.word("￥30", 725, 370)]):
                 frames = iter((stars, clear, last, clear))
@@ -95,7 +95,7 @@ class NoticeTests(TestCase):
                                         ocr=read, sleep=lambda _:None, report=trace)
                 self.assertEqual(ok, not extra, trace)
                 self.assertEqual(len(observed), 2)
-                self.assertIs(observed[0], last)
+                self.assertIs(observed[0], stars)
                 self.assertIs(observed[1], clear)
                 self.assertEqual(self.ctrl.actions, [])
 

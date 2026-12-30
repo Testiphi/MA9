@@ -364,6 +364,8 @@ class DailyEventCarPolicy:
     allow_any_fallback: bool = True
     prefer_highest_score: bool = True
     strict_priority_order: bool = True
+    min_score: int = 0
+    required_keys: frozenset[str] | None = None
 
     def _ordered_targets(self) -> tuple[str, ...]:
         drained = {canonical_car_key(k) for k in self.drained_ids}
@@ -376,6 +378,10 @@ class DailyEventCarPolicy:
         if candidate.uncertain or not candidate.playable:
             return False
         if type(candidate.fuel) is not int or candidate.fuel <= 0:
+            return False
+        if self.min_score and (type(candidate.score) is not int or candidate.score < self.min_score):
+            return False
+        if self.required_keys is not None and not candidate_keys(candidate).intersection(self.required_keys):
             return False
         if not self.slot_order and not self.allow_any_fallback and self.priority_cars:
             targets = {canonical_car_key(k) for k in self.priority_cars if canonical_car_key(k)}

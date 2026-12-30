@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from .ocr_regions import verified_lines
+from .engine import event_runtime as events
 from .vehicle_screen import card_region, event_card_boxes, normalize_vehicle_key as key, visible_card_boxes
 from .vision import AmbiguousTemplate, best_template_peak
 from .engine.semantic_catalog import catalog as semantics, screen_attribute as __getattr__
@@ -63,8 +64,9 @@ def overview_area(rows, layout, rect):
 
 
 @lru_cache(maxsize=4)
-def catalog(root):
-    return tuple(json.loads((Path(root)/"data/generated/vehicle_catalog.json").read_bytes())["vehicles"])
+def catalog(root, data_root=None):
+    rows = json.loads((Path(root)/"data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+    return events.VehicleCatalog(rows, root, data_root or root)
 
 
 def vehicle_key(title):
@@ -76,7 +78,7 @@ def vehicle_key(title):
 
 def identify(title, vehicles, grade=None):
     """No fuzzy matching, particularly for LE/LEGO variants and short model codes."""
-    name = vehicle_key(title).replace("o", "0")
+    name = vehicle_key(events.alias_name(title, vehicles)).replace("o", "0")
     matches = [
         v["title"] for v in vehicles
         if (not grade or v["class"] == grade)
@@ -169,17 +171,12 @@ def event_title(rows, vehicles, gallery=False, *, frame=None):
     if not match or re.search(r"[\u3400-\u9fff]", match[1]):
         return None
     car = identify(match[1], vehicles)
-    if gallery and not car and key(match[1]) == "fordmustangimache1400":
-        # Vertical background line in the banner. Require both independent
-        # readable featured-prize captions before opening this card.
-        if all(
-            identify(
+    if gallery and not car:
+        captions = (
+            compact(
                 text_in(rows, layout.bounds_ltrb_to_canvas((x, 360, x + 125, 413), "right", v_anchor="center")),
-                vehicles,
-            ) == MACH
-            for x in (857, 990)
-        ):
-            return MACH
+            ) for x in (857, 990))
+        return events.corroborated_heading(match[1], captions, vehicles)
     return car
 
 
@@ -2285,7 +2282,7 @@ def candidate(frame, rows, car, hunt, vehicles=()):
                         clipped_card_identity(card, rows, vehicles, frame=frame) == car or
                         (len(name) >= 7 and len(target) >= 9
                          and SequenceMatcher(None, name, target).ratio() >= .84)
-                        or (target == key(MACH) and card.trial and "mustang" in name))):
+                        or (card.trial and identify(card.title, vehicles) == car))):
             found.append(card)
     if found:
         return found[0] if hunt or len(found) == 1 else None
@@ -2327,11 +2324,10 @@ def verified_name(frame, rows, directory, car, vehicles):
     plate = Nameplate.read(rows, frame=canvas)
     if plate.conflict or not plate.rating:
         return None
-    name = vehicle_key("".join(s for _, _, s in sorted(plate.names)))
+    name = vehicle_key(events.alias_name("".join(s for _, _, s in sorted(plate.names)), vehicles))
     if name == key(car):
         return plate.rating
-    if (canvas is not None and car == MACH and name.startswith("ford") and
-            any(token in name for token in ("mach", "mustangm", "e1400")) and
+    if (canvas is not None and events.plate_matches(car, name, "mach") and
             match(canvas, directory, "mach_plate", layout.bounds_ltrb_to_canvas((65, 155, 178, 204), "left", v_anchor="top"), .976)):
         return plate.rating
     # The scrolling model name can clip on the right. Require a unique catalog

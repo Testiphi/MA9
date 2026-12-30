@@ -136,8 +136,6 @@ def zero_strip(pages, goals):
 
 
 def candidate_car(rows, vehicles, *, frame=None):
-    # A partial marquee can nominate a unique candidate only. verify_car
-    # independently requires the complete name or two overlapping slices.
     layout = layout_of_frame(frame)
     def plate(rect, confidence=.70):
         return screen.text_in(rows, layout.bounds_ltrb_to_canvas(rect, "left", v_anchor="top"), confidence)
@@ -149,6 +147,8 @@ def candidate_car(rows, vehicles, *, frame=None):
         return direct
     brand = screen.key(screen.text_in(rows, make, .83))
     part = screen.key(screen.text_in(rows, model, .83))
+    if brand and part and (resolved := screen.identify(brand + part, vehicles)):
+        return resolved
     if (
         brand == "wmotors"
         and part.startswith("fenyrsuperspor")

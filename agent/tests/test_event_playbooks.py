@@ -88,9 +88,130 @@ def test_binding_and_pack(tmp_path):
     assert Path(result["pack"]["manifest_path"]).is_file()
     assert install_override_pack(pack, tmp_path)["valid"]
     assert ep.load_resolved_vehicle_aliases(ROOT, tmp_path)["Custom"] == "Praga R1"
+    from ma9_agent import daily_event_screen as screen
+    vehicles = screen.catalog(ROOT, tmp_path)
+    assert screen.identify("Custom", vehicles) == "Praga R1"
     active = ep.match_event_playbook(ep.load_resolved_playbooks(ROOT, tmp_path), "daily_loot", "每日战利品", 2)
     query = dict(city=payload["city"], track=payload["track"], event_id=2)
     assert ep.resolve_playbook_route(active, car="A", **query) == payload
     assert ep.resolve_playbook_route(active, car="B", **query) is None
+    (tmp_path / "overrides" / ep.ALIASES_REL).write_bytes(b"{}")
+    assert screen.identify("Custom", vehicles) is None
     (tmp_path / "overrides" / ep.PLAYBOOKS_REL).write_bytes(b"{}")
     assert ep.load_resolved_playbooks(ROOT, tmp_path) == DOC
+
+
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+
+from ma9_agent.engine import daily_event_host as dh, event_runtime as runtime, loot_routes
+from ma9_agent.engine.loot_host import _LootPolicy
+from ma9_agent.season_special import DynamicSeasonBase
+
+
+def runtime_fixture(root, mode):
+    book = deepcopy(DOC["playbooks"][0])
+    car = book["routes"][0]["car"]
+    title = "每日车辆战利品" if mode == "daily_loot" else "测试赛事"
+    book.update(mode=mode, match={"title_tokens": [title]})
+    if mode in ("season_special", "weekend_rampage"):
+        book["match"]["stage"] = 3
+    book["car_policy"].update(min_score=3000, allow_fallback=False)
+    path = root / ep.PLAYBOOKS_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(schema_version=1, playbooks=[book])), encoding="utf8")
+    payload = book["routes"][0]["payload"]
+    doc = dict(schema_version=2, **{k: payload[k] for k in ("city", "track", "event_id")})
+    doc.update(status="verified_live", actions=[], nitro_policy={})
+    return title, car, doc
+
+
+@pytest.mark.parametrize("mode", ["hunt", "daily_conditional"])
+def test_daily_runtime_priority_drive_and_fallback(tmp_path, mode):
+    title, car, doc = runtime_fixture(tmp_path, mode)
+    host = Mock(root=tmp_path, data_root=tmp_path, bundle_root=None)
+    port = object.__new__(dh.DailyEventHost)
+    port.host, port.max_race_s, port._overlay = host, 100, Mock()
+    port.mode_key = "daily.hunt" if mode == "hunt" else "daily.condition"
+    port.hunt_session = NS(title=title, ranked=False) if mode == "hunt" else None
+    port.condition_rotation = NS(current=title) if mode != "hunt" else None
+    port._last_car_facts = dict(vehicle_title=car, score=3097)
+    port._bind_loading_strategy = Mock(return_value=(doc, "loading_ocr"))
+    base = dh.DailyEventCarPolicy()
+    policy = runtime.apply_policy(base, runtime.daily(port), host)
+    assert policy.priority_cars == (car,) and policy.min_score == 3000
+    assert not policy.allow_any_fallback
+    with patch.object(dh, "TDHudReader"), patch.object(dh, "resolve_progress_template_path"), \
+            patch.object(dh, "drive_evidence", return_value={}), patch.object(dh, "run_td_strategy_race") as race:
+        port.drive(Mock(), joining=False)
+        assert race.call_args.args[1]["actions"]
+        (tmp_path / ep.PLAYBOOKS_REL).unlink()
+        assert runtime.apply_policy(base, runtime.daily(port), host) is base
+        port.drive(Mock(), joining=False)
+        assert race.call_args.args[1] == doc
+
+
+@pytest.mark.parametrize("mode", ["season_special", "weekend_rampage"])
+def test_stage_car_and_local_plan_fallback(tmp_path, mode):
+    title, car, doc = runtime_fixture(tmp_path, mode)
+    session = NS(root=tmp_path, level=3, featured_car=title, season_kind=mode, vehicles=(),
+                 targets=set(), ready=NS(car=car, rating=3097), ramps=[])
+    cards = [NS(title="Other", score=4000), NS(title=car, score=3097)]
+    with patch("ma9_agent.season_special.Loot.bind_map", return_value=doc), \
+            patch("ma9_agent.season_special.local_plan", return_value=doc) as local:
+        assert runtime.season_card(session, cards) is cards[1]
+        assert DynamicSeasonBase.bind_map(session, None)["actions"]
+        local.assert_not_called()
+        session.level = 4
+        assert runtime.season_card(session, cards) is cards[0]
+        assert DynamicSeasonBase.bind_map(session, None) is doc
+        local.assert_called_once()
+
+
+def test_loot_runtime_and_both_local_overrides(tmp_path):
+    _, car, doc = runtime_fixture(tmp_path, "daily_loot")
+    host = NS(root=tmp_path)
+    base = _LootPolicy()
+    assert runtime.apply_policy(base, runtime.loot(host), host, loot_mode=True).min_score == 3000
+    selection = dict(vehicle_title=car, score=3097)
+    with patch.object(loot_routes, "daily_replay", return_value=object()) as replay:
+        def resolve(plan, rules):
+            return loot_routes.route_for_car(plan, selection, "loading_ocr", rules, host=host)
+        assert resolve(doc, {}).doc["actions"]
+        local = loot_routes._LocalStrategy(doc)
+        assert resolve(local, {}).doc is local
+        replay.assert_not_called()
+        key = doc["city"] + "/" + doc["track"]
+        assert resolve(doc, {"local_route_keys": [key]}).replay is replay.return_value
+        (tmp_path / ep.PLAYBOOKS_REL).unlink()
+        assert runtime.apply_policy(base, runtime.loot(host), host, loot_mode=True) is base
+        assert resolve(doc, {}).replay is replay.return_value
+
+
+def test_loot_replay_requires_eligible_vehicle_and_local_rules_win(tmp_path):
+    from ma9_agent.loot_replay import default_loot_rules
+    from ma9_agent.engine.route_share import decode_share_code
+
+    rules = default_loot_rules()
+    code = export_route_share(ROOT, kind="daily_loot", event_id=2)["code"]
+    payload = deepcopy(decode_share_code(code).payload)
+    payload["loot"]["route_id"] = "seasonal"
+    doc = dict(city=payload["city"], track=payload["track"], event_id=2)
+    route = dict(doc, payload=payload)
+    book = dict(DOC["playbooks"][0], mode="daily_loot", match={"title_tokens": ["战利品"]}, routes=[route])
+    path = tmp_path / ep.PLAYBOOKS_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(dict(schema_version=1, playbooks=[book])), encoding="utf8")
+    doc.update(status="verified_live", actions=[{}])
+    def replay(title):
+        return loot_routes.route_for_car(doc, dict(vehicle_title=title, score=1550), "loading_ocr", rules,
+                                         host=NS(root=tmp_path)).replay
+    assert replay("KTM X-Bow GTX").route == "seasonal"
+    assert replay("Unknown") is None
+    rules["local_route_keys"] = [doc["city"] + "/" + doc["track"]]
+    assert replay("KTM X-Bow GTX").route == rules["routes"]["2"]["route_id"]
+
+
+from pytest_adapter import pytest_suite
+
+load_tests = pytest_suite(__file__)

@@ -45,8 +45,15 @@ _STUNT_KINDS = frozenset({"shockwave", "spin", "drift", "perfect"})
 def condition_header(text: str) -> str:
     """Drop a neighbouring refill timer label, never the event suffix."""
     raw = re.sub(r"^补充[:：]?", "", screen.compact(text or ""))
-    return re.sub(r"^LEGOTECHNICBUGAT{1,2}ICHIRONPURSPORT[:：]?", "LEGOTECHNICBUGATTICHIRONPURSPORT:",
-                  raw, flags=re.IGNORECASE)
+    from .live_events import DEFAULT_LIVE_EVENTS
+    for ev in DEFAULT_LIVE_EVENTS.active_events():
+        if ev.prefix and ev.suffix and ev.identity.endswith(":" + ev.suffix):
+            head = ev.identity.removesuffix(":" + ev.suffix)
+            # OCR can collapse adjacent identical letters. Only restore a full known header.
+            pattern = re.sub(r"([A-Z])\1", r"\1{1,2}", re.escape(head))
+            if match := re.match(pattern + "[:：]?", raw, re.I):
+                return head + ":" + raw[match.end():]
+    return raw
 
 
 @dataclass(frozen=True)

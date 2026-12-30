@@ -223,7 +223,7 @@ class PickerTests(unittest.TestCase):
             depth = 1 if high else min(3, limit)
             self.assertEqual(moves, ["next"]*depth + ["prev"]*depth)
             self.assertEqual(result.candidate, ds)
-            self.assertEqual((result.summary.rewinds, result.summary.uncertain_count), (depth, 0))
+            self.assertEqual((result.summary.rewinds, result.summary.uncertain_count), (depth, 5 if high == "unknown" else 0))
             gw.look.assert_not_called()
 
     def test_arrival_cannot_authorize_a_changed_card(self):

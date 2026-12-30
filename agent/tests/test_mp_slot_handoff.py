@@ -191,7 +191,7 @@ class ClassicHandoff(unittest.TestCase):
         self.assertTrue(result["slot_search"][-1]["same_view"])
         self.assertEqual(self.control.actions, [("click", *MP_OWNED_TOGGLE_TAP_720P),
                                                ("click", LEAGUE_CENTERS[int(TIER)], 106),
-                                               ("click", 340, 557)])
+                                               ("click", 364, 570)])
 
     def test_owned_never_toggles_again_on_timeout_or_risk(self):
         for defect in ("never_on", "price", "title", "switch", "wallet", "stop"):

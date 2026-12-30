@@ -98,3 +98,8 @@ class PreviewFlow(TestCase):
                 self.assertIn("已避开右侧获取图纸附属卡", facts["preview_skip_summary"])
                 self.assertEqual([page for page, _ in table.taps], ["intro", "list"])
                 self.assertEqual(table.phases, [])
+
+
+from pytest_adapter import pytest_suite
+
+load_tests = pytest_suite(__file__)

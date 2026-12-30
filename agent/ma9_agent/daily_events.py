@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import cv2
 
 from . import daily_event_screen as screen
+from .engine import event_runtime as events
 from .daily_event_tickets import Refill, allows, full_notice, parse_quote
 from .daily_loot import Loot, SessionFault, game_date, guard_reason, read_balances, read_performance_figures, require, solo_time
 from .daily_recovery import GallerySweep, home_control
@@ -116,27 +117,7 @@ def result_gap_ms(rows, time_text, *, frame=None):
         return player-winner
 
 
-def hunt_drift_plan(strategy, car, rating):
-    """Tune the trial Mach-E's two drift timeouts without changing shared maps."""
-    if not strategy or car != screen.MACH or rating != 3097 or (
-            strategy.get("city"), strategy.get("track"), strategy.get("event_id")) != (
-                "西部牧场", "曲直高速", 33):
-        return strategy
-    from .race_strategy_schema import validate_track_strategy_v2
-    plan = deepcopy(strategy)
-    targets = {"curve_drift_sw": (51, 62), "late_drift_sw": (77, 88)}
-    for action in plan["actions"]:
-        name = action["id"]
-        if name in targets and action["action"] == "hold_drift" and (
-                action["progress_gte"], action["until_progress_gte"]) == targets[name]:
-            # On this car the normal timers release at 59% and 83% even on
-            # a clean run. Preserve the intended progress gates and exits.
-            action["max_duration_ms"] = 5800
-            del targets[name]
-    if targets:
-        return strategy
-    validate_track_strategy_v2(plan)
-    return plan
+hunt_drift_plan = events.hunt_strategy
 
 
 def reward_labels(frame, rows, directory, ranked, *, read_line=None):
@@ -208,7 +189,7 @@ class DailyEvents(Loot):
         self.label = "寻车赛事" if self.hunt else args.event+"级杯"
         self.tape_prefix = "hunt" if self.hunt else "cup"
         self.tape_mode = "daily_" + self.tape_prefix
-        self.vehicles = screen.catalog(self.bundle_root)
+        self.vehicles = screen.catalog(self.bundle_root, self.root)
         target = getattr(args, "hunt_car", None)
         self.hunt_car = None
         if target is not None:
@@ -1108,7 +1089,7 @@ class DailyEvents(Loot):
             if hub and streak >= 2:
                 self.event = hub.title
                 badges = screen.hunt_badges(self.frame, self.rows) if self.hunt else {}
-                if (self.hunt and not shifted and hub.title == screen.MACH and attempt < 5
+                if (self.hunt and not shifted and attempt < 5
                         and len(badges) == 1
                         and screen.hunt_pack_at(self.rows, *self._pt((1111, 276), "left", "center"), size=(270, 53))
                         and all("使用" in screen.text_in(self.rows, self._bounds((x, 511, x+288, 578), "left", "center"))
@@ -1157,7 +1138,7 @@ class DailyEvents(Loot):
 
     def available(self, goals):
         if self.hunt:
-            return [self.event]
+            return events.legacy_hunt_cars(self)
         pending = [g.car for g in goals if g.pending and g.car not in self.skipped]
         # Try the other cars in this class first. In particular, a ticket
         # shortage for a deferred retry must not trigger a paid refill.
@@ -1451,6 +1432,8 @@ class DailyEvents(Loot):
                     self.record("hunt_resources", car=ready.car, fuel=ready.fuel, capacity=ready.capacity,
                                 previous_start_fuel=previous.fuel if previous else None,
                                 tickets=ready.tickets, price=self.base.price, frame=self.n)
+                if self.hunt:
+                    require(events.ready_allowed(events.hunt(self, self.event), self, ready), "车辆未满足寻车规则")
                 self.ready = ready
                 if getattr(self.args, "evidence", False):
                     self.save()
@@ -1622,9 +1605,9 @@ class DailyEvents(Loot):
         plan = super().bind_map(expected)
         self.variant = None
         if self.hunt:
-            local = hunt_drift_plan(plan, self.ready.car, self.ready.rating)
+            local = hunt_drift_plan(plan, self.ready.car, self.ready.rating, self, self.event)
             if local is not plan:
-                self.variant = "hunt_mach_3097_drift_500"
+                self.variant = "hunt_playbook"
                 self.record("hunt_strategy", variant=self.variant)
             return local
         hint = screen.rotation(self.grade, self.base.goals)

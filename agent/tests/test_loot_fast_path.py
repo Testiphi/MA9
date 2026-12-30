@@ -167,11 +167,11 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(out.facts["coins_known"])
         self.assertIsNone(out.facts["coins"])
         self.assertEqual([e["name"] for kind, e in replay.rig.events if kind == "state"],
-                         ["approach", "choose", "launch", "drive", "settle"])
-        self.assertEqual([t[:2] for t in replay.taps], [("hub", 2), ("garage", 5), ("detail", 7),
-                                                       ("solo", 8), ("rewards", 9), ("ad", 10)])
-        self.assertEqual([stage for stage, mode, _ in replay.reads if mode == "full"], ["hub", "detail"])
-        self.assertEqual(replay.observer.seq, 11)
+                         ["approach", "hub", "choose", "launch", "drive", "settle"])
+        self.assertEqual([t[:2] for t in replay.taps], [("hub", 2), ("garage", 4), ("detail", 6),
+                                                       ("solo", 7), ("rewards", 8), ("ad", 9)])
+        self.assertEqual([stage for stage, mode, _ in replay.reads if mode == "full"], ["detail"])
+        self.assertEqual(replay.observer.seq, 10)
         self.assertEqual(replay.observer._probe_pages, ())
 
     def test_second_frame_cannot_authorize_price_icon_or_dialog(self):
@@ -185,7 +185,7 @@ class LaunchTests(unittest.TestCase):
                 replay = self.replay(change)
                 result = replay.job.run()
                 self.assertIsNotNone(replay.picked.detail_sighting)
-                self.assertIn(("detail", "roi", 7), replay.reads)
+                self.assertIn(("detail", "roi", 6), replay.reads)
                 self.assertNotEqual(result.result, "round")
                 self.assertIsNot(result.fault, Fault.BUG, replay.rig.events)
                 self.assertFalse(replay.rig.ledger.entries)
@@ -234,7 +234,7 @@ class LaunchTests(unittest.TestCase):
     def test_approach_defers_claim_and_disputed_cost_and_waits_through_menu(self):
         on = LOOT_STATES["approach"].on
         memo = LootRound(NS())
-        run = NS(memo=memo)
+        run = NS(memo=memo, streak=2)
         for facts, control in (({}, "自动领取"), ({"cost_unconfirmed": True}, "选车")):
             now = NS(facts=facts, read=NS(controls={control: object()}))
             self.assertEqual(on["loot_hub"](run, now), Go("hub"))

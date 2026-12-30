@@ -143,7 +143,8 @@ def _booked_coins(facts: Mapping[str, Any]) -> int | None:
     return int(facts.get("net") if type(facts.get("net")) is int else (facts.get("coins") or 0))
 
 
-def _parse_ledger(starts_path: Path, today: str, now_ts: float) -> dict[str, Any]:
+def _parse_ledger(starts_path: Path, today: str, now_ts: float | None = None) -> dict[str, Any]:
+    now_ts = time.time() if now_ts is None else now_ts
     entries, damaged = _load_raw_ledger_entries(starts_path)
     by_mode = {
         k: {"label_zh": MODE_LABELS_ZH[k], "rounds": 0, "coins": 0}

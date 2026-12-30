@@ -22,10 +22,10 @@ from .menu_evidence import button_risk, navigation_blocked
 from .classic_selection import switch_detail_touchdrive_on
 from .recovery import Fault
 
-_PS = "LEGOTECHNICBUGATTICHIRONPURSPORT:"
-TRIAL, DEBUT = _PS + "试驾赛事", _PS + "惊艳亮相"
-_PAIR = frozenset((TRIAL, DEBUT))
-_CAR = "LEGO Technic Bugatti Chiron Pur Sport"
+from . import event_runtime as events
+
+TRIAL, DEBUT = (next((ev.identity for ev in DEFAULT_LIVE_EVENTS.events if ev.suffix == suffix), "")
+                for suffix in ("试驾赛事", "惊艳亮相"))
 
 
 def event_title(text: str, rules: LiveEventsRules = DEFAULT_LIVE_EVENTS) -> str:
@@ -60,6 +60,7 @@ class ConditionRotation:
     checked_sibling: bool = False
     plans: dict = field(default_factory=dict)
     depleted: dict[str, set[str]] = field(default_factory=dict)
+    current: str = ""
     parked: str = ""
     pending: str = ""
     scanned: bool = False
@@ -83,7 +84,7 @@ class ConditionRotation:
         if identity not in self.plans:
             self.plans[identity] = (memo.stop_loss, memo.speed_only_cars) if not self.plans else (CarTimedStopLoss(), set())
         memo.stop_loss, memo.speed_only_cars = self.plans[identity]
-        memo.event_identity = identity
+        self.current = memo.event_identity = identity
         return None
 
     def record(self, memo, outcome):
@@ -315,12 +316,16 @@ def direct_condition_car(run, now):
     memo = run.memo
     rot = getattr(memo.port, "condition_rotation", None)
     rules = rot.rules if rot is not None else DEFAULT_LIVE_EVENTS
-    prescribed_car = rules.direct_prescribed_car(memo.event_identity)
+    book = events.lookup(getattr(memo.port, "host", None), "daily_conditional", memo.event_identity)
+    prescribed_car = (book["match"].get("direct_prescribed_car") if book else
+                      rules.direct_prescribed_car(memo.event_identity))
     if not memo.hub_seen or not prescribed_car:
         return Press("返回", Effect.BACK, then="approach")
     if "规定车辆" not in now.obs.text or navigation_blocked(now):
         return Wait("condition_detail_obscured")
     car = Car.of(now.facts)
+    if book and (floor := book["car_policy"]["min_score"]) and (type(car.score) is not int or car.score < floor):
+        return Finish("empty", {"reason": "score_below_threshold"})
     if car.fuel == 0:
         return Finish("empty", {"reason": "no_car_with_fuel"})
     if now.facts.get("touchdrive") is False:

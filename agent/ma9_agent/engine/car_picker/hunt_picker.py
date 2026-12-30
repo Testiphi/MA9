@@ -107,7 +107,13 @@ def pick_highest_hunt_car(session: Any, *, max_pages: int = 32) -> str | None:
             mode="hunt_highest",
             visible=[f"{c.title or '?'}({c.score or '?'},{c.fuel}/{c.capacity})" for c in candidates],
         )
+        from .. import event_runtime as events
+        book = events.hunt(session, getattr(session, "event", None))
         best = _best_playable(candidates)
+        if book:
+            pool = [dict(title=c.title, score=c.score, card=c) for c in candidates if _best_playable((c,))]
+            selected = events.ep.select_playbook_car(book, pool, events.ep.load_resolved_vehicle_aliases(*events.roots(session)))
+            best = selected["card"] if selected else None
         if best is not None:
             opened = _confirm_and_open(session, reader, best)
             if opened is not None:

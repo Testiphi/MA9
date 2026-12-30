@@ -478,10 +478,10 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
         tools_kt = (
             ROOT / "android/app/src/main/java/com/ma9/host/overlay/OverlayToolsHelper.kt"
         ).read_text(encoding="utf-8")
-        self.assertIn("剪贴板导入路线码（MA9R1）", tools_kt)
+        self.assertIn("粘贴路线码 / 已覆盖地图", tools_kt)
         self.assertIn('label = "复制诊断摘要"', tools_kt)
         self.assertIn("已复制脱敏诊断摘要", tools_kt)
-        self.assertIn("还原默认路线", tools_kt)
+        self.assertIn("还原全部默认路线", tools_kt)
         idx_tools_sim = tools_kt.index('label = "本地模拟"')
         self.assertIn("BuildConfig.DEBUG", tools_kt[max(0, idx_tools_sim - 180):idx_tools_sim])
 

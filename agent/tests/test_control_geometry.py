@@ -422,7 +422,7 @@ class MultiControlTests(TestCase):
             self.assertEqual(detect_cards(frame),[(210+dx,195+dy,454,227),(210+dx,432+dy,454,227)])
             for slot,y in ((1,195),(2,432)):
                 chosen = classic_card(view,slot,-dx)
-                self.assertEqual(chosen.safe_target,(340+dx,y+dy+125))
+                self.assertEqual(chosen.safe_target,(364+dx,y+dy+138))
             self.assertTrue(is_owned_filter_enabled_visual(frame))
             cool = frame.copy()
             cool[83:131,1105+right:1154+right] = 255

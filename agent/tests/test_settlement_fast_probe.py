@@ -122,7 +122,7 @@ class FastSettlementTests(TestCase):
                         self.assertEqual((chart.states[name].frames, chart.states[name].poll), (1, .20))
                 for name in ("launch", "reconcile", "approach", "refill_check"):
                     if name in chart.states:
-                        bad = replace(chart.states[name], frames=1)
+                        bad = replace(chart.states[name], frames=1, single_frame_transition=False)
                         self.assertTrue(replace(chart, states={**chart.states, name: bad}).problems())
                 bad = replace(chart.states["settle"], effects=frozenset({Effect.START_RACE}))
                 problems = replace(chart, states={**chart.states, "settle": bad}).problems()

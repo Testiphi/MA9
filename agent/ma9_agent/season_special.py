@@ -22,6 +22,7 @@ import time
 import cv2
 
 from . import daily_event_screen as screen
+from .engine import event_runtime as events
 from .daily_gallery_art import zero_ticket_cost
 from .daily_events import Hub, HuntResources, Ready, read_balances, require
 from .daily_loot import Loot
@@ -323,6 +324,11 @@ class DynamicSeasonBase(Season):
 
     def bind_map(self, expected):
         plan = Loot.bind_map(self, expected)
+        if plan and (book := events.season(self)):
+            payload = events.route_payload(self, book, plan, self.ready.car, self.ready.rating)
+            if route := events.strategy(plan, payload):
+                self.variant = book["id"]
+                return route
         if plan and "spin" in self.targets and not self.ramps:
             saved = getattr(self, "previous_run", {})
             if (
@@ -487,8 +493,7 @@ class DynamicSeasonBase(Season):
             require(self.car_list(), "车辆列表未出现或已变化")
             cards = screen.fueled_cards(self.frame, self.rows)
             self.record("support_car_cards", page=step, visible=[c.title for c in cards])
-            if cards:
-                chosen = cards[0]
+            if chosen := events.season_card(self, cards):
                 verified = self._recheck_fueled_card(chosen)
                 if verified:
                     self.tap(verified.x, verified.y, f"选择阶段车辆 {verified.title or 'fueled'}")
@@ -583,7 +588,7 @@ class DynamicSeasonBase(Season):
             return False
         initial_timer = fuel_seconds(self.rows, frame=getattr(self, "frame", None))
         self._star_samples = []
-        if not self.verify_car(car):
+        if not self.verify_car(car) or not events.ready_allowed(events.season(self), self, self.ready):
             self.back()
             if self.opened_from_car_list and self.car_list():
                 self.back()

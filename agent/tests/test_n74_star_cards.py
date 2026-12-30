@@ -320,6 +320,7 @@ class LateChapterTest(unittest.TestCase):
         for text in ("红币", "额外图纸"):
             s.text = "单人奖励俱乐部奖励继续" + text
             self.assertFalse(s.condition_page())
+        s.read = Mock()
         s.trade_prize = Mock(return_value=(((620, "160"),), (1156, 658)))
         with patch("ma9_agent.daily_loot.Loot.tap") as tap, patch("ma9_agent.mp_control.wait_or_stop") as wait:
             s.tap(1156, 658, "prize")

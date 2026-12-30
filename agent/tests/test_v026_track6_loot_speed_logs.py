@@ -95,9 +95,9 @@ class LootRoundTests(unittest.TestCase):
         self.assertEqual(self.port._absent_priority, {"ktm", "leaf", "zl1"})
         self.assertEqual(self.choose((self.ds,)), ("ds", []))
 
-    def test_preferred_car_keeps_survey_from_reversing_for_a_passed_starter(self):
-        first = (_cand("lancer", score=1300), _cand("ktm", stars=2))
-        self.assertEqual(self.choose(first, (self.dry,), (_cand("leaf"),)), ("leaf", ["next", "next"]))
+    def test_explicit_first_choice_wins_over_full_stars_on_later_pages(self):
+        first = (_cand("lancer", score=1300), _cand("ktm", stars=2, x=700))
+        self.assertEqual(self.choose(first, (self.dry,), (_cand("leaf"),)), ("ktm", []))
 
     def test_fresh_eligibility_aliases_and_same_screen_preference(self):
         scan = ScanSummary(0, True, False, False, 0)

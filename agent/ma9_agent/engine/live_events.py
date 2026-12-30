@@ -94,34 +94,6 @@ class LiveEventsRules:
                      if ev.identity == identity and ev.direct_prescribed_car), None)
 
 
-DEFAULT_LIVE_EVENTS = LiveEventsRules(
-    events=(
-        LiveEventRule(
-            id="ps_trial",
-            identity="LEGOTECHNICBUGATTICHIRONPURSPORT:试驾赛事",
-            prefix="LEGOTECHNICBUGATTI",
-            require_token="CHIRONPURSPORT",
-            suffix="试驾赛事",
-            pair_group="lego_chiron_ps",
-            direct_prescribed_car="LEGO Technic Bugatti Chiron Pur Sport",
-            enabled=True,
-        ),
-        LiveEventRule(
-            id="ps_debut",
-            identity="LEGOTECHNICBUGATTICHIRONPURSPORT:惊艳亮相",
-            prefix="LEGOTECHNICBUGATTI",
-            require_token="CHIRONPURSPORT",
-            suffix="惊艳亮相",
-            pair_group="lego_chiron_ps",
-            direct_prescribed_car=None,
-            enabled=True,
-        ),
-    ),
-    condition_keywords=("试驾赛事", "惊艳亮相", "条件赛", "庆典", "狂欢", "派对"),
-    excluded_title_tokens=("巅峰赛", "寻车", "暴动", "排名赛", "专属排名"),
-)
-
-
 def _check_str(val: Any, name: str, *, max_len: int, allow_empty: bool = False) -> str:
     if not isinstance(val, str):
         raise ValueError(f"live_events {name} must be a string")
@@ -196,6 +168,17 @@ def parse_live_events(doc: Mapping[str, Any]) -> LiveEventsRules:
 def validate_live_events_schema(doc: Mapping[str, Any]) -> None:
     """Schema validator hook called by ``resource_pack.validate_resource_payload``."""
     parse_live_events(doc)
+
+
+def _defaults():
+    from .semantic_catalog import _DEFAULT
+    try:
+        return parse_live_events(json.loads(_DEFAULT.builtin_path(LIVE_EVENTS_REL).read_bytes()))
+    except (ValueError, OSError):
+        return LiveEventsRules((), (), tuple(sorted(MANDATORY_EXCLUDED_TOKENS)))
+
+
+DEFAULT_LIVE_EVENTS = _defaults()
 
 
 def load_live_events(bundle_root: str | Path, data_root: str | Path | None = None) -> LiveEventsRules:

@@ -1211,9 +1211,10 @@ class AndroidMvpHostTests(unittest.TestCase):
         f_strip[614:701, 100:1180] = 180
         self.assertGreater(_strip(f_strip).mean(), 170.0)
 
-        # 7. Android GUI contract: zero moveTaskToBack auto-jump in MainActivity, full floating console present
+        # 7. Android GUI contract: background only on recovery in MainActivity, full floating console present
         main_kt = (ROOT / "android/app/src/main/java/com/ma9/host/ui/MainActivity.kt").read_text(encoding="utf-8")
-        self.assertNotIn("moveTaskToBack", main_kt)
+        self.assertEqual([ln.strip() for ln in main_kt.splitlines() if "moveTaskToBack" in ln],
+                         ["if (recovering) moveTaskToBack(true)"])
         overlay_pkg = "\n".join(
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
@@ -1287,8 +1288,8 @@ class AndroidMvpHostTests(unittest.TestCase):
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
         )
-        self.assertIn("OverlayDisplayGeometry.actionBanner(", overlay_pkg)
-        self.assertIn("OverlayDisplayGeometry.computeBallPosition(", overlay_pkg)
+        self.assertIn("OverlayDisplayGeometry.telemetry(", overlay_pkg)
+        self.assertIn("OverlayDisplayGeometry.computeBallRect(", overlay_pkg)
         self.assertNotIn("longSide * 0.24f", overlay_pkg)
         self.assertIn("fun setCaptureStealth", overlay_pkg)
         self.assertNotIn("longSide * 0.54f", overlay_pkg)

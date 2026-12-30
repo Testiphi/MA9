@@ -104,7 +104,7 @@ class HuntRefreshTests(TestCase):
 
     def test_left_then_right_reuses_only_the_order_and_reads_all_dynamic_values(self):
         rig = self.rig()
-        self.assertEqual(rig.first_drags, 18)
+        self.assertEqual(rig.first_drags, 8)
         rig.goals[0] = replace(rig.goals[0], done=1)
         rig.goals[6] = replace(rig.goals[6], met=True)
         cards, complete = rig.refresh()

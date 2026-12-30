@@ -10,7 +10,7 @@ from unittest.mock import patch
 from ma9_agent.android_host_ext import import_local_rule_pack_json, pull_online_rule_pack_json, reset_rule_pack_json
 from ma9_agent.engine.classic_selection import build_classic_strategy_and_ranks
 from ma9_agent.engine.resource_pack import build_override_pack
-from ma9_agent.engine.resource_updater import DEFAULT_RULE_MANIFEST_URL
+from ma9_agent.engine.resource_updater import BACKUP_RULE_MANIFEST_URL, DEFAULT_RULE_MANIFEST_URL
 from ma9_agent.loot_replay import default_loot_rules, load_loot_rules
 
 
@@ -62,15 +62,15 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
         }).encode()
 
         def fetch(url, **_):
-            return (200, None, index if url == DEFAULT_RULE_MANIFEST_URL else archive)
+            return (200, None, index if url in (DEFAULT_RULE_MANIFEST_URL, BACKUP_RULE_MANIFEST_URL) else archive)
 
         with patch("ma9_agent.engine.resource_updater._default_https_fetch", side_effect=fetch) as fake:
             rejected = json.loads(pull_online_rule_pack_json(self.data, "", "0.1.0-beta", self.bundle))
             self.assertFalse(rejected["ok"])
-            self.assertEqual(fake.call_count, 1)
+            self.assertEqual([c.args[0] for c in fake.call_args_list], [DEFAULT_RULE_MANIFEST_URL, BACKUP_RULE_MANIFEST_URL])
             accepted = json.loads(pull_online_rule_pack_json(self.data, "", "0.2.0-beta", self.bundle))
             self.assertTrue(accepted["ok"])
-            self.assertEqual(fake.call_count, 3)
+            self.assertEqual(fake.call_count, 4)
         self.assertEqual(load_loot_rules(self.bundle, self.data), self.new)
 
     def _online_fixture(self, files):
@@ -142,7 +142,7 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
         bad_archive = bytes([archive[0] ^ 1]) + archive[1:]
         rejected, urls = self._pull_fixture(manifest, bad_archive)
         self.assertFalse(rejected["ok"])
-        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL, BACKUP_RULE_MANIFEST_URL])
         self.assertFalse((self.data / "overrides").exists())
 
         res, urls = self._pull_fixture(manifest, archive)
@@ -159,7 +159,7 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 res, urls = self._pull_fixture({**manifest, **invalid}, archive)
                 self.assertFalse(res["ok"])
-                self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+                self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, BACKUP_RULE_MANIFEST_URL])
                 self.assertFalse((self.data / "overrides").exists())
 
     def test_classic_uses_valid_rule_override_below_explicit_and_user_strategy(self):

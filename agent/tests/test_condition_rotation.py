@@ -340,7 +340,7 @@ class RecordedPairTests(unittest.TestCase):
                   gateway=Gateway(observer, self.fail, None))
         rotation = ConditionRotation(set(), set(), parked=TRIAL)
         port = NS(_ev_dir=image_folder(root)/"daily_events", _inspected_tiles=[], _sweep=GallerySweep(),
-                  host=host, condition_rotation=rotation)
+                  host=host, condition_rotation=rotation, cups_rotation=None, cup_grade=None)
         self.assertEqual(host.gateway.look().page, "daily_gallery")
         self.assertTrue(DailyEventHost.seek_gallery(port))
         self.assertEqual(rotation.pending, DEBUT)

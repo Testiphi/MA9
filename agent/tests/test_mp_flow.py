@@ -43,4 +43,4 @@ class TrialLaunch(TestCase):
         self.assertEqual([pt for p, pt in t.taps if p == "list"], [c.point for c in pool[:dry+1]])
         self.assertEqual(len(t.phases), int(dry < 4))
         step = next(e for name, e in t.events if name == "picker_step")
-        self.assertEqual((step["visible"], step["ready_count"], step["reason"]), (4, 4, "short_list_origin"))
+        self.assertEqual((step["visible"], step["ready_count"], step["reason"]), (4, 4, "selected_ready"))

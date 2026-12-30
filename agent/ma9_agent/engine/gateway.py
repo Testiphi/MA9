@@ -1,8 +1,4 @@
-"""The only place that touches the game.
-
-Verify the declared effect, modal risk, spending labels and launch permit
-on current, readable evidence before delivery.
-"""
+"""Verify declared effects, modal risk, spending labels and launch permits before delivery."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -424,7 +420,7 @@ class Gateway:
             if reason := request.permit.expired():
                 raise StartWithheld(reason)
             self.ledger.arm(request.permit)
-            proof = self._confirm(request, proof)
+            proof = self._confirm(request, proof, stalled=self.observer.clock.monotonic() - queued_at > .30)
 
             def ask() -> None:
                 nonlocal proof
@@ -490,10 +486,13 @@ class Gateway:
             self.tracker.reset()
             return Dispatch(Verdict.HOLD, "gap")
         freshness = self.FRESH if request.permit is not None else self.NAVIGATION_FRESH
+        # An actual purchase-sensitive launch needs a newer full observation than navigation.
+        if request.permit is not None and (obs.rows or proof.seen.facts):
+            freshness = min(freshness, .30)
         if not stalled and now - proof.at <= freshness and cap_end - obs.at <= self.STALE:
             return proof
         for _ in range(2):
-            self.look(force_ocr=True)
+            self.look(force_ocr=True, force_full=request.permit is not None)
             fresh = self._proof(request)
             if isinstance(fresh, Dispatch):
                 return fresh
@@ -505,7 +504,7 @@ class Gateway:
                 return fresh
         return Dispatch(Verdict.HOLD, "stale_capture")
 
-    def _confirm(self, request: Request, proof: Proof, target: Control | None = None) -> Proof:
+    def _confirm(self, request: Request, proof: Proof, target: Control | None = None, *, stalled=False) -> Proof:
         permit = request.permit
         reason = "page_changed"
         try:
@@ -524,7 +523,7 @@ class Gateway:
                         self.look(force_ocr=True)
                         proof = self._proof(request)
                     elif isinstance(proof, Proof):
-                        proof = self._current(proof, request)
+                        proof = self._current(proof, request, stalled=stalled)
                     self.observer.check()
                     if veto := self.ledger.veto() or permit.expired():
                         reason = veto

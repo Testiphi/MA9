@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from ..loot_replay import daily_replay
+from . import event_runtime as events
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,31 @@ def weekly_routes(catalog, rules) -> dict[tuple[str, str], Mapping[str, Any]]:
     return routes
 
 
-def route_for_car(doc, selection, source, rules) -> LootRoute:
+def _book_route(host, doc, car, selection, source, rules):
+    payload = events.route_payload(host, events.loot(host), doc, selection.get("vehicle_title"), car["rating"])
+    if not payload:
+        return None
+    if strategy := events.strategy(doc, payload):
+        return LootRoute(strategy)
+    if "loot" not in payload:
+        return None
+    from .route_share import _merge_loot_rules, decode_share_code, encode_share_code
+    import json
+
+    try:
+        decoded = decode_share_code(encode_share_code(payload))
+        merged = json.loads(_merge_loot_rules(rules, decoded))
+        entry = merged["routes"][str(doc["event_id"])]
+        if not decoded.variant_key:
+            entry.pop("variants", None)
+        replay = daily_replay(doc, car, source, rules=merged)
+        if replay and replay.route == decoded.route_id:
+            return LootRoute(doc, replay)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def route_for_car(doc, selection, source, rules, *, host=None) -> LootRoute:
     if isinstance(doc, _LocalStrategy) and f"{doc['city']}/{doc['track']}" not in rules.get("local_route_keys", ()):
         return LootRoute(doc)
     car = {
@@ -57,4 +82,7 @@ def route_for_car(doc, selection, source, rules) -> LootRoute:
         "grade": "D",
         "rating": selection.get("score"),
     }
+    if host is not None and f"{doc['city']}/{doc['track']}" not in rules.get("local_route_keys", ()):
+        if matched := _book_route(host, doc, car, selection, source, rules):
+            return matched
     return LootRoute(doc, daily_replay(doc, car, source, rules=rules))

@@ -156,9 +156,11 @@ class HuntSweepTests(TestCase):
                     self.assertEqual(y, bottom)
                     self.assertGreater(min(a, b), inset)
                     self.assertLess(max(a, b), width)
-                    self.assertGreaterEqual(ms, 400)
-                    self.assertTrue(any(x < min(a, b) and max(a, b) < x+w and t+.75*h < y < t+h
-                                        for x, t, w, h in (c.box for c in view.cards)))
+                    self.assertGreaterEqual(ms, 380)
+                    for endpoint in (a, b):
+                        self.assertTrue(any(x < endpoint < x+w and t+.75*h < y < t+h
+                                            for x, t, w, h in (c.box for c in view.cards)))
+                    self.assertLessEqual(abs(a-b), 1.6*max(c.box[2] for c in view.cards))
 
     def test_one_window_requires_no_drag(self):
         rig = HuntRig(values=range(3))

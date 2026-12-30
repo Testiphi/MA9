@@ -166,3 +166,8 @@ def test_queued_input_cannot_outlive_dim_interval():
 
     gate._journal = during_queue
     assert gate.press("back", Effect.BACK).verdict is Verdict.HOLD and not taps
+
+
+from pytest_adapter import pytest_suite
+
+load_tests = pytest_suite(__file__)

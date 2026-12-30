@@ -12,7 +12,7 @@ class MenuEvidenceTests(TestCase):
     def setUp(self):
         self.catalog = DEFAULT_REGISTRY.catalog_for(["daily.loot"], root=ROOT)
         self.frame, self.meter, _ = _fixture((1600, 720, 80), "empty")
-        self.frame[:54, self.frame.shape[1]//5:-100] = 30
+        self.frame[:54, self.frame.shape[1]//5:-100] = 80  # Keep above the independent system dimming threshold.
 
     def look(self, rows):
         observer = Observer(lambda: self.frame, lambda _: rows, self.catalog, VirtualClock(), lambda: False)

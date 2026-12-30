@@ -91,6 +91,13 @@ def resolve_detail_td_on(
         return True
     if td_off_frac >= 0.35 and td_off_frac > td_on_frac + 0.15:
         return False
+    if layout.is_ultrawide and uw is None and max(td_on_frac, td_off_frac) < .05:
+        # Some wide canvases retain the compact selector. Its OFF box overlaps
+        # wide Start, so only accept a distinct ON patch with a dark OFF box.
+        x, y, w, h = on_roi
+        a, b, c, d = off_roi
+        if (lime_fn(frame[y:y+h, x:x+w]) >= .45 and lime_fn(frame[b:b+d, a:a+c]) < .05):
+            return True
     if layout.is_tall:
         ch_f, cw_f = frame.shape[:2]
         for sc in template_scales(layout.canvas_height)[1:]:

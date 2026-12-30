@@ -43,6 +43,7 @@ from .classic_selection import switch_detail_touchdrive_on
 from .drive_evidence import drive_evidence
 from .gateway import Stopped
 from .loot_routes import route_for_car, weekly_routes
+from . import event_runtime as events
 from .mp_flow import Drive
 from .recovery import game_day
 
@@ -91,9 +92,15 @@ class _LootCards(CardReader):
 @dataclass(frozen=True)
 class _LootPolicy(LootCarPolicy):
     allow_cross_grade: bool = False
+    min_score: int = 0
+    required_keys: frozenset[str] | None = None
 
     def is_eligible(self, candidate):
         allowed = candidate.tier in (None, "D") or self.allow_cross_grade and candidate.tier == "C"
+        if self.min_score and (type(candidate.score) is not int or candidate.score < self.min_score):
+            return False
+        if self.required_keys is not None and not candidate_keys(candidate).intersection(self.required_keys):
+            return False
         return allowed and super().is_eligible(candidate)
 
     def preferred(self, candidate):
@@ -194,6 +201,8 @@ class LootHost:
             absent_ids=frozenset(self._absent_priority),
             priority_swipes=2 if set(priority_ids) <= set(DEFAULT_LOOT_PRIORITY) else 3,
         )
+        if not self.options.get("cars"):
+            policy = events.apply_policy(policy, events.loot(self.host), self.host, loot_mode=True)
         scroller = GarageScrollDriver(
             self.host.gateway,
             self.host.clock,
@@ -373,12 +382,12 @@ class LootHost:
 
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive:
         doc, source = (None, "smart_drive") if joining else self._bind_loading_strategy(entered)
-        route = route_for_car(doc, self._last_car_facts, source, self._loot_rules) if doc else None
+        route = route_for_car(doc, self._last_car_facts, source, self._loot_rules, host=self.host) if doc else None
         replay = route.replay if route else None
         self.route_info.clear()
         self.route_info.update(route.evidence() if route else dict(kind="smart_drive", actions=0))
         self.route_info["decision"] = source
-        plan = replay.plan if replay is not None else doc
+        plan = replay.plan if replay is not None else route.doc if route else doc
         self.route_info["strategy_sha256_12"] = compute_strategy_fingerprint(plan)
         self.host.journal("route_bound", **self.route_info)
         reader = TDHudReader(
