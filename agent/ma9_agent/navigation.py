@@ -419,12 +419,12 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     folder = getattr(getattr(context, "storage", None), "data_root", root) / "debug/navigation"
     guard = DailyGuard(context, capture, ocr, sleep, folder if native else None, checkpoint=checkpoint)
     def navigation_frame(stage):
-        from .mp_hub import settled_hub_capture
-        # The visible hub animates even when leaving it for a different task.
-        # Only the current screen determines when to acquire the OCR frame.
+        from .mp_hub import _hub_sweep, settled_hub_capture
         def capture():
             return guard.capture(stage)
-        image = settled_hub_capture(capture(), capture, guard.wait)
+        image = capture()
+        if (goal in ("classic", "all") or isinstance(goal, Event) or claims) and _hub_sweep(image) is True:
+            image = settled_hub_capture(image, capture, guard.wait)
         if image is None:
             raise Halt("多人大厅高光未稳定，未操作")
         return image
@@ -839,7 +839,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             _emit_mp_gui_log(context, f"{prefix} · {hint} · {last_action}")
             sent.add(identity)
             last, previous, unchanged = identity, None, 0
-            guard.wait(1.3)
+            guard.wait(.70)
         raise Halt("未找到可安全操作的页面")
     except Halt as exc:
         trace["reason"] = exc.reason

@@ -1062,18 +1062,22 @@ class Season(DailyEvents):
                 ]
         super().tap(x, y, why)
         if self.exit_stamps:
-            # The red-token conversion notice covers the Continue button
-            # for up to 6.43s in the recorded returns. Wait without input,
-            # then resume the full receipt checks from a fresh capture.
             self.record("trade_notice_wait")
-            self.passive_wait(7)
+            self.passive_wait(7, until_stage=True)
 
-    def passive_wait(self, seconds):
+    def passive_wait(self, seconds, *, until_stage=False):
         from .mp_control import wait_or_stop
-
-        for _ in range(seconds * 4):
+        deadline = time.monotonic() + seconds
+        for tick in range(1, seconds * 4 + 1):
             self.check()
-            wait_or_stop(self.ctx, .25)
+            left = deadline - time.monotonic() if until_stage else seconds
+            if left <= 0:
+                break
+            wait_or_stop(self.ctx, min(.25, left))
+            if until_stage and 6 <= tick < seconds * 4 and not tick % 2 and time.monotonic() < deadline:
+                self.read()
+                if self.condition_page() and not guard_reason(self.frame, self.rows):
+                    break  # Only end the wait. The normal receipt checks still require fresh captures.
         self.check()
 
     def recheck_receipt(self):
@@ -1084,8 +1088,7 @@ class Season(DailyEvents):
         if stamps and clipped_trade_exit(self.frame, self.rows, stamps):
             self.save()
             self.record("moving_prize_recheck")
-            # No second prize action. Only a clean return to this same stage
-            # can resume the normal receipt checks, including tickets and funds.
+            # Never repeat a prize action. Resume receipt checks only on the same stage.
             for _ in range(6):
                 self.read(0.45)
                 if self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text:
@@ -1114,9 +1117,7 @@ class Season(DailyEvents):
         super().recheck_receipt()
 
     def read_settlement(self):
-        # Once a persistent star column is verified, keep sampling its
-        # highlight. Do not substitute cached images for the normal 7
-        # hub reads or the extra reads required after a prize.
+        # The star recheck never replaces the normal hub or post-prize reads.
         star = getattr(self, "return_star", None)
         if not star:
             return super().read_settlement()
@@ -1126,8 +1127,7 @@ class Season(DailyEvents):
         self.read(0)
 
     def wait_return_animation(self):
-        # The condition strip can flash between the ad decline and the
-        # prize cards. Such a frame may neither confirm the hub nor get a tap.
+        # A transient condition strip before prize cards cannot confirm a hub or a tap.
         from .screen_evidence import compact
         held = [self.return_star] if getattr(self, "return_star", None) else []
         for _ in range(7):

@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from .ocr_regions import verified_lines
-from .vehicle_screen import normalize_vehicle_key as key
+from .vehicle_screen import card_region, event_card_boxes, normalize_vehicle_key as key, visible_card_boxes
 from .vision import AmbiguousTemplate, best_template_peak
 from .engine.semantic_catalog import catalog as semantics, screen_attribute as __getattr__
 from .viewport import layout_of_frame, try_to_height_720p, template_scales
@@ -2079,8 +2079,7 @@ def _trial_body(canvas, rows, directory, layout, x):
     labels = region(rows, rect, .90)
     if len(labels) != 1 or labels[0][2] != "免费尝试!":
         return None
-    # Match the existing desktop artwork at all three scales. Symmetrical
-    # antialiasing reduces interpolation noise on the small Chinese strokes.
+    # Symmetrical antialiasing reduces interpolation noise on small Chinese strokes.
     pos = match(canvas, directory, "trial", rect, .93, smooth=True, fixed_centers=True)
     if (not pos or abs(pos[1]-labels[0][0]) > 4 or not 32 <= pos[0]-labels[0][1] <= 56
             or not 10 <= x-pos[0] <= 35 or not 96 <= pos[0] <= canvas.shape[1]-96):
@@ -2143,8 +2142,7 @@ def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False, row
                 targets.add(target)
         if 96 <= target <= canvas_w - 96:
             active.add(target)
-    # A pair of trials alongside a sibling with the same timer is a stronger
-    # condition preview than an isolated banner. Never discard other candidates.
+    # Prefer trials alongside a sibling with the same timer without excluding other candidates.
     preferred = targets
     if condition and rows and len(targets) >= 2:
         from .screen_evidence import Evidence
@@ -2211,21 +2209,22 @@ def fueled_cards(frame, rows):
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return []
-    canvas_h, canvas_w = canvas.shape[:2]
-    cards = []
-    for ref_y in (389, 632):
-        y = int(round(layout.y_to_canvas(ref_y, "center")))
-        if y < 0 or y + 25 > canvas_h:
+    (canvas_h, canvas_w), cards = canvas.shape[:2], []
+    boxes = (visible_card_boxes(canvas, partial=True) or event_card_boxes(canvas, rows)) if layout.extra_height else ()
+    bands = [(l, l+w, t+round((194 if t < canvas_h/2 else 200)*h/227), h) for l, t, w, h, *_ in boxes if h > 227]
+    for left, right, y, h in bands or [(0, canvas_w, round(layout.y_to_canvas(v, "center")), 227) for v in (389, 632)]:
+        scale = h / 227.0
+        if y < 0 or y + round(25*scale) > canvas_h:
             continue
-        b, g, r = cv2.split(canvas[y:y+25])
+        b, g, r = cv2.split(canvas[y:y+round(25*scale), left:right])
         mask = ((g > 185) & (b < 115) & (r > 125) & (g.astype("int16") > r+15.))
         for x, _, width, _, pixels in cv2.connectedComponentsWithStats(mask.astype("uint8"))[2][1:]:
-            if not (45 <= width <= 77 and pixels > 260 and x < canvas_w - 170):
+            x = left + int(x)
+            if not (round(45*scale) <= width <= round(77*scale) and pixels > 260*scale**2 and x < canvas_w - 170*scale):
                 continue
-            x = int(x)
-            name = text_in(rows, (x+300, y-64, x+460, y-15), .46)
-            trial = "免费试驾" in text_in(rows, (x, y-203, x+235, y-147))
-            cards.append(Card(x+130, y-75, name, trial))
+            name = text_in(rows, card_region((x, y, 0, h), 300, -64, 460, -15), .46)
+            trial = "免费试驾" in text_in(rows, card_region((x, y, 0, h), 0, -203, 235, -147))
+            cards.append(Card(x+round(130*scale), y-round(75*scale), name, trial))
     return sorted(cards, key=lambda c: (-c.x, c.y))
 
 

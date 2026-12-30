@@ -1,5 +1,5 @@
 """Check the actual swipe lane and dialog geometry. A swipe never grants a tap."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -8,6 +8,83 @@ from ..viewport import action_layout, capture_overlay, layout_of_frame
 from .canvas_gestures import (
     correction, gallery_purchase_button, horizontal_drag, horizontal_shift, settled_frame, swipe_canvas, swipe_veto,
 )
+
+CARD_WAIT = .55
+
+
+def _kind(text):
+    from ..daily_event_screen import GRADES
+    for grade in GRADES:
+        if grade+"级杯" in text:
+            return grade
+    if "车辆战利品" in text:
+        return "loot"
+    if "寻车" in text:
+        return "hunt"
+    if any(t in text for t in ("条件赛", "试驾赛事", "惊艳亮相")):
+        return "condition"
+
+
+@dataclass
+class GalleryOrder:
+    """Session-local strip coordinates. Unconnected views never imply an order."""
+    positions: dict = field(default_factory=dict)
+    artwork: list = field(default_factory=list)
+
+    def marks(self, seen):
+        from ..daily_event_screen import event_heading_bounds, timed_centers
+        obs, frame = seen.obs, seen.obs.frame
+        layout = layout_of_frame(frame)
+        for name in ("战利品卡片", "战利品入口"):
+            if ctrl := seen.read.controls.get(name):
+                yield "loot", ctrl.point[0]
+        left, right = layout.active_left, layout.active_right
+        footer = layout.y_to_canvas(620, "bottom")
+        if entry := obs.evidence.unique((left, footer, right, layout.canvas_height), {"进入"}):
+            title = event_heading_bounds(layout, True)
+            if key := _kind("".join(w.text for w in obs.evidence.region(title))):
+                yield key, entry.point[0]
+        band = left, layout.y_to_canvas(510, "bottom"), right, footer
+        for word in obs.evidence.region(band):
+            if key := _kind(word.text):
+                yield key, word.x
+        # Overlapping unselected artwork links views even when only the poster has a name.
+        y = round(layout.y_to_canvas(575, "bottom"))
+        for x in timed_centers(frame):
+            tile = cv2.resize(frame[y-30:y+30, x-48:x+48], (16, 10), interpolation=cv2.INTER_AREA)
+            if tile.std(axis=(0, 1)).max() < 12:
+                continue
+            hits = [i for i, old in enumerate(self.artwork) if cv2.absdiff(old, tile).mean() < 9]
+            if not hits and len(self.artwork) < 48:
+                hits.append(len(self.artwork))
+                self.artwork.append(tile)
+            if len(hits) == 1:
+                yield hits[0], x
+
+    def locate(self, seen, origin, targets):
+        marks = {}
+        for key, x in self.marks(seen):
+            marks.setdefault(key, []).append(x)
+        unique = {k: xs[0] for k, xs in marks.items() if max(xs)-min(xs) < 48}
+        votes = [(group, pos-unique[k]) for k, (group, pos) in self.positions.items() if k in unique]
+        if votes:
+            group, offset = votes[0]
+            if any(g != group or abs(x-offset) > 70 for g, x in votes):
+                self.positions.clear()  # Conflicting artwork or a reordered event list.
+                origin = None
+            else:
+                origin = group, offset
+        group, offset = origin or (object(), 0)
+        self.positions.update({k: (group, offset+x) for k, x in unique.items()})
+        width = seen.obs.frame.shape[1]
+        for target in targets:
+            if target in marks:
+                return (group, offset), 0
+            if target in self.positions and self.positions[target][0] is group:
+                x = self.positions[target][1] - offset
+                if x < 0 or x > width:
+                    return (group, offset), 1 if x > width else -1
+        return (group, offset), 0
 
 
 def gallery_blocked(seen):
@@ -87,8 +164,33 @@ class GallerySweep:
     unconfirmed: bool = False
     pending_art: np.ndarray | None = None
     cup_slots: bool = False
+    targets: tuple = ("loot",)
+    origin: tuple | None = None
+    directed: bool = False
+    observed_seq: int = -1
+
+    def observe(self, host, seen, port=None):
+        if self.observed_seq == seen.obs.seq or not _fresh_gallery(seen) or not action_layout(seen.obs.frame):
+            return
+        self.observed_seq = seen.obs.seq
+        if port is not None:
+            if port.cups_rotation:
+                from .cups_rotation import ALL_CUP_GRADES
+                self.targets = tuple(g for g in ALL_CUP_GRADES if port.cups_rotation.accepts(g))
+            else:
+                self.targets = (port.cup_grade or ("condition" if port.condition_rotation else "hunt"),)
+        owner = getattr(host, "context", None)
+        space = getattr(owner, "__dict__", None)
+        if space is None:
+            space = vars(host)
+        order = space.setdefault("_gallery_order", GalleryOrder())
+        self.origin, hint = order.locate(seen, self.origin, self.targets)
+        if hint and not self.directed and not self.edges:
+            self.direction = hint
+            self.directed = True
 
     def reset(self):
+        self.origin, self.directed, self.observed_seq = None, False, -1
         self.edges = 0
         self.complete = self.unconfirmed = False
         self.pending_art = None
@@ -97,8 +199,14 @@ class GallerySweep:
 
     def _unsettled(self):
         # Permit a new observation, but never certify absence on this sweep.
+        self.origin = None
         self.unconfirmed = True
         return True
+
+    def _advance(self, shift):
+        if self.origin is not None:
+            group, offset = self.origin
+            self.origin = (group, offset + shift) if shift is not None else None
 
     def _reject(self, reason):
         self.unconfirmed = True
@@ -136,6 +244,7 @@ class GallerySweep:
         if not self.can_scan_cups(port, seen) or seen.obs.seq != host.observer.seq or candidate(seen):
             return port.seek_gallery()
         port.last_error_facts = {}
+        self.observe(host, seen, port)
         edges = self.edges
         moved = self.scroll(host, seen, 520, stop_at=stop_at)
         if moved and edges == 0 and self.edges == 1:
@@ -178,13 +287,12 @@ class GallerySweep:
         if not ok:
             port.last_error_facts = dict(phase="gallery_input_unconfirmed")
             return self._reject("gallery_input_unconfirmed")
-        port.host.clock.sleep(1.1)
+        port.host.clock.sleep(CARD_WAIT)
         port._inspected_tiles.append(tile.copy())
         return True
 
     def scroll(self, host, seen, duration_ms: int, *, stop_at=None) -> bool:
-        self.complete = False
-        self.blocked = ""
+        self.complete, self.blocked = False, ""
         for attempt in range(3):
             veto = swipe_veto(seen)
             if veto in ("session", "payment", "overlay"):
@@ -205,6 +313,7 @@ class GallerySweep:
             seen = host.gateway.look(force_full=True)
             if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
                 host.gateway.purse.read(seen.facts)
+        self.observe(host, seen)
         if seen.facts.get("guide") or (stop_at and stop_at(seen)):
             return True  # Hand the control back to the chart for independent confirmation.
         frame = seen.obs.frame
@@ -233,16 +342,16 @@ class GallerySweep:
             if frame is None or action_layout(frame) != layout:
                 return self._unsettled()
             after = _gallery_strip(frame)
-            if turn or capture_overlay(frame) != capture_overlay(seen.obs.frame):
-                shift = None  # No comparable single drag across a trim or overlay change.
-                break
-            shift = horizontal_shift(before, after, p1[0] - p2[0])
+            comparable = not turn and capture_overlay(frame) == capture_overlay(seen.obs.frame)
+            shift = horizontal_shift(before, after, p1[0] - p2[0]) if comparable else None
+            self._advance(shift)
             trim = correction(frame, p1, p2, shift)
             if not trim:
                 break
             check = host.gateway.look(force_full=True)
             # Found the card during correction? Stop moving. The next chart visit rechecks it.
             if stop_at and stop_at(check):
+                self.observe(host, check)
                 return True
             if (not check.complete or check.obs.ocr_reused
                     or check.obs.reused_from is not None or check.read.provisional
