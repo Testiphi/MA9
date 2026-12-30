@@ -1,14 +1,7 @@
 """The only place that touches the game.
 
-Workflows ask to press a control by name with a declared ``Effect``; ``Gateway``
-runs MAA-style 0-blocking single-frame semantic verification:
-1. Center modal / hazard / Risk.DIALOG guard (no purchase or refill overlays);
-2. Target button positive whitelist + hard spending-word veto (``_SPENDING_LABEL``);
-3. Critical launch decision readiness (Start button, fuel/tickets, TouchDrive,
-   car identity, steady wallet, and ``StartLedger`` permit).
-
-Zero full-screen 64x36 pixel-grid diff, zero optical flow, and zero stationary-
-frame deadlocks on 3D showroom pages.
+Verify the declared effect, modal risk, spending labels and launch permit
+on current, readable evidence before delivery.
 """
 from __future__ import annotations
 
@@ -26,7 +19,7 @@ from .evidence import Control, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
 from .menu_evidence import complete_hub_crops, navigation_risk, positive_spend_modal, resolve_menu
 from .solo_finish import CheckedResult
-from .observer import Observer as _Observer, Outdated, Stopped
+from .observer import DimScreenPause, Observer as _Observer, Outdated, Stopped
 from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
 
@@ -262,17 +255,10 @@ class Gateway:
     NAVIGATION_FRESH = 1.8  # Relative to OCR completion, never the capture start.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
 
-    def __init__(
-        self,
-        observer: Observer,
-        tap: Callable[[int, int], bool],
-        ledger: StartLedger,
-        *,
-        changed: Callable[[Any, Any], bool] | None = None,
-        journal: Callable[..., Any] = lambda event, **fields: None,
-        diagnostics: bool = False,
-        **_legacy: Any,
-    ):
+    def __init__(self, observer: Observer, tap: Callable[[int, int], bool], ledger: StartLedger, *,
+                 changed: Callable[[Any, Any], bool] | None = None,
+                 journal: Callable[..., Any] = lambda event, **fields: None,
+                 diagnostics: bool = False, **_legacy: Any):
         del _legacy  # Legacy keyword compatibility only.
         self.observer, self._tap, self.ledger = observer, tap, ledger
         if type(observer) is _Observer:
@@ -359,11 +345,18 @@ class Gateway:
             self.observer.clock.sleep(.2)
         return result
 
+    def _dim_blocked(self, seen):
+        return (getattr(self.observer, "dim_hold", False) is True
+                or (seen is not None and isinstance(self.observer, _Observer)
+                    and self.observer.expired(seen.obs) is True))
+
     def _review(self, request: Request) -> Dispatch:
         now, permit, effect = self.tracker.last, request.permit, request.effect
         policy = POLICIES[effect]
         hold = lambda reason: Dispatch(Verdict.HOLD, reason)
         veto = lambda reason: Dispatch(Verdict.VETO, reason)
+        if self._dim_blocked(now):
+            return hold("dim_screen")
         if now is None or now.page is None or now.spec is None:
             return hold("no_page")
         cap_end = now.obs.at if now.obs.done is None else now.obs.done
@@ -483,6 +476,8 @@ class Gateway:
 
     def _current(self, proof: Proof, request: Request, *, stalled=False) -> Proof | Dispatch:
         """0-blocking semantic freshness check: accept fresh proof directly or run 1 semantic re-read."""
+        if self._dim_blocked(proof.seen):
+            return Dispatch(Verdict.HOLD, "dim_screen")
         clock = self.observer.clock
         now = clock.monotonic()
         obs = proof.seen.obs
@@ -545,6 +540,9 @@ class Gateway:
                         raise
                     self._journal("no_picture", error=type(exc).__name__, stage="start_recheck")
                     reason, proof = "no_picture", Dispatch(Verdict.HOLD, "no_picture")
+        except DimScreenPause:
+            self.ledger.cancel_unsent("not_sent:dim_screen")
+            raise
         except Stopped:
             reason = "stopped"
         self.ledger.cancel_unsent(f"not_sent:{reason}")

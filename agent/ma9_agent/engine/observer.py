@@ -13,10 +13,31 @@ from dataclasses import replace
 import math
 from typing import Any, Callable, Sequence
 
-from .evidence import Observation, PageCatalog, Risk, Sighting, assess_risk
+import cv2
+import numpy as np
+
+from .evidence import Control, Observation, PageCatalog, Risk, Sighting, assess_risk
 from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
 from .page_rois import DEFAULT_ROI_PROVIDER, PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
+from .recovery import Fault, FaultError
 from .result_candidates import pending_transition, read_only_result, result_regions
+
+DIM_SCREEN_PAUSE_PROMPT = "检测到屏幕亮度过低（可能触发系统省电自动压暗），为防止误触已安全暂停，请关闭省电调光后点击继续"
+
+
+class DimScreenPause(FaultError):
+    def __init__(self):
+        super().__init__(Fault.INPUT, DIM_SCREEN_PAUSE_PROMPT)
+
+
+def _brightness(frame):
+    """Sample a bounded grid on the original canvas. Never pass the thumbnail to OCR."""
+    if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3) or not frame.size:
+        return None
+    h, w = frame.shape[:2]
+    thumb = cv2.resize(frame, (min(w, 128), min(h, 72)), interpolation=cv2.INTER_NEAREST)
+    gray = cv2.cvtColor(thumb, cv2.COLOR_BGR2GRAY) if thumb.ndim == 3 else thumb
+    return np.percentile(gray, (5, 50, 95, 98, 99.5, 99.9)).tolist()
 
 
 class Outdated(RuntimeError):
@@ -32,35 +53,78 @@ class Observer:
 
     SLOW = .5
     ROI_MISS_LIMIT = 2
+    DIM_FRAMES, DIM_SECONDS = 4, 1.5
 
-    def __init__(
-        self,
-        capture: Callable[[], Any],
-        recognize: Callable[[Any], list],
-        catalog: PageCatalog,
-        clock,
-        stopping: Callable[[], bool],
-        *,
-        roi: Callable[[Any, tuple[int, int, int, int]], list] | None = None,
-        batch_roi: Callable[[Any, Sequence[Rect]], list] | None = None,
-        roi_provider: PageRoiProvider | None = None,
-        **_legacy: Any,
-    ):
+    def __init__(self, capture: Callable[[], Any], recognize: Callable[[Any], list], catalog: PageCatalog,
+                 clock, stopping: Callable[[], bool], *,
+                 roi: Callable[[Any, tuple[int, int, int, int]], list] | None = None,
+                 batch_roi: Callable[[Any, Sequence[Rect]], list] | None = None,
+                 roi_provider: PageRoiProvider | None = None, **_legacy: Any):
         del _legacy  # Legacy keyword compatibility only.
         self._capture, self._recognize = capture, recognize
         self._roi, self._batch_roi, self._provider = roi, batch_roi, roi_provider
         self.catalog, self.clock, self.stopping = catalog, clock, stopping
-        self.seq = 0
+        self.seq = self.capture_epoch = 0
         self.reading = math.inf
-        self.ocr_calls = 0
-        self.ocr_skips = 0
-        self.roi_ocr_calls = 0
-        self.full_ocr_calls = 0
+        self.ocr_calls = self.ocr_skips = self.roi_ocr_calls = self.full_ocr_calls = 0
         self.last_pixel_ratio = 1.0
         self.last_roi_mode = ""
         self.capture_ms = 0
         self._probe_pages: tuple[str, ...] = ()
+        self.reset_session()
+
+    def reset_session(self) -> None:
+        """Forget the session peak and expire old evidence without recycling sequence IDs."""
+        self.peak_p98 = 0
+        self.p5 = self.p50 = self.p98 = self.span = self._highlight_seq = None
+        self._reset_dim(self.seq)
+
+    def _reset_dim(self, discard_through):
+        self.dim_hold = self.dim_fused = False
+        self.dim_count, self._dim_since = 0, None
+        self._expire_frames(discard_through)
+
+    def _expire_frames(self, discard_through):
+        self._discard_through = discard_through
+        self.capture_epoch += 1
         self.invalidate_cache()
+
+    def expired(self, shot: Observation) -> bool:
+        return 0 < shot.seq <= self._discard_through
+
+    def _check_brightness(self, frame, at):
+        self._highlight_seq = None
+        stats = _brightness(frame)
+        if stats is None:
+            self.p5 = self.p50 = self.p98 = self.span = None
+            self.dim_count, self._dim_since = 0, None
+            return
+        self.p5, self.p50, p95, self.p98, p995, p999 = stats
+        self.span = self.p98 - self.p5
+        self.peak_p98 = max(self.peak_p98, self.p98)
+        if self.p98 >= 80:
+            if self.dim_hold:
+                self._reset_dim(self.seq - 1)
+            return
+        textured = p95 - self.p5 >= 3 and not (self.p98 < 16 and self.span < 10)
+        cliff = self.peak_p98 >= 130 and self.p98 < .45 * self.peak_p98
+        dark = textured and self.p98 < 65
+        if dark and p999 >= 160 and not cliff and not self.dim_hold:
+            self._highlight_seq = self.seq  # Only a matching control on this capture can clear a sparse highlight.
+        if dark and (cliff or (self.p98 >= 16 and p995 < 85)):
+            if not self.dim_count:
+                self._dim_since = at
+            self.dim_hold = True
+            self.dim_count += 1
+            if self.dim_count >= self.DIM_FRAMES and at - self._dim_since >= self.DIM_SECONDS:
+                self.dim_fused = True
+        else:
+            # Transitions break continuity. A previous block still needs positive recovery.
+            self.dim_count, self._dim_since = 0, None
+        if self.dim_hold and self._highlight_seq is None:
+            self._expire_frames(self.seq)
+        if self.dim_fused:
+            raise DimScreenPause()
 
     @property
     def _roi_provider(self):
@@ -113,6 +177,7 @@ class Observer:
         self.seq += 1
         at = self.clock.monotonic()
         self.capture_ms = max(0, round(1000*(at-began)))
+        self._check_brightness(frame, at)
         if frame is None:
             self.invalidate_cache()
             return Observation(self.seq, began, None, (), done=at, complete=False)
@@ -215,6 +280,21 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+        if shot.seq == self._highlight_seq:
+            self._highlight_seq = None
+            seen = self._read_full(shot)
+            if not seen.read.incomplete_fields() and any(
+                    control.same(Control(word.text, word.point))
+                    for control in seen.read.controls.values() for word in seen.obs.evidence.words if word.score >= .95):
+                # Clear only this provisional hold. A verified page must still accumulate independent sightings.
+                self.dim_hold, self.dim_count, self._dim_since = False, 0, None
+                return seen
+            self._expire_frames(shot.seq)
+            return Sighting(replace(shot, complete=False), note="unconfirmed_highlight")
+        if self.dim_hold or self.expired(shot):
+            self.reading, self.last_roi_mode = 0.0, ""
+            self.ocr_skips += 1
+            return Sighting(replace(shot, complete=False), note="dim_screen" if self.dim_hold else "expired")
         if shot.frame is None:
             return Sighting(shot, note="unknown")
         if not force_full:
@@ -222,21 +302,24 @@ class Observer:
                 return roi_seen
             if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
                 return probe_seen
+        return self._read_full(shot)
+
+    def _read_full(self, shot: Observation) -> Sighting:
         began = self.clock.monotonic()
         rows = tuple(self._recognize(shot.frame))
         finished = self.clock.monotonic()
-        self.reading = finished - began
+        if shot.seq:
+            self.reading = finished - began
         self.ocr_calls += 1
         self.full_ocr_calls += 1
-        self.last_roi_mode = "full"
-        self.last_pixel_ratio = 1.0
+        self.last_roi_mode, self.last_pixel_ratio = "full", 1.0
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
-        if self._needs_full(seen):
+        if shot.seq and self._needs_full(seen):
             self._full_only = seen.page
         # A full scan may see a passive offer outside the probe. Clearing a latched
         # same-page fallback here would alternate partial/full identities forever.
-        keep_full = self._full_only == seen.page
+        keep_full = shot.seq and self._full_only == seen.page
         self.hint_page(seen.page if keep_full or seen.raw.level < Risk.NOUN else None)
         return seen
 
@@ -277,16 +360,7 @@ class Observer:
 
     def identify(self, frame: Any) -> Sighting:
         began = self.clock.monotonic()
-        rows = tuple(self._recognize(frame))
-        finished = self.clock.monotonic()
-        self.ocr_calls += 1
-        self.full_ocr_calls += 1
-        self.last_roi_mode = "full"
-        self.last_pixel_ratio = 1.0
-        self.check()
-        seen = self.catalog.read(Observation(0, began, frame, rows, done=began, ocr_done=finished))
-        self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
-        return seen
+        return self._read_full(Observation(0, began, frame, done=began))
 
     def shows(self, page: str, *, looks: int = 5) -> bool:
         for _ in range(looks):
@@ -296,4 +370,4 @@ class Observer:
         return False
 
 
-__all__ = ["Observer", "Outdated", "Stopped"]
+__all__ = ["Observer", "Outdated", "Stopped", "DimScreenPause", "DIM_SCREEN_PAUSE_PROMPT"]
