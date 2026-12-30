@@ -111,6 +111,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             private set
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
 
+        @Volatile internal var pendingRoute: JSONObject? = null
+            private set
+
+        @Synchronized internal fun markRouteApplied(code: String) {
+            if (pendingRoute?.optString("code") == code) pendingRoute = null
+        }
+
         @Volatile internal var routeRecorder = LightweightRouteRecorder()
             private set
 
@@ -181,7 +188,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val event = when (params?.optString("event")) {
                         "classic" -> "多人上"
                         "trial" -> "多人中"
-                        "weekend" -> "多人右"
+                        "weekend" -> "周末对决"
                         else -> "多人游戏"
                     }
                     event + when (mode) {
@@ -190,7 +197,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         else -> ""
                     }
                 }
-                "season_events" -> if (mode == "race") "赛季特赛（$budget）" else "赛季特赛"
+                "season_events" -> if (params?.optString("event") == "rampage") "周末爆冲（$budget）"
+                    else if (mode == "race") "赛季特赛（$budget）" else "赛季特赛"
                 "daily_events" -> {
                     val name = when (params?.opt("event")) {
                         "condition" -> "每日条件赛事"
@@ -1010,7 +1018,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             }
             updateRaceInFlight(false)
             activeTaskId = null
-            if (result != null) routeRecorder = recording
+            if (result != null) {
+                routeRecorder = recording
+                pendingRoute = result
+            }
             isTaskRunning = false
             val message = if (result != null) "本局录制完成" else "录制已结束，未取得完整路线。请在加载前开启并保持游戏在前台"
             EmergencyStopBus.markStopped(message)
@@ -1065,7 +1076,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     private fun enqueueQueue(
-        items: List<OverlayConfigStore.QueuedTask>,
+        requested: List<OverlayConfigStore.QueuedTask>,
         fromOverlay: Boolean = false,
         fromTaskPicker: Boolean = fromOverlay,
         confirmed: List<TicketRefillPolicy.Request>? = null,
@@ -1086,11 +1097,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         if (!overlayController.allowLaunch()) return
         if (refillConfirmation.showing || defenseConfirmation.showing) return
         huntAdvice.cancel()
-        val defense = runCatching { GauntletDefensePolicy.request(items, fromOverlay) }.getOrElse {
+        val defense = runCatching { GauntletDefensePolicy.request(requested, fromOverlay) }.getOrElse {
             broadcastLog("[擂台] 请在北京时间周末从悬浮窗单独启动防守，卡擂台需重新确认")
             return
         }
-        val cycleRequest = items.firstOrNull { it.taskId == "basic_cycle" }?.params
+        val cycleRequest = requested.firstOrNull { it.taskId == "basic_cycle" }?.params
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
             val live = kind in setOf("once", "regular", "night", "test")
@@ -1104,32 +1115,44 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             val targetValid = !hasTarget || (
                 rawTarget is Int && rawTarget in 1..100 && kind in setOf("once", "regular", "night")
             )
-            if (!fromOverlay || items.size != 1 || !live || !targetValid || !scopeValid ||
+            if (!fromOverlay || requested.size != 1 || !live || !targetValid || !scopeValid ||
                 (kind == "test" && !com.ma9.host.BuildConfig.DEBUG) ||
                 cycleRequest.opt("mode") != "race") {
                 broadcastLog("[轮转] 请从悬浮窗多人项目单独启动")
                 return
             }
         }
-        if (items.isEmpty()) {
+        if (requested.isEmpty()) {
             broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
             return
         }
-        val recoverInterrupted = items.any { it.taskId == "clear_interrupted" }
-        if (recoverInterrupted && (!fromOverlay || items.size != 1 || items[0].params.length() != 0)) {
+        val recoverInterrupted = requested.any { it.taskId == "clear_interrupted" }
+        if (recoverInterrupted && (!fromOverlay || requested.size != 1 || requested[0].params.length() != 0)) {
             broadcastLog("[上局核对] 请从悬浮窗工具页单独启动")
             return
         }
-        val qualifier = items.any { it.taskId == "gauntlet" && it.params.opt("event") == "qualifier" }
-        val rankClaim = items.any { it.params.opt("event") == "rank_rewards" }
-        if (rankClaim && (!fromOverlay || items.size != 1 ||
-                !QueueResultProof.isRankRewardsRequest(items[0].taskId, items[0].params))) {
+        val qualifier = requested.any { it.taskId == "gauntlet" && it.params.opt("event") == "qualifier" }
+        val rankClaim = requested.any { it.params.opt("event") == "rank_rewards" }
+        if (rankClaim && (!fromOverlay || requested.size != 1 ||
+                !QueueResultProof.isRankRewardsRequest(requested[0].taskId, requested[0].params))) {
             broadcastLog("[领奖] 请从每日赛事单独启动领取，不能附带发车或补票")
             return
         }
-        if (qualifier && (!fromOverlay || items.size != 1 || items[0].params.opt("mode") != "race" ||
-                    items[0].params.opt("rounds") != 1)) {
+        if (qualifier && (!fromOverlay || requested.size != 1 || requested[0].params.opt("mode") != "race" ||
+                    requested[0].params.opt("rounds") != 1)) {
             broadcastLog("[擂台] 请从任务页单独启动资格赛，结束后停在结果页")
+            return
+        }
+        // Skip closed slots before opening the game or asking for a paid refill grant.
+        val store = OverlayConfigStore(this)
+        val launchTime = Instant.now()
+        val items = requested.filterNot { item ->
+            val closed = store.isClosed(item, launchTime)
+            if (closed) broadcastLog("[队列] ${taskLabelOf(item.taskId, item.params)} 当前非开放日，已自动跳过")
+            closed
+        }
+        if (items.isEmpty()) {
+            Toast.makeText(this, "活动未开放或已结束，已自动跳过", Toast.LENGTH_SHORT).show()
             return
         }
         val needsScreen = items.any { GameRunStart.requiresScreen(it.taskId) }
@@ -1227,7 +1250,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
 
         val grants = runCatching {
-            TicketRefillPolicy.requests(items, fromTaskPicker, replay, OverlayConfigStore(this)::ticketRefillLimit)
+            for (item in items) {
+                val live = item.params.opt("live_card_id") as? String ?: continue
+                val card = requireNotNull(store.card("live:$live"))
+                require(card.runtimeTaskId == item.taskId &&
+                    (card.category == "treasure" || card.eventKey == item.params.opt("event")))
+            }
+            TicketRefillPolicy.requests(items, fromTaskPicker, replay, store::ticketRefillLimit)
         }.getOrElse {
             broadcastLog("[补票] 设置与本次任务不符，请在对应赛事重新选择")
             return
@@ -1484,6 +1513,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             yield(index to original)
                             continue
                         }
+                        if (store.isClosed(original, Instant.now())) {
+                            val name = original.displayName.ifBlank { taskLabelOf(original.taskId, original.params) }
+                            finalDetail = "$name 当前非开放日，已自动跳过"
+                            broadcastLog("[队列] $finalDetail")
+                            completedSummaries.add(finalDetail)
+                            continue
+                        }
                         if (index > 0) restBetween()
                         val batches = RaceBatches(original, rest)
                         do {
@@ -1676,7 +1712,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             broadcastLog("[寻车] 只结束原局，未新增比赛或收入")
                         } else {
                             val receipts = if (recovering) listOf(report) else QueueResultProof.ticketStats(item.taskId, report)
-                            val card = OverlayConfigStore.dailyCard(params.optString("event")) ?: item.taskId
+                            val card = when {
+                                params.has("live_card_id") -> "live:${params.optString("live_card_id")}"
+                                params.opt("event") == "rampage" -> "season_rampage"
+                                else -> OverlayConfigStore.dailyCard(params.optString("event")) ?: item.taskId
+                            }
                             overlayController.recordResults(item.taskId, receipts, card)
                         }
                     }

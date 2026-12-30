@@ -416,7 +416,9 @@ internal class OverlayStatsTracker(
             s.contains("擂台日常") -> "gauntlet"
             s.contains("多人上") -> "mp_classic"
             s.contains("多人中") -> "mp_trial"
-            s.contains("多人下") || s.contains("多人右") -> "mp_weekend"
+            s.contains("多人下") -> "mp_lower"
+            s.contains("周末对决") || s.contains("多人右") -> "mp_weekend"
+            s.contains("周末爆冲") -> "season_rampage"
             s.contains("多人游戏") -> "mp_classic"
             s.contains("赛季特赛") -> "season_events"
             s.contains("寻车") -> "daily_hunt"
@@ -436,7 +438,9 @@ internal class OverlayStatsTracker(
         line.contains("[擂台日常]") -> "gauntlet"
         line.contains("[多人上]") -> "mp_classic"
         line.contains("[多人中]") -> "mp_trial"
-        line.contains("[多人下]") || line.contains("[多人右]") -> "mp_weekend"
+        line.contains("[多人下]") -> "mp_lower"
+        line.contains("[周末对决]") || line.contains("[多人右]") -> "mp_weekend"
+        line.contains("[周末爆冲]") -> "season_rampage"
         line.contains("[多人游戏]") -> "mp_classic"
         line.contains("[赛季特赛]") -> "season_events"
         line.contains("[每日赛事]") || line.contains("[金币争夺战]") -> inferTaskIdFromLabel(line)
@@ -625,7 +629,7 @@ internal object OverlayConfigCodec {
             val incomingHidden = if (arr == null) emptySet() else (0 until arr.length()).map { arr.optString(it, "").trim() }.toSet()
             val beforeHidden = config.hiddenTaskIds()
             for (id in config.defaultBusinessTaskOrder()) {
-                config.setTaskHidden(id, id in incomingHidden)
+                config.setTaskHidden(id, id in incomingHidden || OverlayConfigStore.storageId(id) in incomingHidden)
             }
             if (config.hiddenTaskIds() != beforeHidden) diffs.add("任务隐藏状态已更新")
         }

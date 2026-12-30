@@ -21,9 +21,9 @@ internal fun addTicketRefillControls(
     actions: OverlayConsoleTabs.TabActions,
     changed: (redraw: Boolean) -> Unit,
 ) {
-    if (!OverlayConfigStore.supportsTicketRefill(taskId, event)) return
+    if (!config.canRefill(taskId, event)) return
     val context = host.context
-    val name = OverlayConfigStore.RACE_OPTIONS.getValue(taskId).events.getValue(event)
+    val name = requireNotNull(config.raceOptions(taskId)).events.getValue(event)
     val limit = config.refillChoice(taskId, event)
     val mode = when (limit) {
         null -> "off"

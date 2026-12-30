@@ -15,31 +15,45 @@ import kotlin.math.abs
 internal object GauntletDefensePolicy {
     const val PREPARE = "defense_prepare"
     const val HOLD = "defense_hold"
-    const val DEFAULT_SECOND = 60
-    val leadSeconds = listOf(90, 75, 60)
-    fun clockForLead(seconds: Int): String {
-        require(seconds in leadSeconds)
-        return clockAt(120 - seconds)
-    }
+    const val DEFAULT_LEAD = 75
+    val validLeads = 5..600
+    val leadSeconds = listOf(60, DEFAULT_LEAD, 90)
     val beijing: ZoneOffset = ZoneOffset.ofHours(8)
-    private val clockFormat = Regex("""23:4[34]:[0-5][0-9]""")
-    private val timestampFormat = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T23:4[34]:[0-5][0-9](?:\.[0-9]{1,6})?\+08:00""")
+    private const val CLOCK = """23:(?:3[5-9]|4[0-4]):[0-5][0-9]"""
+    private val clockFormat = Regex(CLOCK)
+    private val clockOutput = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+    private val timestampFormat = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T$CLOCK(?:\.[0-9]{1,6})?\+08:00""")
     private val holdEnd = LocalTime.of(23, 45)
     private val submittedFields = listOf("attempted_at", "hold_due", "delay_seconds", "receipt")
 
     fun isDefense(event: Any?): Boolean = event == PREPARE || event == HOLD
 
-    fun clockAt(second: Int): String {
-        require(second in 0..119)
-        return String.format(Locale.ROOT, "23:%02d:%02d", 43 + second / 60, second % 60)
+    fun clockForLead(seconds: Int): String {
+        require(seconds in validLeads)
+        return holdEnd.minusSeconds(seconds.toLong()).format(clockOutput)
     }
+
+    enum class Risk(val message: String) {
+        LATE("⚠️ 提前量小于 1 分钟（< 60秒）：受网络波动与页面加载影响，可能会来不及进场！"),
+        EARLY("⚠️ 提前量大于 2 分钟（> 120秒）：进场时间偏早，较大概率被分进旧组！"),
+        RECOMMENDED("✓ 黄金推荐区间（60~120秒）：兼顾加载容错与卡新组成功率"),
+    }
+
+    fun risk(lead: Int) = when {
+        lead < 60 -> Risk.LATE
+        lead > 120 -> Risk.EARLY
+        else -> Risk.RECOMMENDED
+    }
+
+    private fun validClock(time: String) = clockFormat.matches(time) &&
+        Duration.between(LocalTime.parse(time), holdEnd).seconds.toInt() in validLeads
 
     data class Request(val event: String, val holdClock: String? = null) {
         val hold: Boolean get() = event == HOLD
         val lead: Int? get() = holdClock?.let { Duration.between(LocalTime.parse(it), holdEnd).seconds.toInt() }
 
         init {
-            require(if (hold) holdClock != null && clockFormat.matches(holdClock)
+            require(if (hold) holdClock != null && validClock(holdClock)
                 else event == PREPARE && holdClock == null)
         }
 
@@ -96,7 +110,7 @@ internal object GauntletDefensePolicy {
             PREPARE -> if (params.length() == 3) Request(PREPARE) else null
             HOLD -> {
                 val time = params.opt("hold_clock") as? String ?: return null
-                if (!clockFormat.matches(time) || params.length() != (if (worker) 6 else 4)) return null
+                if (!validClock(time) || params.length() != (if (worker) 6 else 4)) return null
                 if (worker) {
                     val due = timestamp(params, "hold_due") ?: return null
                     if (params.opt("hold_confirmed") != true || due.dayOfWeek != DayOfWeek.SUNDAY ||

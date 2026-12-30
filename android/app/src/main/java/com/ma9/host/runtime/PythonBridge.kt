@@ -428,10 +428,15 @@ class PythonBridge(
                     val dirs = AssetBundleExtractor(context).ensurePrepared()
                     val bundle = dirs.bundleRoot.absolutePath
                     val data = dirs.dataRoot.absolutePath
-                    if (op == "import") importRouteShareCode(bundle, data, row.getString("code"))
-                    else if (op == "reset") resetRouteShare(data)
-                    else JSONObject(Python.getInstance().getModule("ma9_companion").callAttr(
-                        "manage", bundle, data, op, row.toString(), delta).toString())
+                    val companion = Python.getInstance().getModule("ma9_companion")
+                    when {
+                        op == "reset" -> resetRouteShare(data)
+                        // v0.3.3 manages disabled records even when no override is active.
+                        op == "import" && companion.get("import_route_share") == null ->
+                            importRouteShareCode(bundle, data, row.getString("code"))
+                        else -> JSONObject(companion.callAttr(
+                            "manage", bundle, data, op, row.toString(), delta).toString())
+                    }
                 }.getOrElse { JSONObject().put("message_zh", "当前版本无法操作该路线，请刷新列表或更新应用") })
             }
         }
@@ -456,6 +461,23 @@ class PythonBridge(
 
         fun selectTargetChannel(dataRootPath: String, selectedPackage: String): JSONObject =
             JSONObject(extModule().callAttr("select_target_channel_json", dataRootPath, selectedPackage).toString())
+
+        fun syncSeasonRules(context: android.content.Context, done: (String) -> Unit) {
+            configIo.execute {
+                val message = runCatching {
+                    val dirs = AssetBundleExtractor(context).ensurePrepared()
+                    val res = pullOnlineRulePack(dirs.dataRoot.absolutePath, "", dirs.bundleRoot.absolutePath)
+                    if (res.optBoolean("ok")) refreshSeasonRules(context)
+                    res.optString("message_zh", if (res.optBoolean("ok")) "赛季规则已同步" else "同步失败，继续使用现有规则")
+                }.getOrDefault("同步失败，请检查网络后重试")
+                android.os.Handler(android.os.Looper.getMainLooper()).post { done(message) }
+            }
+        }
+
+        fun refreshSeasonRules(context: android.content.Context) {
+            com.ma9.host.overlay.LiveEventsRegistry.load(context, refresh = true)
+            com.ma9.host.overlay.FloatingOverlayController.onRulesUpdated()
+        }
 
         fun getRulePackPanel(dataRootPath: String): JSONObject =
             JSONObject(extModule().callAttr("get_rule_pack_panel_json", dataRootPath).toString())

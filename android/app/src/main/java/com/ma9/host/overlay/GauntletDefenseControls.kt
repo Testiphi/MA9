@@ -1,22 +1,30 @@
 package com.ma9.host.overlay
 
-import android.graphics.Rect
+import com.ma9.host.runtime.OverlayConfigStore
 import android.graphics.Typeface
-import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.Toast
 import com.ma9.host.runtime.GauntletDefensePolicy
 import java.time.Instant
 
-/** Manual buttons only. No task preference, queue entry, persisted time or background alarm. */
-internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayConsoleTabs.TabActions) {
+internal fun GauntletDefensePolicy.Risk.colorHex() = when (this) {
+    GauntletDefensePolicy.Risk.LATE -> OverlayTheme.STATE_STOPPED_TEXT
+    GauntletDefensePolicy.Risk.EARLY -> OverlayTheme.STATE_PAUSED_TEXT
+    GauntletDefensePolicy.Risk.RECOMMENDED -> OverlayTheme.STATE_RUNNING_TEXT
+}
+
+internal fun addGauntletDefenseControls(
+    host: LinearLayout, config: OverlayConfigStore, actions: OverlayConsoleTabs.TabActions,
+) {
     val context = host.context
     val picker = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        isSaveEnabled = false
-        visibility = View.GONE
+        background = OverlayTheme.roundedBg(context, OverlayTheme.ACCENT_SKY_SOFT, 10f, OverlayTheme.BORDER_ACTIVE, 1f)
+        val pad = OverlayTheme.dp(context, 10f)
+        setPadding(pad, pad, pad, pad)
     }
+    host.addView(picker, OverlayWidgets.vMargin(context, bottomDp = 8f))
     fun send(request: GauntletDefensePolicy.Request) {
         if (!host.isAttachedToWindow) return
         request.issue(Instant.now())?.let {
@@ -24,7 +32,6 @@ internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayCons
             return
         }
         actions.onSetImeFocusable(false)
-        picker.visibility = View.GONE
         actions.onRunSingleTask("gauntlet", request.params())
     }
     fun button(label: String, click: () -> Unit) = OverlayWidgets.makeButton(
@@ -40,59 +47,45 @@ internal fun addGauntletDefenseControls(host: LinearLayout, actions: OverlayCons
         if (gap) marginStart = OverlayTheme.dp(context, 4f)
     }
 
-    host.addView(OverlayWidgets.makeFieldLabel(context, "周末防守 · 单独启动"))
-    host.addView(OverlayWidgets.makeNote(context, "提前跑防守会打五场并停在成绩页。已有完整成绩会保留，已进组会跳过。"))
-    val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    host.addView(line, OverlayWidgets.vMargin(context, topDp = 4f))
-    line.addView(button("提前跑防守") {
-        send(GauntletDefensePolicy.Request(GauntletDefensePolicy.PREPARE))
-    }, weight(false))
-
-    var second = GauntletDefensePolicy.DEFAULT_SECOND
-    val time = OverlayWidgets.makeNote(context, "", OverlayTheme.TEXT_PRIMARY).apply {
-        isSaveEnabled = false
-        textSize = 16f
-        gravity = Gravity.CENTER
+    picker.addView(OverlayWidgets.makeFieldLabel(context, "⏱ 卡擂台晚进场（周日截止前卡新组）"))
+    picker.addView(OverlayWidgets.makeNote(context,
+        "在周日资格赛截止（北京时间 23:45）前按设定提前秒数自动点击完成进组。请提前停在擂台资格赛最后一局待提交页。"))
+    val time = OverlayWidgets.makeNote(context, "", OverlayTheme.TEXT_PRIMARY)
+    val warning = OverlayWidgets.makeNote(context, "").apply {
         typeface = Typeface.DEFAULT_BOLD
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    fun showTime() {
-        time.text = "剩余 ${120 - second} 秒 · 备用时间 " + GauntletDefensePolicy.clockAt(second)
+    var lead: Int? = config.gauntletLeadSeconds
+    val confirm = button("卡擂台 · 确认进组时间") {
+        lead?.let { send(GauntletDefensePolicy.Request(GauntletDefensePolicy.HOLD, GauntletDefensePolicy.clockForLead(it))) }
     }
-    line.addView(button("卡擂台") {
-        if (picker.visibility == View.VISIBLE) {
-            picker.visibility = View.GONE
-        } else {
-            second = GauntletDefensePolicy.DEFAULT_SECOND
-            showTime()
-            picker.visibility = View.VISIBLE
-            picker.post { picker.requestRectangleOnScreen(Rect(0, 0, picker.width, picker.height)) }
-        }
-    }, weight(true))
-    host.addView(picker, OverlayWidgets.vMargin(context, topDp = 4f))
-    picker.addView(OverlayWidgets.makeNote(context, "按擂台赛事倒计时进组。读不到时使用周日北京时间。"))
-    val presets = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    for ((i, lead) in GauntletDefensePolicy.leadSeconds.withIndex()) {
-        presets.addView(button("提前 ${lead} 秒") {
-            second = 120 - lead
-            showTime()
+    fun update(raw: String) {
+        val seconds = raw.toIntOrNull()?.takeIf { it in GauntletDefensePolicy.validLeads }
+        lead = seconds
+        confirm.isEnabled = seconds != null
+        confirm.alpha = if (seconds == null) 0.5f else 1f
+        val risk = seconds?.let(GauntletDefensePolicy::risk)
+        warning.text = risk?.message ?: "请输入 5～600 秒"
+        warning.setTextColor(OverlayTheme.color(risk?.colorHex() ?: OverlayTheme.STATE_STOPPED_TEXT))
+        time.text = if (seconds == null) "" else "优先按赛事倒计时，备用北京时间 " + GauntletDefensePolicy.clockForLead(seconds)
+        if (seconds != null) config.gauntletLeadSeconds = seconds
+    }
+    val row = picker.inlineRow()
+    row.addView(OverlayWidgets.makeNote(context, "提前量（秒）"))
+    val input = row.field("5～600", lead.toString(), actions, update = ::update)
+    val presets = picker.inlineRow()
+    for ((i, seconds) in GauntletDefensePolicy.leadSeconds.withIndex()) {
+        presets.addView(button(if (seconds == 75) "75秒(推荐)" else "${seconds}秒") {
+            input.setText(seconds.toString())
+            input.setSelection(input.length())
         }, weight(i > 0))
     }
-    picker.addView(presets)
+    update(input.text.toString())
     picker.addView(time)
-    val steps = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    for ((i, delta) in listOf(-10, -1, 1, 10).withIndex()) {
-        val label = if (delta > 0) "+${delta}秒" else "−${-delta}秒"
-        steps.addView(button(label) {
-            second = (second + delta).coerceIn(0, 119)
-            showTime()
-        }, weight(i > 0))
-    }
-    picker.addView(steps)
-    picker.addView(OverlayWidgets.makeNote(
-        context, "保持游戏在前台。服务器忙时会关提示并重试，不会点重新开始。", OverlayTheme.STATE_PAUSED_TEXT,
-    ))
-    picker.addView(button("选定时间，查看进组风险") {
-        send(GauntletDefensePolicy.Request(GauntletDefensePolicy.HOLD, GauntletDefensePolicy.clockAt(second)))
+    picker.addView(warning)
+    picker.addView(confirm, OverlayWidgets.vMargin(context, topDp = 5f))
+    host.addView(OverlayWidgets.makeNote(context, "提前跑防守会打五场并停在成绩页。已有完整成绩会保留，已进组会跳过。"))
+    host.addView(button("提前跑防守") {
+        send(GauntletDefensePolicy.Request(GauntletDefensePolicy.PREPARE))
     }, OverlayWidgets.vMargin(context, topDp = 4f))
 }

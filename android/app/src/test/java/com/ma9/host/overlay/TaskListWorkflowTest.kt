@@ -11,13 +11,14 @@ import org.junit.Test
 class TaskListWorkflowTest {
     @Test
     fun dragPhysicsSwapsAcrossMidpointsAndMoveItemPreservesAllItems() {
-        val centers = floatArrayOf(25f, 80f, 135f, 190f)
-        assertEquals(0, TaskOrderPhysics.targetIndexForTranslation(0, 10f, centers))
-        assertEquals(1, TaskOrderPhysics.targetIndexForTranslation(0, 60f, centers))
-        assertEquals(2, TaskOrderPhysics.targetIndexForTranslation(0, 120f, centers))
-        assertEquals(3, TaskOrderPhysics.targetIndexForTranslation(0, 300f, centers))
-        assertEquals(1, TaskOrderPhysics.targetIndexForTranslation(3, -120f, centers))
-        assertEquals(0, TaskOrderPhysics.targetIndexForTranslation(3, -300f, centers))
+        val rows = List(4) { TaskOrderPhysics.Row(it * 55, it * 55 + 50, 55) }
+        fun target(from: Int, dy: Float) = TaskOrderPhysics.target(rows, from, from, dy, 4f)
+        assertEquals(0, target(0, 10f))
+        assertEquals(1, target(0, 60f))
+        assertEquals(2, target(0, 120f))
+        assertEquals(3, target(0, 300f))
+        assertEquals(1, target(3, -120f))
+        assertEquals(0, target(3, -300f))
 
         assertEquals(listOf("b", "c", "a", "d"), TaskOrderPhysics.moveItem(listOf("a", "b", "c", "d"), 0, 2))
         assertEquals(listOf("c", "a", "b", "d"), TaskOrderPhysics.moveItem(listOf("a", "b", "c", "d"), 2, 0))

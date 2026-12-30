@@ -277,18 +277,7 @@ internal class OverlayToolsHelper(
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED, fgHex = OverlayTheme.ACCENT_SKY,
             icon = OverlayIcon.IMPORT, heightDp = 34f, onClick = click,
         ).also { routeCard.addView(it, OverlayWidgets.vMargin(context, topDp = 6f)) }
-        routeButton("粘贴路线码 / 已覆盖地图") {
-            actions.onSetImeFocusable(false)
-            OverlayRouteShareUi.show(rawContext, onClose = ::refreshRouteShareStatus)
-        }
-        val record = routeButton("实操录制本局") { actions.onRunSingleTask("human_record", JSONObject()) }
-        fun availability() {
-            record.isEnabled = com.ma9.host.Ma9Application.shizukuBackend.remoteUid() in setOf(0, 2000)
-            if (!record.isEnabled) tvRouteFb.text = OverlayRouteShareUi.NEED_SHELL
-            else if (tvRouteFb.text == OverlayRouteShareUi.NEED_SHELL) tvRouteFb.text = "进入加载页前开启，手动驾驶一局"
-        }
-        updateRecording = ::availability
-        availability()
+        routeButton("打开路线工作台") { actions.onSelectTab(OverlayConsoleTabs.ConsoleTab.ROUTES) }
         routeButton("还原全部默认路线") {
             actions.onResetRouteShare { _, message, _ -> tvRouteFb.post {
                 tvRouteFb.text = message
@@ -427,9 +416,19 @@ internal class OverlayToolsHelper(
         }
     }
 
-    var updateRecording: () -> Unit = {}
+    private var syncing = false
+
+    fun syncSeasonRules() {
+        if (syncing) return
+        syncing = true
+        Toast.makeText(context, "正在同步活动与赛道规则…", Toast.LENGTH_SHORT).show()
+        PythonBridge.syncSeasonRules(rawContext.applicationContext) { message ->
+            syncing = false
+            Toast.makeText(rawContext, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun ensureWebhookLoaded() {
-        updateRecording()
         refreshExperience()
         refreshRouteShareStatus()
         if (webhookLoaded) return

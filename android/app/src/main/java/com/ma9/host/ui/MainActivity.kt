@@ -225,6 +225,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching {
                     AssetBundleExtractor(this).ensurePrepared()
                     val res = HostChannelAndRulesHelper.importRulePackFromUri(this, dataRootPath(), uri)
+                    if (res.optBoolean("ok")) PythonBridge.refreshSeasonRules(applicationContext)
                     runOnUiThread {
                         Toast.makeText(this, res.optString("message_zh", "导入结束"), Toast.LENGTH_LONG).show()
                         renderRulePackStatus(res.optJSONObject("status"))
@@ -442,6 +443,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching {
                     val bundle = AssetBundleExtractor(this).ensurePrepared().bundleRoot
                     val res = PythonBridge.pullOnlineRulePack(dataRootPath(), customUrl, bundle.absolutePath)
+                    if (res.optBoolean("ok")) PythonBridge.refreshSeasonRules(applicationContext)
                     runOnUiThread {
                         button.isEnabled = true
                         Toast.makeText(this, res.optString("message_zh", "检查完成"), Toast.LENGTH_LONG).show()
@@ -463,6 +465,7 @@ class MainActivity : AppCompatActivity() {
             ioExecutor.execute {
                 runCatching {
                     val res = PythonBridge.resetRulePack(dataRootPath())
+                    if (res.optBoolean("ok")) PythonBridge.refreshSeasonRules(applicationContext)
                     runOnUiThread {
                         Toast.makeText(this, res.optString("message_zh", "已恢复默认"), Toast.LENGTH_SHORT).show()
                         renderRulePackStatus(res.optJSONObject("status"))

@@ -91,6 +91,24 @@ class FloatingOverlayController(
         @Volatile
         private var activeInstance: FloatingOverlayController? = null
 
+        internal fun onRulesUpdated() {
+            val controller = activeInstance ?: return
+            controller.mainHandler.post {
+                if (activeInstance !== controller) return@post
+                controller.consoleTabs?.refreshSeasonCards()
+                controller.callbacks.onQueueConfigChanged()
+            }
+        }
+
+        internal fun recordFromActivity(): Boolean {
+            val controller = activeInstance ?: return false
+            if (!controller.callbacks.isProjectionReady() || !controller.allowLaunch()) return false
+            controller.mainHandler.post {
+                if (activeInstance === controller) controller.callbacks.onRunSingleTask("human_record", JSONObject())
+            }
+            return true
+        }
+
         internal fun runTotals() = activeInstance?.let {
             it.finalTotals ?: it.info.totals(EmergencyStopBus.totalSuspendedMillis())
         }
@@ -329,7 +347,7 @@ class FloatingOverlayController(
         override fun run() {
             if (rootFrame == null || currentState != HostRunState.RUNNING) return
             if (mode == OverlayMode.EXPANDED && activeTab == OverlayConsoleTabs.ConsoleTab.TASKS) {
-                consoleTabs?.refreshTasksUi()
+                if (!isFocusableForIme) consoleTabs?.refreshTasksUi()
             }
             if (prefs.infoMode == 0) renderInfo()
             mainHandler.postDelayed(this, 1000L)
@@ -816,7 +834,7 @@ class FloatingOverlayController(
                 when (activeTab) {
                     OverlayConsoleTabs.ConsoleTab.LOGS -> consoleTabs?.renderLogText()
                     OverlayConsoleTabs.ConsoleTab.STATS -> consoleTabs?.refreshStatsUi()
-                    OverlayConsoleTabs.ConsoleTab.TASKS -> consoleTabs?.refreshTasksUi()
+                    OverlayConsoleTabs.ConsoleTab.TASKS -> if (!isFocusableForIme) consoleTabs?.refreshTasksUi()
                     else -> Unit
                 }
             }
@@ -837,7 +855,7 @@ class FloatingOverlayController(
             if (currentState == HostRunState.WAITING_INPUT) renderAllStates()
             if (isExpanded) {
                 when (activeTab) {
-                    OverlayConsoleTabs.ConsoleTab.TASKS -> consoleTabs?.refreshTasksUi()
+                    OverlayConsoleTabs.ConsoleTab.TASKS -> if (!isFocusableForIme) consoleTabs?.refreshTasksUi()
                     OverlayConsoleTabs.ConsoleTab.STATS -> consoleTabs?.refreshStatsUi()
                     else -> Unit
                 }
@@ -1364,12 +1382,14 @@ class FloatingOverlayController(
         val statsView = tabs.buildStatsTab()
         val logsView = tabs.buildLogsTab()
         val toolsView = tabs.buildToolsTab()
+        val routesView = tabs.buildRoutesTab()
         val settingsView = tabs.buildSettingsTab()
 
         tabRoots[OverlayConsoleTabs.ConsoleTab.TASKS] = tasksView
         tabRoots[OverlayConsoleTabs.ConsoleTab.STATS] = statsView
         tabRoots[OverlayConsoleTabs.ConsoleTab.LOGS] = logsView
         tabRoots[OverlayConsoleTabs.ConsoleTab.TOOLS] = toolsView
+        tabRoots[OverlayConsoleTabs.ConsoleTab.ROUTES] = routesView
         tabRoots[OverlayConsoleTabs.ConsoleTab.SETTINGS] = settingsView
 
         for ((_, v) in tabRoots) {
@@ -1475,7 +1495,7 @@ class FloatingOverlayController(
             }
         }
 
-        // In landscape, wrap the 5 tab buttons in a vertical ScrollView so 360dp short landscape
+        // In landscape, wrap the tab buttons in a vertical ScrollView so 360dp short landscape
         // phones (or large system font scale) never clip any tab or push out the footer bar.
         val tabHost: LinearLayout = if (landscape) {
             val inner = LinearLayout(themedContext).apply {
@@ -1613,6 +1633,7 @@ class FloatingOverlayController(
             OverlayConsoleTabs.ConsoleTab.TASKS -> tabs.refreshTasksUi()
             OverlayConsoleTabs.ConsoleTab.STATS -> tabs.refreshStatsUi()
             OverlayConsoleTabs.ConsoleTab.LOGS -> tabs.renderLogText()
+            OverlayConsoleTabs.ConsoleTab.ROUTES -> tabs.refreshRoutesUi()
             OverlayConsoleTabs.ConsoleTab.TOOLS -> tabs.ensureWebhookLoaded()
             OverlayConsoleTabs.ConsoleTab.SETTINGS -> tabs.refreshEnvironmentValues()
         }
