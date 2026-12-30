@@ -561,7 +561,7 @@ def reveal(obs: Observation):
     clean = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
     btn = _reveal_skip(clean)
     return PageRead((btn.label if btn else "",), {}, {"跳过": btn} if btn else {},
-                    explained if btn else (), prefer_full_ocr=True)
+                    explained if btn else (), prefer_full_ocr=btn is None)
 
 
 COMMON_BASE_PAGES: tuple[PageSpec, ...] = (

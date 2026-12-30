@@ -40,6 +40,7 @@ class EventColumnMemory:
         self.path = Path(path) if path else None
         self.width, self.height = 1280, 720
         self.catalog, self.events = {}, {}
+        self.last_event_key = None
         self.refresh()
 
     def refresh(self):
@@ -50,6 +51,7 @@ class EventColumnMemory:
             if type(doc["version"]) is not int or doc["version"] != 1 or not isinstance(doc["events"], dict):
                 raise ValueError
             events = dict(list(doc["events"].items())[-64:])
+            migrated = False
             for key, rows in events.items():
                 if key.startswith("classic:"):
                     if (not isinstance(rows["model"], str) or rows["league"] != key[8:]
@@ -59,8 +61,13 @@ class EventColumnMemory:
                 if not isinstance(rows, list):
                     raise ValueError
                 for row in rows:
+                    if "updated_at" not in row:
+                        row["updated_at"] = time.time()
+                        migrated = True
                     self._decode(key, row)
             self.events = events
+            if migrated:
+                self._persist()
         except FileNotFoundError:
             self.events = {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
@@ -72,6 +79,9 @@ class EventColumnMemory:
             self.events[key] = rows
         while len(self.events) > 64:
             self.events.pop(next(iter(self.events)))
+        self._persist()
+
+    def _persist(self):
         if not self.path:
             return
         try:
@@ -97,6 +107,17 @@ class EventColumnMemory:
         elapsed = max(0, time.time() - row["updated_at"])
         units = int(elapsed // (60 * _MINUTES.get(row["grade"], 120)))
         return min(row["fuel_capacity"], row["fuel_remaining"] + units)
+
+    def next_ready_at(self, event_key, now=None) -> int | None:
+        """Earliest projected fuel in this pool, never authority to select or refill."""
+        from math import ceil
+        now = time.time() if now is None else now
+        rows = self.events.get(event_key)
+        if not isinstance(rows, list):
+            return None
+        return min((int(now) if row["fuel_remaining"] else
+                    max(int(now), ceil(row["updated_at"] + 60 * _MINUTES.get(row["grade"], 120)))
+                    for row in rows if row["fuel_capacity"] > 0), default=None)
 
     def _decode(self, key, row):
         x, y, w = (row[k] for k in ("col_x_norm", "row_y_norm", "col_w_norm"))
@@ -150,10 +171,12 @@ class EventColumnMemory:
 
     def tracked_keys(self, key, ledger=None):
         """A dated observation supersedes the host's permanent drained flag."""
+        self.last_event_key = key
         self.reconcile_trial(ledger)
         return {k for row in self.events.get(key, ()) for k in row["car_keys"]}
 
     def target(self, event_key, policy, skipped):
+        self.last_event_key = event_key
         excluded = set(getattr(policy, "drained_ids", ())) | skipped
         rows = [self._decode(event_key, r) for r in self.events.get(event_key, ())]
         pool = [b.candidate for b in rows if not excluded.intersection(b.car_keys) and policy.is_eligible(b.candidate)]
@@ -164,6 +187,7 @@ class EventColumnMemory:
         return None
 
     def save_survey(self, event_key, policy, selected, offset, summary, positions):
+        self.last_event_key = event_key
         complete = summary.swept_to_end and not summary.uncertain_count
         selected_keys = candidate_keys(selected) if selected else frozenset()
         pool = [c for c in summary.candidates_seen if candidate_keys(c) in positions
@@ -197,6 +221,7 @@ class EventColumnMemory:
         return tuple(k for row in self.events.get(key, ()) if not self._fuel(row) for k in row["car_keys"])
 
     def observe(self, key, cars):
+        self.last_event_key = key
         changed = False
         for car in cars:
             if car.uncertain or type(car.fuel) is not int or car.reason == "locked_or_upgrade":
@@ -280,6 +305,16 @@ class EventColumnMemory:
             self.refresh()
             self._save(key, dict(league=league, page=page, model=perf["model"], rating=perf["rating"]))
         return selected
+
+
+def fuel_ready_at(memory, mode_key, data_root):
+    """Use the last pool actually inspected, not other leagues or daily rotations."""
+    if not isinstance(memory, EventColumnMemory):
+        memory = EventColumnMemory(data_root=data_root)
+    key = memory.last_event_key or mode_key
+    now = int(time.time())
+    ready = memory.next_ready_at(key, now)
+    return ready if ready is not None else now + 300
 
 
 def probe_classic_detail(frame, rows, detail, rating, *, capture, read, sleep, stopping):

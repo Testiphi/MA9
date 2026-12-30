@@ -1599,7 +1599,7 @@ class NavGraph:
     def plan_route(
         self,
         current: ScreenObservation | str,
-        target_node: str,
+        target_node: str, *, excluded: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
     ) -> list[NavEdge] | None:
         """Compute minimum-cost zero-spend navigation path from ``current`` to ``target_node``."""
         obs = current if isinstance(current, ScreenObservation) else None
@@ -1617,6 +1617,8 @@ class NavGraph:
             if cost > best_cost.get(node, float("inf")) + 1e-6:
                 continue
             for edge in self._applicable_edges(node, obs if not path else None):
+                if (node, edge.edge_id) in excluded:
+                    continue
                 nxt = edge.dst
                 ncost = cost + edge.cost
                 if ncost + 1e-6 < best_cost.get(nxt, float("inf")):
@@ -1932,7 +1934,7 @@ class NavExplorer:
         self.last_nav_abort_reason = None
         hop_counts: dict[tuple[str, str], int] = {}
         node_history: list[str] = []
-        no_op_streak = 0
+        excluded: set[tuple[str, str]] = set()
         try:
             for _ in range(max_hops):
                 if self.stop_check():
@@ -1953,9 +1955,13 @@ class NavExplorer:
                     and target_node != obs.node_id
                     and obs.modal_close_x is not None
                 ):
+                    if (obs.node_id, "escape:close_modal") in excluded:
+                        self.last_nav_aborted = True
+                        self.last_nav_abort_reason = f"stuck:{obs.node_id}"
+                        break
                     edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
                 else:
-                    plan = self.graph.plan_route(obs, target_node)
+                    plan = self.graph.plan_route(obs, target_node, excluded=excluded)
                     if not plan:
                         self.last_nav_aborted = True
                         self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
@@ -1978,16 +1984,10 @@ class NavExplorer:
                     self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
                     break
 
+                before = self.total_edges_executed
                 obs_after = self.execute_edge(edge)
-                if obs_after.node_id == obs.node_id:
-                    no_op_streak += 1
-                    if no_op_streak >= 2:
-                        self.last_nav_aborted = True
-                        self.last_nav_abort_reason = f"stuck:{obs.node_id}"
-                        self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
-                        break
-                else:
-                    no_op_streak = 0
+                if self.total_edges_executed == before or obs_after.node_id == obs.node_id:
+                    excluded.add(key)
             _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
             return final_obs
         finally:

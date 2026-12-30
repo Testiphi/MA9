@@ -20,7 +20,7 @@ from ma9_agent.engine.resource_updater import (BACKUP_RULE_MANIFEST_URL as BACKU
 class TimingTests(TestCase):
     def test_navigation_cooldown(self):
         for effect, label, delay in ((Effect.OPEN, "进入", .24), (Effect.CONTINUE, "继续", .24),
-                                     (Effect.DISMISS, "关闭", .24), (Effect.BACK, "返回", 1.2)):
+                                     (Effect.DISMISS, "关闭", .24), (Effect.BACK, "返回", 0.5)):
             rig = Rig([spec("sample")], lambda: Screen("sample", buttons=(label,)))
             self.addCleanup(rig.close)
             sleeps = []

@@ -1,8 +1,4 @@
-"""Desktop and Android adapters for bounded multiplayer, loot and daily event runs.
-
-Mirror progress, stop reasons and ledger summaries to the UI and status server.
-Override engine routing with config/engine_gray.json, MA9_USE_STATE_ENGINE or use_state_engine.
-"""
+"""Desktop and Android adapters for bounded engine runs and ledger summaries."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -25,6 +21,7 @@ from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report
 from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
+from .car_picker.column_memory import fuel_ready_at
 from .cycle_bridge import (
     classic_goal_from_params, clear_single_run_park, execute_bridged_batch,
     format_android_mp_result, make_cycle_hooks, map_bridge_stop_code, mp_goal_for_android,
@@ -43,10 +40,7 @@ ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 ANDROID_UI_OPTIONS = ("car_browse_mode", "inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
                       "hunt_stop_on_finite_done", "condition_keyword", "allow_pass_free_refill")
-DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
-    "enabled": True,
-    "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True},
-}
+DEFAULT_ENGINE_GRAY_CONFIG = {"enabled": True, "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True}}
 
 _STATE_PHASE = {
     "approach": "begin", "gallery_seek": "begin", "hub": "begin", "lobby": "begin", "choose": "begin",
@@ -287,6 +281,9 @@ class BridgeSummary:
     played_rounds: int = 0
     race_in_flight: bool = False
     session: str = ""
+    fuel_exhausted: bool = False
+    next_fuel_ready_at: int | None = None
+    completed_runs: int = 0
 
 
 def _build_mode_job(
@@ -410,7 +407,11 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     else:
         host.journal("round_report", mode=mode_key, status=report.status, result=bounded.terminal_result,
                      starts_sent=len(new_starts), rounds_settled=bounded.played_rounds, race_in_flight=host.ledger.in_flight)
+    empty = (bounded.terminal_result or report.status) == "empty"
+    pool = (getattr(port, "_column_memory", None) or getattr(host, "_trial_memory", None)) if empty else None
     return BridgeSummary(
+        completed_runs=bounded.played_rounds, fuel_exhausted=empty,
+        next_fuel_ready_at=fuel_ready_at(pool, mode_key, data_root) if empty else None,
         ok=ok, status_code=code, terminal=bounded.terminal_result or report.status,
         booked_rounds=bounded.booked_rounds, played_rounds=bounded.played_rounds,
         booked_coins=bounded.booked_coins, starts_sent=len(new_starts),

@@ -18,13 +18,13 @@ from typing import Any, Iterable, Mapping
 
 from ..evidence import Sighting
 from ..gateway import Effect
-from ..portal_pages import PORTALS
+from ..portal_pages import DEEP_MENUS, PORTALS
 
 NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
 
 # Exact navigation controls emitted by each core PageSpec. Any NavEdge naming a control
 # absent from its source page's set is rejected statically as a phantom edge.
-PAGE_NAV_CONTROLS: Mapping[str, frozenset[str]] = {
+_BASE_CONTROLS = {
     "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人", "探索赛事"}),
     "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决", "对决"}),
     **dict.fromkeys(PORTALS, frozenset({"返回", "主页"})),
@@ -84,6 +84,11 @@ HOME_TABS: tuple[tuple[str, str, str], ...] = (
     ("home.single", "单人", "主页·单人模式"),
 )
 HOME_NODE_IDS: frozenset[str] = frozenset(node_id for node_id, _, _ in HOME_TABS)
+
+
+_DEEP_TABS = {ctrl: ("mp.hub" if nid == "home.multiplayer" else nid) for nid, ctrl, _ in HOME_TABS}
+PAGE_NAV_CONTROLS = {page: controls | frozenset((*_DEEP_TABS, "主页")) if page in DEEP_MENUS else controls
+                     for page, controls in _BASE_CONTROLS.items()}
 
 
 class NavGraph:
@@ -208,6 +213,10 @@ class NavGraph:
             if cost > best.get((cur, opened, switched_tab), float("inf")):
                 continue
             for edge in self._adj.get(cur, ()):
+                # Optional deep shortcuts exist only on a proven current frame, never a predicted hop.
+                if (self.nodes[cur].page in DEEP_MENUS and (path or live_controls is None)
+                        and (edge.control in _DEEP_TABS or edge.control == "主页" and self.nodes[cur].page in {"detail", "lobby"})):
+                    continue
                 if edge.dst == src:
                     continue
                 if not path and live_controls is not None and edge.control not in live_controls:
@@ -308,7 +317,7 @@ def build_default_nav_graph() -> NavGraph:
     nodes: list[NavNode] = [
         *(NavNode(nid, "home", title, has_home_icon=False, is_home_tab=True) for nid, _, title in HOME_TABS),
         NavNode("mp.hub", "hub", "多人游戏·模式大厅", has_home_icon=False, is_home_tab=True),
-        NavNode("mp.classic_lobby", "lobby", "多人上·世界系列赛大厅", has_home_icon=False),
+        NavNode("mp.classic_lobby", "lobby", "多人上·世界系列赛大厅", has_home_icon=True),
         NavNode("mp.trial_lobby", "series", "多人中·试驾挑战大厅", has_home_icon=True),
         NavNode("mp.weekend_lobby", "series", "多人右·周末对决大厅", has_home_icon=True),
         NavNode("car.list", "garage", "选车·车辆列表页", has_home_icon=True),
@@ -320,7 +329,7 @@ def build_default_nav_graph() -> NavGraph:
         NavNode("daily.hunt_hub", "daily_hunt_hub", "每日赛事·寻车赛事入口", has_home_icon=True, exit_only=True),
         NavNode("daily.cups_hub", "daily_cups_hub", "每日赛事·杯赛入口", has_home_icon=True, exit_only=True),
         NavNode("daily.event_garage", "daily_event_garage", "每日赛事·事件选车列表", has_home_icon=True, exit_only=True),
-        NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False, exit_only=True),
+        NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=True, exit_only=True),
         NavNode("duel.lobby", "duel_lobby", "擂台·对决大厅", has_home_icon=True),
         NavNode("daily.event_hub", "menu", "每日赛事·单项详情", has_home_icon=True, exit_only=True),
         NavNode("season.overview", "menu", "赛季赛事·阶段总览", has_home_icon=True, exit_only=True),
@@ -359,12 +368,12 @@ def build_default_nav_graph() -> NavGraph:
     for src, dst, ctrl in direct_entries:
         edges.append(NavEdge(src, dst, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
 
-    # 2. HOME_ICON edges: 1-tap return to Home (lands on active Home tab / mp.hub).
     for node in nodes:
+        if node.page in DEEP_MENUS:
+            edges.extend(NavEdge(node.id, dst, EdgeKind.DIRECT, ctrl, Effect.OPEN, .7) for ctrl, dst in _DEEP_TABS.items())
         if node.has_home_icon:
             edges.append(NavEdge(node.id, "mp.hub", EdgeKind.HOME_ICON, "主页", Effect.BACK, cost=0.8))
 
-    # 3. BACK_STACK edges: true parent-child UI back hierarchy (never blind links to unknown_tab).
     back_parents = (
         ("car.detail", "car.list"),
         ("car.list", "mp.classic_lobby"),

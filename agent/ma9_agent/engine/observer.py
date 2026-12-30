@@ -17,8 +17,9 @@ import cv2
 import numpy as np
 
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, assess_risk
-from .fast_roi_probe import probe_has_prompt, probe_plan_for, retry_full_on_miss, visible_probe_pages
-from .page_rois import DEFAULT_ROI_PROVIDER, PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
+from .fast_roi_probe import (GUARDED_HINTS, probe_has_prompt, probe_plan_for, retry_full_on_miss,
+                             visible_probe_pages)
+from .page_rois import DEFAULT_ROI_PROVIDER, GENERIC_MENU, PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
 from .recovery import Fault, FaultError
 from .result_candidates import pending_transition, read_only_result, result_regions
 
@@ -64,6 +65,7 @@ class Observer:
         self._capture, self._recognize = capture, recognize
         self._roi, self._batch_roi, self._provider = roi, batch_roi, roi_provider
         self.catalog, self.clock, self.stopping = catalog, clock, stopping
+        self._root = getattr(getattr(recognize, "__self__", None), "root", None)
         self.seq = self.capture_epoch = 0
         self.reading = math.inf
         self.ocr_calls = self.ocr_skips = self.roi_ocr_calls = self.full_ocr_calls = 0
@@ -145,8 +147,16 @@ class Observer:
         self._deferred_probe = False
 
     def _is_covered(self, page: str) -> bool:
-        """True when another catalog page covers ``page`` (e.g. a generic fallback like ``menu``)."""
-        return any(page in spec.covers for spec in self.catalog.pages.values())
+        return page == GENERIC_MENU
+
+    def _classify(self, obs):
+        from .portal_pages import with_navigation_controls
+        return with_navigation_controls(self.catalog.read(obs), self._root)
+
+    def _hint_known(self, seen):
+        safe = (self._roi_provider is not None and seen.spec and not seen.spec.hazard and not seen.spec.modal and not seen.read.provisional
+                and max(seen.raw.level, seen.risk.level) < Risk.OFFER and not probe_has_prompt(seen))
+        self.hint_page(seen.page if safe else None)
 
     def hint_page(self, page: str | None) -> None:
         """Set the known-page hint for the next L1 ROI pass if declared and non-fallback."""
@@ -205,7 +215,7 @@ class Observer:
         h, w = shot.frame.shape[:2]
         self.last_pixel_ratio = roi_union_pixels(rects, shot.frame.shape) / (h * w)
         self.check()
-        return self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        return self._classify(replace(shot, rows=rows, complete=True, ocr_done=finished))
 
     def _needs_full(self, seen):
         if seen.read.prefer_full_ocr:
@@ -222,7 +232,7 @@ class Observer:
                 or shot.frame is None or not hasattr(shot.frame, "shape")):
             return None
         probing = hint in self._probe_pages
-        if probing:
+        if self._probe_pages or hint in GUARDED_HINTS:
             if not visible_probe_pages((hint,), shot.frame, prov):
                 return None
         elif prov.needs_full_scan(shot.frame):
@@ -244,13 +254,14 @@ class Observer:
                 self._full_only = seen.page
             if (incomplete or seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
                     or (probing and seen.page != hint)
-                    or (self._probe_pages and probe_has_prompt(seen))
+                    or ((self._probe_pages or hint in GUARDED_HINTS) and probe_has_prompt(seen))
+                    or (hint in GUARDED_HINTS and seen.read.prefer_full_ocr)
                     or (seen.spec is not None and seen.spec.modal and not seen.read.controls)
                     or (not self._is_covered(hint) and self._is_covered(seen.page))):
                 return None  # Immediate L2 safety/fidelity escalation on risk, modal, or covered fallback.
-            self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
+            self._hint_known(seen)
             return seen
-        if probing or assess_risk(seen.obs.rows, shot.frame).level >= Risk.OFFER:
+        if probing or hint in GUARDED_HINTS or assess_risk(seen.obs.rows, shot.frame).level >= Risk.OFFER:
             return None  # Immediate L2 safety escalation on unframed offer/price text.
         self._roi_misses += 1
         if self._roi_misses >= self.ROI_MISS_LIMIT:
@@ -277,7 +288,7 @@ class Observer:
         if seen.read.prefer_full_ocr:
             self._full_only = seen.page
         else:
-            self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
+            self._hint_known(seen)
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
@@ -313,13 +324,18 @@ class Observer:
         self.full_ocr_calls += 1
         self.last_roi_mode, self.last_pixel_ratio = "full", 1.0
         self.check()
-        seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        seen = self._classify(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        if self._full_only == seen.page and seen.page in GUARDED_HINTS and not self._needs_full(seen):
+            self._full_only = None
         if shot.seq and self._needs_full(seen):
             self._full_only = seen.page
         # A full scan may see a passive offer outside the probe. Clearing a latched
         # same-page fallback here would alternate partial/full identities forever.
         keep_full = shot.seq and self._full_only == seen.page
-        self.hint_page(seen.page if keep_full or seen.raw.level < Risk.NOUN else None)
+        if keep_full:
+            self.hint_page(seen.page)
+        else:
+            self._hint_known(seen)
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
