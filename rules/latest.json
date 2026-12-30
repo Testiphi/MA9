@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "pack_version": "2026.12.30-v033",
-  "pack_filename": "ma9-rules-2026.12.30-v033.ma9p",
-  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.30-v033.ma9p",
-  "pack_sha256": "b0771faec79a399253f668e66cf88b173f577f3e3d7d5c6150af6002609445df",
-  "pack_size": 510190,
-  "min_app_version": "0.3.3",
+  "pack_version": "2026.12.30-v034",
+  "pack_filename": "ma9-rules-2026.12.30-v034.ma9p",
+  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.30-v034.ma9p",
+  "pack_sha256": "b6eb41f1e61336b0e6e595e3c61d4057f33a033ee9f3d4af898779f3008b584e",
+  "pack_size": 510218,
+  "min_app_version": "0.3.4",
   "min_engine_version": "1",
-  "created_at": "2026-12-30T12:22:03+00:00",
+  "created_at": "2026-12-30T12:51:19+00:00",
   "file_count": 22,
   "files": {
     "data/generated/all_261_strategies_v2.json": {
@@ -27,8 +27,8 @@
       "size": 1079930
     },
     "data/generated/gauntlet_strategies_v2.json": {
-      "sha256": "402151974bca275fc3f636fc0dcea0e7700269931bbebb60e59abbfb3f32a962",
-      "size": 452368
+      "sha256": "96e75559e155d3ef2515c533f2c38eadbb35905c955c8c0b7c28fbe5e44e09f4",
+      "size": 452656
     },
     "data/generated/multiplayer_strategies_v2.json": {
       "sha256": "864ce947b9d2fd6bcf9f3ed32e59a80fb0cbe12284c1aaba5e953fb9692fd5dd",
