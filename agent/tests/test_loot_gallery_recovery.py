@@ -46,10 +46,14 @@ class GalleryRecoveryTests(unittest.TestCase):
         self.assertEqual((seen.page, seen.risk.level), ("daily_gallery", Risk.CLEAR))
         self.assertTrue(can_scroll_gallery(seen, None))
         host = Mock()
-        host.gateway.look.side_effect = [CATALOG.read(tablet(None, timer=True)), seen]
+        # The timer fixture also includes an unconfirmed dollar amount. Never swipe through that.
+        host.gateway.look.side_effect = [CATALOG.read(tablet(None, timer=True)), CATALOG.read(tablet(None)), seen]
         port = adapter(host)
         with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", return_value=True) as swipe, \
                 patch("ma9_agent.engine.gallery_navigation.settled_frame", return_value=None):
+            self.assertFalse(port.seek_gallery())
+            self.assertEqual(port.last_error_facts["phase"], "gallery_risk")
+            swipe.assert_not_called()
             self.assertTrue(port.seek_gallery())
             self.assertTrue(port.seek_gallery())
         self.assertEqual(swipe.call_count, 2)

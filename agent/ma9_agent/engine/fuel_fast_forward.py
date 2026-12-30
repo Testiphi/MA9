@@ -22,7 +22,7 @@ from .evidence import Car, Risk, Sighting
 from .gateway import Effect, Stopped, Verdict
 from .recovery import Fault, FaultError, game_day
 
-MAX_FREE_FUEL_PER_CAR = 12
+from .pass_free_refill import MAX_FREE_FUEL_PER_CAR, enabled, inspect_wallet, pure_button, task_policy, verify_balance
 
 if TYPE_CHECKING:
     from .chart import Run
@@ -108,16 +108,18 @@ def _vehicle_or_none(host: Host, candidate: CarCandidate, seen: Sighting, layout
     return None
 
 
-def _panel(host: Host, seen: Sighting):
+def _panel(host: Host, seen: Sighting, *, allow_pass_free_refill=False):
     from ..fuel_fast_forward import FuelFastForward, read_fuel_fast_forward
 
-    if (seen.page not in (None, "purchase", "detail") or seen.note.startswith(("conflict:", "reader_error:"))
+    pages = (None, "notice", "detail") if allow_pass_free_refill is True else (None, "purchase", "detail")
+    if (seen.page not in pages or seen.note.startswith(("conflict:", "reader_error:"))
             or seen.facts.get("reason") in ("huawei_sdk_ad", "season_pass_unlock_needs_verification")
             or re.search(r"票券|活动票|补票|通行证|异地登录|其他设备|充值|支付|确认购买|[¥￥$€元]", seen.obs.text)):
         return None
     frame = seen.obs.frame
     panel = read_fuel_fast_forward(frame, seen.obs.rows, lambda roi: host.read_line(frame, roi),
-                                   images=screen.image_folder(host.root))
+                                   images=screen.image_folder(host.root),
+                                   **({"allow_pass_free_refill": True} if allow_pass_free_refill is True else {}))
     if panel is None or not isinstance(panel, FuelFastForward):
         return None
     if panel.right == "free" and re.search(r"广告|视频|观看|WATCHAD", seen.obs.text):
@@ -193,9 +195,18 @@ class _Visit:
     refill_counts: dict[str, int] | None = None
     exhausted_cars: set[str] | None = None
 
+    pass_policy: object = None
+    balance: tuple | None = None
+    from_options: bool = False
+
+    def wallet(self, seen):
+        return inspect_wallet(self.run.purse, self.balance, seen.obs.frame, seen.obs.rows, seen.facts)
+
     def check(self):
         host, run = self.host, self.run
         host.observer.check()
+        if self.from_options and not enabled(run.memo.port):
+            raise FaultError(Fault.WALLET, "pass_refill_revoked")
         if not host.input_guard.is_ready():
             raise FaultError(Fault.INPUT, "输入通道已断开，未继续补油")
         if (run.memo.preview is not False or getattr(run.memo.port, "preview", False) is not False
@@ -222,6 +233,10 @@ class _Visit:
         self.check()
         seen = self.host.gateway.look(force_ocr=True, force_full=True)
         self.fresh(seen, previous)
+        if self.pass_policy:
+            wallet = self.wallet(seen)
+            if self.pass_policy.pending and _clean_detail(seen):
+                verify_balance(self.run.purse, self.balance, wallet)
         return seen
 
     def confirm(self, previous, before: _Vehicle | None):
@@ -271,6 +286,8 @@ class _Visit:
                     continue
                 if last_fuel == car.fuel:
                     if car.fuel == before.fuel + 1:
+                        if self.pass_policy:
+                            self.pass_policy.finish(self.run.purse, self.balance, self.wallet(seen))
                         self.run.log("fuel_fast_forward", result="refueled", car_count=count)
                         return "refueled"
                     result = "no_change_skip"
@@ -278,6 +295,8 @@ class _Visit:
                 last_fuel = car.fuel
                 continue
             last_fuel = None
+            if self.pass_policy:
+                continue  # No automatic second input on a missing pass receipt.
             panel_now = _panel(self.host, seen)
             still_open = still_open + 1 if panel_now is not None else 0
             if panel_now is not None and (still_open >= 2 or step == 9):
@@ -301,11 +320,18 @@ class _Visit:
 
     def handle(self, seen, panel):
         self.fresh(seen)
+        policy = self.pass_policy
+        if policy:
+            if getattr(self.host.observer, "last_roi_mode", "full") != "full":
+                return None
+            verify_balance(self.run.purse, self.balance, self.wallet(seen))
         before = _vehicle_or_none(self.host, self.candidate, seen, self.layout)
         live_start, wall_start = self.run.clock.monotonic(), time.monotonic()
         current = self.next(seen.obs, .28)
         observed = time.monotonic()
-        second = _panel(self.host, current)
+        second = _panel(self.host, current, allow_pass_free_refill=bool(policy))
+        if policy and (second is None or current.obs.frame is seen.obs.frame):
+            return None
         after_vehicle = (_vehicle_or_none(self.host, self.candidate, current, self.layout)
                          if before is not None else None)
         vehicle_confirmed = before is not None and after_vehicle == before
@@ -319,17 +345,30 @@ class _Visit:
             panel, second, self.layout, current.obs.frame,
             allow_free_refill=self.allow_free_refill, can_refill_car=can_refill, obs=current.obs,
         )
+        if policy:
+            if (not is_refill or not policy.available(before.title)
+                    or not all(pure_button(s.obs.frame, s.obs.rows, p.right_point,
+                                           allow_pass_free_refill=True, seen=s)
+                               for s, p in ((seen, panel), (current, second)))):
+                return None
+            verify_balance(self.run.purse, self.balance, self.wallet(current))
         if getattr(self.run, "_fuel_close_uncertain", False):
             raise FaultError(Fault.HOST, "上次关闭未确认，不重复操作")
 
         def validate():
             self.fresh(current, seen.obs)
+            if policy:
+                verify_balance(self.run.purse, self.balance, self.wallet(current))
+                if not pure_button(current.obs.frame, current.obs.rows, point, allow_pass_free_refill=True, seen=current):
+                    raise FaultError(Fault.WALLET, "pass_offer_changed")
             # The engine clock may exclude a pause while the host holds this input.
             now = time.monotonic()
             suspended = (now - wall_start) - (self.run.clock.monotonic() - live_start)
             if suspended > self.host.gateway.FRESH or now - observed > self.host.gateway.STALE:
                 raise FaultError(Fault.HOST, "燃油快进画面已过期，未操作")
 
+        if policy:
+            policy.reserve(self.run.purse, self.balance, car=before.title)
         try:
             # The same final gate runs again at the port, after any pause or channel wait.
             sent = self.host.gateway._send(lambda: self.host.tap(*point), validate)
@@ -343,6 +382,8 @@ class _Visit:
             if self.refill_counts is not None:
                 self.refill_counts[before.title] = next_count
             result = self._confirm_refill(current.obs, before, next_count)
+            if policy and result != "refueled":
+                raise FaultError(Fault.WALLET, "pass_fuel_unconfirmed")
             self.check()
             return result
         self.confirm(current.obs, before)
@@ -354,6 +395,7 @@ class _Visit:
 def handle_fuel_fast_forward(
     host: Host, run: Run, candidate: CarCandidate, seen: Sighting, *,
     allow_free_refill: bool = False,
+    allow_pass_free_refill: bool = False,
     refill_counts: dict[str, int] | None = None,
     exhausted_cars: set[str] | None = None,
 ) -> Literal["refueled", "skip"] | None:
@@ -362,7 +404,11 @@ def handle_fuel_fast_forward(
             or seen.page == "detail" and "快进" not in seen.obs.text and "燃油" not in seen.obs.text):
         return None
     try:
-        panel = _panel(host, seen)
+        use_pass = allow_pass_free_refill is True or enabled(run.memo.port)
+        policy = task_policy(run.memo.port, allow_pass_free_refill=use_pass) if use_pass else None
+        panel = _panel(host, seen, allow_pass_free_refill=use_pass)
+        if use_pass and panel is None:
+            return None
         if panel is None:
             text = seen.obs.text
             if (allow_free_refill is False and seen.page == "purchase" and "X" in seen.read.controls
@@ -373,7 +419,9 @@ def handle_fuel_fast_forward(
             return None
         visit = _Visit(host, run, candidate, run.purse.session,
                        action_layout(seen.obs.frame), run.clock.monotonic(), panel,
-                       allow_free_refill=allow_free_refill is True,
+                       allow_free_refill=use_pass or allow_free_refill is True,
+                       pass_policy=policy, balance=run.purse.known if use_pass else None,
+                       from_options=use_pass and allow_pass_free_refill is not True,
                        refill_counts=refill_counts, exhausted_cars=exhausted_cars)
         return visit.handle(seen, panel)
     except Stopped:

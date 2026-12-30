@@ -26,7 +26,7 @@ def planning_checkpoint(check):
 def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlanner,
                           vehicle_catalog: list[dict[str, Any]], owned_ids: Iterable[str],
                           zone_default: str = "五区", td_live_scores=None, stars_map=None,
-                          star_hints=None,
+                          star_hints=None, telemetry_store=None,
                           check_cancelled: Callable[[], None] | None = None) -> dict[str, Any]:
     """Plan without a controller. Validate all pending targets before any slot is opened."""
     snap = obs.attack_snapshot or {}
@@ -90,4 +90,28 @@ def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlann
         targets.append(dict(entry, vehicle_class=classes[vid]))
     if not targets:
         return fail("no_pending_slots")
+    if telemetry_store is not None:
+        try:
+            targets = _annotate(targets, vehicle_catalog, owned - reserved, telemetry_store)
+        except Exception:
+            pass  # Optional personal history cannot invalidate a verified lineup.
     return dict(result, targets=targets, failed_reason=None)
+
+
+def _annotate(targets, catalog, available, store):
+    """Advisory alternatives only. Do not substitute or reorder the verified BO5 slots."""
+    from .engine.gauntlet_telemetry import recommend_gauntlet_cars
+
+    records = list(store.read())
+    assigned = {target["vehicle_id"] for target in targets}
+    cars = [car for car in catalog if car["id"] in available and car.get("class") in CLASS_X]
+    annotated = []
+    for target in targets:
+        track = target["track"]
+        blocked = assigned - {target["vehicle_id"]}
+        choices = recommend_gauntlet_cars((track["big"], track["small"]),
+                                          (car for car in cars if car["id"] not in blocked), records)
+        best = choices[0]
+        annotated.append(dict(target, recommendations=choices,
+                              recommendation_summary=f"{best['vehicle_id']} · {best['reason']}"))
+    return annotated

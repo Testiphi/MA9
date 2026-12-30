@@ -8,6 +8,16 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 class AccessibilityInputBackendTest {
+    @Test fun concurrentGesturesRequireApi26AndAnActiveBoundScheduler() {
+        val scheduler = AccessibilityMultiTouchScheduler({ true }, { _, _ -> }) { _, _ -> true }
+        assertFalse(concurrentGestures(25, scheduler))
+        assertFalse(concurrentGestures(26, null))
+        assertTrue(concurrentGestures(26, scheduler))
+        assertTrue(concurrentGestures(36, scheduler))
+        scheduler.close()
+        assertFalse(concurrentGestures(36, scheduler))
+    }
+
     private val game = BoundGameClient.HUAWEI_GAME
     private val host = "com.ma9.host"
     @Test fun serviceConfigForbidsContentRetrievalAndPreservesGestureAndStopCapabilities() {

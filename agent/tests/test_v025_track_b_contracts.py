@@ -306,7 +306,7 @@ class GalleryTests(unittest.TestCase):
         pages = DEFAULT_REGISTRY.catalog_for(("daily.cups",), root=ROOT, read_part=ocr,
                                              read_line=lambda f,r,**kw: ocr(f,r,only_rec=True,**kw))
         seen = pages.read(Observation(1, 0., im, ocr(im, None), complete=True))
-        self.assertEqual((seen.page, seen.risk.level), ("daily_gallery", Risk.OFFER))
+        self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("daily_gallery", Risk.OFFER, Risk.CLEAR))
         port = NS(_sweep=GallerySweep(), _ev_dir=ROOT/"assets/resource/image/daily_events",
                   _inspected_tiles=[], cups_rotation=CupsRotation(), host=Mock())
         self.assertTrue(DailyEventHost._preview_unvisited_tile(port, seen))
@@ -343,16 +343,19 @@ class GalleryTests(unittest.TestCase):
         self.assertFalse(sweep.confirm_preview(seen))
         self.assertTrue(sweep.unconfirmed)
 
-    def test_single_loot_recenter(self):
+    def test_obscured_loot_resumes_bounded_gallery_sweep(self):
+        from ma9_agent.engine.loot_flow import _MAX_SWEEPS
         run = NS(memo=LootRound(port=Mock()), clock=VirtualClock(), streak=1, log=Mock())
         seen = sight(None, "daily_gallery", facts=dict(loot_selected=True, entry_state="obscured"))
         self.assertIsInstance(at_daily_gallery(run, seen), Wait)
         run.streak = 2
         self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
-        run.log.assert_called_once_with("gallery_blocked", reason="gallery_uncertain", entry_state="obscured")
         self.assertEqual(seek_gallery(run), Go("approach"))
-        self.assertEqual(at_daily_gallery(run, seen), Fail(Fault.HOST, "loot_selection_unconfirmed"))
-        run.memo.port.recenter_gallery.assert_called_once()
+        self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
+        run.memo.gallery_sweeps = _MAX_SWEEPS
+        self.assertEqual(seek_gallery(run), Fail(Fault.TRANSIENT, "gallery_search_unconfirmed"))
+        run.memo.port.seek_gallery.assert_called_once()
+        run.memo.port.recenter_gallery.assert_not_called()
 
     def test_static_offer_overrides_a_partial_count(self):
         from ma9_agent.engine.loot_flow import _loot_offer, RESULTS

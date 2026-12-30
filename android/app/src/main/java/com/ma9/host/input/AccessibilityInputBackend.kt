@@ -18,13 +18,18 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+internal fun concurrentGestures(sdk: Int, scheduler: AccessibilityMultiTouchScheduler?) =
+    sdk >= 26 && scheduler?.active == true
+
 // PythonBridge already mapped the canvas point to the rotated default display.
+private fun ResolvedDisplayGeometry.containsTap(x: Int, y: Int) =
+    displayWidth > displayHeight && x in 0 until displayWidth && y in 0 until displayHeight
+
 internal fun confirmedTap(
     screen: ResolvedDisplayGeometry, x: Int, y: Int, current: () -> Boolean,
     timeoutMs: Long = 2200L, send: ((Boolean) -> Unit) -> Boolean,
 ): String {
-    if (screen.displayWidth <= screen.displayHeight || x !in 0 until screen.displayWidth ||
-        y !in 0 until screen.displayHeight) return "bounds"
+    if (!screen.containsTap(x, y)) return "bounds"
     val result = CompletableFuture<Boolean>()
     if (!current()) return "stale"
     if (!send { result.complete(it) }) return "rejected"
@@ -48,8 +53,7 @@ internal fun finishAccessibilityGesture(completed: Boolean, sameService: () -> B
 
 /**
  * Default non-root input backend backed by Ma9AccessibilityService.
- * Reports supportsMultitouch = false so MA9's TouchDrive actuator automatically uses
- * single-gesture release-and-rehold coordination around concurrent nitro/route inputs.
+ * Only advertise concurrency while a continuation-capable service is bound.
  */
 class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
     private val callbacks by lazy { Handler(HandlerThread("ma9-gesture-results").apply { start() }.looper) }
@@ -58,7 +62,8 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
         BoundGameClient.gameForWindow(Ma9AccessibilityService.instance?.foregroundWindow.orEmpty(), boundGame)
 
     override val name: String = "accessibility"
-    override val supportsMultitouch: Boolean = false
+    override val supportsMultitouch: Boolean
+        get() = concurrentGestures(Build.VERSION.SDK_INT, Ma9AccessibilityService.instance?.scheduler)
 
     override fun isReady(): Boolean = Ma9AccessibilityService.isConnected()
 
@@ -70,8 +75,12 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
         val status = try {
             val capabilities = service.serviceInfo?.capabilities ?: 0
             if (capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES == 0) return false
-            service.releaseAllTouches()
             val screen = reader.readResolvedGeometry()
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (!screen.containsTap(x, y)) return false
+                val done = service.performTap(x, y, ViewConfiguration.getTapTimeout().toLong(), contact, epoch)
+                return finishAccessibilityGesture(done) { Ma9AccessibilityService.instance === service }
+            }
             val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, ViewConfiguration.getTapTimeout().toLong())
             val gesture = GestureDescription.Builder().apply {
@@ -103,7 +112,7 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
     ): Boolean {
         if (EmergencyStopBus.isStopping() || Looper.myLooper() == Looper.getMainLooper()) return false
         val service = Ma9AccessibilityService.instance ?: return false
-        val completed = service.performSwipe(x1, y1, x2, y2, durationMs)
+        val completed = service.performSwipe(x1, y1, x2, y2, durationMs, contact)
         return finishAccessibilityGesture(completed) { Ma9AccessibilityService.instance === service }
     }
 

@@ -153,7 +153,8 @@ def _final_attack_receipt(sample, obs, board, results, day):
 
 
 class MobileRankedRun:
-    def __init__(self, ledger):
+    def __init__(self, ledger, *, telemetry_store=None):
+        self.telemetry_store = telemetry_store
         self.ledger = ledger
         self.board = None
         self.lineup_verified = False
@@ -204,22 +205,49 @@ class MobileRankedRun:
         self.ledger.arm_race(decision.metadata["race_slot"], self.board["tracks"])
 
     def verify_race(self, io, sample, obs, day, classify):
-        from .gauntlet_drive_resume import record_result
+        from .gauntlet_drive_resume import _read_result
 
-        def read(current, page):
+        def read(current, page, evidence=None):
             require_clear(current, allow_close_x=False)
             verify_visible_wallet(current, self.ledger.last_wallet)
             if page.screen.value == "attack_result_summary" and self.ledger.pending_race == 5:
                 return _final_attack_receipt(current, page, self.board, self.ledger.results, day)
-            return record_result(self.board, page, current.words, day, frame=current.frame)
+            return _read_result(self.board, page, current.words, day, frame=current.frame, evidence=evidence)
 
-        result = read(sample, obs)
+        receipt = {}
+        result = read(sample, obs, receipt)
         io.wait(.25)
         fresh = io.read("ranked_race_receipt_recheck")
+        if not result:
+            # A confirmed DNF is useful history but can never satisfy the transaction.
+            try:
+                from .gauntlet_drive_resume import _failed_receipt
+                failed = _failed_receipt(self.board, obs, sample.words, day, receipt)
+                if failed and failed[0]["index"] == self.ledger.pending_race:
+                    second, page = {}, classify(fresh)
+                    if (not read(fresh, page, second)
+                            and failed == _failed_receipt(self.board, page, fresh.words, day, second)):
+                        self._collect(io, obs, failed[0], receipt, failed[1])
+            except Exception:
+                pass
         if not result or read(fresh, classify(fresh)) != result:
             raise Halt("未确认擂台单场成绩、赛道及胜负")
         self.board = result.pop("board")
         self.ledger.race_result(result["index"], result, obs.screen.value)
+        self._collect(io, obs, result, receipt, "finished")
+
+    def _collect(self, io, obs, result, receipt, status):
+        try:
+            from .gauntlet_drive_resume import _AUTO, _mobile_receipt, collect_result
+            _mobile_receipt.set(obs)  # The daily loop also requests a resume proof for this exact page.
+            storage = getattr(getattr(io, "context", None), "storage", None)
+            store = self.telemetry_store if self.telemetry_store is not None else _AUTO
+            session = getattr(self.ledger, "session", None)
+            race_id = f"{session}:{len(self.ledger.settled)+1}:{result['index']}" if session else None
+            collect_result(result, receipt.get("car_words", ()), store=store, storage=storage, race_id=race_id,
+                           status=status)
+        except Exception:
+            pass
 
     def finish(self, io, sample, classify):
         if sample is None:

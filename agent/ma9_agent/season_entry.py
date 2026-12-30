@@ -288,6 +288,10 @@ def find_sidebar_card(
     veh_tuple = tuple(vehicles)
     layout = layout_of_frame(frame)
     left, top, right, bottom = _sidebar_bounds(layout)
+    # A cutout shifts the title gutter, not the safe tap and drag axis.
+    tap_x = (left + right) // 2
+    if layout.safe_inset_left:
+        left = min(left, max(layout.active_left, layout.safe_inset_left) + 8)
     sub_hits: list[float] = []
     for r in rows:
         if r.get("confidence", 0.0) < 0.78:
@@ -317,14 +321,15 @@ def find_sidebar_card(
 
     candidates: list[tuple[str, tuple[int, int]]] = []
     for sub_cy in sub_hits:
-        # A mail/alert icon can straddle the rail edge and OCR as a confident
-        # "0". Use the title's left edge, not just its centre, for this column.
+        # Require most of each word on the rail, excluding straddling alert icons.
         area = (left, max(60, int(sub_cy - 98)), right, int(sub_cy - 10))
-        raw_title = "".join(text for _, x, text in screen.region(rows, area, .75) if x >= left)
+        words = Evidence.for_frame(rows, frame).region(area, .75)
+        raw_title = "".join(w.text for w in sorted(words, key=lambda w: (w.y, w.x))
+                            if min(w.x-left, right-w.x) >= .25*w.width)
         car = match_catalog_car(raw_title, veh_tuple, target_car=target_car)
         if car:
             tap_y = max(95, min(bottom-10, int(round(sub_cy + 16))))
-            candidates.append((car, ((left+right)//2, tap_y)))
+            candidates.append((car, (tap_x, tap_y)))
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1 and target_car:
@@ -447,6 +452,43 @@ def guard_reason(frame, rows):
     return hit.group() if hit else daily_guard_reason(frame, rest)
 
 
+def _switch_season(s, layout, selected, switches, previous):
+    if selected is not False or switches >= 2:
+        return switches, None
+    point = season_tab_point(s.rows, layout)
+    candidate = ("切换赛季赛事", None, point)
+    if not previous or previous[0] != candidate[0] or max(abs(a-b) for a, b in zip(previous[2], point)) > 8:
+        return switches, candidate
+    s.save()
+    s.tap(*point, "切换赛季赛事")
+    s.read(1.5)
+    return switches + 1, None
+
+
+def _enter_hero(s, hero, inside_predicate):
+    s.save()
+    s.tap(*hero.cta_point, f"{hero.car} {hero.subtitle}入口")
+    s.read(1.8)
+    for _ in range(8):
+        require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
+        require(not guard_reason(s.frame, s.rows), f"进入{hero.subtitle}时检测到异常提示")
+        if inside_predicate is None or inside_predicate():
+            return hero.car
+        s.read(0.55)
+    raise RuntimeError(f"未确认进入 {hero.car} {hero.subtitle}，已停止")
+
+
+def _select_sidebar(s, card, previous):
+    car, point = card
+    candidate = ("选择赛事卡", car, point)
+    if not previous or previous[:2] != candidate[:2] or abs(previous[2][1]-point[1]) > 6:
+        return candidate
+    s.save()
+    s.tap(*point, f"{car}赛事卡")
+    s.read(1.5)
+    return None
+
+
 def open_season_event(
     s,
     *,
@@ -485,31 +527,16 @@ def open_season_event(
         if inside_predicate is not None and inside_predicate():
             return getattr(s, "featured_car", None)
         unconfirmed += 1
-        reason = guard_reason(s.frame, s.rows)
-        if reason:
+        if guard_reason(s.frame, s.rows):
             previous_action = None
             continue
-        if not season_label(s.rows, frame=s.frame) or route(s.frame, s.rows, "main", home) not in (
-            ("ready", "main_tabs"),
-            ("ready", "hub"),
-        ):
+        if (not season_label(s.rows, frame=s.frame)
+                or route(s.frame, s.rows, "main", home) not in (("ready", "main_tabs"), ("ready", "hub"))):
             previous_action = None
             continue
         selected = season_tab_selected(s.frame, folder, layout, s.rows)
         if selected is not True:
-            if selected is False and switches < 2:
-                tab_point = season_tab_point(s.rows, layout)
-                candidate = ("切换赛季赛事", None, tab_point)
-                if previous_action and previous_action[0] == candidate[0] and max(abs(a-b) for a,b in zip(previous_action[2], tab_point)) <= 8:
-                    s.save()
-                    s.tap(*tab_point, "切换赛季赛事")
-                    switches += 1
-                    previous_action = None
-                    s.read(1.5)
-                else:
-                    previous_action = candidate
-            else:
-                previous_action = None
+            switches, previous_action = _switch_season(s, layout, selected, switches, previous_action)
             continue
 
         unconfirmed = 0
@@ -517,41 +544,19 @@ def open_season_event(
         if hero is not None:
             candidate = ("进入赛季赛事", hero.car, hero.cta_point)
             if previous_action == candidate:
-                s.save()
-                s.tap(*hero.cta_point, f"{hero.car} {hero.subtitle}入口")
-                s.read(1.8)
-                for _ in range(8):
-                    require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
-                    require(not guard_reason(s.frame, s.rows), f"进入{hero.subtitle}时检测到异常提示")
-                    if inside_predicate is None or inside_predicate():
-                        return hero.car
-                    s.read(0.55)
-                raise RuntimeError(f"未确认进入 {hero.car} {hero.subtitle}，已停止")
+                return _enter_hero(s, hero, inside_predicate)
             previous_action = candidate
             continue
 
-        # 2. Scan visible left-sidebar cards dynamically.
         card = find_sidebar_card(s.rows, s.vehicles, kind=kind, target_car=target_car, frame=s.frame,
                                  read_line=lambda roi: s.reader.read(s.ctx, s.frame, roi, only_rec=True))
         if card is not None:
-            car_name, pt = card
-            candidate = ("选择赛事卡", car_name, pt)
-            if (
-                previous_action
-                and previous_action[0] == "选择赛事卡"
-                and previous_action[1] == car_name
-                and abs(previous_action[2][1] - pt[1]) <= 6
-            ):
-                s.save()
-                s.tap(*pt, f"{car_name}赛事卡")
-                previous_action = None
+            previous_action = _select_sidebar(s, card, previous_action)
+            if previous_action is None:
                 prev_strip = None
-                s.read(1.5)
-            else:
-                previous_action = candidate
             continue
 
-        # 3. Scroll the left sidebar vertically to search remaining cards without fixed positions.
+        # Scroll only after observing the same search direction twice.
         candidate = ("滚动赛事栏", str(scroll_dir), (lower if scroll_dir < 0 else upper))
         if previous_action != candidate:
             previous_action = candidate

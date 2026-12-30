@@ -62,6 +62,7 @@ _GRADLE_VER_RE = re.compile(r'versionName\s*=\s*"([0-9]+(?:\.[0-9]+)*)')
 DEFAULT_RULE_FILES: tuple[str, ...] = (
     "data/sources/daily_loot_rules.json",
     "data/sources/live_events.json",
+    "data/sources/event_semantics.json",
     "data/sources/mp_reward_pools.json",
     "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
@@ -127,6 +128,8 @@ def _resolve_source_file(repo_root: Path, rel_path: str) -> tuple[str, Path]:
     _assert_not_personal_or_forbidden(norm)
     root_resolved = repo_root.resolve()
     candidates = [root_resolved / norm]
+    if norm == "data/sources/event_semantics.json":
+        candidates.append(root_resolved / "agent/ma9_agent" / norm)
     if norm.startswith("resource/image/"):
         candidates.append(root_resolved / "assets" / norm)
     for cand in candidates:
@@ -165,7 +168,8 @@ def collect_rule_payloads(
     if files is not None:
         raw_list = list(files)
     else:
-        raw_list = [rel for rel in DEFAULT_RULE_FILES if (root / rel).is_file()]
+        resolver = resource_pack.ResourceResolver(root)
+        raw_list = [rel for rel in DEFAULT_RULE_FILES if resolver.builtin_path(rel).is_file()]
     raw_list.extend(include)
     if include_images:
         img_root = root / "assets/resource/image"
@@ -474,6 +478,11 @@ def verify_rule_pack(
                             errors.append(f"sandbox override resolve fell back for {norm}")
                             break
                     else:
+                        if "data/sources/event_semantics.json" in payloads:
+                            from ma9_agent.engine.semantic_catalog import load_event_semantics, parse_event_semantics
+                            expected = parse_event_semantics(json.loads(payloads["data/sources/event_semantics.json"]))
+                            if load_event_semantics(REPO_ROOT, tmp) != expected:
+                                errors.append("sandbox event semantics differ from payload")
                         if "data/sources/live_events.json" in payloads:
                             from ma9_agent.engine.live_events import load_live_events
                             loaded = load_live_events(REPO_ROOT, tmp)

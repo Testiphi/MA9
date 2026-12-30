@@ -6,51 +6,45 @@ from enum import Enum
 from typing import Callable
 
 from .mp_control import stopping
+from .engine.semantic_catalog import SeriesNames, UpperTitles, catalog
 
-
-# The left slot rotates. Other slots may reuse a mode name.
-UPPER_TITLES = ("经典系列赛", "幽灵滑流系列赛", "幽灵系列赛", "无敌系列赛",
-                "幽灵滑流", "幽灵", "经典", "无敌")
-TRIAL_TITLES = frozenset({"试驾挑战", "新年挑战赛", "特殊多人赛", "试驾挑战特殊多人赛"})
-TRIAL_SUBTITLES = frozenset({"大师系列赛", "特殊多人赛", "试驾挑战特殊多人赛"})
+UPPER_TITLES = UpperTitles()
+TRIAL_TITLES, TRIAL_SUBTITLES = SeriesNames("trial_titles"), SeriesNames("trial_subtitles")
 
 
 class Event(Enum):
-    TRIAL = "试驾挑战"
-    WEEKEND = "周末对决"
+    TRIAL = catalog().trial_titles[0]
+    WEEKEND = catalog().weekend_titles[0]
 
     @classmethod
     def _missing_(cls, value):
-        if value in ("多人中", "多人下", "多人2", "大师系列赛", *TRIAL_TITLES):
+        rules = catalog()
+        if value in (*rules.trial_aliases, *rules.trial_labels):
             return cls.TRIAL
-        if value == "多人右":
+        if value in rules.weekend_aliases:
             return cls.WEEKEND
 
 
 def canonical_goal(goal):
-    if goal in ("多人上", "多人左", "多人做", "多人1", "世界系列赛", "幽灵系列赛"):
+    rules = catalog()
+    if goal in rules.upper_aliases:
         return "classic"
-    if goal in ("多人中", "多人下", "多人2", *TRIAL_TITLES, "大师系列赛", "多人右", "周末对决"):
-        return Event(goal)
-    return goal
+    return Event(goal) if goal in rules.goal_names else goal
 
 
 def hub_title(rows, event: Event):
     """Return OCR evidence only. A visible title does not establish availability."""
     from .screen_evidence import Evidence, only
+    rules = catalog()
     rows = tuple(rows)
     evidence = Evidence.read(rows)
-    if any(label in evidence.all_text for label in ("世界系列赛", "大师系列赛", "周末系列赛", "幽灵系列赛")):
-        # A rotating title can occur on a different panel. Use the same
-        # subtitle, clock and card checks as the running task on this layout.
+    if any(label in evidence.all_text for label in rules.preview_markers):
         from .mp_event_screen import locate_entry
         entry = locate_entry(evidence, event)
-        if not entry:
-            return None
-        hit = only(w for w in evidence.words if w.text == entry.title and w.point == entry.point)
+        hit = entry and only(w for w in evidence.words if w.text == entry.title and w.point == entry.point)
         return (round(hit.x-hit.width/2), round(hit.y-hit.height/2), hit.width, hit.height) if hit else None
     # Legacy, subtitle-free preview captures.
-    titles = {"经典系列赛", "对决", "擂台", *(e.value for e in Event)}
+    titles = {rules.upper_titles[0], *rules.arena_titles, *(e.value for e in Event)}
     found = {}
     for row in rows:
         name = "".join(row["text"].split())
@@ -61,8 +55,7 @@ def hub_title(rows, event: Event):
                 or not (0 <= x < x+w <= 1280 and 0 <= y < y+h <= 720)):
             return None
         found[name] = (x, y, w, h)
-    if ("经典系列赛" not in found or event.value not in found
-            or len({"对决", "擂台"} & found.keys()) != 1):
+    if not {rules.upper_titles[0], event.value} <= found.keys() or len(found.keys() & rules.arena_titles) != 1:
         return None
     boxes = sorted(found.values())
     if any(a[0]+a[2] > b[0] for a, b in zip(boxes, boxes[1:])):

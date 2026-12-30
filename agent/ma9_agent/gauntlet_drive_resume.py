@@ -1,6 +1,7 @@
 """Rejoin a verified BO5 without matchmaking, restart, or submission."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import re
@@ -70,12 +71,106 @@ def qualifier_board(page, words, *, frame=None):
     return dict(tracks=tracks, times=times, states=["completed"]*len(times)+["pending"]*(5-len(times)))
 
 
-def record_result(board, page, words, day, *, frame=None):
+_AUTO = object()
+_mobile_receipt = ContextVar("verified_mobile_receipt", default=None)
+
+
+def _collect(store, storage, result, car_words):
+    """Resolve only the local result name, never the opponent or a proposed lineup."""
+    from .engine.gauntlet_telemetry import GauntletTelemetryStore
+    from .vehicle_screen import match_vehicle
+
+    if storage is None:
+        import os
+        import sys
+        from .vision_nodes import _desktop_storage
+        storage = _desktop_storage(os.getenv("MA9_PROJECT_ROOT"), sys.executable)
+    if store is _AUTO:
+        store = GauntletTelemetryStore(storage.data_root / "debug/gauntlet/telemetry.jsonl")
+    try:
+        catalog = json.loads((storage.bundle_root / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+        # A separate, grouped four-digit score can share the name region.
+        scores = [r for r in car_words if re.fullmatch(r"\d[,，]\d{3}", compact(r["text"]))]
+        names = [r for r in car_words if r not in scores]
+        car = match_vehicle(names, catalog) if names else None
+        if car and car["confidence"] >= .98:
+            result["vehicle_id"] = car["id"]
+            if len(scores) == 1 and credible(scores[0]):
+                result["performance_score"] = int(re.sub(r"\D", "", scores[0]["text"]))
+            else:
+                from .duel_position import load_position_index
+                garage = storage.data_root / "config/garage.json"
+                if garage.is_file():
+                    index = load_position_index(storage.bundle_root, catalog, garage_path=garage)
+                    result["performance_score"] = index.cars[car["id"]].current
+    except Exception:
+        pass  # Keep the verified clock even when garage data is absent.
+    store.append(result)
+
+
+def collect_result(proof, car_words, *, store=_AUTO, storage=None, race_id=None, status="finished"):
+    """Queue a small snapshot, never a frame, controller, permission or mutable ledger."""
+    try:
+        from .engine.gauntlet_telemetry import enqueue
+        outcome = proof.get("outcome")
+        if not race_id:
+            fields = ("day", "kind", "index", "track", "own", "other")
+            race_id = "|".join(str(proof.get(k)) for k in fields) + "|" + str((proof.get("board") or {}).get("tickets"))
+        row = dict(race_id=race_id, track_id=proof["track"], kind=proof["kind"], status=status,
+                   race_time_ms=proof["own"], won=None if outcome is None else outcome == "win")
+        enqueue(_collect, store, storage, row, [dict(w) for w in car_words])
+    except Exception:
+        pass
+
+
+def _failed_receipt(board, page, words, day, receipt):
+    """Only explicit non-finishes on the expected next map, never an unreadable clock."""
+    try:
+        slot, kind = page.bo5_race_index, page.bo5_race_kind
+        track = _track(receipt["city"], receipt["track"])
+        if _ms(receipt.get("race_time")) or (kind == "attack" and (
+                page.bo5_race_won is not False or _ms(receipt.get("opponent_time")) != board["times"][slot-1])):
+            return
+        if (not board or not track or board["tracks"][slot-1] != track or board["states"][slot-1] != "pending"
+                or "pending" in board["states"][:slot-1] or getattr(page, "popup", None)):
+            return
+        failures = {"超时": "timeout", "TIMEOUT": "timeout", "撞毁": "wreck", "退赛": "retired",
+                    "未完赛": "dnf", "DNF": "dnf", "中途退出": "retired"}
+        status = next((failures.get(compact(w["text"])) for w in words
+                       if credible(w) and compact(w["text"]) in failures), None)
+        if status:
+            proof = dict(day=day, index=slot, track=track, kind=kind, own=None, board=board)
+            return proof, status
+    except Exception:
+        pass
+
+
+def record_result(board, page, words, day, *, frame=None, telemetry_store=_AUTO):
+    """Only publish a newly played slot. Resume probes and ranked rechecks are read-only."""
+    receipt = {}
+    proof = _read_result(board, page, words, day, frame=frame, evidence=receipt)
+    if board and telemetry_store is not None and _mobile_receipt.get() is not page:
+        try:
+            if page.screen.value == "bo5_race_result" and not getattr(page, "popup", None):
+                if proof:
+                    collect_result(proof, receipt.get("car_words", ()), store=telemetry_store)
+                elif page.bo5_race_kind in ("qualification", "attack") and page.bo5_race_index in range(1, 6):
+                    failure = _failed_receipt(board, page, words, day, receipt)
+                    if failure:
+                        collect_result(failure[0], receipt.get("car_words", ()), store=telemetry_store, status=failure[1])
+        except Exception:
+            pass
+    return proof
+
+
+def _read_result(board, page, words, day, *, frame=None, evidence=None):
     """Bind a numbered receipt to the pre-race map, opponent and played prefix."""
     index = page.bo5_race_index
     if (page.screen.value == "bo5_race_result" and page.bo5_race_kind == "qualification"
             and type(index) is int and 1 <= index <= 5 and page.bo5_race_won is None):
         receipt = qualification_receipt(words, frame=frame)
+        if evidence is not None:
+            evidence.update(receipt)
         track, own = _track(receipt["city"], receipt["track"]), _ms(receipt["race_time"])
         if not track or not own:
             return None
@@ -88,6 +183,8 @@ def record_result(board, page, words, day, *, frame=None):
             or type(index) is not int or not 1 <= index <= 5 or type(page.bo5_race_won) is not bool):
         return None
     receipt = attack_receipt(words, frame=frame)
+    if evidence is not None:
+        evidence.update(receipt)
     track = _track(receipt["city"], receipt["track"])
     own, other = _ms(receipt["race_time"]), _ms(receipt["opponent_time"])
     if (not track or not own or not other or own == other or (own < other) != page.bo5_race_won):
@@ -127,7 +224,7 @@ def legacy_first_result(root, reason, page, words, day):
             GauntletScreenState.ATTACK_SQUAD, "previous_start", tickets_cur=tickets, tickets_max=total,
             ready_to_start=obs["ready_to_start"], attack_snapshot=obs["attack_snapshot"]))
         if board:
-            return record_result(board, page, words, day)
+            return _read_result(board, page, words, day)
     except (OSError, TypeError, KeyError, ValueError, AttributeError):
         return None
 
@@ -179,6 +276,28 @@ def verify_ready(sample, page, proof):
     _match_board(sample, page, proof)
 
 
+def _wait_for_board(io, classify, board_screen, allow_lobby, lobby_button, reread, send):
+    entered = False
+    for fresh, page in wait_attack_return(io, classify, "drive_resume_return"):
+        check_page(fresh)
+        if page.screen.value == board_screen:
+            return fresh
+        if allow_lobby and page.screen.value == "ranked_lobby":
+            if entered:
+                lobby_button(fresh)
+                continue
+            point = lobby_button(fresh)
+            again = lobby_button(reread("lobby"))
+            if not nearby(point, again):
+                raise Halt("操控复核大厅入口变化")
+            send(again, "lobby")
+            entered = True
+            continue
+        if page.screen.value not in ("unknown", "bo5_race_result", "home_duel_card"):
+            raise Halt("操控复核未返回原阵容，已暂停续赛和用票")
+    raise Halt("操控复核等待原阵容超时")
+
+
 def resume_series(io, sample, classify, root, reason, proof):
     """Only return, Home, Settings and the free Duel entry are reachable here."""
     from .mp_runtime import _emit_mp_gui_log
@@ -208,27 +327,6 @@ def resume_series(io, sample, classify, root, reason, proof):
             raise Halt("操控复核单场结算已变化")
         return _label(current, (55,618,300,91), {"返回大厅"})
 
-    def wait_for_board(allow_lobby):
-        entered = False
-        for fresh, page in wait_attack_return(io, classify, "drive_resume_return"):
-            check_page(fresh)
-            if page.screen.value == board_screen:
-                return fresh
-            if allow_lobby and page.screen.value == "ranked_lobby":
-                if entered:
-                    lobby_button(fresh)
-                    continue
-                point = lobby_button(fresh)
-                again = lobby_button(reread("lobby"))
-                if not nearby(point, again):
-                    raise Halt("操控复核大厅入口变化")
-                send(again, "lobby")
-                entered = True
-                continue
-            if page.screen.value not in ("unknown", "bo5_race_result", "home_duel_card"):
-                raise Halt("操控复核未返回原阵容，已暂停续赛和用票")
-        raise Halt("操控复核等待原阵容超时")
-
     def lobby_button(current):
         check_page(current, balance)
         page = classify(current)
@@ -249,7 +347,7 @@ def resume_series(io, sample, classify, root, reason, proof):
         if not nearby(point, again):
             raise Halt("操控复核返回大厅按钮变化")
         send(again, "back")
-        sample = wait_for_board(False)
+        sample = _wait_for_board(io, classify, board_screen, False, lobby_button, reread, send)
         first = classify(sample)
     if first.screen.value == board_screen:
         board = _match_board(sample, first, proof)
@@ -280,7 +378,7 @@ def resume_series(io, sample, classify, root, reason, proof):
             or duel.popup or again.popup or not nearby(duel.home_duel_target, again.home_duel_target)):
         raise Halt("操控复核未确认多人对决入口")
     send(again.home_duel_target, "duel")
-    restored = wait_for_board(attack)
+    restored = _wait_for_board(io, classify, board_screen, attack, lobby_button, reread, send)
     verify_ready(restored, classify(restored), proof)
     # The normal race gate rechecks the complete snapshot and the Start button
     # on an independent frame. No line-up, challenge, ticket or refresh fallback.
