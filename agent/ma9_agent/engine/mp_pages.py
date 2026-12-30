@@ -11,7 +11,7 @@ from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match
                                   ticket_cost, tickets, verified_start_rows)
 from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity, detail_score_field, position_title
-from ..mp_event_pool import Event
+from ..mp_event_pool import Event, TRIAL_TITLES
 from ..mp_event_screen import SUBTITLES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
 from ..mp_stats import parse_top_bar_currencies
@@ -106,6 +106,38 @@ def _rotating_card(obs: Observation, event: Event):
     return "closed" if gone else None
 
 
+def _occluded_cards(obs, layout, world):
+    """Recover only from independent, aligned card labels, never an inferred card ordinal."""
+    if (not layout.x_to_canvas(100, "stretch") <= world.x < layout.x_to_canvas(540, "center")
+            or common_pages._active_home_tab(obs.frame) not in (None, "home.multiplayer")
+            or re.search("车辆选择|选择参与此赛事的车辆|TOUCHDRIVE|比赛结果|比赛奖励|结算|确定|取消", obs.text)
+            or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR
+            or obs.once(_popup) or obs.once(_result).confirmed or garage(obs)):
+        return None
+    words = obs.evidence.words
+    # Trial is a title. Weekend may show its badge, its subtitle, or both.
+    trial = only(w for w in words if w.score >= .90 and w.text in TRIAL_TITLES
+                 and 215 <= w.x - world.x <= 380 and 15 <= world.y - w.y <= 65)
+    weekend = only(w for w in words if w.score >= .90 and w.text in SUBTITLES[Event.WEEKEND]
+                   and 215 <= w.x - world.x <= 720 and abs(w.y - world.y) <= 20)
+    badge = only(w for w in words if w.score >= .90 and w.text == Event.WEEKEND.value
+                 and 215 <= w.x - world.x <= 720 and 15 <= world.y - w.y <= 300)
+    if weekend and badge and abs(weekend.x - badge.x) > 45:
+        return None
+    weekend = weekend or badge
+    if trial and weekend and weekend.x - trial.x < 215:
+        return None
+    if not (trial or weekend or any(w.score >= .90 and w.text in {"联赛", "段位", "里程碑"}
+                                    and abs(w.x - world.x) <= 60 and 80 <= world.y - w.y <= 310 for w in words)):
+        return None
+    cards = {}
+    for name, hit in ((CLASSIC, world), (Event.TRIAL.value, trial), (Event.WEEKEND.value, weekend)):
+        if hit:
+            unavailable = card_unavailable(obs.rows, hit.x, frame=obs.frame)
+            cards[name] = "closed" if unavailable else Control(name, hit.point, (160, 40))
+    return cards
+
+
 def hub(obs: Observation):
     """Multiplayer hub showing Classic World Series and weekly rotating cards."""
     layout = layout_of_frame(obs.frame)
@@ -119,13 +151,17 @@ def hub(obs: Observation):
         return None
     column = [w for w in words.words if abs(w.x - series_word.x) <= 60 and w.y < series_word.y]
     title = only(w for w in column if 19 <= series_word.y - w.y <= 55 and w.score >= .90)
-    clock = only(w for w in column if _CLOCK.fullmatch(w.text) and series_word.y - w.y >= 300)
     if not title or title.text.isdigit():
-        return None
-    closed = any(_CLOSED.search(w.text) for w in words.words
-                 if abs(w.x - series_word.x) <= 120 and series_word.y - 390 <= w.y <= series_word.y + 110)
-    cards = {CLASSIC: "closed" if closed else Control(CLASSIC, title.point, (160, 40)) if clock else None}
-    cards.update({event.value: _rotating_card(obs, event) for event in Event})
+        cards = _occluded_cards(obs, layout, series_word)
+        if not cards:
+            return None
+        title = series_word
+    else:
+        clock = only(w for w in column if _CLOCK.fullmatch(w.text) and series_word.y - w.y >= 300)
+        closed = any(_CLOSED.search(w.text) for w in words.words
+                     if abs(w.x - series_word.x) <= 120 and series_word.y - 390 <= w.y <= series_word.y + 110)
+        cards = {CLASSIC: "closed" if closed else Control(CLASSIC, title.point, (160, 40)) if clock else None}
+        cards.update({event.value: _rotating_card(obs, event) for event in Event})
     shut = tuple(name for name, card in cards.items() if card == "closed")
     controls = {
         **duel_controls(obs),
@@ -141,8 +177,8 @@ def hub(obs: Observation):
         facts["weekend_claim_point"] = claim_info["point"]
     # A phone crop can still identify the hub while clipping the tab or a card clock.
     incomplete = layout.is_ultrawide and (cards[CLASSIC] is None or any(
-        cards[event.value] is None and any(s in obs.text for s in SUBTITLES[event]) for event in Event))
-    return PageRead((title.text, title.point[0] // 12, closed), facts, controls, prefer_full_ocr=incomplete)
+        cards.get(event.value) is None and any(s in obs.text for s in SUBTITLES[event]) for event in Event))
+    return PageRead((title.text, title.point[0] // 12, CLASSIC in shut), facts, controls, prefer_full_ocr=incomplete)
 
 
 def lobby(obs: Observation, root: Path | None = None):
@@ -553,48 +589,11 @@ def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) 
 
 
 __all__ = [
-    "CLASSIC",
-    "CONTINUE_AREA",
-    "RIGHT_BOTTOM",
-    "_back",
-    "_home",
-    "_home_tab_controls",
-    "_icon",
-    "_pass_unlock_identity",
-    "_popup",
-    "_result",
-    "_rows_of",
-    "_storage",
-    "_tabs",
-    "_wallet",
-    "build_car_detail_page_pack",
-    "build_common_page_pack",
-    "build_multiplayer_page_pack",
-    "classify_common_popup",
-    "conflict",
-    "connection_error",
-    "detail",
-    "dynamic_reward",
-    "garage",
-    "home",
-    "hub",
-    "league_change",
-    "loading",
-    "lobby",
-    "matching",
-    "menu",
-    "multiplayer_pages",
-    "notice",
-    "offer",
-    "pause",
-    "promotion",
-    "purchase",
-    "race",
-    "receipt",
-    "reveal",
-    "rewards",
-    "series",
-    "server_error",
-    "solo_result",
-    "standings",
+    "CLASSIC", "CONTINUE_AREA", "RIGHT_BOTTOM", "_back", "_home", "_home_tab_controls", "_icon",
+    "_pass_unlock_identity", "_popup", "_result", "_rows_of", "_storage", "_tabs", "_wallet",
+    "build_car_detail_page_pack", "build_common_page_pack", "build_multiplayer_page_pack",
+    "classify_common_popup", "conflict", "connection_error", "detail", "dynamic_reward", "garage", "home",
+    "hub", "league_change", "loading", "lobby", "matching", "menu", "multiplayer_pages", "notice", "offer",
+    "pause", "promotion", "purchase", "race", "receipt", "reveal", "rewards", "series", "server_error",
+    "solo_result", "standings",
 ]
