@@ -27,6 +27,7 @@ from ...vehicle_screen import (
     detect_cards,
     event_card_boxes,
     read_card_records,
+    score_parts,
 )
 from ...viewport import layout_of_frame, template_scales
 from ...vision import AmbiguousTemplate
@@ -258,24 +259,44 @@ def _read_card_fuel(
 
 
 def _read_card_score(
-    ev: Evidence,
-    box: tuple[int, int, int, int],
-    max_score: int | None,
+    ev: Evidence, box: tuple[int, int, int, int], max_score: int | None,
     read_number: Callable[[tuple[int, int, int, int]], str],
 ) -> tuple[int | None, bool]:
     area = card_region(box, 10, 28, 201, 86)
-    # A stock car can show a three-digit current score beside a four-digit cap.
-    # Never let a detached right-hand cap become the performance of the car.
-    low = {int(m[1]) for w in ev.region(area, .8)
-           if (m := re.fullmatch(r"(\d{1,3})[/／]\d[,.]?\d{3}", w.text))}
-    vals = {current_score(w.text) for w in ev.region(area, 0.0)} - {None}
+    words = list(ev.region(area, 0))
+    current_roi = card_roi(box, 24, 34, 69, 31)
+    # Join only a slash-bearing cap on the same baseline. Never promote the cap.
+    caps = [w for w in words if w.text.startswith(("/", "／")) and re.search(r"\d", w.text)]
+    if caps:
+        values = [w for w in words if score_parts(w.text)]
+        if len(caps) != 1 or len(values) > 1:
+            return None, True
+        cap = caps[0]
+        if values and (values[0].x >= cap.x or abs(values[0].y-cap.y) > box[3]*.08):
+            return None, True
+        value = values[0].text if values else read_number(current_roi)
+        if values and values[0].score < .80 and score_parts(read_number(current_roi)) != score_parts(value):
+            return None, True
+        pair = score_parts((value or "") + cap.text)
+        if not pair or (max_score and pair[0] > max_score):
+            return None, True
+        return pair[0], False
+    low = {int(m[1]) for w in words if w.score >= .8
+           if (m := re.fullmatch(r"(\d{1,2})[/／]\d[,.]?\d{3}", w.text))}
+    def rating(word):
+        # A bare three-digit read is credible only inside the current-score pill.
+        if current_roi[0] <= word.x < current_roi[0]+current_roi[2] and (parts := score_parts(word.text)):
+            return parts[0]
+        return current_score(word.text)
+
+    vals = {rating(w) for w in words} - {None}
     if low:
         return (only(low), False) if len(low) == 1 and not vals else (None, True)
     if len(vals) > 1:
         return None, True
     observed = only(vals)
-    strong = observed is not None and any(current_score(w.text) == observed for w in ev.region(area, 0.80))
-    local = None if strong else current_score(read_number(card_roi(box, 24, 34, 69, 31)) or "")
+    strong = observed is not None and any(w.score >= .80 and rating(w) == observed for w in words)
+    local = None if strong else (score_parts(read_number(current_roi)) or (None,))[0]
     if observed is not None and local is not None and observed != local:
         return None, True
     score = observed if strong else (local if local is not None else observed)

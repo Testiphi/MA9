@@ -1,5 +1,6 @@
 """Check the actual swipe lane and dialog geometry. A swipe never grants a tap."""
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -168,6 +169,9 @@ class GallerySweep:
     origin: tuple | None = None
     directed: bool = False
     observed_seq: int = -1
+    cup_search: bool = False
+    cup_directory: Path | None = None
+    cups_seen: bool = False
 
     def observe(self, host, seen, port=None):
         if self.observed_seq == seen.obs.seq or not _fresh_gallery(seen) or not action_layout(seen.obs.frame):
@@ -185,7 +189,7 @@ class GallerySweep:
             space = vars(host)
         order = space.setdefault("_gallery_order", GalleryOrder())
         self.origin, hint = order.locate(seen, self.origin, self.targets)
-        if hint and not self.directed and not self.edges:
+        if hint and not self.cup_search and not self.directed and not self.edges:
             self.direction = hint
             self.directed = True
 
@@ -195,7 +199,20 @@ class GallerySweep:
         self.complete = self.unconfirmed = False
         self.pending_art = None
         self.cup_slots = False
+        self.cups_seen = False
+        if self.cup_search:
+            self.direction = 1
         self.blocked = ""
+
+    def _fast_cups(self, seen):
+        if not self.cup_search or self.direction != 1 or self.edges or self.cups_seen or self.cup_slots:
+            return False
+        from ..daily_event_screen import GRADES, gallery_cards
+
+        self.cups_seen = (_kind(seen.obs.text) in tuple(GRADES)
+                          or bool(self.cup_directory and any(
+                              gallery_cards(seen.obs.frame, self.cup_directory, grade) for grade in GRADES)))
+        return not self.cups_seen
 
     def _unsettled(self):
         # Permit a new observation, but never certify absence on this sweep.
@@ -318,8 +335,11 @@ class GallerySweep:
             return True  # Hand the control back to the chart for independent confirmation.
         frame = seen.obs.frame
         layout = action_layout(frame)
-        left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
-        right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+        fast = self._fast_cups(seen)
+        if fast:
+            duration_ms = 280
+        left = layout.point_to_canvas((160 if fast else 280, 585), "center", v_anchor="bottom")
+        right = layout.point_to_canvas((1120 if fast else 1000, 585), "center", v_anchor="bottom")
         start, end = (right, left) if self.direction > 0 else (left, right)
         drag = horizontal_drag(frame, start, end, duration_ms, gallery=True)
         if not drag:
@@ -345,7 +365,7 @@ class GallerySweep:
             comparable = not turn and capture_overlay(frame) == capture_overlay(seen.obs.frame)
             shift = horizontal_shift(before, after, p1[0] - p2[0]) if comparable else None
             self._advance(shift)
-            trim = correction(frame, p1, p2, shift)
+            trim = None if fast else correction(frame, p1, p2, shift)
             if not trim:
                 break
             check = host.gateway.look(force_full=True)

@@ -5,8 +5,8 @@ from dataclasses import dataclass, replace
 import re
 
 from .screen_evidence import Evidence
-from .screen_risk import event_menu_warning, filter_brand_art, risk_words
-from .viewport import layout_of_frame
+from .screen_risk import event_menu_warning, risk_words
+from .viewport import REF_HEIGHT, REF_WIDTH, action_layout, layout_of_frame, snapshot_canvas
 from .vision import stable_control
 
 
@@ -24,6 +24,46 @@ SORT_CONTROLS = {
     "descending": (313, 265, 47, 36),
     "done": (58, 563, 303, 82),
 }
+_column = SORT_CONTROLS["owned"][0]
+_direction_y = SORT_CONTROLS["descending"][1]
+PANEL_TITLE = (42, 70, _column, 126)
+PANEL_BODY = (48, 76, _column, sum(SORT_CONTROLS["done"][1::2])-76)
+
+
+def _control_view(frame, rows, anchor, vertical):
+    """Translate the control readers' reference window without resizing the glyphs."""
+    layout = action_layout(frame)
+    if not layout:
+        raise RuntimeError("金币赛车库画布未确认")
+    x, y = layout.point_to_canvas((0, 0), anchor, vertical)
+    if layout.x_to_canvas(0, anchor) < 0 or x+REF_WIDTH > layout.canvas_width:
+        import cv2
+        dx = round(layout.x_to_canvas(0, anchor))
+        frame = cv2.copyMakeBorder(frame, 0, 0, max(0, -dx), max(0, dx+REF_WIDTH-layout.canvas_width),
+                                   cv2.BORDER_CONSTANT)
+    local = []
+    for item in rows:
+        if len(box := item.get("box") or ()) == 4:
+            local.append(dict(item, box=[box[0]-x, box[1]-y, *box[2:]]))
+    return frame[y:y+REF_HEIGHT, x:x+REF_WIDTH], local
+
+
+def filter_frame(session, balance):
+    from .daily_loot import read_balances
+    from .garage_reset import verify_list_risk
+    from .global_garage_prepare_executor import observe_filter_control
+
+    session.guard()
+    verify_list_risk(session)
+    frame, rows = session.frame, session.rows
+    proof = Evidence.for_frame(rows, frame)
+    title = session._bounds((75, 70, _column, PANEL_TITLE[-1]), "left", "top")
+    view, _ = _control_view(frame, (), "right", "top")
+    if (not session.garage_visible() or not proof.unique(title, {"车辆选择"}, .85)
+            or "选择参与此赛事的车辆" not in proof.all_text or read_balances(frame, rows) != balance
+            or not observe_filter_control(view)[0]):
+        raise RuntimeError("金币赛车库或筛选按钮未核实")
+    return snapshot_canvas(frame)
 
 
 def sort_panel(frame, rows, balance):
@@ -36,24 +76,36 @@ def sort_panel(frame, rows, balance):
     from .mp_stats import parse_top_bar_currencies
 
     # Only verified control geometry is actionable. Reject a different arrangement.
-    if (not filter_brand_art(rows, frame) or is_forbidden_purchase_visual(frame)
-            or event_menu_warning(frame, rows) or risk_words(rows)):
+    layout = action_layout(frame)
+    if (not layout or is_forbidden_purchase_visual(frame) or event_menu_warning(frame, rows)
+            or risk_words(rows) or re.search(r"购买|刷新|交易|是否|解锁|跳过|立即|收取|获得|券|付费|花费|[¥￥$€£]",
+                                            Evidence.for_frame(rows, frame).all_text)):
         return None
     popup = classify_common_popup(rows, frame=frame, allow_settlement=False)
+    close_x, close_y = layout.point_to_canvas((1211, 85), "right", "top")
     if (not popup or popup.kind != CommonPopupKind.GENERIC_MODAL_CLOSE_X or not popup.target
-            or abs(popup.target[0]-1211) > 4 or abs(popup.target[1]-85) > 10
+            or abs(popup.target[0]-close_x) > 4 or abs(popup.target[1]-close_y) > 10
             or guard_reason(frame, rows) != "generic_dimmed_modal_pink_close_x"):
         return None
     amounts = parse_top_bar_currencies(rows, frame=frame)
     if amounts["blue_tokens"] not in (None, balance[0]) or amounts["coins"] not in (None, balance[1]):
         return None
-    if not observe_done_control(frame, rows)[0]:
+    # All risks and the wallet are checked on the complete capture above.
+    frame, rows = _control_view(frame, rows, "left", "center")
+    proof = Evidence.for_frame(rows, frame)
+    if not observe_done_control(frame, rows)[0] or not proof.unique(PANEL_TITLE, {"筛选条件"}, .90):
         return None
+    for key, label in (("brand", "品牌"), ("stars", "星级"), ("performance", "性能分")):
+        x, y, _, height = CONTROL_ROIS[key]
+        if not proof.unique((40, y, x, y+height), {label}, .85):
+            return None
     cells = {key: _cell_state(frame, rect)["state"] for key, rect in CONTROL_ROIS.items()}
     if cells["brand"] != "unchecked" or cells["stars"] != "unchecked":
         return None
     owned = observe_owned_control(frame, rows)[0]
-    direction = Evidence.for_frame(rows, frame).unique((40, 299, 148, 329), {"升序", "降序"}, .85)
+    if not proof.unique((40, _direction_y-9, _column, _direction_y+36), {"排序方式"}, .85):
+        return None
+    direction = proof.unique((40, _direction_y+34, _column, _direction_y+64), {"升序", "降序"}, .85)
     if (owned not in ("on", "off") or not direction
             or cells["performance"] not in ("unchecked", "checked")):
         return None
@@ -68,6 +120,10 @@ def sort_step(current, wanted):
 
 
 def stable_sort(session, balance):
+    from .global_garage_prepare_observation import CONTROL_ROIS
+    column, top, _, height = CONTROL_ROIS["stars"]
+    label = (44, top, column, top+height)
+    crop = (67, top-2, 124, height+8)
     previous = None
     for _ in range(6):
         session.check()
@@ -76,16 +132,17 @@ def stable_sort(session, balance):
         # The vertical decoration sometimes joins 星级. Keep the entire raw
         # reading and add a second reading only if the positive label is absent.
         proof = Evidence.for_frame(rows, session.frame)
-        if (proof.unique((42, 70, 245, 126), {"筛选条件"}, .9)
-                and not proof.unique((44, 331, 215, 378), {"星级"}, .85)):
-            rows = rows + session.reader.read(session.ctx, session.frame, (67, 327, 124, 55))
+        if (proof.unique(session._bounds(PANEL_TITLE, "left", "center"), {"筛选条件"}, .9)
+                and not proof.unique(session._bounds(label, "left", "center"), {"星级"}, .85)):
+            rows = rows + session.reader.read(session.ctx, session.frame, session._roi(crop, "left", "center"))
         state = sort_panel(session.frame, rows, balance)
         if state is None:
             raise RuntimeError("筛选面板未核实，已停止操作")
+        x, y, w, h = session._roi(PANEL_BODY, "left", "center")
         if previous is not None and state == previous[0] and stable_control(
-                (previous[1], session.frame), (76, 48, 320, 584)):
+                (previous[1], session.frame), (y, x, w, h)):
             return state
-        previous = state, session.frame.copy()
+        previous = state, snapshot_canvas(session.frame)
     raise RuntimeError("车辆排序面板不稳定")
 
 
@@ -101,7 +158,7 @@ def apply_sort(session, balance, wanted, *, expected=None, save_before=None):
             if save_before:
                 save_before(initial)
         key, expected = sort_step(current, wanted)
-        x, y, w, h = SORT_CONTROLS[key]
+        x, y, w, h = layout_of_frame(session.frame).roi_xywh_to_canvas(SORT_CONTROLS[key], "left", v_anchor="center")
         session.record("credit_sort", control=key, owned=current.owned,
                        rating=current.rating, descending=current.descending)
         session.tap(x+w//2, y+h//2, "车辆排序 · " + {
@@ -287,7 +344,7 @@ def credit_goals(frame, rows, *, reread=None):
 
 
 def no_best_time(frame, rows):
-    """Both printed dashes are required. Missing OCR is not an empty time."""
+    """Require printed dashes. Missing OCR alone is not an empty time."""
     import cv2
     from .daily_event_screen import text_in
     from .viewport import template_scales
@@ -301,6 +358,14 @@ def no_best_time(frame, rows):
     x, y, r, b = box
     ink = frame[y:b, x:r].min(axis=2)
     components = cv2.connectedComponentsWithStats((ink >= 160).astype("uint8"))[2][1:]
+    if len(components) == 6 and text_in(rows, box, .86) == "--:--":
+        first, second, dot, other, third, fourth = sorted(components, key=lambda s: s[0])
+        if (abs(dot[0]-other[0]) > 2 or abs(dot[1]-other[1]) < 4
+                or not all(1 <= w <= 6 and 1 <= h <= 6 for _, _, w, h, _ in (dot, other))):
+            return False
+        dashes = first, second, third, fourth
+        return any(all(abs(y-first[1]) <= 2 and 7*s <= w <= 11*s and 2*s <= h <= 5*s and n >= .75*w*h
+                       for _, y, w, h, n in dashes) for s in template_scales(frame.shape[0]))
     if len(components) != 2:
         return False
     left, right = sorted(components, key=lambda s: s[0])

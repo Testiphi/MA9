@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import date
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
@@ -128,19 +129,22 @@ class LootHost:
     catalog: Any
     options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     max_race_s: float = 195.0
+    event_context_verified: bool = field(default=False, init=False)
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _absent_priority: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
-    _column_memory: EventColumnMemory = field(init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
+    @cached_property
+    def _column_memory(self) -> EventColumnMemory:
+        return EventColumnMemory(data_root=getattr(self.host, "data_root", None))
+
     def __post_init__(self) -> None:
-        self._column_memory = EventColumnMemory(data_root=self.host.data_root)
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._card_reader = _LootCards(self.host.root, use_loot_templates=True)

@@ -200,7 +200,10 @@ class DailyEventHost:
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._vehicles = self._load_vehicles()
         self._ev_dir = self._resolve_event_image_dir()
-        self._sweep.direction = 1 if self.mode_key in ("daily.hunt", "daily.hunt_native") else -1
+        if self.mode_key == "daily.cups":
+            self._sweep.cup_search = True
+            self._sweep.cup_directory = self._ev_dir
+        self._sweep.direction = 1 if self.mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native") else -1
 
     def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
         try:
@@ -328,7 +331,8 @@ class DailyEventHost:
             pending_cars = tuple(args[1]) if len(args) > 1 else tuple(kwargs.get("pending_cars") or ())
             policy = DailyEventCarPolicy(priority_cars=pending_cars, slot_order=slots, drained_ids=drained,
                                          allow_any_fallback=False, prefer_highest_score=False, strict_priority_order=False)
-            return policy, CardReader(self.host.root, grade_filter=grade if grade in _CUP_GRADES else None)
+            return policy, CardReader(self.host.root, grade_filter=grade if grade in _CUP_GRADES else None,
+                                      event_grid=True)
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
