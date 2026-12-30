@@ -63,7 +63,8 @@ class GalleryRecovery:
 
 
 def hub_home(run, now):
-    run.memo.recovery.reset(run.memo)
+    if (memo := getattr(run, "memo", None)) is not None:
+        memo.recovery.reset(memo)
     return Go("approach")
 
 
@@ -71,7 +72,8 @@ def gallery_approach(state, targets):
     """A return from a sweep must retain its cursor. A relocated hub must not."""
     def guard(handler):
         def handle(run, now):
-            memo = run.memo
+            if (memo := getattr(run, "memo", None)) is None:
+                return Fail(Fault.HOST, "gallery_search_unconfirmed") if now.page == "daily_gallery" else handler(run, now)
             recovery = memo.recovery
             if (recovery.visit == -1 or now.page == "home" or recovery.visit != run.state_visits and (
                     getattr(memo, "hub_seen", False) or getattr(memo, "garage_request_input", None) is not None)):
@@ -103,7 +105,8 @@ def gallery_approach(state, targets):
 def gallery_search(search, targets):
     """Recheck a poster independently and bypass every card-preview path, including rotations."""
     def seek(run):
-        memo = run.memo
+        if (memo := getattr(run, "memo", None)) is None:
+            return Fail(Fault.HOST, "gallery_search_unconfirmed")
         recovery, port = memo.recovery, memo.port
         sweep = getattr(port, "_sweep", None)
         if not recovery.poster or not isinstance(sweep, GallerySweep):
