@@ -1,7 +1,5 @@
 package com.ma9.host.runtime
 
-import org.json.JSONObject
-
 /**
  * Thread-safe live queue hot-sync coordinator for checked overlay queues.
  *
@@ -19,6 +17,7 @@ internal class QueueHotSync(
         val changed: Boolean,
         val remainingCount: Int,
         val skippedPaid: Int = 0,
+        val titlesChanged: Boolean = false,
     )
 
     private val lock = Any()
@@ -29,16 +28,12 @@ internal class QueueHotSync(
 
     init {
         for (item in initialItems) {
-            pending.addLast(copyTask(item))
+            pending.addLast(item.snapshot())
         }
     }
 
     companion object {
-        fun taskKey(item: OverlayConfigStore.QueuedTask): String = when (item.taskId) {
-            "multiplayer", "daily_events", "season_events", "gauntlet" ->
-                "${item.taskId}:${item.params.optString("event")}"
-            else -> item.taskId
-        }
+        fun taskKey(item: OverlayConfigStore.QueuedTask): String = item.taskInstanceId
 
         fun isHotInsertAllowed(item: OverlayConfigStore.QueuedTask): Boolean {
             if (item.taskId in setOf("gauntlet", "clear_interrupted", "engine_preview", "webhook_test")) {
@@ -54,11 +49,8 @@ internal class QueueHotSync(
             return true
         }
 
-        private fun copyTask(item: OverlayConfigStore.QueuedTask): OverlayConfigStore.QueuedTask =
-            OverlayConfigStore.QueuedTask(item.taskId, JSONObject(item.params.toString()))
-
-        private fun signature(items: List<OverlayConfigStore.QueuedTask>): List<Pair<String, String>> =
-            items.map { taskKey(it) to it.params.toString() }
+        private fun signature(items: List<OverlayConfigStore.QueuedTask>) =
+            items.map { Triple(taskKey(it), it.taskId, it.params.toString()) }
     }
 
     fun takeNext(): Pair<Int, OverlayConfigStore.QueuedTask>? = synchronized(lock) {
@@ -69,7 +61,7 @@ internal class QueueHotSync(
             null
         } else {
             activeIndex += 1
-            activeIndex to copyTask(next)
+            activeIndex to next.snapshot()
         }
     }
 
@@ -79,40 +71,60 @@ internal class QueueHotSync(
 
     fun snapshotForReplay(): List<OverlayConfigStore.QueuedTask> = synchronized(lock) {
         val out = mutableListOf<OverlayConfigStore.QueuedTask>()
-        active?.let { out.add(copyTask(it)) }
-        for (item in pending) out.add(copyTask(item))
+        active?.let { out.add(it.snapshot()) }
+        for (item in pending) out.add(item.snapshot())
         out
+    }
+
+    fun currentDisplayName(): String = synchronized(lock) {
+        (active ?: pending.firstOrNull())?.displayName.orEmpty()
     }
 
     fun syncFromCheckedQueue(checked: List<OverlayConfigStore.QueuedTask>): SyncResult = synchronized(lock) {
         if (!hotSyncEnabled) {
             return SyncResult(stopCurrent = false, changed = false, remainingCount = pending.size)
         }
-        val current = active ?: return SyncResult(stopCurrent = false, changed = false, remainingCount = pending.size)
+        // First slot is reserved while the worker prepares capture, before takeNext().
+        val current = active ?: pending.firstOrNull() ?: return SyncResult(false, false, 0)
         val currentKey = taskKey(current)
-        val checkedKeys = checked.map { taskKey(it) }.toSet()
-        if (currentKey !in checkedKeys) {
+        val match = checked.firstOrNull { taskKey(it) == currentKey }
+        if (match == null) {
             pending.clear()
             return SyncResult(stopCurrent = true, changed = true, remainingCount = 0)
         }
+        val renamed = if (current.displayName == match.displayName) current else current.copy(displayName = match.displayName)
         val filtered = mutableListOf<OverlayConfigStore.QueuedTask>()
+        if (active == null) filtered.add(renamed) else active = renamed
         val seen = HashSet<String>(completedKeys).apply { add(currentKey) }
+        val existing = pending.associateBy(::taskKey)
         var skippedPaid = 0
         for (candidate in checked) {
             val key = taskKey(candidate)
             if (key in seen) continue
             if (!isHotInsertAllowed(candidate)) {
+                // Reordering or renaming an already admitted restricted item must neither
+                // drop it nor confer its approval on a changed payload.
+                val prior = existing[key]
+                if (prior != null && prior.taskId == candidate.taskId &&
+                    prior.params.toString() == candidate.params.toString()) {
+                    seen.add(key)
+                    filtered.add(prior.copy(displayName = candidate.displayName))
+                    continue
+                }
                 skippedPaid += 1
                 continue
             }
             seen.add(key)
-            filtered.add(copyTask(candidate))
+            filtered.add(candidate.snapshot())
         }
         val changed = signature(filtered) != signature(pending.toList())
-        if (changed) {
+        val titlesChanged = renamed !== current || pending.zip(filtered).any { (old, new) ->
+            old.taskInstanceId == new.taskInstanceId && old.displayName != new.displayName
+        }
+        if (changed || titlesChanged) {
             pending.clear()
             for (item in filtered) pending.addLast(item)
         }
-        SyncResult(stopCurrent = false, changed = changed, remainingCount = pending.size, skippedPaid = skippedPaid)
+        SyncResult(false, changed, pending.size - (if (active == null) 1 else 0), skippedPaid, titlesChanged)
     }
 }

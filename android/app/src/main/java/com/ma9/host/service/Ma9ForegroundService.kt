@@ -297,6 +297,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val inputBackend: InputBackend
         get() = Ma9Application.inputRouter
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scheduled by lazy { ScheduledWindowScheduler(this) }
+    private var stopObservingQueue: (() -> Unit)? = null
+    private val syncPanel = Runnable { syncRunningQueueFromConfig() }
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -612,6 +615,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
 
                 override fun onShutdownService() {
+                    scheduled.cancel()
                     userShutdownRequested = true
                     RunningMarker.clear(File(dataRootPath()))
                     EmergencyStopBus.triggerStop("service_shutdown")
@@ -747,6 +751,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
             },
         )
+        ScheduledWindowAlarmReceiver.host = this
+        stopObservingQueue = OverlayConfigStore(this).observeQueue {
+            // A preset can change several preferences synchronously. Read the final list.
+            mainHandler.removeCallbacks(syncPanel)
+            mainHandler.post(syncPanel)
+        }
         EmergencyStopBus.addStateListener(stateBusListener)
         Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.addDiagListener(shizukuDiagListener)
@@ -891,12 +901,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             ACTION_RESTART_LAST -> restartLastTask()
 
             ACTION_EMERGENCY_STOP -> {
+                scheduled.cancel()
                 refillConfirmation.cancel()
                 defenseConfirmation.cancel()
                 EmergencyStopBus.triggerStop("notification_stop")
             }
 
             ACTION_SHUTDOWN -> {
+                scheduled.cancel()
                 userShutdownRequested = true
                 RunningMarker.clear(File(dataRootPath()))
                 EmergencyStopBus.triggerStop("service_shutdown")
@@ -904,6 +916,32 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun windowReady() = isProjectionReady && captureManager.isActive() && !userShutdownRequested &&
+        !runningFlag.get() && !checkingChannels && bindingForStart == null &&
+        !refillConfirmation.showing && !defenseConfirmation.showing &&
+        EmergencyStopBus.currentState() in setOf(HostRunState.IDLE, HostRunState.STOPPED)
+
+    private fun windowStatus(message: String) {
+        broadcastLog("[定时] $message")
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        val state = EmergencyStopBus.currentState()
+        if (state == HostRunState.IDLE || state == HostRunState.STOPPED) publishState(state, message)
+    }
+
+    internal fun configureWindow() = scheduled.configure(::windowReady, ::windowStatus)
+
+    internal fun openWindow(plan: String, open: Boolean) {
+        if (!open) return windowStatus("已错过定时窗口，本次未运行")
+        if (!windowReady()) return windowStatus("当前正在运行或未就绪，请检查录屏授权后手动开始")
+        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !getSystemService(android.os.PowerManager::class.java).isInteractive
+        ) return windowStatus("屏幕已锁定或熄灭，请解锁后手动开始")
+        val items = OverlayConfigStore(this).buildBusinessQueue()
+        if (plan != ScheduledWindowScheduler.plan(items)) return windowStatus("定时队列已更改，请核对后手动开始")
+        windowStatus("定时窗口已到，正在核对启动条件")
+        enqueueQueue(items, fromTaskPicker = true, click = null)
     }
 
     private fun togglePauseOrResume() {
@@ -936,12 +974,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         enqueueQueue(lastQueue.map {
             val params = JSONObject(it.params.toString())
             if (params.has("account_conflict_policy")) params.put("account_conflict_policy", currentPolicy)
-            OverlayConfigStore.QueuedTask(it.taskId, params)
+            it.copy(params = params)
         }, fromOverlay = fromOverlay, fromTaskPicker = false)
     }
 
     private fun currentActiveLabel(): String {
-        val base = taskLabelOf(activeTaskId, activeParams)
+        val base = activeHotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(activeTaskId, activeParams) }
         if (base.isEmpty()) return ""
         return if (activeQueueTotal > 1 && activeQueueIndex > 0) {
             "[$activeQueueIndex/$activeQueueTotal] $base"
@@ -952,7 +990,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private fun queueSummaryLabel(items: List<OverlayConfigStore.QueuedTask>): String {
         if (items.isEmpty()) return ""
-        if (items.size == 1) return taskLabelOf(items[0].taskId, items[0].params)
+        if (items.size == 1) return items[0].displayName.ifEmpty { taskLabelOf(items[0].taskId, items[0].params) }
         return "队列（${items.size}项）"
     }
 
@@ -1061,7 +1099,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 broadcastLog("[宿主] 上一任务尚未结束，请先停止")
                 return
             }
-            val snapshot = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+            val snapshot = items.map { it.snapshot() }
             checkingChannels = true
             val state = EmergencyStopBus.currentState()
             val stopping = EmergencyStopBus.isStopping()
@@ -1161,7 +1199,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 broadcastLog("[补票] 上一任务正在运行，请先停止")
                 return
             }
-            val snapshot = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+            val snapshot = items.map { it.snapshot() }
             val shown = refillConfirmation.ask(grants) {
                 enqueueQueue(snapshot, fromOverlay, fromTaskPicker, confirmed = grants, click = click)
             }
@@ -1180,9 +1218,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             return
         }
 
-        val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
-        val hotSyncEligible = fromTaskPicker && defense == null && cycleRequest == null &&
-            !qualifier && !rankClaim && !recoverInterrupted && grants.isEmpty()
+        val queueCopy = items.map { it.snapshot() }
+        val hotSyncEligible = fromTaskPicker && !fromOverlay && defense == null && cycleRequest == null &&
+            !qualifier && !rankClaim && !recoverInterrupted
         val hotQueue = if (cycleRequest == null) QueueHotSync(queueCopy, hotSyncEligible) else null
         activeHotQueue = hotQueue
         isTaskRunning = true
@@ -1208,7 +1246,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             publishState(HostRunState.RUNNING, "运行中：$startLabel")
         }
         if (queueCopy.size > 1) {
-            val names = queueCopy.joinToString(" → ") { taskLabelOf(it.taskId, it.params) }
+            val names = queueCopy.joinToString(" → ") { it.displayName.ifEmpty { taskLabelOf(it.taskId, it.params) } }
             broadcastLog("[队列] ▶ 开始顺序执行 ${queueCopy.size} 项任务：$names")
         } else {
             val stop = if (Ma9AccessibilityService.isConnected()) "音量下键、悬浮窗或通知栏" else "悬浮窗或通知栏"
@@ -1357,18 +1395,18 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     activeQueueTotal = hotQueue?.totalCount() ?: activeQueueTotal
                     activeTaskId = item.taskId
                     activeParams = item.params
-                    val stepLabel = currentActiveLabel()
+                    val startStepLabel = currentActiveLabel()
                     RunningMarker.markRunning(
                         File(dataRootPath()),
                         item.taskId,
-                        taskLabelOf(item.taskId, item.params),
+                        hotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(item.taskId, item.params) },
                         android.os.Process.myPid(),
                     )
                     if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
-                        publishState(HostRunState.RUNNING, "运行中：$stepLabel")
+                        publishState(HostRunState.RUNNING, "运行中：$startStepLabel")
                     }
                     if (activeQueueTotal > 1) {
-                        broadcastLog("[队列 ${idx + 1}/$activeQueueTotal] 开始「${taskLabelOf(item.taskId, item.params)}」")
+                        broadcastLog("[队列] 开始「$startStepLabel」")
                     }
 
                     val engine = if (item.taskId == "webhook_test") {
@@ -1462,6 +1500,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             report?.optString("cause").orEmpty(), channels.usesAccessibility)
                         else -> result.optString("summary", status)
                     })
+                    val stepLabel = currentActiveLabel()
                     val wasStopped = EmergencyStopBus.isStopping() || status == "stopped"
                     if (ok && proof && !wasStopped && item.taskId == "daily_events" &&
                         params.opt("event") == "hunt" && params.opt("mode") == "race") {
@@ -1498,8 +1537,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         if (item.taskId != "webhook_test") runCatching {
                             PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, summary, stepLabel)
                         }
-                        if (queueCopy.size > 1 && idx + 1 < queueCopy.size) {
-                            broadcastLog("[队列] 因「$stepLabel」安全停机，已中止后续 ${queueCopy.size - idx - 1} 项任务")
+                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - idx - 1
+                        if (remaining > 0) {
+                            broadcastLog("[队列] 因「$stepLabel」安全停机，已中止后续 $remaining 项任务")
                         }
                         break
                     }
@@ -1639,19 +1679,25 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         if (!runningFlag.get() || EmergencyStopBus.isStopping()) return
         val hot = activeHotQueue ?: return
         if (!hot.hotSyncEnabled) return
-        val checked = OverlayConfigStore(this).buildCheckedQueue()
+        val checked = OverlayConfigStore(this).buildBusinessQueue()
         val outcome = hot.syncFromCheckedQueue(checked)
         if (outcome.stopCurrent) {
             broadcastLog("[队列热同步] 当前任务已从队列移除，正在安全停止")
             EmergencyStopBus.triggerStop("queue_current_removed")
             return
         }
-        if (outcome.changed) {
+        if (outcome.changed || outcome.titlesChanged) {
             activeQueueTotal = hot.totalCount()
             val note = if (outcome.skippedPaid > 0) "（已忽略 ${outcome.skippedPaid} 项需蓝币确认的任务）" else ""
-            broadcastLog("[队列热同步] 已更新后续 ${outcome.remainingCount} 项任务$note")
-            if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
-                publishState(HostRunState.RUNNING, "运行中：${currentActiveLabel()}")
+            if (outcome.changed) broadcastLog("[队列热同步] 已更新后续 ${outcome.remainingCount} 项任务$note")
+            when (val state = EmergencyStopBus.currentState()) {
+                HostRunState.RUNNING -> publishState(state, "运行中：${currentActiveLabel()}")
+                HostRunState.PAUSED, HostRunState.WAITING_INPUT -> {
+                    val previous = currentSnapshot
+                    publishState(state, if (previous.activeTaskLabel.isBlank()) previous.detail
+                        else previous.detail.replace(previous.activeTaskLabel, currentActiveLabel()))
+                }
+                else -> Unit
             }
         }
     }
@@ -1781,10 +1827,22 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             }
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         }
+        if (isProjectionReady && (state == HostRunState.IDLE || state == HostRunState.STOPPED ||
+                scheduled.scheduledAt != 0L)) {
+            val configure = PendingIntent.getBroadcast(this, 39,
+                Intent(this, ScheduledWindowAlarmReceiver::class.java).setAction(ScheduledWindowAlarmReceiver.CONFIGURE),
+                PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(android.R.drawable.ic_lock_idle_alarm,
+                if (scheduled.scheduledAt == 0L) "定时运行" else "取消定时", configure)
+        }
         return builder.build()
     }
 
     override fun onDestroy() {
+        if (ScheduledWindowAlarmReceiver.host === this) ScheduledWindowAlarmReceiver.host = null
+        scheduled.dismiss()
+        stopObservingQueue?.invoke()
+        mainHandler.removeCallbacks(syncPanel)
         application.unregisterActivityLifecycleCallbacks(hostWindows)
         visibleHost = null
         if (activeInput === inputSuspendController) activeInput = null

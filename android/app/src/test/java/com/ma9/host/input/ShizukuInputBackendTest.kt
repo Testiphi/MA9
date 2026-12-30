@@ -7,6 +7,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShizukuInputBackendTest {
+    @Test fun idleTimeoutRebindsExactlyOnceAndIgnoresLateReplyForBothPrivileges() {
+        for (uid in listOf(0, 2000)) {
+            val jobs = mutableMapOf<Long, () -> Unit>()
+            var rebinds = 0
+            IdleSessionProbe({ true }) { rebinds++ }
+                .start(uid, { it() }, { ms, job -> jobs[ms] = job }) { true }
+            jobs.getValue(450L)()
+            jobs.getValue(0L)()
+            assertEquals(1, rebinds)
+        }
+    }
+
+    @Test fun idleProbeDistinguishesDeadHealthyStaleAndUnprivilegedSessions() {
+        fun checkProbe(uid: Int, stale: Boolean, ping: () -> Boolean): Int {
+            var same = true
+            var rebinds = 0
+            val pending = mutableListOf<() -> Unit>()
+            IdleSessionProbe({ same }) { rebinds++ }.start(uid, { it() }, { _, job -> pending.add(job) }, ping)
+            same = !stale
+            pending.forEach { it() }
+            return rebinds
+        }
+        assertEquals(1, checkProbe(0, false) { false })
+        assertEquals(1, checkProbe(2000, false) { throw IllegalStateException("dead") })
+        assertEquals(0, checkProbe(0, false) { true })
+        assertEquals(0, checkProbe(2000, true) { false })
+        assertEquals(0, checkProbe(10042, false) { error("unexpected IPC") })
+        IdleSessionProbe({ false }) { fail() }.start(0, { fail() }, { _, _ -> fail() }) { false }
+    }
+
     @Test fun onlyRootAndShellCanProvidePrivilegedServices() {
         assertTrue(privilegedUid(0))
         assertTrue(privilegedUid(2000))
