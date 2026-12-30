@@ -1,7 +1,11 @@
-"""Offline multiplayer fuel deferral, navigation controls and first-frame probes."""
+"""Offline multiplayer fuel deferral, navigation probes and ticket-button safety."""
+import os
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
 import pytest
 
 from ma9_agent.android_host import AndroidTaskResult
@@ -18,7 +22,9 @@ from ma9_agent.engine.mp_flow import Choice, MULTIPLAYER
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 from ma9_agent.gauntlet_guard import Halt
 from ma9_agent.mp_event_pool import Event
+from ma9_agent.viewport import capture_canvas
 from test_engine_pages import ROOT, shot
+from test_mp_runtime import _make_detail_frame
 
 
 NOW = 1_800_000_000
@@ -179,3 +185,116 @@ def test_first_frame_probes_fit_the_roi_budget():
                             (lobby.probe_pages, ("lobby", "series"))):
         assert probe_plan_for(pages, frame, DEFAULT_ROI_PROVIDER)[0] == expected
     assert "garage" in lobby.next_probes["lobby"]
+
+
+def _word(text, x=1046, y=623, w=120, h=50, confidence=.99):
+    return dict(text=text, box=[x, y, w, h], confidence=confidence)
+
+
+def _button_frame(*labels, shimmer=True):
+    frame = _make_detail_frame()
+    if shimmer:
+        frame[622:678, 1080:1190] = (205, 251, 233)
+    rows = (_word("TOUCHDRIVE", 830, 614, 140, 30), _word("开", 819, 656, 32, 30),
+            _word("5/5", 510, 650, 60, 28), *labels)
+    return Observation(1, 0., frame, rows)
+
+
+def _assert_no_start(page, *, pulse):
+    assert not {"发车", "票券发车"}.intersection(page.controls)
+    assert page.facts["playable"] is False and page.facts["start_lit"] is False
+    assert page.facts["pulse"] is pulse
+    if pulse:
+        assert page.facts["blocked"] is None
+    else:
+        assert page.facts["blocked"] in {"currency_guard:blue_token_on_play_button",
+                                         "currency_guard:price_on_play_button"}
+
+
+@pytest.mark.parametrize("cost,name", [(1, "start_one"), (2, "start_two")])
+def test_shimmer_waits_for_fresh_verified_ticket(cost, name):
+    label = _word(f"开始今{cost}")
+    frame = _button_frame(label)
+    _assert_no_start(mp_pages.detail(frame, root=ROOT), pulse=True)
+    split = _button_frame(_word("开始", w=62), _word(str(cost), 1134, 634, 16, 22))
+    _assert_no_start(mp_pages.detail(split, root=ROOT), pulse=True)
+    assert mp_pages._start(split, mp_pages.image_folder(ROOT))[0] is None
+    # Green alone cannot authorize a ticket start. The real template and the OCR digit must agree.
+    clean = _button_frame(label, shimmer=False)
+    _assert_no_start(mp_pages.detail(clean, root=ROOT), pulse=False)
+    path = mp_pages.image_folder(ROOT) / "daily_events" / (name + ".png")
+    template = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    h, w = template.shape[:2]
+    clean.frame[625:625+h, 1045:1045+w] = template
+    current = Observation(2, .25, clean.frame, clean.rows)
+    confirmed = mp_pages.detail(current, root=ROOT)
+    assert confirmed.facts["price"] == cost and confirmed.facts["playable"]
+    assert "票券发车" in confirmed.controls and "发车" not in confirmed.controls
+    wrong = Observation(3, .5, clean.frame, (*clean.rows[:-1], _word(f"开始今{3-cost}")))
+    _assert_no_start(mp_pages.detail(wrong, root=ROOT), pulse=False)
+
+
+def test_local_label_replaces_stale_box_and_retains_other_rows():
+    obs = _button_frame(_word("开始", confidence=.5), shimmer=False)
+    def read(_frame, roi):
+        return [_word("开始今1")] if roi == (972, 608, 268, 85) else []
+    with patch.object(mp_pages, "ticket_cost", return_value=1):
+        page = mp_pages.detail(obs, root=ROOT, read_part=read)
+        assert page.facts["fuel"] == 5 and page.facts["touchdrive"] is True
+        assert "票券发车" in page.controls and not page.facts["blocked"]
+    with patch.object(mp_pages, "ticket_cost", return_value=1):
+        bad = _button_frame(_word("开始20"))
+        _assert_no_start(mp_pages.detail(bad, root=ROOT, read_part=read), pulse=False)
+
+
+def test_unverified_label_is_never_clickable_even_with_cost_template():
+    obs = _button_frame(_word("开始今1", confidence=.52))
+    with patch.object(mp_pages, "ticket_cost", return_value=1):
+        _assert_no_start(mp_pages.detail(obs, root=ROOT), pulse=True)
+    with patch.object(mp_pages, "ticket_cost", return_value=2):
+        _assert_no_start(mp_pages.detail(obs, root=ROOT), pulse=False)
+
+
+@pytest.mark.parametrize("label", [
+    "开始今3", "开始5", "开始15", "开始20", "开始50", "开始11", "开始¥1", "开始$2", "开始€1", "开始£2",
+    "开始点券1", "开始蓝币1", "购买", "补充", "跳过", "加油", "开始解锁1", "开始升级1",
+])
+def test_shimmer_vetoes_first_frame_even_if_other_read_looks_safe(label):
+    unsafe = _word(label)
+    safe = _word("开始今1")
+    for first, second in ((unsafe, safe), (safe, unsafe)):
+        def read(_frame, roi):
+            return [second] if roi == (972, 608, 268, 85) else []
+        _assert_no_start(mp_pages.detail(_button_frame(first), root=ROOT, read_part=read), pulse=False)
+
+
+def test_blue_token_and_wrong_background_are_not_shimmer():
+    _assert_no_start(mp_pages.detail(_button_frame(_word("1")), root=ROOT), pulse=False)
+    obs = _button_frame(_word("开始今1"))
+    pentagon = np.array([(1125, 632), (1140, 642), (1135, 662), (1115, 662), (1110, 642)])
+    cv2.fillConvexPoly(obs.frame, pentagon, (245, 125, 15))
+    _assert_no_start(mp_pages.detail(obs, root=ROOT), pulse=False)
+    dark = _button_frame(_word("开始今1"))
+    dark.frame[622:678, 1000:1140] = (20, 30, 40)
+    _assert_no_start(mp_pages.detail(dark, root=ROOT), pulse=False)
+
+
+_CUPS = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1/mumu_cups_price_halt.png"
+if _CUPS.is_file():
+    def test_mumu_cups_shimmer_onnx():
+        from tools.replay_android_ocr import AndroidReplayOcr
+        from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+
+        ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT / "assets/resource/model/ocr"))
+        frame, _ = capture_canvas(cv2.imdecode(np.fromfile(_CUPS, np.uint8), cv2.IMREAD_COLOR))
+        catalog = DEFAULT_REGISTRY.catalog_for(root=ROOT, read_part=ocr,
+            read_line=lambda f, roi, **kw: ocr(f, roi, only_rec=True, **kw))
+        rows = tuple(ocr(frame))
+        seen = catalog.read(Observation(1, 0., frame, rows))
+        assert seen.page == "detail"
+        _assert_no_start(seen.read, pulse=True)
+        # Some OCR builds still match the badge on the original capture. Exercise a miss on the same pixels.
+        with patch.object(mp_pages, "ticket_cost", return_value=None):
+            retry = catalog.read(Observation(2, .2, frame, rows))
+            assert retry.page == "detail" and retry.facts["price"] is None
+            _assert_no_start(retry.read, pulse=True)
