@@ -401,7 +401,8 @@ def receipt_stats(obs, storage, read_line, button):
 
     if "交易" not in obs.text or "价格" not in obs.text:
         return (), {}, ()
-    captions = list(_captions(obs.evidence.words, layout_of_frame(obs.frame).canvas_height/720.))
+    scale = layout_of_frame(obs.frame).canvas_height/720.
+    captions = list(_captions(obs.evidence.words, scale))
     if not captions:
         return (), {}, ()
     if len(captions) > 1 or ("表情符号" in obs.text and "£" not in obs.text):
@@ -411,7 +412,9 @@ def receipt_stats(obs, storage, read_line, button):
     if cv2.erode(cv2.inRange(lower, (0, 190, 135), (110, 255, 255)), np.ones((17, 58), np.uint8)).any():
         return (), {}, ()
     caption = captions[0][-1]
-    if "蓝币" in obs.text and ("金币" in obs.text or re.search(r"\d,\d{3}", obs.text)):
+    other_coins = any(abs(w.x-caption.x) > 80*scale and re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+", w.text)
+                      for w in obs.evidence.words)
+    if "蓝币" in obs.text and ("金币" in obs.text or other_coins):
         if (not storage or not obs.has("恭喜", "你获得了这些奖励") or not _receipt_marks(obs.frame, storage)):
             return (), {}, ()
         bundle = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
@@ -421,10 +424,9 @@ def receipt_stats(obs, storage, read_line, button):
         _, _, trade = bundle.trade
         coins, tokens = bundle.currencies.coins, bundle.currencies.tokens
         return (trade, coins, tokens), dict(passive_coins=coins, passive_blue=sum(tokens)), _rows_matching_words(obs, (caption,))
-    if "蓝币" not in obs.text:
-        pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, hollow=True)
-        if pairs:
-            return (), {}, pairs
+    pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, hollow="£" in obs.text)
+    if pairs:
+        return (), {}, pairs
     # Legacy unprefixed strips can lack a pink background. Never use this
     # caption-only proof for a currency glyph or a fragmented caption.
     if (len(captions[0]) == 1 and "£" not in obs.text
@@ -463,10 +465,15 @@ def verified_trade_receipt(obs, layout, root):
     if not button or (milestone and not single_receipt_continue(obs, button)):
         return False
     titles = _token_titles(obs)
-    if milestone or titles:
+    pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True,
+                                hollow="£" in obs.text, milestone=milestone)
+    # Scaled multi-card and milestone badges can lose the hollow center.
+    # Preserve the gold bundle's existing close-only handling under glare.
+    # This affects page ownership only. The bundle still needs its line reader.
+    gold_bundle = titles and "金币" in obs.text and re.search(r"\d,\d{3}", obs.text)
+    if (merged(pairs).count("£") < obs.text.count("£")
+            and (milestone or obs.text.count("交易价格") > 1 or gold_bundle)):
         pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, milestone=milestone)
-    else:
-        pairs = page.explained
     if not pairs:
         return False
     explained = (*pairs, *titles)

@@ -406,22 +406,9 @@ _RECEIPT = re.compile("获得了这些奖励|赛季完赛奖励|晋级宝箱|名
 
 
 def _token_titles(obs: Observation) -> tuple:
-    words = obs.evidence.words
-    layout = layout_of_frame(obs.frame)
-    scale = layout.active_width / 1280.0 if layout.is_ultrawide else layout.canvas_height / 720.0
-    adj_y, adj_x, y_max = round(16 * scale), round(60 * scale), round(260 * scale)
-    x_lo, x_hi = (round(-110 * scale), round(20 * scale)) if layout.is_ultrawide else (-110, 20)
-    amounts = [w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,4}|[1-9]\d{0,2}(?:,\d{3})+", w.text)]
-    pairs = []
-    for t in words:
-        if t.text != "蓝币" or t.score < .85 or any(
-                w is not t and w.text != "M9" and abs(w.y - t.y) <= adj_y
-                and abs(w.x - t.x) < (w.width + t.width) / 2 + adj_x for w in words):
-            continue
-        value = only(w for w in amounts if x_lo <= w.x-t.x <= x_hi and 190 <= w.y-t.y <= y_max)
-        if value:
-            pairs.append((t, value))
-    return _rows_of(obs, (t for t, value in pairs if sum(v is value for _, v in pairs) == 1))
+    from .screen_risk import token_awards
+
+    return _rows_of(obs, (title for title, _ in obs.once(token_awards)))
 
 
 def receipt(obs: Observation, root: Path | None = None, read_line=None):

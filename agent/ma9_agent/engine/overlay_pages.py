@@ -17,8 +17,10 @@ from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
+from .menu_evidence import positive_spend_modal
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
+from .screen_risk import pass_unlock_veto
 from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
@@ -389,11 +391,8 @@ def purchase(obs: Observation, *, root=None):
         if not popup and channel.fresh(obs) and not channel.spend_veto(obs):
             return _huawei_sdk_ad(obs)
         return None
-    if popup.reason == "unverified_receipt_control" and "£" not in obs.text:
-        from .menu_evidence import positive_spend_modal
-
-        if not obs.once(positive_spend_modal):
-            return None
+    if popup.reason == "unverified_receipt_control" and "£" not in obs.text and not obs.once(positive_spend_modal):
+        return None
     layout = channel.fresh(obs)
     if not layout or purchase_visual(obs.frame):
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
@@ -410,15 +409,20 @@ def purchase(obs: Observation, *, root=None):
                 and not re.search(r"购买|充值|支付|付费|特惠|售价|价格|花费|消耗|确认|确定|取消|是否|密码|[¥￥$€£]|CONFIRM|CANCEL", cues)
                 and not store_grid(obs.rows, frame=obs.frame)):
             return None
-    if channel.spend_veto(obs):
-        return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     close = channel.title_cross(obs)
+    unlock = popup.reason == "season_pass_unlock_needs_verification"
+    if unlock:
+        blocked = not close or close.point != popup.target or pass_unlock_veto(obs, layout)
+    else:
+        blocked = channel.spend_veto(obs)
+    if blocked:
+        return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     point = close.point if close else white_x
     if not _safe_close_point(obs.frame, point):
         point = None
     key: tuple = (popup.kind.value, popup.reason)
     toast = False
-    if popup.reason == "season_pass_unlock_needs_verification":
+    if unlock:
         pass_kind, tier, toast = _pass_unlock_identity(obs)
         key = (*key, pass_kind, tier, toast)
     return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
@@ -431,8 +435,6 @@ def _notice_safe(obs: Observation, *, centered=False) -> bool:
         return False
     text = obs.text
     if centered and obs.frame is not None:
-        from .menu_evidence import positive_spend_modal
-
         layout = action_layout(obs.frame)
         if not layout or obs.once(positive_spend_modal):
             return False

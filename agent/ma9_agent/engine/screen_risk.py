@@ -1,4 +1,5 @@
 """Geometric evidence for noninteractive gallery copy and receipt controls."""
+from dataclasses import replace
 import re
 
 import cv2
@@ -7,12 +8,60 @@ import numpy as np
 from ..popup_vision import modal_close_evidence
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
 from ..screen_risk import SPEND, TRADE_CAPTION, receipt_control_veto
-from ..viewport import action_layout
-from .evidence import Observation, Risk, assess_risk
+from ..viewport import action_layout, layout_of_frame
+from .evidence import Observation
 from .gallery_semantics import carousel_slots
 from .gallery_ticket import _TRIAL_INTRO
 from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal, trial_poster_tail
 from .receipt_trade import _rows_matching_words, passive_trade_pairs
+
+
+def pass_unlock_veto(obs, layout):
+    """Ignore only the pass upsell and its left reward label for a verified close, never a price."""
+    from .channel_login_overlay import spend_veto
+
+    mid = layout.x_to_canvas(640, "center")
+    h = layout.canvas_height
+    upsell = only(w for w in obs.evidence.words if w.text == "购买赛季通行证"
+                  and w.x > mid and .68*h < w.y < .86*h)
+    award = only(w for w in obs.evidence.words if w.text == "蓝币" and w.x < mid and .28*h < w.y < .38*h)
+    labels = _rows_matching_words(obs, (w for w in (upsell, award) if w))
+    rest = tuple(r for r in obs.rows if not any(r is label for label in labels))
+    return re.search(r"[¥￥$€£元円]", obs.text) or spend_veto(replace(obs, rows=rest))
+
+
+def _blue_card(frame, title, value, scale):
+    """Measure the card below the ribbon, away from both the footer and the next column."""
+    x = value.x if value.text.isdecimal() else title.x - 45*scale
+    left, right = round(x-52*scale), round(x+52*scale)
+    top, bottom = round(title.y+24*scale), round(430*scale)
+    if left < 0 or right > frame.shape[1] or top >= bottom:
+        return False
+    b, _, r = cv2.split(frame[top:bottom, left:right, :3].astype(np.int16))
+    return ((b-r > 35) & (b > 80)).mean() >= .45
+
+
+def token_awards(obs):
+    """Pair each isolated ribbon with one quantity. Weak reads and corner counts need blue artwork."""
+    words = obs.evidence.words
+    layout = layout_of_frame(obs.frame)
+    scale = layout.active_width/1280 if layout.is_ultrawide else layout.canvas_height/720
+    horizontal = scale if layout.is_ultrawide else 1.
+    pairs = []
+    for t in words:
+        if t.text != "蓝币" or t.score < .40 or not 150*scale <= t.y <= 310*scale:
+            continue
+        column = [w for w in words if -110*horizontal <= w.x-t.x <= 20*horizontal and w.score >= .75]
+        value = only(w for w in column if (
+            160*scale <= w.y-t.y <= 270*scale and re.fullmatch(r"[1-9]\d{0,4}|[1-9]\d{0,2}(?:,\d{3})+", w.text)
+            or 15*scale <= w.y-t.y <= 65*scale and re.fullmatch(r"[xX×][1-9]\d{0,3}", w.text)))
+        if not value or any(w is not t and w is not value and w.text != "M9" and abs(w.y-t.y) <= 16*scale
+                            and abs(w.x-t.x) < (w.width+t.width)/2 + 60*scale for w in words):
+            continue
+        strong = min(t.score, value.score) >= .85 and 190 <= value.y-t.y <= round(260*scale)
+        if strong or ("," not in value.text and _blue_card(obs.frame, t, value, scale)):
+            pairs.append((t, value))
+    return tuple((t, value) for t, value in pairs if sum(v is value for _, v in pairs) == 1)
 
 
 def token_receipt_veto(obs, button, explained):
@@ -27,14 +76,10 @@ def token_receipt_veto(obs, button, explained):
             trades = _rows_matching_words(obs, tuple(w for w in obs.evidence.words
                 if TRADE_CAPTION.fullmatch(w.text) and _trade_strip(obs.frame, obs.evidence, w, min_x=48)))
         explained = (*explained, *trades)
+    awards = obs.once(token_awards)
+    explained = (*explained, *_rows_matching_words(obs, (t for t, _ in awards)))
     rest = [r for r in obs.rows if not any(r is item for item in explained)]
-    # A passive conversion can carry a currency caption without a payout bundle.
-    # Keep it in the raw observation and in all button-local checks.
     conversion = bool(trades) and "获得了这些奖励" in obs.text
-    if conversion and assess_risk(rest, obs.frame).level == Risk.NOUN:
-        rest = [dict(r, text=compact(r["text"]).removesuffix("蓝币"))
-                if compact(r.get("text")).endswith("蓝币") and not re.search(r"\d", r["text"])
-                and confidence(r) >= .85 and center(r.get("box")) else r for r in rest]
     if (receipt_control_veto(rest, obs.frame) or re.search("消费|票券|特惠|解锁|商店", obs.text)
             or (not conversion and ("恭喜" in obs.text) != ("获得了这些奖励" in obs.text))
             or obs.once(positive_spend_modal)):
@@ -42,10 +87,10 @@ def token_receipt_veto(obs, button, explained):
     # A second amount printed inside the card above its earned quantity is ambiguous.
     # Blueprint quantities belong to their own column, not to a neighbouring token title.
     blueprints = [w for w in obs.evidence.words if conversion and w.text == "图纸" and w.score >= .85]
-    for title in obs.evidence.words:
-        if title.text != "蓝币":
-            continue
+    for title, quantity in awards:
         for w in obs.evidence.words:
+            if w is quantity:
+                continue
             distance = abs(w.x-title.x)
             if not (0 < w.y-title.y < 190 and distance < 3*title.width and re.fullmatch(r"[0-9,]+", w.text)):
                 continue
