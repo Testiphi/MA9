@@ -80,12 +80,13 @@ _PROMPT = re.compile(
 _MONEY = re.compile(r"[¥￥$€]\s*\d|\d\s*[元円]")
 _CHECKOUT = re.compile(r"(?:支付|付款)(?:密码|方式|订单|成功|失败)|收银台")
 _DECISION = re.compile(r"确认购买|确定购买|是否购买|确认支付|确认付款|确认充值|是否充值|请输入验证码|支付密码|收银台|(?:支付|付款)(?:密码|方式|订单)")
+_SHOP_DECISION = re.compile(r"确认|确定|取消|是否|支付|付款|花费|消耗|不足|立即购买|验证码|CONFIRM|CANCEL|PAYNOW|SPEND")
 _CLOSE_TARGETS = frozenset({"X", "×", "✕", "关闭", "取消", "暂不", "不用了"})
 _ART_TARGETS = frozenset({"预览赛事卡", "每日车辆战利品", "战利品卡片", "卡片预览"})
 _ICON_TARGETS = _CLOSE_TARGETS | {"返回", "主页", "<", "🏠"}
 
 
-def _two_buttons(frame, layout):
+def _two_buttons(frame, layout, *, centered=False):
     """Detect a modal's pair of large aligned controls, including a dim white/lime pair."""
     l, t, r, b = layout.bounds_ltrb_to_canvas((130, 341, 1150, 638), "center", v_anchor="center")
     patch = frame[t:b, l:r]
@@ -99,7 +100,9 @@ def _two_buttons(frame, layout):
                 if y+h < mask.shape[0] and 115 <= w <= 470 and 30 <= h <= 149 and w > 2*h and n > w*h*.48]
     middle = (r-l)/2
     return any(x+w <= middle+32 and a >= middle-32 and abs(y-cy) < min(h, bh)*.35
-               and min(w, bw) > .55*max(w, bw) for x, y, w, h in blocks(white)
+               and min(w, bw) > .55*max(w, bw)
+               and (not centered or abs((x+a+bw)/2-middle) <= .3*min(w, bw))
+               for x, y, w, h in blocks(white)
                for a, cy, bw, bh in blocks(lime))
 
 
@@ -152,13 +155,19 @@ def _foreground(obs: Observation) -> bool | None:
     money = _MONEY.search(raw)
     if confirm and (money or SPEND.search(lines) or re.search("兑换|订阅|付费|售价|USD|CNY|EUR", lines)):
         return True
-    priced = money and not store_grid(obs.rows, frame=obs.frame)
+    if store_grid(obs.rows, frame=obs.frame):
+        from ..popup_vision import modal_close_evidence
+
+        # The rail shifts the shelf buttons to the right. A dialog stays centered
+        # even when its captions are unreadable and the rail is still visible.
+        return bool(_SHOP_DECISION.search(obs.text+"|"+raw) or modal_close_evidence(obs.frame).candidate
+                    or _two_buttons(obs.frame, layout, centered=True))
     if _two_buttons(obs.frame, layout):
         lines = spend_text([row for row in rows if row["box"][1] >= bounds[1]+60], frame=obs.frame)
         price = layout.roi_xywh_to_canvas((660, 370, 420, 235), "center", v_anchor="center")
-        return bool(confirm or priced or _PROMPT.search(lines) or _MONEY.search(lines) or _TOKEN_PRICE.search(lines)
+        return bool(confirm or money or _PROMPT.search(lines) or _MONEY.search(lines) or _TOKEN_PRICE.search(lines)
                     or re.search("购买|蓝币|充值|补充|买入", lines) or has_blue_token_pixels(obs.frame, price)[0])
-    return None if priced else False
+    return None if money else False
 
 
 def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
