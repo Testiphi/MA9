@@ -8,6 +8,75 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueHotSyncTest {
+    @Test fun renameKeepsAnApprovedPendingItemButCannotIncreaseItsSpend() {
+        val a = task("free_rewards")
+        fun paid(limit: Int) = task("daily_events", "ticket_refill" to
+            JSONObject().put("mode", "blue").put("limit", limit))
+        val hot = QueueHotSync(listOf(a, paid(1)), true)
+        hot.takeNext()
+        val title = hot.syncFromCheckedQueue(listOf(a, paid(1).copy(displayName = "预留")))
+        assertTrue(title.titlesChanged)
+        assertFalse(title.changed)
+        assertEquals("预留", hot.snapshotForReplay().last().displayName)
+        assertEquals(1, hot.syncFromCheckedQueue(listOf(a, paid(2))).skippedPaid)
+        assertNull(hot.takeNext())
+    }
+
+    @Test fun panelRenameReorderAndCheckChangesKeepTheLiveInstanceAndItsParams() {
+        val config = OverlayConfigStore(OverlayConfigStorePolicyTest.InMemorySharedPreferences())
+        config.setTaskChecked("daily_loot", true)
+        config.setTaskChecked("mp_trial", true)
+        val original = config.buildBusinessQueue()
+        val hot = QueueHotSync(original, true)
+        val live = hot.takeNext()!!.second
+        val frozen = live.params.toString()
+        config.setCustomTitle("free_rewards", "我的领取")
+        config.setCustomTitle("mp_trial", "练习")
+        config.setBusinessTaskOrder(listOf("mp_trial", "free_rewards", "daily_loot"))
+        val changed = config.buildBusinessQueue()
+        val restored = OverlayConfigStore.deserializeQueue(OverlayConfigStore.serializeQueue(changed))
+        assertEquals(changed.map { it.taskInstanceId }, restored.map { it.taskInstanceId })
+        assertEquals("练习", restored.first().displayName)
+        val update = hot.syncFromCheckedQueue(restored)
+        assertFalse(update.stopCurrent)
+        assertTrue(update.changed)
+        assertEquals("我的领取", hot.currentDisplayName())
+        assertEquals(frozen, live.params.toString())
+        assertEquals(live.taskInstanceId, hot.snapshotForReplay().first().taskInstanceId)
+        assertEquals(listOf("free_rewards", "multiplayer", "daily_loot"), hot.snapshotForReplay().map { it.taskId })
+        config.setTaskChecked("daily_loot", false)
+        config.setTaskChecked("mp_classic", true)
+        assertFalse(hot.syncFromCheckedQueue(config.buildBusinessQueue()).stopCurrent)
+        assertEquals("trial", hot.takeNext()!!.second.params.getString("event"))
+        assertEquals("classic", hot.takeNext()!!.second.params.getString("event"))
+        assertNull(hot.takeNext())
+    }
+
+    @Test fun sameTypeInstancesAndEditedEventNeverReplaceCurrentOrReplayCompletedId() {
+        val first = task("daily_events", "event" to "hunt").copy(taskInstanceId = "a")
+        val second = first.copy(taskInstanceId = "b")
+        val hot = QueueHotSync(listOf(first, second), true)
+        val renamed = first.copy(displayName = "寻车", params = JSONObject().put("event", "condition"))
+        // An edit can arrive while the projection is being prepared.
+        assertFalse(hot.syncFromCheckedQueue(listOf(second, renamed)).stopCurrent)
+        val running = hot.takeNext()!!.second
+        assertEquals("hunt", running.params.getString("event"))
+        assertEquals("寻车", running.displayName)
+        val renameOnly = hot.syncFromCheckedQueue(listOf(second, renamed.copy(displayName = "新名字")))
+        assertFalse(renameOnly.changed)
+        assertTrue(renameOnly.titlesChanged)
+        assertEquals("新名字", hot.currentDisplayName())
+        assertEquals("b", hot.takeNext()!!.second.taskInstanceId)
+        assertEquals(0, hot.syncFromCheckedQueue(listOf(renamed, second)).remainingCount)
+        assertNull(hot.takeNext())
+    }
+
+    @Test fun legacyQueueRetainsIdentityAcrossRenameAndOptionChanges() {
+        val old = OverlayConfigStore.deserializeQueue("""[{"task_id":"daily_events","params":{"event":"hunt"}}]""").single()
+        assertEquals(old.taskInstanceId, task("daily_events", "event" to "condition").taskInstanceId)
+        assertFalse(old.params.has("task_instance_id"))
+    }
+
     private fun task(id: String, vararg pairs: Pair<String, Any>): OverlayConfigStore.QueuedTask {
         val obj = JSONObject()
         for ((k, v) in pairs) obj.put(k, v)

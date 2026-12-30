@@ -14,6 +14,7 @@ import android.os.Process
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.GameLifecyclePort
+import com.ma9.host.runtime.HostRunState
 import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
@@ -24,6 +25,33 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun privilegedUid(uid: Int) = uid == 2000 || uid == 0
+
+/** The deadline and the Binder reply compete for one decision. A live input or a
+ * replacement session invalidates both before they can tear down a newer connection. */
+internal class IdleSessionProbe(
+    private val current: () -> Boolean,
+    private val rebind: () -> Unit,
+) {
+    private val finished = AtomicBoolean()
+
+    fun start(uid: Int, dispatch: (() -> Unit) -> Unit, post: (Long, () -> Unit) -> Unit, ping: () -> Boolean) {
+        if (!privilegedUid(uid) || !current()) return
+        fun finish(ok: Boolean) {
+            if (finished.compareAndSet(false, true) && !ok && current()) rebind()
+        }
+        try {
+            dispatch {
+                if (!finished.get() && current()) {
+                    val ok = runCatching(ping).getOrDefault(false)
+                    post(0) { finish(ok) }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return // A saturated executor is not evidence against this Binder.
+        }
+        post(450L) { finish(false) }
+    }
+}
 
 /**
  * Phase 2 active multi-touch input backend powered by Shizuku UserService.
@@ -111,11 +139,36 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     private class Session(val remote: ITouchInjectorService, val uid: Int) {
         @Volatile var probeMs: Long? = null
+        @Volatile var lastUse = android.os.SystemClock.elapsedRealtime()
     }
     internal val lastProbeMs get() = session.get()?.probeMs
     private val session = java.util.concurrent.atomic.AtomicReference<Session?>()
     private val remoteUidValue get() = session.get()?.uid ?: -1
     internal var onDisconnected: () -> Unit = {}
+
+    // Separate bounded pool: an uninterruptible idle ping must not occupy an injection worker.
+    private val idleWorkers = ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
+    private val idlePing = object : Runnable {
+        override fun run() {
+            val bound = session.get() ?: return
+            if (!enabled) return
+            mainHandler.postDelayed(this, 30_000L)
+            val stamp = bound.lastUse
+            fun idle() = enabled && session.get() === bound && bound.lastUse == stamp &&
+                android.os.SystemClock.elapsedRealtime() - stamp >= 30_000L &&
+                EmergencyStopBus.currentState() != HostRunState.RUNNING
+            IdleSessionProbe(::idle) {
+                if (clearSession(bound)) {
+                    binding.set(false)
+                    scheduleRecheck()
+                    notifyStatusChanged()
+                }
+            }.start(bound.uid, { job -> idleWorkers.execute { job() } },
+                { delay, job -> mainHandler.postDelayed({ job() }, delay) }) {
+                bound.remote.asBinder().pingBinder() && bound.remote.ping()
+            }
+        }
+    }
 
     private fun clearSession(expected: Session? = session.get()): Boolean {
         if (expected == null || !session.compareAndSet(expected, null)) return false
@@ -140,6 +193,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     private fun <T> ipc(
         bound: Session, fallback: T, timeoutMs: Long = 450L, action: (ITouchInjectorService) -> T,
     ): T {
+        bound.lastUse = android.os.SystemClock.elapsedRealtime()
         return try {
             BinderDeadline.call(timeoutMs) {
                 if (session.get() !== bound) return@call fallback
@@ -218,6 +272,8 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             }.onFailure { lastBindError = "ping:" + (it.cause ?: it).javaClass.simpleName }.getOrNull()
             if (bound != null && enabled) {
                 session.set(bound)
+                mainHandler.removeCallbacks(idlePing)
+                mainHandler.postDelayed(idlePing, 30_000L)
                 grantedByCallback = true
                 lastBindError = ""
                 lastCheckError = ""
@@ -269,6 +325,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
         binderAttached = false
         grantedByCallback = false
+        scheduleRecheck()
         emitDiag("[Shizuku] 服务端 Binder 已断开")
         notifyStatusChanged()
     }
@@ -522,6 +579,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     }
 
     fun unbind() {
+        mainHandler.removeCallbacks(idlePing)
         releaseAll()
         binding.set(false)
         mainHandler.removeCallbacks(recheck)

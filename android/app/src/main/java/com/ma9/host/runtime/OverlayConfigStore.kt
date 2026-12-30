@@ -20,7 +20,21 @@ class OverlayConfigStore internal constructor(
     data class QueuedTask(
         val taskId: String,
         val params: JSONObject,
-    )
+        // Each panel slot is unique. Three separate series become one engine task type.
+        val taskInstanceId: String = slotId(taskId, params),
+        val displayName: String = "",
+    ) {
+        fun snapshot() = copy(params = JSONObject(params.toString()))
+    }
+
+    internal fun observeQueue(change: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_CUSTOM_TASK_TITLES || key == KEY_TASK_ORDER || key == KEY_HIDDEN_TASKS ||
+                key?.startsWith("queue_") == true) change()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     enum class HomePreset(val taskId: String, val event: String? = null, val limitMs: Long = 0) {
         LOOT_ONE("daily_loot"),
@@ -195,12 +209,17 @@ class OverlayConfigStore internal constructor(
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
         )
 
+        private fun slotId(taskId: String, params: JSONObject) =
+            if (taskId == "multiplayer") "multiplayer:${params.optString("event")}" else taskId
+
         fun serializeQueue(items: List<QueuedTask>): String {
             val arr = JSONArray()
             for (item in items) {
                 arr.put(
                     JSONObject()
                         .put("task_id", item.taskId)
+                        .put("task_instance_id", item.taskInstanceId)
+                        .put("display_name", item.displayName)
                         .put("params", item.params)
                 )
             }
@@ -216,7 +235,9 @@ class OverlayConfigStore internal constructor(
                 val tid = obj.optString("task_id", "").trim()
                 if (tid.isEmpty()) continue
                 val params = obj.optJSONObject("params") ?: JSONObject()
-                out.add(QueuedTask(tid, JSONObject(params.toString())))
+                val id = obj.optString("task_instance_id", "").trim().ifBlank { slotId(tid, params) }
+                val name = obj.optString("display_name", "").lineSequence().first().trim().take(MAX_CUSTOM_TITLE_LEN)
+                out.add(QueuedTask(tid, JSONObject(params.toString()), id, name))
             }
             return out
         }
@@ -1126,16 +1147,16 @@ class OverlayConfigStore internal constructor(
     fun buildCheckedQueue(): List<QueuedTask> {
         val out = mutableListOf<QueuedTask>()
         val businessOrder = visibleOrderedBusinessTaskIds()
+        val titles = customTitlesMap()
         val extraUnlocked = ALL_TASK_SLOTS
             .filter { it.unlocked && it.taskId !in BUSINESS_TASK_IDS }
             .map { it.taskId }
         for (taskId in businessOrder + extraUnlocked) {
             if (!isTaskChecked(taskId)) continue
-            if (taskId in MP_TASK_TO_EVENT) {
-                out.add(QueuedTask("multiplayer", buildMpSeriesParams(taskId)))
-            } else {
-                out.add(QueuedTask(taskId, buildParamsFor(taskId)))
-            }
+            val series = MP_TASK_TO_EVENT[taskId]
+            val id = series?.let { "multiplayer:$it" } ?: taskId
+            out.add(QueuedTask(if (series == null) taskId else "multiplayer",
+                buildParamsFor(taskId), id, titles[taskId].orEmpty()))
         }
         return out
     }
