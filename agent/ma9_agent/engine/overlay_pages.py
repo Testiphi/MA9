@@ -296,35 +296,6 @@ def _huawei_sdk_ad(obs: Observation) -> PageRead | None:
                     {"X": _icon("X", close, (28, 28))})
 
 
-def _offer_cross(obs, mark):
-    """Only the separate geometric X of a dimmed pack advertisement, never its action or a payment sheet."""
-    from ..currency_guard import has_blue_token_pixels
-    from .menu_evidence import _two_buttons
-
-    layout = action_layout(obs.frame)
-    if (not layout or not mark or mark.score < .50 or not obs.complete or obs.ocr_reused
-            or _two_buttons(obs.frame, layout)
-            or _ELSEWHERE.search(obs.text) or re.search("确认|是否|取消|支付|充值|补油|补票|密码|验证|授权", obs.text)):
-        return None
-    top = layout.bounds_ltrb_to_canvas((260, 75, 1020, 260), "center", v_anchor="center")
-    bottom = layout.bounds_ltrb_to_canvas((360, 450, 920, 655), "center", v_anchor="center")
-    heading = only(w for w in obs.evidence.region(top, .9) if w.text.endswith("礼包"))
-    buy = only(w for w in obs.evidence.region(bottom, .9) if w.text == "立即购买")
-    cross = find_modal_pink_close_x(obs.frame)
-    if not heading or not buy or not cross:
-        return None
-    x, y = cross
-    cover = capture_overlay(obs.frame)
-    if (abs(mark.x-x) > 8 or abs(mark.y-y) > 8 or x < heading.x + heading.width/2 + 50
-            or abs(heading.x-buy.x) > 75 or buy.y-y < 220
-            or cover and cover[0] < x+34 and cover[2] > x-34 and cover[1] < y+34 and cover[3] > y-34
-            or has_blue_token_pixels(obs.frame, (x-25, y-25, 50, 50))[0]
-            or any(w != mark and abs(w.x-x) < 30+w.width/2 and abs(w.y-y) < 30+w.height/2
-                   for w in obs.evidence.words)):
-        return None
-    return PageRead(("pack_ad", heading.text, cross), {"reason": "pack_ad"}, {"X": _icon("X", cross)})
-
-
 def _ticket_prompt(obs):
     """A ticket panel can only be closed. Ignore both refill options and the meter."""
     from ..currency_guard import has_blue_token_pixels
@@ -360,26 +331,32 @@ def purchase(obs: Observation):
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
     if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):
-        return _ticket_prompt(obs) or PageRead(("ticket_prompt_unconfirmed",))
+        if channel.fresh(obs) and not channel.spend_veto(obs):
+            return _ticket_prompt(obs) or PageRead(("ticket_prompt_unconfirmed",))
+        return PageRead(("ticket_prompt_unconfirmed",))
     popup = obs.once(_popup)
     if not popup or popup.kind not in _PURCHASE:
-        return _huawei_sdk_ad(obs) if not popup else None
-    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((900, 70, 1220, 270), "center", v_anchor="center")
-    mark = only(w for w in obs.evidence.region(area, .40) if w.text.upper() in {"X", "×", "✕"})
+        if not popup and channel.fresh(obs) and not channel.spend_veto(obs):
+            return _huawei_sdk_ad(obs)
+        return None
     if popup.reason == "unverified_receipt_control":
         from .menu_evidence import positive_spend_modal
 
         if not obs.once(positive_spend_modal):
             return None
-    if popup.reason == "unresolved_spend_overlay":
-        return _offer_cross(obs, mark)
-    close_target = popup.target if popup.action == Action.CLICK_CLOSE_X else None
+    # Wallet labels on a verified reward card are adjudicated by the reward reader.
+    if popup.reason in _ONLY_WORDS and popup.reason != "forbidden_purchase_no_safe_dismiss":
+        if not re.search("购买|充值|支付|付费|特惠|售价|价格|[¥￥$€£]", obs.text):
+            return None
+    if not channel.fresh(obs) or channel.spend_veto(obs) or purchase_visual(obs.frame):
+        return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     white_x = _modal_white_close_x(obs)
-    if popup.reason in _ONLY_WORDS and not (
-        popup.reason == "forbidden_purchase_no_safe_dismiss" and white_x is not None
-    ):
+    if popup.reason in _ONLY_WORDS and white_x is None:
         return None
-    point = find_modal_pink_close_x(obs.frame) or close_target or white_x or (mark.point if mark else None)
+    close = channel.title_cross(obs)
+    point = close.point if close else white_x
+    if not _safe_close_point(obs.frame, point):
+        point = None
     key: tuple = (popup.kind.value, popup.reason)
     toast = False
     if popup.reason == "season_pass_unlock_needs_verification":

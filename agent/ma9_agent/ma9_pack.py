@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import gzip
+from io import BytesIO
 from hashlib import sha256
 import json
 import mmap
@@ -12,6 +13,7 @@ from struct import Struct
 import tempfile
 from zlib import crc32, error as ZlibError
 
+MAX_ENTRY_BYTES = 32 * 1024 * 1024
 HEADER = Struct("<4sHHII16s")
 ENTRY = Struct("<IIQQ16s")
 
@@ -99,7 +101,7 @@ def _open(path):
         if crc32(table) != crc:
             raise ValueError("table CRC mismatch")
         head = PackEntry(*ENTRY.unpack_from(table))
-        if (head.name_hash, head.flags, head.offset) != (0, 2, 0) or head.size > 32*1024*1024:
+        if (head.name_hash, head.flags, head.offset) != (0, 2, 0) or head.size > MAX_ENTRY_BYTES:
             raise ValueError("invalid meta entry")
         data = mm[start:start+head.size]
         if len(data) != head.size or sha256(data).digest()[:16] != head.sha256:
@@ -127,7 +129,10 @@ def _read(mm, start, flags, entry):
         raise ValueError("invalid bounds")
     data = mm[pos:pos+entry.size]
     if flags and not entry.flags:
-        data = gzip.decompress(data)
+        with gzip.GzipFile(fileobj=BytesIO(data), mode="rb") as stream:
+            data = stream.read(MAX_ENTRY_BYTES + 1)
+        if len(data) > MAX_ENTRY_BYTES:
+            raise ValueError("decompressed MA9P entry exceeds size limit")
     if sha256(data).digest()[:16] != entry.sha256:
         raise ValueError("digest mismatch")
     return data

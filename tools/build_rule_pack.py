@@ -151,7 +151,7 @@ def _validate_strategy_v2_if_applicable(norm: str, raw: bytes) -> None:
         return
     try:
         from ma9_agent.race_strategy_schema import validate_strategy_bundle_v2
-    except Exception:
+    except ImportError:
         return
     validate_strategy_bundle_v2(json.loads(raw.decode("utf-8")))
 

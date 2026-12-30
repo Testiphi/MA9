@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
+from functools import partial
 import time
 from typing import Any, Callable, Mapping
 
 import numpy as np
 
+from .engine.route_recorder import LiveRouteActions
 from .huawei_overlay import candidate as huawei_candidate
 from .ma9_log import log as event_log
 from .mp_control import cancellable_sleep, stopping, touch_swipe
@@ -448,11 +450,15 @@ def _emit_recorder_start(context: Any, doc: Mapping[str, Any] | None) -> None:
             fn(city, track)
 
 
-def _emit_recorder_event(context: Any, op: str, progress: int, duration_ms: int = 0) -> None:
+def _emit_recorder_event(context: Any, op: str, progress: int, duration_ms: int = 0, target=None) -> None:
     action = _RECORDER_OP_MAP.get(op)
     fn = getattr(context, "race_recorder_action", None) if action else None
     if callable(fn):
-        fn(max(0, min(100, int(progress))), action, max(0, int(duration_ms)))
+        args = max(0, min(100, int(progress))), action, max(0, int(duration_ms))
+        if action != "tap":
+            fn(*args)
+        elif target is not None:
+            fn(*args, tuple(target))
 
 
 @dataclass
@@ -566,7 +572,8 @@ def run_td_strategy_race(
     last_progress_advance_t: float | None = None
     takeover_detail = None
     last_progress_seen, last_split_p = -1, -10
-    heartbeat = getattr(context, "on_race_action", None) or getattr(context, "race_recorder_action", None)
+    heartbeat = getattr(context, "on_race_action", None)
+    recording = LiveRouteActions(partial(_emit_recorder_event, context))
     reported_p, last_beat = -1, -float("inf")
     progress_splits: list[list[Any]] = []
     control_events: list[list[Any]] = []
@@ -592,13 +599,13 @@ def run_td_strategy_race(
     stop_status = "max_duration"
     stop_reason = "max_duration_exceeded"
 
-    def _rec_event(t_ms: int, p: int, op: str, nitro_pct: int, src: str, tag: str) -> None:
+    def _rec_event(t_ms: int, p: int, op: str, nitro_pct: int, src: str, tag: str, target=None) -> None:
         nonlocal reported_p
         if op in _RECORDER_OP_MAP and callable(getattr(context, "race_recorder_action", None)):
             reported_p = max(reported_p, p)
         if len(control_events) < 160:
             control_events.append([t_ms, p, op, nitro_pct, src, tag[:24]])
-        _emit_recorder_event(context, op, p)
+        recording.record(t_ms, p, op, target)
 
     tracker = reader.progress_tracker if isinstance(reader, TDHudReader) else None
     original = tracker.reader if tracker is not None and isinstance(tracker.reader, TDProgressReader) else None
@@ -719,13 +726,9 @@ def run_td_strategy_race(
                     progress_splits.append([race_t_ms, cur_p, nitro_pct, stage_code])
                     last_split_p = cur_p
 
-                if (
-                    smart_drive_fallback
-                    and controller.doc is not None
-                    and not controller.smart_drive_takeover_active
-                    and last_progress_advance_t is not None
-                    and (now - last_progress_advance_t) >= progress_stall_fallback_s
-                ):
+                if (smart_drive_fallback and controller.doc is not None and not controller.smart_drive_takeover_active
+                        and last_progress_advance_t is not None
+                        and (now - last_progress_advance_t) >= progress_stall_fallback_s):
                     controller.activate_smart_drive_takeover()
                     takeover_detail = dict(
                         tick=ticks, race_ms=race_t_ms,
@@ -811,11 +814,11 @@ def run_td_strategy_race(
                     else ("G" if "aerial" in str(cmd.source) else "S")
                 )
                 tag = ",".join(str(r) for r in cmd.reasons[:2]) if cmd.reasons else ""
-                if cmd.drift_cmd == "hold" and not prev_drift:
+                if actuator.drift_held and not prev_drift:
                     _rec_event(race_t_ms, cur_p, "D+", nitro_pct, src_code, tag)
-                elif cmd.drift_cmd == "release" and prev_drift:
+                elif prev_drift and not actuator.drift_held:
                     _rec_event(race_t_ms, cur_p, "D-", nitro_pct, src_code, tag)
-                elif cmd.drift_cmd == "double_tap_360":
+                if cmd.drift_cmd == "double_tap_360":
                     _rec_event(race_t_ms, cur_p, "36", nitro_pct, src_code, tag)
                 elif cmd.drift_cmd == "tap_cut":
                     _rec_event(race_t_ms, cur_p, "TC", nitro_pct, src_code, tag)
@@ -828,7 +831,7 @@ def run_td_strategy_race(
                 elif cmd.route_cmd == "swipe_right":
                     _rec_event(race_t_ms, cur_p, "RR", nitro_pct, src_code, tag)
                 elif cmd.route_cmd == "tap" and cmd.route_target is not None:
-                    _rec_event(race_t_ms, cur_p, "RT", nitro_pct, src_code, tag)
+                    _rec_event(race_t_ms, cur_p, "RT", nitro_pct, src_code, tag, cmd.route_target)
                 if (callable(heartbeat) and reading.progress_accepted_now and reported_p < cur_p == last_progress_seen
                         and (at := monotonic()) - last_beat >= .25):
                     reported_p, last_beat = cur_p, at
@@ -851,6 +854,7 @@ def run_td_strategy_race(
             else:
                 # Unknown screen (loading or transition)
                 actuator.release_all()
+                recording.release(round((now - (race_start_t or t0)) * 1000))
                 controller.note_route_gap(elapsed)
                 if retry is not None:
                     retry.reset()
@@ -926,6 +930,8 @@ def run_td_strategy_race(
         if original is not None:
             tracker.reader = original
         actuator.release_all()
+        if recording.down is not None:
+            recording.release(round((monotonic() - (race_start_t or t0)) * 1000))
 
     phase("result_confirmed" if stop_status == "finished_race" else
           "unknown" if stop_status in ("max_duration", "start_timeout", "unconfirmed") else "interrupted")

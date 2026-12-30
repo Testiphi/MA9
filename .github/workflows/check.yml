@@ -25,6 +25,9 @@ on:
       - "**.py"
   workflow_dispatch:
 
+env:
+  PYTHONPATH: agent:tools:.
+
 jobs:
   resource:
     runs-on: ubuntu-latest
@@ -45,10 +48,14 @@ jobs:
           npm ci
           npm run check
 
-      - name: Install maafw
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r agent/requirements.txt
+          python -m pip install -r agent/requirements-dev.txt pytest onnxruntime
 
       - name: Prepare pinned PP-OCRv5 assets for Android host tests
         run: |
@@ -60,12 +67,11 @@ jobs:
 
       - name: Validate JSON Schema
         run: |
-          python -m pip install jsonschema==4.26.0 referencing==0.37.0
           python tools/validate_schema.py --schema-dir deps/tools --resource-dirs assets/resource --exclude-dirs assets/resource/announcement --interface-files assets/interface.json
 
       - name: Test offline tooling
         env:
-          PYTHONPATH: .:agent:agent/tests
+          PYTHONPATH: agent:tools:.:agent/tests
         run: python -m unittest discover -s tools/tests -v
 
   android-py310:
@@ -73,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MA9_REQUIRE_PY310: "1"
-      PYTHONPATH: .:agent:agent/tests
+      PYTHONPATH: agent:tools:.:agent/tests
     steps:
       - uses: actions/checkout@v4
 
@@ -85,7 +91,7 @@ jobs:
       - name: Install Android Python 3.10 runtime mirror
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r agent/requirements-android-py310.txt
+          python -m pip install -r agent/requirements-android-py310.txt pytest Pillow PyYAML
           python -c "import sys, numpy, cv2; assert sys.version_info[:2] == (3, 10); assert numpy.__version__ == '1.26.2'; print(sys.version, 'numpy=' + numpy.__version__, 'cv2=' + cv2.__version__)"
 
       - name: Prepare pinned OCR assets for dashboard diagnostics

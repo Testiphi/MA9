@@ -74,6 +74,36 @@ class RecordedAction:
     source: str = "algo_recorded"
 
 
+class LiveRouteActions:
+    """Hold back overlapping actions until the brake is released, preserving DOWN order."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.down = None
+        self.pending = []
+
+    def record(self, ms, progress, op, target=None):
+        if op == "D+":
+            self.release(ms)
+            self.down = ms, progress
+        elif op == "D-":
+            self.release(ms)
+        elif self.down is None:
+            self.emit(op, progress, target=target)
+        elif len(self.pending) < MAX_ACTIONS:
+            self.pending.append((op, progress, target))
+
+    def release(self, ms):
+        if self.down is None:
+            return
+        start, progress = self.down
+        self.down = None
+        self.emit("D+", progress, duration_ms=max(100, min(8000, ms - start)))
+        for op, p, target in self.pending:
+            self.emit(op, p, target=target)
+        self.pending.clear()
+
+
 def _parse_event(item: RecordedAction | Mapping[str, Any]) -> RecordedAction:
     if isinstance(item, RecordedAction):
         raw_action = item.action
@@ -83,8 +113,8 @@ def _parse_event(item: RecordedAction | Mapping[str, Any]) -> RecordedAction:
         raw_action = str(item.get("action") or item.get("op") or "").strip().lower()
         prog = item.get("progress")
         ms = item.get("elapsed_ms", item.get("ms", 0.0))
-        dur = item.get("duration_ms", 0.0)
-        tgt = item.get("target")
+        dur = item.get("duration_ms", item.get("max_duration_ms", 0.0))
+        tgt = item.get("target", item.get("xy"))
         source = item.get("source", "algo_recorded")
     else:
         raise ValueError("recorded event must be RecordedAction or mapping")
@@ -125,9 +155,13 @@ def normalize_recorded_actions(
     dedup_ms: float = 120.0,
 ) -> list[RecordedAction]:
     """Clamp progress to monotonic 0..100, deduplicate jitter, and cap to ``MAX_ACTIONS``."""
-    if not events:
+    parsed = []
+    for ev in events:
+        if isinstance(ev, Mapping) and "action" in ev and not str(ev["action"]).strip() and not ev.get("op"):
+            continue  # Pre-fix progress heartbeat.
+        parsed.append(_parse_event(ev))
+    if not parsed:
         raise ValueError("recorded route cannot be empty")
-    parsed = [_parse_event(ev) for ev in events]
     if len({ev.source for ev in parsed}) != 1:
         raise ValueError("mixed recording sources")
     parsed.sort(key=lambda e: (e.elapsed_ms, e.progress))
@@ -207,7 +241,7 @@ def record_to_strategy_v2_share(
             "action": ev.action,
         }
         if ev.duration_ms > 0 and ev.action == "hold_drift":
-            act["max_duration_ms"] = int(round(ev.duration_ms))
+            act["max_duration_ms"] = max(100, min(8000, round(ev.duration_ms)))
         if ev.action == "nitro_pair" and ev.source == "human_sampled" and ev.duration_ms:
             act["pair_delay_ms"] = int(round(ev.duration_ms))
         if ev.target:

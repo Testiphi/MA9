@@ -5,8 +5,6 @@ import re
 from collections.abc import Mapping
 
 from .screen_evidence import Evidence, center, compact, confidence, merged, only
-from .viewport import infer_row_bounds, layout_of_frame, try_to_height_720p
-
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
 PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
@@ -27,6 +25,11 @@ CHANNEL_CONSENT_PAUSE_PROMPT = "检测到渠道登录或协议确认页，请手
 _SHADE_CONTROLS = ("WLAN", "蓝牙", "飞行模式", "自动旋转|方向锁定", "位置信息|定位服务",
                    "移动数据", "手电筒", "免打扰", "个人热点", "护眼模式")
 _CHANNEL = re.compile("渠道|第三方|SDK|灵犀互娱|九游|华为|小米|OPPO|VIVO|应用宝|微信|QQ|游戏中心|[账帐][号户]")
+
+
+def _viewport():
+    from . import viewport  # Pure-data semantic validation only needs the regexes.
+    return viewport
 
 
 def _overlay_text(source):
@@ -54,7 +57,7 @@ def detect_channel_or_consent_gate(texts_or_evidence) -> bool:
 def spend_text(rows, *, frame=None):
     """Group touching words on one baseline. Retain every individual veto."""
     rows = list(rows)
-    mw, mh = infer_row_bounds(rows, frame)
+    mw, mh = _viewport().infer_row_bounds(rows, frame)
     lines, unknown, fragments = [], [], []
     standalone_buy = False
     for row in rows:
@@ -95,8 +98,8 @@ def spend_text(rows, *, frame=None):
 def store_grid(rows, *, frame=None):
     """Store navigation rail remains visible even if icon-only prices fail OCR."""
     rows = list(rows)
-    mw, mh = infer_row_bounds(rows, frame)
-    layout = layout_of_frame(frame)
+    mw, mh = _viewport().infer_row_bounds(rows, frame)
+    layout = _viewport().layout_of_frame(frame)
     x_limit = layout.x_to_canvas(265, "left")
     labels = {"限时商品包", "卡牌包", "外观自定义", "传奇商店", "每日超能包",
               "限时钜惠", "专享特惠", "新手专属", "热销", "货币"}
@@ -116,7 +119,7 @@ def event_menu_warning(frame, rows):
 def price_near(rows, row, *, frame=None):
     """Do not discard even a weak badge-shaped symbol next to a number."""
     rows = list(rows)
-    mw, mh = infer_row_bounds(rows, frame)
+    mw, mh = _viewport().infer_row_bounds(rows, frame)
     pt = center(row.get("box"), max_width=mw, max_height=mh)
     if not pt:
         return True
@@ -178,11 +181,7 @@ def _tab_glint_pair(rows, canvas, layout, *, follow_up=False):
 
 
 def _overlapping_crest_price(rows, frame, layout):
-    """Bind a split OCR warning to the trial emblem for observation only.
-
-    Never amend spend_text or the caller's rows. A printed amount, adjacent
-    price fragments and even one extra risk must keep the ordinary veto.
-    """
+    """Observation only. Never change spend_text, rows or vetoes for amounts and adjacent risks."""
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_screen import TRIAL_TIERS
 
@@ -230,7 +229,7 @@ def reward_neighbor_reference(rows, frame, *, allow_glint=False):
     """Read-only identity of two live series beside an ended reward. Input still requires clean OCR."""
     from .mp_hub import active_pair_before_reward
     from .mp_event_screen import TRIAL_TIERS
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None:
         return None
     marks = isolated_symbols(canvas, rows) if risk_words(rows) else ()
@@ -264,7 +263,7 @@ def _trial_badge_stars(rows, frame, token, hub):
     from .mp_event_pool import Event
     from .mp_hub import upper_entry
 
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None or compact(token.get("text")) != "¥" or not 0 < confidence(token) < .8:
         return False
     dy_mid = layout.extra_height // 2
@@ -383,7 +382,7 @@ def trial_star_tops(canvas, cx, dy_mid, *, single=False):
 
 def hub_price_recheck(rows, frame, *, paired_only=False):
     """Permit a fresh observation only. No price is removed from the input guard."""
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None:
         return False
     mw, mh = canvas.shape[1], canvas.shape[0]
@@ -457,7 +456,7 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
 
 def vehicle_risk_rows(rows, frame, *, bgr=True):
     """Explain only a weak, isolated symbol matching multiple shields on a verified stats panel."""
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     suspects = [r for r in rows if compact(r.get("text")) in ("¥", "£", "$", "€")
                 and 0 <= confidence(r, 1) < .45]
     if len(suspects) != 1 or canvas is None:
@@ -518,7 +517,7 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
 def risk_record(rows, action, target, *, frame=None):
     """Diagnostic only. A clean screen never grants an action."""
     rows = list(rows)
-    mw, mh = infer_row_bounds(rows, frame)
+    mw, mh = _viewport().infer_row_bounds(rows, frame)
     text = spend_text(rows, frame=frame)
     return dict(page=dict(cues=SPEND.findall(text), store=store_grid(rows, frame=frame),
                           system_shade_overlay=detect_system_shade_overlay(rows),
@@ -572,7 +571,7 @@ def filter_brand_art(rows, frame, *, bgr=True):
 
 def vehicle_art(rows, frame, *, bgr=True):
     """Only discount unpaired blue paint on a verified five-card information panel."""
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None:
         return False
     mw, mh = canvas.shape[1], canvas.shape[0]
@@ -744,7 +743,7 @@ def untrusted_risk(raw, reliable):
 
 def garage_logo_rows(rows, frame):
     """Recognize two red diagonal strokes on the blue miniature above a card title."""
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None:
         return rows
     mw, mh = canvas.shape[1], canvas.shape[0]
@@ -800,7 +799,7 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
             return [r for r in rows if not any(r is part for part in parts)]
     if frame is None or not any(re.search("[元円]", str(w.get("text", ""))) for w in rows):
         return rows
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None or canvas.shape[:2] != frame.shape[:2]:
         return rows
     bgr_canvas = canvas if bgr else canvas[:, :, ::-1]
@@ -857,7 +856,7 @@ def auto_claim_footnote_rows(rows, frame, *, bgr=True):
     """Exclude only the static non-pass auto-claim footnote on verified daily event hubs."""
     if frame is None or not any("在活动期间购买至尊通行证" in compact(w.get("text")) for w in rows):
         return rows
-    canvas, layout = try_to_height_720p(frame)
+    canvas, layout = _viewport().try_to_height_720p(frame)
     if canvas is None or canvas.shape[:2] != frame.shape[:2]:
         return rows
     bgr_canvas = canvas if bgr else canvas[:, :, ::-1]

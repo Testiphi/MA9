@@ -1,10 +1,8 @@
-"""Android Chaquopy helper endpoints for local dashboard WebView, rule hot-update, and 8-channel binding.
-
-Kept separate from ``android_host.py`` so every module stays crisp, well under line caps,
-and 100% ``maa``-free for Android Python 3.10 runtime.
-"""
+"""Android Chaquopy endpoints for the dashboard, rule updates, recording and channel binding."""
 from __future__ import annotations
 
+from collections import OrderedDict
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -21,14 +19,9 @@ from .engine.resource_updater import (
     save_rule_update_url,
 )
 from .engine import route_share as routes
-from .engine.route_share import (
-    KIND_DAILY_LOOT,
-    KIND_STRATEGY_V2,
-    export_current_route_share,
-    import_route_share,
-    reset_route_overrides,
-    route_override_status,
-)
+from .engine.route_share import (KIND_DAILY_LOOT, KIND_STRATEGY_V2, export_current_route_share,
+                                 reset_route_overrides, route_override_status)
+from .resource_pack import import_route_share, refresh_route_overrides
 from .game_client import CHANNEL_BY_PACKAGE, CLIENTS
 from .status_server import latest_snapshot, start_server
 from .webhook_notifier import (
@@ -374,6 +367,34 @@ def start_human_route_companion(bundle_root, data_root, city="", track="", on_pr
                                on_progress=on_progress, read_lines=read_lines)
 
 
+# The legacy JVM recorder only echoes (progress, action, duration_ms). For an instantaneous
+# tap its unused duration slot carries a process-local reference, bounded to the JVM limit.
+_TAP_IDS = count()
+_TAP_LOCK = threading.Lock()
+_TAPS = OrderedDict()
+
+
+def _legacy_tap(track, progress, target):
+    with _TAP_LOCK:
+        key = 1 + next(_TAP_IDS) % 15_000
+        _TAPS[key] = (track, progress, target)
+        if len(_TAPS) > 400:  # Two full recordings, including an asynchronous export.
+            _TAPS.popitem(last=False)
+        return key
+
+
+def _restore_taps(track, events):
+    with _TAP_LOCK:
+        for row in events:
+            if (not isinstance(row, dict) or row.get("action") != "tap" or "target" in row
+                    or row.get("source", "algo_recorded") != "algo_recorded"):
+                continue
+            key = row.get("duration_ms")
+            tap = _TAPS.get(key) if type(key) is int else None
+            if tap and tap[:2] == (track, row.get("progress")):
+                row.update(target=tap[2], duration_ms=0)
+
+
 def encode_recorded_route_share_json(
     city: str,
     track: str,
@@ -392,6 +413,7 @@ def encode_recorded_route_share_json(
         events = json.loads(str(events_json or "[]"))
         if not isinstance(events, list):
             raise ValueError("events_json must be a JSON array")
+        _restore_taps((city, track), events)
         meta = dict(title=title, car_tag=car_tag, lap_time_ms=lap_time_ms, display_name=display_name)
         if kind == KIND_DAILY_LOOT:
             res = record_to_daily_loot_share(city, track, int(event_id), events, **meta)
@@ -519,6 +541,8 @@ def bind_bridge_runtime_hooks(
     pilot_task_ids: Sequence[str],
 ) -> None:
     """Attach optional foreground inspection and input readiness hooks to the Android context."""
+    if getattr(session, "storage", None) is not None:
+        refresh_route_overrides(session.storage.bundle_root, session.storage.data_root)
     ctx = session.context
     if callable(getattr(bridge_obj, "isInputReady", None)):
         ctx.input_ready_fn = lambda: bool(bridge_obj.isInputReady())
@@ -526,6 +550,7 @@ def bind_bridge_runtime_hooks(
         ctx.suspended_seconds_fn = lambda: max(0.0, float(bridge_obj.getSuspendedMillis()) / 1000.0)
     notify = getattr(bridge_obj, "onRaceInFlight", None)
     recorder = getattr(bridge_obj, "onRaceStart", None)
+    race_track = None
     if callable(notify):
         active = False
 
@@ -541,6 +566,8 @@ def bind_bridge_runtime_hooks(
         ctx.race_in_flight = race_state
     if callable(recorder) or callable(notify):
         def start(city, track):
+            nonlocal race_track
+            race_track = (str(city), str(track))
             if callable(notify):
                 race_state(True)
             if callable(recorder):
@@ -548,8 +575,20 @@ def bind_bridge_runtime_hooks(
 
         ctx.race_recorder_start = start
     if callable(getattr(bridge_obj, "onRaceAction", None)):
-        ctx.race_recorder_action = lambda progress, action, duration_ms=0: bridge_obj.onRaceAction(
-            int(progress), str(action), int(duration_ms)
-        )
+        def record_action(progress, action, duration_ms=0, target=None):
+            if not action:
+                return
+            args = int(progress), str(action), int(duration_ms)
+            if action != "tap":
+                bridge_obj.onRaceAction(*args)
+            elif target is not None:
+                try:
+                    bridge_obj.onRaceAction(*args, *target)
+                except TypeError:
+                    if race_track:
+                        key = _legacy_tap(race_track, args[0], tuple(target))
+                        bridge_obj.onRaceAction(args[0], "tap", key)
+
+        ctx.race_recorder_action = record_action
     if task_id in pilot_task_ids and callable(getattr(bridge_obj, "inspectCurrentGame", None)):
         ctx.daily_game_port = SimpleNamespace(inspect=lambda: str(bridge_obj.inspectCurrentGame()))

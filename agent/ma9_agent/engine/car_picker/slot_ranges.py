@@ -171,7 +171,7 @@ def _slot_identity_keys(cand: CarCandidate) -> tuple[str, ...]:
     keys: list[str] = []
     for raw in (cand.vehicle_id, cand.title):
         if raw:
-            cleaned = re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", raw).casefold())
+            cleaned = re.sub(r"[\W_]", "", unicodedata.normalize("NFKD", raw).casefold())
             if cleaned:
                 keys.append(cleaned)
     return tuple(dict.fromkeys(keys))
