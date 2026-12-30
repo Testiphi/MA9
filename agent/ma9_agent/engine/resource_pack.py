@@ -24,7 +24,8 @@ FORBIDDEN_EXTENSIONS: frozenset[str] = frozenset({
 })
 FORBIDDEN_PATHS = frozenset({"data/generated/user_garage_catalog_overlay.json",
                              "data/generated/telemetry.json", "config/telemetry.json"})
-ROUTE_PATHS = frozenset({"data/sources/daily_loot_rules.json", "data/generated/all_261_strategies_v2.json",
+HUNT_RULES = "data/sources/hunt_rules.json"
+ROUTE_PATHS = frozenset({HUNT_RULES, "data/sources/daily_loot_rules.json", "data/generated/all_261_strategies_v2.json",
                          "data/generated/gauntlet_strategies_v2.json", "data/generated/multiplayer_strategies_v2.json"})
 FORBIDDEN_JSON_KEYS: frozenset[str] = frozenset({
     "__class__", "python", "exec", "eval", "subprocess", "command_line", "shell_cmd",
@@ -142,11 +143,13 @@ def _validate_mp_reward_pools_schema(doc: Mapping[str, Any]) -> None:
 
 def _validate_json_bytes(norm: str, data: bytes) -> None:
     try:
-        text = data.decode("utf-8")
-        doc = json.loads(text)
+        doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"invalid UTF-8 JSON in {norm}: {type(exc).__name__}") from exc
-    if not isinstance(doc, dict) or not doc:
+    if norm == HUNT_RULES:
+        if not isinstance(doc, (dict, list)):
+            raise ValueError("hunt_rules must be a JSON object or list")
+    elif not isinstance(doc, dict) or not doc:
         raise ValueError(f"JSON root must be a non-empty object: {norm}")
     _scan_forbidden_keys(doc)
     name = PurePosixPath(norm).name
@@ -581,12 +584,8 @@ class ResourceResolver:
         return ResourceImageDir(self, "resource/image", tag)
 
 
-def resolve_resource(
-    rel_path: str | Path,
-    *,
-    bundle_root: str | Path,
-    data_root: str | Path | None = None,
-) -> Path:
+def resolve_resource(rel_path: str | Path, *, bundle_root: str | Path,
+                     data_root: str | Path | None = None) -> Path:
     """Convenience functional entrypoint wrapping ``ResourceResolver.resolve_resource``."""
     return ResourceResolver(bundle_root, data_root).resolve_resource(rel_path)
 

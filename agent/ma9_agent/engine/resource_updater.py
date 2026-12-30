@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+from http.client import HTTPException
 import ipaddress
 import json
 import os
@@ -43,6 +44,7 @@ from .resource_pack import (
 
 RULE_UPDATE_CONFIG_REL = "config/rule_update.json"
 DEFAULT_RULE_MANIFEST_URL = "https://racepick.cn/ma9-rules/latest.json"
+BACKUP_RULE_MANIFEST_URL = "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/latest.json"
 MAX_MANIFEST_FETCH_BYTES = 256 * 1024
 MAX_ARCHIVE_FETCH_BYTES = 32 * 1024 * 1024
 MAX_ZIP_TOTAL_UNCOMPRESSED = 48 * 1024 * 1024
@@ -277,6 +279,9 @@ def _record_update_meta(root: Path, *, source: str, etag: str | None = None, eta
     if etag and etag_url:
         cfg["etag"] = etag
         cfg["etag_url"] = etag_url
+    else:
+        cfg.pop("etag", None)
+        cfg.pop("etag_url", None)
     _write_settings_raw(root, cfg)
 
 
@@ -509,9 +514,11 @@ def pull_online_override_pack(
     root = Path(data_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     cfg = _read_settings_raw(root)
-    target_url = str(url or "").strip() or str(cfg.get("mirror_url") or "").strip() or DEFAULT_RULE_MANIFEST_URL
+    custom = str(url or "").strip() or str(cfg.get("mirror_url") or "").strip()
+    sources = (custom,) if custom else (DEFAULT_RULE_MANIFEST_URL, BACKUP_RULE_MANIFEST_URL)
     fetcher = fetch_fn or _default_https_fetch
-    try:
+
+    def pull(target_url):
         clean_url = validate_https_rule_url(target_url)
         cur = override_status(root)
         cached_etag = (
@@ -520,16 +527,19 @@ def pull_online_override_pack(
             else None
         )
         code, new_etag, body = fetcher(
-            clean_url, etag=cached_etag, max_bytes=MAX_ARCHIVE_FETCH_BYTES, timeout=timeout
+            clean_url, etag=cached_etag, max_bytes=MAX_ARCHIVE_FETCH_BYTES if custom else MAX_MANIFEST_FETCH_BYTES,
+            timeout=timeout
         )
-        if code == 304:
+        if code == 304 and cached_etag:
             return {
                 "ok": True,
                 "updated": False,
                 "message_zh": f"规则已是最新（{cur.get('pack_version', 'builtin')}）",
                 "status": rule_pack_panel_status(root),
             }
-        if body[:4] in (_MA9P_MAGIC, _ZIP_MAGIC):
+        if code != 200:
+            raise ValueError(f"规则源响应异常 HTTP {code}")
+        if custom and body[:4] in (_MA9P_MAGIC, _ZIP_MAGIC):
             panel = import_local_override_pack(
                 body,
                 root,
@@ -549,29 +559,22 @@ def pull_online_override_pack(
         manifest_doc = json.loads(body.decode("utf-8"))
         if not isinstance(manifest_doc, Mapping):
             raise ValueError("规则清单格式无效")
-        return _install_from_remote_manifest(
-            manifest_doc,
-            root,
-            fetcher=fetcher,
-            timeout=timeout,
-            etag=new_etag,
-            manifest_url=clean_url,
-            bundle_root=Path(bundle_root) if bundle_root is not None else None,
-            app_version=app_version,
-        )
-    except (OSError, URLError, ValueError, KeyError, zipfile.BadZipFile) as exc:
-        log("PKG", 2, "online_update_skipped", error=type(exc).__name__, reason=str(exc)[:100])
-        reason = str(exc) if isinstance(exc, ValueError) else "网络暂不可达，继续使用本地规则"
-        return {
-            "ok": False,
-            "updated": False,
-            "message_zh": reason[:48],
-            "status": rule_pack_panel_status(root),
-        }
+        return _install_from_remote_manifest(manifest_doc, root, fetcher=fetcher, timeout=timeout,
+                                             etag=new_etag, manifest_url=clean_url, app_version=app_version,
+                                             bundle_root=Path(bundle_root) if bundle_root is not None else None)
+
+    for source in sources:
+        try:
+            return pull(source)
+        except (OSError, URLError, HTTPException, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            log("PKG", 2, "online_update_skipped", error=type(exc).__name__, reason=str(exc)[:100])
+            reason = str(exc) if isinstance(exc, ValueError) else "网络暂不可达，继续使用本地规则"
+    return {"ok": False, "updated": False, "message_zh": reason[:48], "status": rule_pack_panel_status(root)}
 
 
 __all__ = [
     "DEFAULT_RULE_MANIFEST_URL",
+    "BACKUP_RULE_MANIFEST_URL",
     "RULE_UPDATE_CONFIG_REL",
     "extract_verified_zip_entries",
     "import_local_override_pack",

@@ -8,24 +8,12 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from .chart_spec import (
-    Budget,
-    Chart,
-    ChartError,
-    Decision,
-    Fail,
-    Finish,
-    Go,
-    Handler,
-    Interrupt,
-    Outcome,
-    Press,
-    State,
-    Wait,
-)
+from .chart_spec import (Budget, Chart, ChartError, Decision, Fail, Finish, Go, Handler,
+                         Interrupt, Outcome, Press, State, Wait)
 from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
+from .observer import DimScreenPause
 from .purse import Purse, verified_cost
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, midnight_wait_seconds, storage_failed
 from .solo_finish import SoloFinish
@@ -142,7 +130,7 @@ def _state_handler(state: State, now: Sighting):
 
 class Engine:
     STRAY_FRAMES = 3
-    COOLDOWN = .42       # Short transition pause. A repeated action still needs new evidence.
+    COOLDOWN = .24       # Short transition pause. A repeated action still needs new evidence.
     REPEAT_GAP = 1.25
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
     GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.
@@ -170,6 +158,8 @@ class Engine:
                 if self.gateway.observer.shows(self.chart.taken):
                     self.journal("account_in_use", instead_of=outcome.result)
                     outcome = Outcome("failed", "account_in_use", outcome.state, Fault.SESSION)
+            except DimScreenPause as exc:
+                return self._dim_pause(exc)
             except Stopped:
                 outcome = Outcome("stopped", "stopped", outcome.state)
             except (RuntimeError, OSError) as exc:
@@ -196,6 +186,8 @@ class Engine:
                                          self._name, Fault.START_UNKNOWN))
         try:
             return self._loop(run, self._name)
+        except DimScreenPause as exc:
+            return self._dim_pause(exc)
         except Stopped:
             return self._end(Outcome("stopped", "stopped", self._name))
         except FaultError as exc:
@@ -228,6 +220,10 @@ class Engine:
                 ledger.cancel_unarmed("run_ended")
             except LedgerError:
                 pass  # Reopening the ledger cancels an unarmed entry anyway.
+
+    def _dim_pause(self, exc: DimScreenPause) -> Outcome:
+        self.journal("input_suspended", reason="dim_screen", message=exc.reason)
+        return self._end(Outcome("failed", exc.reason, self._name, exc.fault))
 
     def _end(self, outcome: Outcome) -> Outcome:
         obs = self.gateway.observer
