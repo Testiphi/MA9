@@ -12,7 +12,6 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-MODELS = r"E:\hzz\work\MA9\assets\resource\model\ocr"
 VISION = {
     "screen_evidence.py", "screen_risk.py", "viewport.py", "engine/evidence.py",
     "engine/observer.py", "engine/menu_evidence.py", "engine/page_rois.py",
@@ -385,11 +384,15 @@ def replay(repo, command):
         prefix = argv[:4]
     if len(argv) <= len(prefix) or not re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", Path(argv[len(prefix)]).stem.lower()):
         raise ValueError("--onnx-cmd must invoke Python (directly or via conda run -n ENV)")
-    env = dict(os.environ, MA9_OCR_MODELS=MODELS, PYTHONNOUSERSITE="1")
-    probe = ("import pathlib,sys\nif pathlib.Path(sys.prefix).name.lower() != 'myenv': import onnxruntime")
-    result = subprocess.run([*argv[:len(prefix)+1], "-I", "-c", probe], cwd=repo, env=env, capture_output=True)
+    models = repo / "assets/resource/model/ocr"
+    env = os.environ.copy()
+    if models.is_dir() or not env.get("MA9_OCR_MODELS"):
+        env["MA9_OCR_MODELS"] = str(models)
+    # Honor the replay's explicit dependency path, excluding the implicit working directory.
+    probe = "import sys\nsys.path[:] = [p for p in sys.path if p]\nimport onnxruntime"
+    result = subprocess.run([*argv[:len(prefix)+1], "-c", probe], cwd=repo, env=env, capture_output=True)
     if result.returncode:
-        raise ValueError("ONNX requires myenv or importable onnxruntime")
+        raise ValueError("ONNX requires importable onnxruntime in the target Python environment")
     result = subprocess.run(command if windows else argv, cwd=repo, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout.decode(errors="replace")).strip()

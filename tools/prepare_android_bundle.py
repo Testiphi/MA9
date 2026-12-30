@@ -171,7 +171,9 @@ def stage_android_bundle(
     py_count = 0
     py_bytes = 0
     for src_file in sorted(py_src.rglob("*.py")):
-        if "__pycache__" in src_file.parts:
+        # Both desktop actions import duel_slot_test and have no Android entry point.
+        if ("__pycache__" in src_file.parts or src_file.name.endswith("_test.py")
+                or src_file.relative_to(py_src).as_posix() in {"duel_slot_verify.py", "duel_zone_session.py"}):
             continue
         rel = src_file.relative_to(py_src)
         py_bytes += _sync_file(src_file, py_dst / rel, expected_py, sync_stats)

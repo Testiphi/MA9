@@ -257,18 +257,19 @@ def main() -> None:
     parser.add_argument("--card", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
                         help="optional manual card override; list mode auto-detects all complete cards")
     parser.add_argument("--adb", type=Path, help="ADB executable; overrides local config and MA9_ADB_PATH")
-    parser.add_argument("--address", help="ADB device address; overrides local config and MA9_ADB_ADDRESS")
+    parser.add_argument("--address", default=os.getenv("MA9_ADB_ADDRESS"))
     parser.add_argument("--output", type=Path, help="write UTF-8 JSON to this path instead of stdout")
     parser.add_argument("--annotate-dir", type=Path, help="save list screenshots with detected card boxes")
     args = parser.parse_args()
+    if not (args.address or "").strip():
+        parser.error("pass --address or set MA9_ADB_ADDRESS")
     root = Path(__file__).resolve().parents[1]
     local_config_path = root / "debug/vehicle_scan_env.json"
     local_config = json.loads(local_config_path.read_text(encoding="utf-8")) if local_config_path.is_file() else {}
     adb_value = args.adb or os.environ.get("MA9_ADB_PATH") or local_config.get("adb_path") or shutil.which("adb")
     if not adb_value or not Path(adb_value).is_file():
         parser.error("ADB not found; set --adb, MA9_ADB_PATH, or debug/vehicle_scan_env.json")
-    address = args.address or os.environ.get("MA9_ADB_ADDRESS") or local_config.get("address", "127.0.0.1:16384")
-    tasker = make_tasker(root / "assets/resource", Path(adb_value), address)
+    tasker = make_tasker(root / "assets/resource", Path(adb_value), args.address)
     catalog = json.loads((root / "data/generated/vehicle_catalog.json").read_text(encoding="utf-8"))["vehicles"]
     reports = []
     for index, path in enumerate(args.image, start=1):

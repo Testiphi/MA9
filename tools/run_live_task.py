@@ -31,9 +31,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("entry")
     parser.add_argument("--adb", type=Path, default=Path(os.environ.get("MA9_ADB_PATH", "adb")))
-    parser.add_argument("--address", default="127.0.0.1:16384")
+    parser.add_argument("--address", default=os.getenv("MA9_ADB_ADDRESS"))
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
+    if not (args.address or "").strip():
+        parser.error("pass --address or set MA9_ADB_ADDRESS")
 
     debug = ROOT / "debug"
     debug.mkdir(exist_ok=True)

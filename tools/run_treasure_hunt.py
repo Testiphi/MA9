@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 from pathlib import Path
 import sys
@@ -28,11 +29,13 @@ from ma9_agent.treasure_hunt import TreasureHuntSession
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--adb", help="Path to adb.exe (auto-detected if omitted)")
-    p.add_argument("--address", default="127.0.0.1:16384")
+    p.add_argument("--address", default=os.getenv("MA9_ADB_ADDRESS"))
     p.add_argument("--mode", choices=["inspect", "run"], default="run")
     p.add_argument("--toss-target", type=int, default=3, help="Daily coin toss target (default: 3)")
     p.add_argument("--no-shop-free", action="store_true", help="Skip checking Shop daily free random coin")
     args = p.parse_args()
+    if not (args.address or "").strip():
+        p.error("pass --address or set MA9_ADB_ADDRESS")
 
     ctrl = desktop_controller(args.adb, args.address)
     if not ctrl.post_connection().wait().succeeded:

@@ -8,14 +8,27 @@ from .currency_guard import has_blue_token_pixels
 from .duel_map_screen import read_defense_overview
 from .gauntlet_budget import game_day
 from .gauntlet_controls import _pending_prompt, _rows, center, credible, nearby, race_button_lit
-from .gauntlet_guard import Halt, compact, require_clear
+from .gauntlet_guard import Halt, Sample, compact, require_clear
+from .viewport import REF_HEIGHT, REF_WIDTH, action_layout, layout_of_frame
+
+
+def _area(frame, x, y, w, h, anchor="right", vertical="bottom"):
+    layout = action_layout(frame)
+    if not layout:
+        raise Halt("invalid_frame")
+    return layout.roi_xywh_to_canvas((x, y, w, h), anchor, v_anchor=vertical)
+
+
+def _crop(frame, x, y, w, h, vertical="top"):
+    x, y, w, h = _area(frame, x, y, w, h, vertical=vertical)
+    return frame[y:y+h, x:x+w]
 
 
 def _label(sample, roi, text):
     rows = _rows(sample, roi)
     if len(rows) != 1 or not credible(rows[0]) or compact(rows[0]["text"]) != text:
         raise Halt("race_button_unverified")
-    return center(rows[0])
+    return center(rows[0], frame=sample.frame)
 
 
 def _defense_button(frame, point):
@@ -46,20 +59,38 @@ def ranked_slot(sample, strategy_data, expected_tracks, *, io=None):
     from .mea_map_layout import parse_ma9_gauntlet_screen
 
     require_clear(sample, allow_close_x=False)
-    if sample.frame.shape != (720, 1280, 3) or _pending_prompt(sample.words):
+    vp = action_layout(sample.frame)
+    if not vp or _pending_prompt(sample.words):
         return None
     for label, roi in (("防御", (55,72,82,70)), ("离开", (1050,70,190,75)),
                        ("自动选车", (64,618,262,74)), ("开始", (990,618,250,74))):
-        hits = _rows(sample, roi)
+        horizontal = "left" if label in ("防御", "自动选车") else "right"
+        vertical = "top" if label in ("防御", "离开") else "bottom"
+        hits = _rows(sample, vp.roi_xywh_to_canvas(roi, horizontal, v_anchor=vertical))
         if len(hits)!=1 or not credible(hits[0]) or compact(hits[0]["text"])!=label:
             return None
-    layout = parse_ma9_gauntlet_screen((1280,720), sample.words, strategy_data)
+    # The map parser and button detector share a centred reference strip.
+    dx, dy = vp.point_to_canvas((0, 0), "center", "center")
+    strip = sample.frame[dy:dy+REF_HEIGHT, dx:dx+REF_WIDTH]
+    words = []
+    for row in sample.words:
+        if not center(row, frame=sample.frame):
+            return None
+        x, y, w, h = row["box"]
+        if compact(row["text"]) == "防御":
+            x, y = vp.x_from_canvas(x), vp.y_from_canvas(y)
+        else:
+            x, y = x-dx, y-dy
+        words.append(dict(row, box=[x, y, w, h]))
+    sample = Sample(strip, words, sample.blue, sample.coins)
+    size = strip.shape[1], strip.shape[0]
+    layout = parse_ma9_gauntlet_screen(size, words, strategy_data)
     if io is not None and layout.get("status")!="complete" and layout.get("layout")=="defense_cards":
         replaced = []
         extra = io.missing_map_rows(sample, layout, ranked_tracks=expected_tracks, replaced=replaced)
         if extra:
             rows = [r for r in sample.words if r not in replaced]
-            layout = parse_ma9_gauntlet_screen((1280,720), [*rows,*extra], strategy_data)
+            layout = parse_ma9_gauntlet_screen(size, [*rows,*extra], strategy_data)
     diag = layout.get("diagnostics", {})
     slot = diag.get("expanded_slot")
     anchor = diag.get("anchor") or {}
@@ -80,10 +111,11 @@ def ranked_slot(sample, strategy_data, expected_tracks, *, io=None):
     labels = _button_labels(sample.words,tuple(button["box"]))
     if not labels or len(labels)!=1 or not labels.issubset({"选择车辆","更换车辆"}):
         return None
-    cells = [dict(slot=i, expanded=i==slot, left=round(a), right=round(b)-1)
+    cells = [dict(slot=i, expanded=i==slot, left=round(a)+dx, right=round(b)+dx-1)
              for i,(a,b) in enumerate(diag["cells"],1)]
-    return dict(slot=slot, label=next(iter(labels)), box=tuple(button["box"]), cells=cells,
-                panel=dict(left=left,right=right-1))
+    x, y, w, h = button["box"]
+    return dict(slot=slot, label=next(iter(labels)), box=(x+dx, y+dy, w, h), cells=cells,
+                panel=dict(left=left+dx,right=right+dx-1))
 
 
 def open_overview(io, sample, classify, *, day, tickets):
@@ -95,11 +127,14 @@ def open_overview(io, sample, classify, *, day, tickets):
         if ((page.tickets_cur, page.tickets_max) != (tickets, 5)
                 or type(tickets) is not int or not 0 <= tickets <= 5):
             raise Halt("challenge_ticket_unverified")
-        point = _label(current, (690,650,254,68), "防御")
-        other = _label(current, (960,650,300,68), "挑战")
-        if (not nearby(point, (818,684), 12) or not nearby(other, (1115,684), 14)
+        area = _area(current.frame, 690,650,254,68)
+        project = layout_of_frame(current.frame).point_to_canvas
+        point = _label(current, area, "防御")
+        other = _label(current, _area(current.frame, 960,650,300,68), "挑战")
+        if (not nearby(point, project((818,684), "right", "bottom"), 12)
+                or not nearby(other, project((1115,684), "right", "bottom"), 14)
                 or not _defense_button(current.frame, point)
-                or has_blue_token_pixels(current.frame, (690,650,254,68))[0]):
+                or has_blue_token_pixels(current.frame, area)[0]):
             raise Halt("race_button_unverified")
         return point
 
@@ -139,15 +174,15 @@ def _matching_ticket(frame):
             return None
         return shape
 
-    b,g,r = cv2.split(frame[95:131,1116:1154])
+    b,g,r = cv2.split(_crop(frame, 1116,95,38,36))
     a = glyph((b<60)&(g>80)&(g<190)&(r>200), 383, 27)
-    b,g,r = cv2.split(frame[647:683,1116:1154])
+    b,g,r = cv2.split(_crop(frame, 1116,647,38,36,"bottom"))
     second = glyph((b<115)&(g<65)&(r<40), 313, 24)
     return a is not None and second is not None and np.mean(a == second) >= .91
 
 
 def _check_ticket(io, current):
-    rows = _rows(current, (1154,94,94,39))
+    rows = _rows(current, _area(current.frame, 1154,94,94,39, vertical="top"))
     if (len(rows)!=1 or not re.fullmatch("1?/5", compact(rows[0]["text"]))
             or not _matching_ticket(current.frame)):
         raise Halt("challenge_ticket_unverified")
@@ -155,7 +190,7 @@ def _check_ticket(io, current):
         io.check()
         # Leave a margin around the narrow red 1; a crop flush with its top
         # can lose the digit at 4x even on a steady 1/5 board.
-        zoom = cv2.resize(current.frame[94:132,1156:1236], None, fx=factor, fy=factor,
+        zoom = cv2.resize(_crop(current.frame, 1156,94,80,38), None, fx=factor, fy=factor,
                           interpolation=cv2.INTER_CUBIC)
         check = io.ocr_fn(io.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
         io.check()
@@ -171,15 +206,16 @@ def open_setup(io, sample, classify, reference, expected_tracks, *, day):
         page = _check(current, "defense_overview", classify, balance)
         if page.tickets_cur not in (None,1) or page.tickets_max not in (None,5):
             raise Halt("challenge_ticket_unverified")
-        point = _label(current, (994,632,246,65), "提升1")
-        if (not nearby(point, (1114,666), 10)
+        area = _area(current.frame, 994,632,246,65)
+        point = _label(current, area, "提升1")
+        if (not nearby(point, layout_of_frame(current.frame).point_to_canvas((1114,666), "right", "bottom"), 10)
                 or not _defense_button(current.frame, point)
-                or has_blue_token_pixels(current.frame, (994,632,246,65))[0]):
+                or has_blue_token_pixels(current.frame, area)[0]):
             raise Halt("challenge_cost_unverified")
         _check_ticket(io, current)
-        region = io.ocr_fn(io.context, current.frame, (55,165,1190,160))
+        region = io.ocr_fn(io.context, current.frame, _area(current.frame, 55,165,1190,160,"center","center"))
         io.check()
-        tracks = read_defense_overview(current.words, region, reference)
+        tracks = read_defense_overview(current.words, region, reference, frame=current.frame)
         if (not tracks or len(expected_tracks)!=5
                 or [(t["big"],t["small"]) for t in tracks["tracks"]] != expected_tracks):
             raise Halt("race_button_or_page_changed")
@@ -244,7 +280,7 @@ def leg_time(sample, classify, slot, catalog, *, previous=None):
             or page.bo5_race_index != slot["slot"]
             or page.popup or _pending_prompt(sample.words)):
         raise Halt("bo5_finish_receipt_unverified")
-    receipt = (attack_receipt if previous is not None else qualification_receipt)(sample.words)
+    receipt = (attack_receipt if previous is not None else qualification_receipt)(sample.words, frame=sample.frame)
     time = receipt.get("race_time")
     car = match_vehicle(receipt["car_words"], catalog)
     pair = tuple((receipt[k] or "").replace("櫻","樱") for k in ("city","track"))
@@ -269,7 +305,7 @@ def _clock_rows(sample, area):
     if len(rows)!=5 or any(not credible(r) or not _TIME.fullmatch(compact(r["text"]))
                            or compact(r["text"])=="00:00.000" for r in rows):
         raise Halt("bo5_finish_receipt_unverified")
-    return sorted(rows, key=lambda r: center(r)[1])
+    return sorted(rows, key=lambda r: center(r, frame=sample.frame)[1])
 
 
 def submission_target(sample, classify, tracks, old_times, new_times):
@@ -280,26 +316,29 @@ def submission_target(sample, classify, tracks, old_times, new_times):
             or len(tracks)!=5 or len(set(map(tuple, tracks)))!=5
             or len(old_times)!=5 or len(new_times)!=5 or list(old_times)==list(new_times)):
         raise Halt("bo5_finish_receipt_unverified")
-    _label(sample, (64,88,185,150), "防御结果")
-    left = _clock_rows(sample, (375,209,199,365))
-    right = _clock_rows(sample, (718,209,189,365))
+    frame = sample.frame
+    _label(sample, _area(frame, 64,88,185,150,"left","top"), "防御结果")
+    vp = layout_of_frame(frame)
+    left = _clock_rows(sample, _area(frame, 375,209,199,365,"center","center"))
+    right = _clock_rows(sample, _area(frame, 718,209,189,365,"center","center"))
     previous = None
     for (big,small), old, new, a, b in zip(tracks, old_times, new_times, left, right):
-        y = center(a)[1]
-        if (abs(center(b)[1]-y)>6 or compact(a["text"])!=old or compact(b["text"])!=new
+        y = center(a, frame=sample.frame)[1]
+        if (abs(center(b, frame=sample.frame)[1]-y)>6 or compact(a["text"])!=old or compact(b["text"])!=new
                 or previous is not None and not 42 <= y-previous <= 72):
             raise Halt("bo5_result_changed")
-        labels = sorted(_rows(sample, (564,y-21,153,42)), key=lambda r: center(r)[1])
+        labels = sorted(_rows(sample, _area(frame, 564,y-21,153,42,"center","top")), key=lambda r: center(r, frame=sample.frame)[1])
         if (len(labels)!=2 or not all(credible(r) for r in labels)
                 or [compact(r["text"]).replace("櫻","樱") for r in labels]!=[big,small]):
             raise Halt("bo5_result_changed")
         previous = y
-    keep = _label(sample, (66,620,355,98), "保持主场时间")
-    submit = _label(sample, (877,620,354,98), "提交时间")
-    if (not nearby(keep,(238,676),20) or not nearby(submit,(1056,676),20)
+    keep = _label(sample, _area(frame, 66,620,355,98,"left"), "保持主场时间")
+    submit = _label(sample, _area(frame, 877,620,354,98), "提交时间")
+    if (not nearby(keep,vp.point_to_canvas((238,676),"left","bottom"),20)
+            or not nearby(submit,vp.point_to_canvas((1056,676),"right","bottom"),20)
             or abs(keep[1]-submit[1])>5
             or not all(race_button_lit(sample.frame, p, start=False) for p in (keep,submit))
-            or has_blue_token_pixels(sample.frame,(877,620,354,98))[0]):
+            or has_blue_token_pixels(sample.frame,_area(frame, 877,620,354,98))[0]):
         raise Halt("race_button_unverified")
     return submit
 

@@ -7,9 +7,10 @@ import re
 from uuid import uuid4
 
 import cv2
-import numpy as np
 
 from .gauntlet_guard import lineup_words
+from .gauntlet_lineup_viewport import LineupViewport
+from .viewport import action_layout, full_frame_roi
 from .common_popups import classify_common_popup
 from .duel_lineup_slot import LINEUP_TITLE_ROI, SELECTION_PAGE_TITLE, observe_lineup_slot
 from .duel_slot_entry import SELECTION_PAGE_TITLE_ROI, _button_labels, _verified_rows
@@ -25,7 +26,8 @@ from .mp_control import cancellable_sleep, click, stopping
 from .track_recognizer import mp_navigation_blocked
 
 
-FULL = (0, 0, 1280, 720)
+FULL = full_frame_roi(None)  # Legacy callers use this sentinel.
+LIST_BAND = (120, 620)
 TICKET_ROI = (850, 62, 205, 86)
 _VETO = re.compile(
     r"购买|支付|充值|点券|蓝币|消耗|补票|补油|加油|礼包|确认|取消|门票|"
@@ -44,6 +46,7 @@ class AttackSlotRunner:
     def __init__(self, context, *, catalog, owned, scan_fn, capture_fn, ocr_fn,
                  sleep, max_pages, evidence_dir, position_index=None):
         self.context = context
+        self.projection = self.layout = None
         self.catalog = catalog
         self.owned = owned
         self.scan_fn = scan_fn
@@ -80,7 +83,7 @@ class AttackSlotRunner:
 
     def tap(self, x, y):
         self.check()
-        ok = click(self.context, x, y)
+        ok = click(self.projection or self.context, x, y)
         self.check()
         if not ok:
             self.block("click_failed")
@@ -91,7 +94,7 @@ class AttackSlotRunner:
             return []
         self.scan_counts["list_samples"] = self.scan_counts.get("list_samples", 0) + 1
         return [r for r in self.full_rows if len(r.get("box", ())) == 4
-                and 120 <= r["box"][1] + r["box"][3]/2 < 620]
+                and LIST_BAND[0] <= r["box"][1] + r["box"][3]/2 < LIST_BAND[1]]
 
     def ocr(self, frame, roi):
         self.check()
@@ -104,7 +107,7 @@ class AttackSlotRunner:
             if len(_verified_rows(self.full_rows, SELECTION_PAGE_TITLE, roi)) == 1:
                 self.scan_counts["title_reused"] = self.scan_counts.get("title_reused", 0) + 1
                 return [r for r in self.full_rows if _verified_rows([r], SELECTION_PAGE_TITLE, roi)]
-        if roi == (0, 120, 1280, 500):
+        if x == 0 and w == frame.shape[1] and (y, y+h) == LIST_BAND:
             self.scan_counts["list_fallback"] = self.scan_counts.get("list_fallback", 0) + 1
         if frame is self.frame and roi == (160, 76, 300, 110):
             # Full-frame OCR separates the model from blueprint progress.
@@ -120,7 +123,10 @@ class AttackSlotRunner:
                     and y <= r["box"][1] + r["box"][3] / 2 < y + h]
             if rows:
                 return rows
-        words = self.ocr_fn(self.context, frame, roi)
+        if self.projection:
+            words = self.projection.read(frame, roi, lambda f, r: self.ocr_fn(self.context, f, r))
+        else:
+            words = self.ocr_fn(self.context, frame, roi)
         self.check()
         if roi == SELECTION_PAGE_TITLE_ROI:
             if not _verified_rows(words, SELECTION_PAGE_TITLE, roi):
@@ -136,10 +142,11 @@ class AttackSlotRunner:
         self.frame = None
         image = self.capture_fn(self.context)
         self.check()
-        if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
+        layout = action_layout(image)
+        if not layout or self.layout and self.layout != layout:
             self.block("invalid_frame")
-        self.frame = image
-        words = lineup_words(self.ocr(image, FULL))
+        self.layout, self.frame = layout, image
+        words = lineup_words(self.ocr(image, full_frame_roi(image)), frame=image)
         self.full_rows = words
         if not any(str(w.get("text", "")).strip() and .55 <= w.get("confidence", 0) <= 1
                    for w in words):
@@ -152,12 +159,20 @@ class AttackSlotRunner:
             self.block("spend_or_modal")
         # Recheck the ticket counter even if the planning snapshot had tickets.
         # Fuel indicators on individual vehicle cards are outside this header.
-        if not self.active_challenge and any((count := parse_ticket_fraction([word], roi=TICKET_ROI)) and count[0] == 0
+        ticket = layout.roi_xywh_to_canvas(TICKET_ROI, "right")
+        if not self.active_challenge and any((count := parse_ticket_fraction([word], roi=ticket)) and count[0] == 0
                for word in words):
             self.block("no_tickets")
         if mp_navigation_blocked(image, words):
             self.block("match_or_race")
-        return image
+        # Only the legacy selector sees projected coordinates. Guard the whole canvas first.
+        if not layout.is_standard_16_9:
+            if self.projection is None:
+                self.projection = LineupViewport(self.context)
+                self.io = GuardedDuelScan(self.projection, self.capture, self.ocr, self.list_rows)
+            self.frame = self.projection.bind(image)
+            self.full_rows = self.projection.read(self.frame, FULL, lambda *_: words)
+        return self.frame
 
     def sample(self):
         frame = self.capture()

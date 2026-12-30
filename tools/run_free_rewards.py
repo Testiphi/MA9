@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 from pathlib import Path
 import sys
@@ -29,7 +30,7 @@ from ma9_agent.selection_runtime import ocr_roi
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--adb", help="Path to adb.exe (auto-detected if omitted)")
-    p.add_argument("--address", default="127.0.0.1:16384")
+    p.add_argument("--address", default=os.getenv("MA9_ADB_ADDRESS"))
     p.add_argument("--mode", choices=["inspect", "claim"], default="inspect")
     p.add_argument(
         "--targets",
@@ -37,6 +38,8 @@ def main() -> int:
         help="Comma-separated subset of: shop,daily_goals,club,pass",
     )
     args = p.parse_args()
+    if not (args.address or "").strip():
+        p.error("pass --address or set MA9_ADB_ADDRESS")
     targets = tuple(t.strip() for t in args.targets.split(",") if t.strip())
     unknown = set(targets) - {"shop", "daily_goals", "club", "pass"}
     if not targets or unknown:

@@ -131,8 +131,10 @@ def weak_overlay(frame, labels, popup, page):
 
 def _native_amount_boxes(image, marks):
     # This numeral crop applies only to the unscaled, centred receipt.
-    h,w = image.shape[:2]
-    return w == 1280 and h in (720,802) and all(abs(y-h//2-144) <= 3 for _,y,_,_,_ in marks)
+    layout = action_layout(image)
+    return bool(layout and all(abs(layout.y_from_canvas(y, "center")-504) <= 3
+                               and layout.active_left <= icon-12 and icon+37 <= layout.active_right
+                               and 0 <= top <= layout.canvas_height-23 for _, y, icon, top, _ in marks))
 
 
 def review_amounts(image, strips, read_line):

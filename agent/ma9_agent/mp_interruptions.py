@@ -147,19 +147,19 @@ def empty_queue_notice(frame, words, *, settled=False):
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_risk import risk_words
     layout = action_layout(frame)
-    if (not layout or layout.canvas_width != 1280 or layout.canvas_height not in (720, 802)
+    if (not layout
             or not _match_error_x(frame) or not is_modal_top_bar_dimmed(frame)
             or is_forbidden_purchase_visual(frame) or store_grid(words, frame=frame)
             or risk_words(words) != ("花费",)):
         return False
-    dy = layout.extra_height // 2
+    dx, dy = layout.point_to_canvas((0, 0), "center", "center")
     # The appearance animation briefly lightens the whole panel. It can
     # request fresh samples, but only the fully darkened panel can close.
     if settled:
         for y, x, h, w, bgr in ((221, 380, 41, 620, (35, 20, 10)),
                                (293, 171, 40, 932, (89, 48, 17)),
                                (475, 157, 25, 898, (92, 47, 16))):
-            mean = frame[y+dy:y+dy+h, x:x+w, :3].mean(axis=(0, 1))
+            mean = frame[y+dy:y+dy+h, x+dx:x+dx+w, :3].mean(axis=(0, 1))
             if np.max(np.abs(mean - bgr)) > 18:
                 return False
     remaining = {text: (x, y, width) for text, x, y, width in _EMPTY_NOTICE}
@@ -169,7 +169,7 @@ def empty_queue_notice(frame, words, *, settled=False):
         pt = center(word.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if not pt:
             return False
-        x, y = pt[0], pt[1] - dy
+        x, y = pt[0] - dx, pt[1] - dy
         text = compact(word.get("text"))
         if not (150 <= x <= 1130 and 208 <= y <= 512):
             continue

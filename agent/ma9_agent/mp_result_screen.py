@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from .mp_stats import parse_settlement_rewards
-from .viewport import layout_of_frame
+from .viewport import action_layout, layout_of_frame
 from .popup_model import CommonPopupKind, PopupActionKind
 from .popup_recognition import classify_common_popup
 from .screen_evidence import compact, confidence
@@ -28,7 +28,11 @@ _LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], 
 
 
 def _lit_loss_symbol(frame):
-    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
+    x, y = layout_of_frame(frame).point_to_canvas((328, 568), "left", "bottom")
+    ink_patch = frame[y:y+26, x:x+29]
+    if ink_patch.shape[:2] != (26, 29):
+        return False
+    b, g, r = cv2.split(ink_patch.astype(np.int16))
     ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
     return any(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) >= .88
                for mask in _LOSS_MASKS)
@@ -36,7 +40,8 @@ def _lit_loss_symbol(frame):
 
 def _verified_loss_result(frame, words, before, *, repeat=False):
     """Disambiguate a red double chevron read as yen inside the score line only."""
-    if type(before) is not int or frame.shape != (720, 1280, 3):
+    layout = action_layout(frame)
+    if type(before) is not int or not layout:
         return None
     labels = set()
     score = None
@@ -45,6 +50,8 @@ def _verified_loss_result(frame, words, before, *, repeat=False):
         if not text or float(w.get("confidence", 0)) < .85 or len(w.get("box") or []) != 4:
             continue
         x, y, width, height = w["box"]
+        x = layout.x_from_canvas(x, "right" if text == "继续" else "left")
+        y = layout.y_from_canvas(y, "bottom")
         if text == "你的排名" and 30 <= x <= 55 and 557 <= y <= 578:
             labels.add("rank")
         if text == "你的用时" and 260 <= x <= 300 and 604 <= y <= 632:
@@ -64,7 +71,8 @@ def _verified_loss_result(frame, words, before, *, repeat=False):
     # white rating and the red loss. A price elsewhere is never edited.
     if not _lit_loss_symbol(frame):
         return None
-    blue, green, red = frame[610:680, 910:1180].mean(axis=(0, 1))
+    x, y = layout.point_to_canvas((910, 610), "right", "bottom")
+    blue, green, red = frame[y:y+70, x:x+270].mean(axis=(0, 1))
     if blue > 55 or green < 215 or red < 155:
         return None
     i, after, loss = score
@@ -77,7 +85,8 @@ def _verified_loss_result(frame, words, before, *, repeat=False):
     if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
             or det.reason != "bottom_right_settlement_continue"
             or det.action != PopupActionKind.CLICK_TARGET or not det.target
-            or not (1020 <= det.target[0] <= 1100 and 630 <= det.target[1] <= 680)):
+            or not 1020 <= layout.x_from_canvas(det.target[0], "right") <= 1100
+            or not 630 <= layout.y_from_canvas(det.target[1], "bottom") <= 680):
         return None
     return det, after, loss
 

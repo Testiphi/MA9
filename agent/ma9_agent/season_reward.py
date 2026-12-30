@@ -11,6 +11,7 @@ from .currency_guard import SpendDecisionStatus
 from .gauntlet_guard import Sample, reject_risk
 from .mp_stats import parse_top_bar_currencies
 from .popup_vision import season_banner_art
+from .viewport import action_layout, layout_of_frame, snapshot_canvas
 from .screen_evidence import Evidence, center, compact, confidence, only
 from .screen_risk import PRICE_OR_CONFIRMATION, reminder_conflict, risk_words
 
@@ -44,17 +45,25 @@ def pack_notice(frame, words, popup):
             or any(cues.get(k) for k in ("matched_keywords", "has_currency_symbol", "visual_hit",
                                          "left_is_cancel", "right_looks_like_price"))):
         return False
-    rows = Evidence.read(words)
-    return bool(rows.unique((251, 578, 380, 650), {"开启卡牌包:20/20个"}, .92)
-                and rows.unique((208, 638, 348, 695), {"已完成√", "已完成"}, .85)
+    layout = action_layout(frame)
+    if not layout:
+        return False
+    rows = Evidence.for_frame(words, frame)
+    def footer(left, top, right, bottom):
+        return layout.bounds_ltrb_to_canvas((left, top, right, bottom), "center", v_anchor="bottom")
+    return bool(rows.unique(footer(251, 578, 380, 650), {"开启卡牌包:20/20个"}, .92)
+                and rows.unique(footer(208, 638, 348, 695), {"已完成√", "已完成"}, .85)
                 and any(re.fullmatch(r"还差\d+点传奇点数就能达到", w.text)
-                        for w in rows.region((897, 570, 1155, 642), .88))
+                        for w in rows.region(footer(897, 570, 1155, 642), .88))
                 and banner_reference(frame, words))
 
 
 def _single_button(frame):
-    if frame.shape != (720, 1280, 3):
+    layout = action_layout(frame)
+    if not layout:
         return False
+    dx, dy = layout.point_to_canvas((0, 0), "center", "center")
+    frame = frame[dy:, dx:]
     for y, ratio in ((104, .78), (614, .94)):
         b, _, r = frame[y:y+2, 134:1145].transpose(2, 0, 1)
         if np.mean((b < 98) & (r > 120)) < ratio:
@@ -81,26 +90,30 @@ def season_claim(frame, words):
     caption = only(row for row in words if compact(row.get("text")) == _COPY)
     if not caption or confidence(caption) < .96 or not center(caption.get("box")):
         return
+    layout = layout_of_frame(frame)
+    def panel(left, top, right, bottom):
+        return layout.bounds_ltrb_to_canvas((left, top, right, bottom), "center", v_anchor="center")
     x, y, width, height = caption["box"]
+    x, y = layout.x_from_canvas(x, "center"), layout.y_from_canvas(y, "center")
     if not (212 <= x <= 248 and 428 <= y <= 441 and 774 <= width <= 842 and 16 <= height <= 32):
         return
     remainder = [r for r in words if r is not caption]
-    evidence = Evidence.read(remainder)
+    evidence = Evidence.for_frame(remainder, frame)
     if (risk_words(remainder) or reminder_conflict(evidence) or PRICE_OR_CONFIRMATION.search(evidence.all_text)
             or re.search("不再提示|升星|补充|解锁|升级|付费|广告|更新|商店|买|换购|开通|激活|绑卡|扣除|"
                          "立即|半价|折|刷新|跳过|重试|已断开|稍后|UPDATE|SHOP|ACTIVATE", evidence.all_text)
-            or any(60 < w.y < 609 and not w.inside((135, 241, 1145, 609))
-                   and not w.inside((550, 140, 730, 235)) and re.search(r"\d{2,}|%", w.text)
+            or any(60 < w.y < layout.y_to_canvas(609, "center") and not w.inside(panel(135, 241, 1145, 609))
+                   and not w.inside(panel(550, 140, 730, 235)) and re.search(r"\d{2,}|%", w.text)
                    for w in evidence.words)):
         return
-    body = list(evidence.region((135, 241, 1145, 609), 0))
+    body = list(evidence.region(panel(135, 241, 1145, 609), 0))
     if len(body) != 3:
         return
     title, welcome, claim = sorted(body, key=lambda w: w.y)
     if (min(w.score for w in body) < .90 or not _TITLE.fullmatch(title.text)
-            or not title.inside((565, 287, 707, 332))
-            or welcome.text != "欢迎来到新赛季!" or not welcome.inside((607, 337, 676, 383))
-            or claim.text != "领取" or not claim.inside((615, 510, 666, 540))
+            or not title.inside(panel(565, 287, 707, 332))
+            or welcome.text != "欢迎来到新赛季!" or not welcome.inside(panel(607, 337, 676, 383))
+            or claim.text != "领取" or not claim.inside(panel(615, 510, 666, 540))
             or evidence.all_text.count("领取") != 1):
         return
     clean = classify_common_popup(remainder, frame=frame, allow_settlement=True)
@@ -110,9 +123,10 @@ def season_claim(frame, words):
     reject_risk(Sample(frame, remainder, None, None), popup=clean)
     # Only the dimmed background bar is exposure-corrected, for the balance
     # parser. Both cost classifiers and the action use the original pixels.
-    if frame[:64, 638:684].max() > 95:
+    x = round(layout.x_to_canvas(638, "right"))
+    if x < 0 or frame[:64, x:x+46].max() > 95:
         return
-    bar = frame.copy()
+    bar = snapshot_canvas(frame)
     bar[:64] = cv2.convertScaleAbs(frame[:64], alpha=4.)
     values = parse_top_bar_currencies(words, frame=bar)
     if (values != parse_top_bar_currencies(reversed(words), frame=bar)
