@@ -1,9 +1,4 @@
-"""Global modal overlays and channel splash pages (`PagePack("overlays")`).
-
-Separated from ``common_pages.py`` so modal interruption recognition (network/server
-errors, concurrent login, pause menu, shop/promo/pass-unlock hazard overlays, Huawei
-Game Center splash ad, and generic notices) stays modular and reusable across all modes.
-"""
+"""Global modal overlays and channel splash pages (`PagePack("overlays")`)."""
 from __future__ import annotations
 
 import re
@@ -23,6 +18,7 @@ from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .page_pack import PagePack
+from .receipt_trade import verified_trade_receipt
 from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
@@ -393,7 +389,7 @@ def purchase(obs: Observation, *, root=None):
         if not popup and channel.fresh(obs) and not channel.spend_veto(obs):
             return _huawei_sdk_ad(obs)
         return None
-    if popup.reason == "unverified_receipt_control":
+    if popup.reason == "unverified_receipt_control" and "£" not in obs.text:
         from .menu_evidence import positive_spend_modal
 
         if not obs.once(positive_spend_modal):
@@ -402,8 +398,11 @@ def purchase(obs: Observation, *, root=None):
     if not layout or purchase_visual(obs.frame):
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     white_x = _modal_white_close_x(obs)
+    if (popup.reason in _ONLY_WORDS | {"unverified_receipt_control"} and white_x is None
+            and verified_trade_receipt(obs, layout, root)):
+        return None
     if popup.reason in _ONLY_WORDS:
-        if white_x is None and _poster_host(obs, layout, root):
+        if white_x is None and "£" not in obs.text and _poster_host(obs, layout, root):
             return None
         # A token amount alone can be an award. Leave the original rows for rewards and Gateway.
         cues = obs.text + "|" + spend_text(obs.rows, frame=obs.frame)
