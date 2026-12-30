@@ -635,13 +635,6 @@ internal object OverlayConfigCodec {
                     }
                 }
                 obj.optJSONObject(mpId)?.let { mp ->
-                    if (mp.has("mode")) {
-                        val nextMode = if (mp.optString("mode") == "race") "race" else "preview"
-                        if (nextMode != config.mpMode(mpId)) {
-                            config.setMpMode(mpId, nextMode)
-                            diffs.add("$label：${if (nextMode == "race") "实车开赛" else "仅选车预演"}")
-                        }
-                    }
                     if (mp.has("rounds_mode")) {
                         val rm = mp.optString("rounds_mode", "1")
                         if (rm in OverlayConfigStore.MP_ROUND_MODES && rm != config.mpRoundsMode(mpId)) {
@@ -706,8 +699,6 @@ internal object OverlayConfigCodec {
             if (mapped != null) {
                 val checked = obj.optJSONObject("queue")?.optBoolean("multiplayer", false) == true
                 for (id in OverlayConfigStore.MP_SERIES_TASK_IDS) config.setTaskChecked(id, id == mapped && checked)
-                val mode = if (mp?.optString("mode") == "race") "race" else "preview"
-                config.setMpMode(mapped, mode)
                 if (mp?.has("allow_lower_league_fallback") == true) {
                     applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, mp, "allow_lower_league_fallback") {
                         config.mpAllowLowerLeagueFallback = it
@@ -726,9 +717,8 @@ internal object OverlayConfigCodec {
             val selected = event?.optString("event").orEmpty()
             val special = id == "season_events" && selected == "special"
             val target = if (special && event?.has("stage") == true) event.opt("stage") else 0
-            val valid = selected in options && target is Int && target in 0..25
+            val valid = selected in options && target is Int && target in 0..OverlayConfigStore.MAX_SPECIAL_STAGE
             if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
-            val oldMode = config.raceMode(id)
             val oldEvent = config.raceEvent(id)
             val changedToRank = id == "daily_events" && selected == "hunt_rank" && selected != oldEvent
             val checked = valid && !changedToRank && obj.optJSONObject("queue")?.optBoolean(id, false) == true
@@ -745,12 +735,7 @@ internal object OverlayConfigCodec {
                 config.specialStage = target as Int
                 diffs.add("特殊赛事改为" + config.stageLabel())
             }
-            val changedEvent = valid && selected != oldEvent
-            val wantsRace = event?.optString("mode") == "race"
-            val mode = if (valid && !changedEvent && !changedStage && wantsRace) "race" else "preview"
-            if (wantsRace && (changedEvent || changedStage)) diffs.add(slot.title + "目标已变更，先预演")
-            if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
-            config.selectRaceMode(id, mode)
+            config.selectRaceMode(id, "race")
             if (id == "multiplayer" && event?.has("allow_lower_league_fallback") == true) {
                 applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, event, "allow_lower_league_fallback") {
                     config.mpAllowLowerLeagueFallback = it
@@ -781,7 +766,7 @@ internal object OverlayConfigCodec {
         obj.optJSONObject("daily_loot")?.let { dl ->
             if (dl.has("mode")) {
                 val rawMode = dl.optString("mode")
-                val next = if (rawMode in setOf("inspect", "select", "race")) rawMode else "select"
+                val next = if (rawMode == "inspect") "inspect" else "race"
                 if (next != config.dailyLootMode) {
                     diffs.add("战利品档位：${modeLabel(config.dailyLootMode)} → ${modeLabel(next)}")
                     config.dailyLootMode = next
@@ -885,7 +870,6 @@ internal object OverlayConfigCodec {
         "claim" -> "一键领取"
         "run" -> "自动投币"
         "inspect" -> "只读巡检"
-        "select" -> "选车预演"
         "race" -> "0票实车"
         else -> mode
     }

@@ -298,23 +298,12 @@
                 android:textSize="14.5sp"
                 android:textStyle="bold" />
 
-            <!-- Flagship 1: First Check & Zero-Start Dry Run -->
-            <Button
-                android:id="@+id/btnLootDryRun"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="42dp"
-                android:layout_marginTop="8dp"
-                android:text="首次体检与零发车预演"
-                android:singleLine="false"
-                android:textSize="13.5sp" />
-
             <!-- Flagship 2: Daily Car Loot -->
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="horizontal">
                 <EditText android:id="@+id/lootRounds" android:layout_width="0dp" android:layout_weight="1"
                     android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
-                    android:hint="局数 1～999（默认 1）" android:textSize="13sp" />
+                    android:hint="局数 1～999（默认 5）" android:textSize="13sp" />
                 <EditText android:id="@+id/lootMinutes" android:layout_width="0dp" android:layout_weight="1"
                     android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
                     android:hint="时限（分钟，可选）" android:textSize="13sp" />

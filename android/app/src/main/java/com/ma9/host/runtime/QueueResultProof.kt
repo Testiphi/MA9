@@ -27,7 +27,7 @@ internal object QueueResultProof {
         if (starts < 0 || settled < 0 || report.opt("suspected_start") == true) return false
         if (mode == "preview") return starts == 0 && settled == 0
         val limit = params.opt("rounds") as? Int ?: return false
-        if (mode != "race" || limit !in setOf(-1, 1, 5) || (limit > 0 && maxOf(starts, settled) > limit)) return false
+        if (mode != "race" || !OverlayConfigStore.validRounds(limit) || (limit > 0 && maxOf(starts, settled) > limit)) return false
         if (params.has("custom_rounds")) {
             val custom = params.opt("custom_rounds") as? Int ?: return false
             if (limit != -1 || custom !in 1..999 || maxOf(starts, settled) > custom) return false

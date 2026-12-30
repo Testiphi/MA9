@@ -11,16 +11,14 @@ class QueueRunPolicyTest {
         .put("session", session).put("terminal", "round_limit")
         .put("starts_sent", n).put("rounds_settled", n).put("race_in_flight", false)
 
-    @Test fun previewNeverDispatchesSavedLiveLimits() {
+    @Test fun inspectionNeverDispatchesSavedLiveLimits() {
         val cfg = OverlayConfigStore(OverlayConfigStorePolicyTest.InMemorySharedPreferences())
         cfg.dailyLootRounds = 999
         cfg.lootBudgetMinutes = 33
-        for (mode in listOf("select", "inspect")) {
-            cfg.dailyLootMode = mode
-            val preview = cfg.buildParamsFor("daily_loot")
-            assertEquals(1, preview.getInt("rounds"))
-            assertEquals(0, preview.getInt("budget_minutes"))
-        }
+        cfg.dailyLootMode = "inspect"
+        val inspect = cfg.buildParamsFor("daily_loot")
+        assertEquals(1, inspect.getInt("rounds"))
+        assertEquals(0, inspect.getInt("budget_minutes"))
         cfg.dailyLootMode = "race"
         assertEquals(999, cfg.buildParamsFor("daily_loot").getInt("rounds"))
         assertEquals(33, cfg.buildParamsFor("daily_loot").getInt("budget_minutes"))
@@ -105,6 +103,39 @@ class QueueRunPolicyTest {
         }
     }
 
+    @Test fun chineseReportsKeepCarAndTrackIdentifiers() {
+        val summary = "多人上已完成 7 局，车辆 car_ktm_xbow\n赛道 san_francisco_02"
+        assertEquals(summary, QueueRunPolicy.displaySummary(summary))
+        assertEquals(summary, QueueRunPolicy.stopHint("finished", summary))
+        assertEquals("fallback", QueueRunPolicy.displaySummary("status_unknown", "fallback"))
+        assertEquals("fallback", QueueRunPolicy.displaySummary("$summary：IllegalStateException", "fallback"))
+    }
+
+    @Test fun verifiedRacesAndSkipsRestoreReplayAcrossTheQueue() {
+        val policy = QueueRunPolicy()
+        for (task in listOf("multiplayer", "daily_events", "season_events", "gauntlet", "daily_loot")) {
+            for (status in listOf("completed", "skipped")) {
+                policy.begin(task, "race")
+                assertFalse(policy.canReplay)
+                assertTrue(policy.accept(task, task, true, status, 0, false, if (status == "completed") 3 else 0))
+                assertTrue(policy.canReplay)
+            }
+        }
+        policy.begin("daily_events", "race")
+        assertFalse(policy.accept("daily_events", "daily_events", false, "completed", 0, false, 1))
+        assertFalse(policy.canReplay)
+    }
+
+    @Test fun onlyPaidRefillsAndTimedDefenseRequireFreshConfirmation() {
+        val free = TicketRefillPolicy.Request("daily_events", "hunt", 0)
+        assertTrue(QueueRunPolicy.canReuseRequests(emptyList(), null))
+        assertTrue(QueueRunPolicy.canReuseRequests(listOf(free), null))
+        for (n in listOf(1, 99, -1)) assertFalse(QueueRunPolicy.canReuseRequests(listOf(free, free.copy(limit = n)), null))
+        val prepare = GauntletDefensePolicy.Request(GauntletDefensePolicy.PREPARE)
+        val hold = GauntletDefensePolicy.Request(GauntletDefensePolicy.HOLD, "23:44:00")
+        assertTrue(QueueRunPolicy.canReuseRequests(emptyList(), prepare))
+        assertFalse(QueueRunPolicy.canReuseRequests(emptyList(), hold))
+    }
     @Test fun skipJoinRemovesOnlyTrailingFullStopsFromSubtaskSummary() {
         assertEquals("已核对。燃油不足，跳过本车", QueueRunPolicy.displaySummary("已核对。燃油不足。，跳过本车"))
         assertEquals("未开放，跳过", QueueRunPolicy.displaySummary("未开放。 ，跳过"))

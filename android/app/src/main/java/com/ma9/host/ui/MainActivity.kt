@@ -151,7 +151,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnFreeRewards: Button
     private lateinit var btnTreasureHunt: Button
     private lateinit var btnLatencyProbe: Button
-    private lateinit var btnLootDryRun: Button
     private lateinit var btnLootRaceOne: Button
     private lateinit var btnMpTrialContinuous: Button
     private lateinit var btnMpTrialLive: Button
@@ -301,7 +300,6 @@ class MainActivity : AppCompatActivity() {
         btnTreasureHunt.visibility = View.GONE
         btnTreasureHunt.isEnabled = false
         btnLatencyProbe = findViewById(R.id.btnLatencyProbe)
-        btnLootDryRun = findViewById(R.id.btnLootDryRun)
         btnLootRaceOne = findViewById(R.id.btnLootRaceOne)
         btnMpTrialContinuous = findViewById(R.id.btnMpTrialContinuous)
         btnMpTrialLive = findViewById(R.id.btnMpTrialLive)
@@ -410,15 +408,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Flagship task controls.
-        btnLootDryRun.setOnClickListener {
-            val mode = if (cbInspectOnly.isChecked) "inspect" else "select"
-            launchTaskWithFeedback(
-                "daily_loot",
-                JSONObject().put("mode", mode).put("rounds", 1)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
-        }
-        btnLootRaceOne.setOnClickListener { launchHomeTask(HomePreset.LOOT_ONE) }
+        btnLootRaceOne.setOnClickListener { launchHomeTask(HomePreset.LOOT) }
         btnMpTrialContinuous.setOnClickListener { launchHomeTask(HomePreset.TRIAL_TWO_HOURS) }
         btnMpTrialLive.setOnClickListener { launchHomeTask(HomePreset.TRIAL_ONE) }
         btnMpClassicLive.setOnClickListener { launchHomeTask(HomePreset.CLASSIC_ONE) }
@@ -809,7 +799,7 @@ class MainActivity : AppCompatActivity() {
         for (secId in listOf(
             R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnRestrictedSettingsHelp,
             R.id.btnToggleOverlayConsole, R.id.btnBackgroundGuide,
-            R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
+            R.id.btnGrantShizuku, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
             R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
             R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental, R.id.routeManager, R.id.mirrorToggle,
         )) {
@@ -940,7 +930,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchHomeTask(preset: HomePreset) {
         val task = OverlayConfigStore(this).homeTask(preset)
-        if (preset == HomePreset.LOOT_ONE) {
+        if (preset == HomePreset.LOOT) {
             for ((id, key) in listOf(R.id.lootRounds to "rounds", R.id.lootMinutes to "budget_minutes")) {
                 val field = findViewById<EditText>(id)
                 if (field.text.isBlank()) continue
@@ -989,7 +979,7 @@ class MainActivity : AppCompatActivity() {
         val canStart = snap.state == HostRunState.IDLE || snap.state == HostRunState.STOPPED
         for (btn in listOf(
             btnScreenProbe, btnFreeRewards, btnLatencyProbe,
-            btnLootDryRun, btnLootRaceOne, btnMpTrialContinuous, btnMpTrialLive, btnMpClassicLive,
+            btnLootRaceOne, btnMpTrialContinuous, btnMpTrialLive, btnMpClassicLive,
         )) {
             btn.isEnabled = canStart
         }

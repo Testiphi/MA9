@@ -94,7 +94,7 @@ internal fun addRaceTargetControls(
     }
     if (taskId == "season_events" && selected == "special") {
         val position = config.specialStage
-        host.addView(OverlayWidgets.makeFieldLabel(context, "目标阶段 · 1～25，留空按断点"))
+        host.addView(OverlayWidgets.makeFieldLabel(context, "目标阶段 · 1～${OverlayConfigStore.MAX_SPECIAL_STAGE}，留空按断点"))
         host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
             "resume" to "按断点", "prev" to "−", "pin" to (if (position > 0) config.stageLabel() else "指定 1"),
             "next" to "＋",
@@ -103,12 +103,12 @@ internal fun addRaceTargetControls(
             config.specialStage = when (key) {
                 "resume" -> 0
                 "prev" -> (current - 1).coerceAtLeast(0)
-                "next" -> (current + 1).coerceAtMost(25)
+                "next" -> (current + 1).coerceAtMost(OverlayConfigStore.MAX_SPECIAL_STAGE)
                 else -> current.coerceAtLeast(1)
             }
             changed()
         })
-        host.inlineRow().field("直达阶段", if (position > 0) "$position" else "", actions, 25) {
+        host.inlineRow().field("直达阶段", if (position > 0) "$position" else "", actions, OverlayConfigStore.MAX_SPECIAL_STAGE) {
             config.specialStage = it.toIntOrNull() ?: 0
             actions.onConfigMutated()
         }

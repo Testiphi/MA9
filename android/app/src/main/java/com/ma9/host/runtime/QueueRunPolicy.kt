@@ -13,6 +13,10 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
     companion object {
         private val processWindow = ConflictWindow()
+
+        fun canReuseRequests(grants: List<TicketRefillPolicy.Request>, defense: GauntletDefensePolicy.Request?) =
+            defense?.hold != true && grants.none { it.paid }
+
         fun enginePolicy(value: String) = when {
             value in OverlayConfigStore.VALID_CONFLICT_POLICIES -> value
             OverlayConfigStore.validConflict(value) -> "30m"
@@ -27,8 +31,8 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             EmergencyStopBus.pauseReason?.takeIf { state == HostRunState.PAUSED &&
                 EmergencyStopBus.isPaused() && (it == HIDDEN || it == BLACK) }
         private val technical = Regex(
-            """(?i)traceback|exception|stacktrace|error\b|caused by:|unknown source|native method|\.(?:py|java|kt)\b|""" +
-                """\bat\s+[\w.$]+[.(]|\b(?:raise|return|throw|import|File)\s+|[\r\n]|\b[a-z]+_[a-z_]+"""
+            """(?i)traceback|exception|stacktrace|\b[a-z]*error\b|caused by:|unknown source|native method|""" +
+                """\.(?:py|java|kt):\d+|\bat\s+[\w.$]+[.(]|\b(?:raise|throw|File)\s+"""
         )
         fun displaySummary(raw: String, fallback: String = UNVERIFIED): String = when {
             raw.contains("capture_stale", true) -> CAPTURE_STALE
@@ -111,7 +115,6 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
         private set
     var reconnectUsed = false
         private set
-    private var ticketRaceStarted = false
     private var activeLoot = false
 
     fun configureConflict(params: JSONObject) {
@@ -124,10 +127,8 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
     }
 
     fun begin(task: String, mode: String) {
-        activeLoot = false
-        if (mode != "race") return
-        if (task == "daily_loot") activeLoot = true else ticketRaceStarted = true
-        canReplay = false
+        activeLoot = task == "daily_loot" && mode == "race"
+        if (mode == "race") canReplay = false
     }
 
     fun accept(
@@ -141,7 +142,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             if (repeated) return false
         }
         if (task != returnedTask) return false
-        if (ok != true) return false
+        if (ok != true || raceInFlight == true) return false
         val known = when (task) {
             "treasure_hunt" -> status in setOf("ok", "daily_target_completed", "event_inactive",
                 "insufficient_random_coins")
@@ -157,8 +158,9 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             if (settled !is Int) return false
             if (settled < 0) return false
             if ((status == "completed") != (settled > 0)) return false
-            canReplay = !ticketRaceStarted
         }
+        // The service passes ok only after the task-specific settlement proof succeeds.
+        canReplay = true
         return true
     }
 }

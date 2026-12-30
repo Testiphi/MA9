@@ -40,7 +40,6 @@ internal object OverlayCycleHelper {
     const val SCOPE_LOOT_ONLY = "loot_only"
 
     private val LIVE_KINDS = setOf("once", "regular", "night", "test")
-    private val PREVIEW_KINDS = setOf("check", "preview")
     private val EXTRA_SCOPES = setOf(SCOPE_SKIP_CLASSIC, SCOPE_SKIP_TRIAL, SCOPE_LOOT_ONLY)
     private val TARGET_KINDS = setOf("once", "regular", "night")
     fun normalizeConflictPolicy(policy: String): String =
@@ -54,20 +53,17 @@ internal object OverlayCycleHelper {
     )
 
     fun isValidSpec(spec: BasicCycleSpec, isDebug: Boolean = false): Boolean {
-        val live = spec.kind in LIVE_KINDS
-        val preview = spec.kind in PREVIEW_KINDS
-        if (!live && !preview) return false
-        if (spec.mode != (if (live) "race" else "preview")) return false
-        if (!isDebug && spec.kind in setOf("test", "preview")) return false
+        if (spec.mode != "race" || spec.kind !in LIVE_KINDS) return false
+        if (!isDebug && spec.kind == "test") return false
         if (!OverlayConfigStore.validConflict(spec.accountConflictPolicy)) return false
-        val scopeOk = spec.scope == SCOPE_ALL || (spec.kind !in setOf("test", "preview") && spec.scope in EXTRA_SCOPES)
+        val scopeOk = spec.scope == SCOPE_ALL || (spec.kind != "test" && spec.scope in EXTRA_SCOPES)
         if (!scopeOk) return false
         val target = spec.targetRaces
         return target == null || (target in 1..100 && spec.kind in TARGET_KINDS)
     }
 
-    fun scopeOrderLabel(scope: String, mode: String): String = when (scope) {
-        SCOPE_SKIP_CLASSIC -> if (mode == "preview") "多人中 → 战利品" else "多人中＋战利品"
+    fun scopeOrderLabel(scope: String): String = when (scope) {
+        SCOPE_SKIP_CLASSIC -> "多人中＋战利品"
         SCOPE_SKIP_TRIAL -> "多人上 1 → 战利品 2"
         SCOPE_LOOT_ONLY -> "仅战利品"
         else -> "多人上 1 → 多人中 1 → 战利品 2"
@@ -75,11 +71,12 @@ internal object OverlayCycleHelper {
 
     fun buildPayload(spec: BasicCycleSpec, rewardChoices: JSONObject? = null): JSONObject =
         JSONObject().apply {
+            require(isValidSpec(spec, BuildConfig.DEBUG))
             put("mode", spec.mode)
             put("kind", spec.kind)
             put("scope", spec.scope)
             put("account_conflict_policy", spec.accountConflictPolicy)
-            if (spec.mode == "race" && rewardChoices != null) {
+            if (rewardChoices != null) {
                 put("reward_choices", JSONObject(rewardChoices.toString()))
             }
             if (spec.targetRaces != null) {
@@ -124,45 +121,34 @@ internal object OverlayCycleHelper {
         context: Context,
         host: LinearLayout,
         config: OverlayConfigStore,
-        mode: String,
         currentScope: String,
         onScopeChange: (String) -> Unit,
         actions: OverlayConsoleTabs.TabActions,
         onLaunchBasicCycle: (JSONObject) -> Unit,
     ) {
         val debug = BuildConfig.DEBUG && currentScope == SCOPE_ALL
-        if (mode == "race") {
-            host.addView(OverlayWidgets.makeFieldLabel(context, "连续挂机"))
-            host.addView(
-                OverlayWidgets.makeButton(
-                    context = context,
-                    label = LABEL_TRIAL_CONTINUOUS,
-                    bgHex = OverlayTheme.STATE_RUNNING,
-                    pressedHex = "#FF059669",
-                    fgHex = "#FFFFFFFF",
-                    icon = OverlayIcon.PLAY,
-                    heightDp = 34f,
-                    hPadDp = 12f,
-                    textSizeSp = 12f,
-                    onClick = {
-                        if (config.mpMode("mp_trial") == mode) {
-                            onLaunchBasicCycle(buildTrialContinuousPayload(config))
-                        }
-                    },
-                ).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    )
-                },
-            )
-        }
+        host.addView(OverlayWidgets.makeFieldLabel(context, "连续挂机"))
+        host.addView(
+            OverlayWidgets.makeButton(
+                context = context,
+                label = LABEL_TRIAL_CONTINUOUS,
+                bgHex = OverlayTheme.STATE_RUNNING,
+                pressedHex = "#FF059669",
+                fgHex = "#FFFFFFFF",
+                icon = OverlayIcon.PLAY,
+                heightDp = 34f,
+                hPadDp = 12f,
+                textSizeSp = 12f,
+                onClick = { onLaunchBasicCycle(buildTrialContinuousPayload(config)) },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            },
+        )
 
-        val scopeTitle = if (mode == "race") {
-            "更多轮转 · ${scopeOrderLabel(currentScope, mode)}"
-        } else {
-            "轮转预演 · ${scopeOrderLabel(currentScope, mode)}"
-        }
+        val scopeTitle = "更多轮转 · ${scopeOrderLabel(currentScope)}"
         host.addView(OverlayWidgets.makeFieldLabel(context, scopeTitle))
         host.addView(
             OverlayWidgets.makeSegmentedControl(
@@ -191,52 +177,43 @@ internal object OverlayCycleHelper {
                     hPadDp = 10f,
                     textSizeSp = 11.5f,
                     onClick = {
-                        if (config.mpMode("mp_trial") == mode) {
-                            val spec = BasicCycleSpec(
-                                mode = mode,
-                                kind = kind,
-                                scope = currentScope,
-                                accountConflictPolicy = normalizeConflictPolicy(config.accountConflictPolicy),
-                                targetRaces = targetRaces,
-                            )
-                            val rewards = if (mode == "race") config.rewardChoices() else null
-                            onLaunchBasicCycle(buildPayload(spec, rewards))
-                        }
+                        val spec = BasicCycleSpec(
+                            mode = "race",
+                            kind = kind,
+                            scope = currentScope,
+                            accountConflictPolicy = normalizeConflictPolicy(config.accountConflictPolicy),
+                            targetRaces = targetRaces,
+                        )
+                        onLaunchBasicCycle(buildPayload(spec, config.rewardChoices()))
                     },
                 ),
             )
         }
 
-        if (mode == "preview") {
-            addCycleBtn("check", "三项预演")
-            if (debug) addCycleBtn("preview", "满分预演")
-            host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
-        } else {
-            val row2 = OverlayWidgets.actionRow(context).apply { gravity = Gravity.END }
-            addCycleBtn("once", "常规一轮", row)
-            addCycleBtn("regular", "满 10 局停", row, targetRaces = 10)
-            addCycleBtn("regular", "常规 2 小时", row2)
-            addCycleBtn("night", "常规 8 小时", row2)
-            host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
-            host.addView(row2, OverlayWidgets.vMargin(context, topDp = 6f))
-            host.addView(OverlayWidgets.makeFieldLabel(context, "自定义轮转 · 总分钟 / 目标局数，先到即停"))
-            val fields = host.inlineRow()
-            var minutes = ""
-            var target = ""
-            fields.field("总分钟", "", actions) { minutes = it }
-            fields.field("1～100 局", "", actions, 100) { target = it }
-            host.addView(OverlayWidgets.makeButton(context, "启动自定义轮转",
-                OverlayTheme.BTN_SECONDARY, OverlayTheme.BTN_SECONDARY_PRESSED) {
-                if (config.mpMode("mp_trial") != "race" || minutes == "0" || target == "0" ||
-                    minutes.isBlank() && target.isBlank()) {
-                    android.widget.Toast.makeText(context, "请填写有效分钟数或目标局数", 0).show()
-                } else {
-                    val spec = BasicCycleSpec(mode, "regular", currentScope, config.accountConflictPolicy, target.toIntOrNull())
-                    onLaunchBasicCycle(buildPayload(spec, config.rewardChoices()).put("budget_minutes", minutes.toIntOrNull()))
-                }
-            })
-        }
-        if (mode == "race" && debug) {
+        val row2 = OverlayWidgets.actionRow(context).apply { gravity = Gravity.END }
+        addCycleBtn("once", "常规一轮", row)
+        addCycleBtn("regular", "满 10 局停", row, targetRaces = 10)
+        addCycleBtn("regular", "常规 2 小时", row2)
+        addCycleBtn("night", "常规 8 小时", row2)
+        host.addView(row, OverlayWidgets.vMargin(context, topDp = 6f))
+        host.addView(row2, OverlayWidgets.vMargin(context, topDp = 6f))
+        host.addView(OverlayWidgets.makeFieldLabel(context, "自定义轮转 · 总分钟 / 目标局数，先到即停"))
+        val fields = host.inlineRow()
+        var minutes = ""
+        var target = ""
+        fields.field("总分钟", "", actions) { minutes = it }
+        fields.field("1～100 局", "", actions, 100) { target = it }
+        host.addView(OverlayWidgets.makeButton(context, "启动自定义轮转",
+            OverlayTheme.BTN_SECONDARY, OverlayTheme.BTN_SECONDARY_PRESSED) {
+            if (minutes == "0" || target == "0" ||
+                minutes.isBlank() && target.isBlank()) {
+                android.widget.Toast.makeText(context, "请填写有效分钟数或目标局数", 0).show()
+            } else {
+                val spec = BasicCycleSpec("race", "regular", currentScope, config.accountConflictPolicy, target.toIntOrNull())
+                onLaunchBasicCycle(buildPayload(spec, config.rewardChoices()).put("budget_minutes", minutes.toIntOrNull()))
+            }
+        })
+        if (debug) {
             host.addView(OverlayWidgets.makeFieldLabel(context, "调试测试"))
             addCycleBtn("test", "满分保护 2 小时", host)
         }

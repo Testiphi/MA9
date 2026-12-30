@@ -9,7 +9,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.OverlayConfigStore
 import org.json.JSONObject
 
@@ -20,7 +19,7 @@ import org.json.JSONObject
  * - `mp_weekend` (多人下·周末)
  *
  * Keeps `OverlayConsoleTabs.kt` compact while giving each multiplayer series its own
- * independent mode, round limit (including custom 1~999), stop target, and car selection options.
+ * independent round limit (including custom 1~999), stop target, and car selection options.
  */
 internal object MpSeriesDetailControls {
 
@@ -37,66 +36,45 @@ internal object MpSeriesDetailControls {
         onRefresh: () -> Unit,
         onSummaryRefresh: () -> Unit,
     ) {
-        val event = OverlayConfigStore.MP_TASK_TO_EVENT.getValue(taskId)
-        val mode = config.mpMode(taskId)
         val roundsMode = config.mpRoundsMode(taskId)
 
-        // 1. Execution mode
-        host.addView(OverlayWidgets.makeFieldLabel(context, "执行模式"))
+        host.addView(OverlayWidgets.makeFieldLabel(context, "局数设置"))
         host.addView(
             OverlayWidgets.makeSegmentedControl(
                 context,
-                listOf("preview" to "仅选车预演", "race" to "实车开赛"),
-                mode,
+                OverlayConfigStore.MP_ROUND_MODES.toList(),
+                roundsMode,
             ) { key ->
-                config.setMpMode(taskId, key)
+                config.setMpRoundsMode(taskId, key)
                 onRefresh()
                 actions.onConfigMutated()
             },
         )
-
-        // 2. Round limit (1 / 5 / use available / custom 1~999) when live
-        if (mode == "race") {
-            host.addView(OverlayWidgets.makeFieldLabel(context, "局数设置"))
-            host.addView(
-                OverlayWidgets.makeSegmentedControl(
-                    context,
-                    OverlayConfigStore.MP_ROUND_MODES.toList(),
-                    roundsMode,
-                ) { key ->
-                    config.setMpRoundsMode(taskId, key)
-                    onRefresh()
-                    actions.onConfigMutated()
-                },
-            )
-            if (roundsMode == "custom") {
-                appendCustomRoundsInput(context, host, config, taskId, actions) {
-                    onSummaryRefresh()
-                    actions.onConfigMutated()
-                }
+        if (roundsMode == "custom") {
+            appendCustomRoundsInput(context, host, config, taskId, actions) {
+                onSummaryRefresh()
+                actions.onConfigMutated()
             }
         }
-
-        // 3. Series-specific MFA options
+        // Series-specific MFA options
         when (taskId) {
             "mp_classic" -> appendClassicOptions(
-                context, rawContext, host, config, mode, actions, onRefresh,
+                context, rawContext, host, config, actions, onRefresh,
             )
             "mp_trial" -> appendTrialOptions(
-                context, host, config, mode, actions, onRefresh,
+                context, host, config, actions, onRefresh,
             )
             "mp_weekend" -> appendWeekendOptions(
-                context, host, config, mode, actions, onRefresh,
+                context, host, config, actions, onRefresh,
             )
         }
 
-        // 4. Single-run action lane (+ preview helpers)
         val lane = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, OverlayTheme.dp(context, 10f), 0, 0)
         }
-        if (taskId == "mp_classic" && mode == "preview") {
+        if (taskId == "mp_classic") {
             lane.addView(
                 OverlayWidgets.makeButton(
                     context = context,
@@ -116,28 +94,7 @@ internal object MpSeriesDetailControls {
                 ),
             )
         }
-        if (mode == "preview" && event in setOf("classic", "trial") && BuildConfig.DEBUG) {
-            lane.addView(
-                OverlayWidgets.makeButton(
-                    context = context,
-                    label = "满分预演（不发车）",
-                    bgHex = OverlayTheme.BTN_SECONDARY,
-                    pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                    fgHex = OverlayTheme.ACCENT_SKY,
-                    heightDp = 32f,
-                    hPadDp = 10f,
-                    textSizeSp = 11.5f,
-                    onClick = {
-                        val p = config.buildParamsFor(taskId)
-                        if (p.optString("mode") == "preview" && p.optString("event") == event) {
-                            actions.onRunSingleTask("multiplayer", p.put("full_milestone_trial", true))
-                        }
-                    },
-                ),
-                OverlayWidgets.hMargin(context, startDp = if (lane.childCount > 0) 6f else 0f),
-            )
-        }
-        val runLabel = if (mode == "race") "仅跑「${config.displayTitleFor(taskId)}」" else "选车预演"
+        val runLabel = "仅跑「${config.displayTitleFor(taskId)}」"
         lane.addView(
             OverlayWidgets.makeButton(
                 context = context,
@@ -157,13 +114,12 @@ internal object MpSeriesDetailControls {
         )
         host.addView(lane)
 
-        // 5. Continuous cycle controls on mp_trial (2h rotation)
+        // Continuous cycle controls on mp_trial (2h rotation)
         if (taskId == "mp_trial") {
             OverlayCycleHelper.appendMultiplayerCycleSection(
                 context = context,
                 host = host,
                 config = config,
-                mode = mode,
                 currentScope = cycleScope,
                 onScopeChange = onCycleScopeChange,
                 actions = actions,
@@ -171,7 +127,7 @@ internal object MpSeriesDetailControls {
             )
         }
 
-        // 6. UX-3 milestone reward selector on mp_classic
+        // UX-3 milestone reward selector on mp_classic
         if (taskId == "mp_classic" && rewardPanel != null) {
             host.addView(rewardPanel, OverlayWidgets.vMargin(context, topDp = 8f))
         }
@@ -182,39 +138,36 @@ internal object MpSeriesDetailControls {
         rawContext: Context,
         host: LinearLayout,
         config: OverlayConfigStore,
-        mode: String,
         actions: OverlayConsoleTabs.TabActions,
         onRefresh: () -> Unit,
     ) {
-        if (mode == "race") {
-            host.addView(OverlayWidgets.makeFieldLabel(context, "达标停止"))
-            host.addView(
-                OverlayWidgets.makeSegmentedControl(
-                    context,
-                    OverlayConfigStore.MP_CLASSIC_STOP_RULES.toList(),
-                    config.mpClassicStopRule,
-                ) { key ->
-                    config.mpClassicStopRule = key
-                    onRefresh()
-                    actions.onConfigMutated()
-                },
-            )
-            if (config.mpClassicStopRule == "target_league") {
-                host.addView(OverlayWidgets.makeFieldLabel(context, "目标停止段位"))
-                for (chunk in OverlayConfigStore.MP_LEAGUES.chunked(5)) {
-                    host.addView(
-                        OverlayWidgets.makeSegmentedControl(
-                            context,
-                            chunk.map { it to it },
-                            config.mpClassicTargetLeague,
-                        ) { league ->
-                            config.mpClassicTargetLeague = league
-                            onRefresh()
-                            actions.onConfigMutated()
-                        },
-                        OverlayWidgets.vMargin(context, topDp = 3f),
-                    )
-                }
+        host.addView(OverlayWidgets.makeFieldLabel(context, "达标停止"))
+        host.addView(
+            OverlayWidgets.makeSegmentedControl(
+                context,
+                OverlayConfigStore.MP_CLASSIC_STOP_RULES.toList(),
+                config.mpClassicStopRule,
+            ) { key ->
+                config.mpClassicStopRule = key
+                onRefresh()
+                actions.onConfigMutated()
+            },
+        )
+        if (config.mpClassicStopRule == "target_league") {
+            host.addView(OverlayWidgets.makeFieldLabel(context, "目标停止段位"))
+            for (chunk in OverlayConfigStore.MP_LEAGUES.chunked(5)) {
+                host.addView(
+                    OverlayWidgets.makeSegmentedControl(
+                        context,
+                        chunk.map { it to it },
+                        config.mpClassicTargetLeague,
+                    ) { league ->
+                        config.mpClassicTargetLeague = league
+                        onRefresh()
+                        actions.onConfigMutated()
+                    },
+                    OverlayWidgets.vMargin(context, topDp = 3f),
+                )
             }
         }
 
@@ -243,25 +196,22 @@ internal object MpSeriesDetailControls {
         context: Context,
         host: LinearLayout,
         config: OverlayConfigStore,
-        mode: String,
         actions: OverlayConsoleTabs.TabActions,
         onRefresh: () -> Unit,
     ) {
-        if (mode == "race") {
-            host.addView(
-                OverlayWidgets.makeSwitchRow(
-                    context,
-                    title = "刷满里程碑即停",
-                    subtitle = "关闭后达到 6000 分里程碑上限仍继续刷分",
-                    checked = config.mpTrialStopAtMilestone,
-                ) {
-                    config.mpTrialStopAtMilestone = it
-                    onRefresh()
-                    actions.onConfigMutated()
-                },
-                OverlayWidgets.vMargin(context, topDp = 8f),
-            )
-        }
+        host.addView(
+            OverlayWidgets.makeSwitchRow(
+                context,
+                title = "刷满里程碑即停",
+                subtitle = "关闭后达到 6000 分里程碑上限仍继续刷分",
+                checked = config.mpTrialStopAtMilestone,
+            ) {
+                config.mpTrialStopAtMilestone = it
+                onRefresh()
+                actions.onConfigMutated()
+            },
+            OverlayWidgets.vMargin(context, topDp = 8f),
+        )
         host.addView(
             OverlayWidgets.makeSwitchRow(
                 context,
@@ -281,25 +231,22 @@ internal object MpSeriesDetailControls {
         context: Context,
         host: LinearLayout,
         config: OverlayConfigStore,
-        mode: String,
         actions: OverlayConsoleTabs.TabActions,
         onRefresh: () -> Unit,
     ) {
-        if (mode == "race") {
-            host.addView(
-                OverlayWidgets.makeSwitchRow(
-                    context,
-                    title = "刷满里程碑即停",
-                    subtitle = "关闭后达到 3000 分里程碑上限仍继续刷分",
-                    checked = config.mpWeekendStopAtMilestone,
-                ) {
-                    config.mpWeekendStopAtMilestone = it
-                    onRefresh()
-                    actions.onConfigMutated()
-                },
-                OverlayWidgets.vMargin(context, topDp = 8f),
-            )
-        }
+        host.addView(
+            OverlayWidgets.makeSwitchRow(
+                context,
+                title = "刷满里程碑即停",
+                subtitle = "关闭后达到 3000 分里程碑上限仍继续刷分",
+                checked = config.mpWeekendStopAtMilestone,
+            ) {
+                config.mpWeekendStopAtMilestone = it
+                onRefresh()
+                actions.onConfigMutated()
+            },
+            OverlayWidgets.vMargin(context, topDp = 8f),
+        )
         addCarSlotSpecInput(
             host = host,
             label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",

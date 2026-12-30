@@ -1,6 +1,8 @@
 package com.ma9.host.runtime
 
 import android.content.SharedPreferences
+import com.ma9.host.overlay.OverlayConfigCodec
+import com.ma9.host.overlay.OverlayPrefs
 import com.ma9.host.runtime.OverlayConfigStore.HomePreset
 import com.ma9.host.service.Ma9ForegroundService.StatusSnapshot
 import com.ma9.host.ui.HomeTrialLimit
@@ -57,7 +59,8 @@ class OverlayConfigStorePolicyTest {
             assertFalse(task.params.has("scope"))
         }
         checkTask(HomePreset.TRIAL_TWO_HOURS, "multiplayer", "trial", -1, 7_200_000L)
-        checkTask(HomePreset.LOOT_ONE, "daily_loot", null, 1)
+        checkTask(HomePreset.LOOT, "daily_loot", null, 5)
+        assertEquals(120, store.homeTask(HomePreset.TRIAL_TWO_HOURS).params.getInt("budget_minutes"))
         checkTask(HomePreset.TRIAL_ONE, "multiplayer", "trial", 1)
         checkTask(HomePreset.CLASSIC_ONE, "multiplayer", "classic", 1)
         assertEquals(saved, OverlayConfigStore.serializeQueue(store.buildCheckedQueue()))
@@ -214,7 +217,7 @@ class OverlayConfigStorePolicyTest {
         assertTrue(full.all { it.taskId == "multiplayer" && it.params.getInt("rounds") == -1 })
         assertFalse(full.any { it.params.optBoolean("continue_after_milestone") })
         store.selectRaceEvent("multiplayer", "trial")
-        assertEquals("preview", store.buildCheckedQueue().last().params.getString("mode"))
+        assertEquals("race", store.buildCheckedQueue().last().params.getString("mode"))
         assertEquals("trial", store.buildCheckedQueue().last().params.getString("event"))
     }
 
@@ -317,11 +320,12 @@ class OverlayConfigStorePolicyTest {
         store.pickLive(id, "special")
         store.selectTicketRefill(id, "special", -1)
         store.selectRaceRounds(id, 999)
-        store.specialStage = 25
+        store.specialStage = 30
+        assertTrue(runCatching { store.specialStage = 31 }.isFailure)
         for ((budget, limit) in mapOf("" to -1, "49" to 0, "127" to 2, "oops" to 0, "50" to 1)) {
             store.blueBudget(id, "special", budget)
             val params = store.buildParamsFor(id)
-            assertEquals(25, params.getInt("stage"))
+            assertEquals(30, params.getInt("stage"))
             assertEquals(999, params.getInt("custom_rounds"))
             assertEquals(limit, TicketRefillPolicy.request(id, params)!!.limit)
         }
@@ -404,7 +408,7 @@ class OverlayConfigStorePolicyTest {
             assertEquals(limit, restored.ticketRefillLimit(task, event))
             restored.selectRaceMode(task, "preview")
             assertFalse(restored.buildParamsFor(task).has("ticket_refill"))
-            restored.selectTicketRefill(task, event, 51)
+            assertEquals("race", restored.raceMode(task))
             restored.selectRaceMode(task, "race", fromTaskPicker = true)
             val params = restored.buildParamsFor(task)
             val refill = params.getJSONObject("ticket_refill")
@@ -564,10 +568,80 @@ class OverlayConfigStorePolicyTest {
         assertTrue(store.buildParamsFor("daily_events").optBoolean("allow_free_fuel_fast_forward", false))
         assertFalse(store.buildParamsFor("free_rewards").has("allow_free_fuel_fast_forward"))
 
-        // Preview/select modes never enable free fuel fast-forward.
-        store.dailyLootMode = "select"
-        store.selectRaceMode("daily_events", "preview", fromTaskPicker = true)
+        store.dailyLootMode = "inspect"
         assertFalse(store.buildParamsFor("daily_loot").has("allow_free_fuel_fast_forward"))
-        assertFalse(store.buildParamsFor("daily_events").has("allow_free_fuel_fast_forward"))
+        assertFalse(store.dailySettlementParams("hunt").has("allow_free_fuel_fast_forward"))
+    }
+
+    @Test fun freshAndRetiredModesUseLiveDefaultsWithoutReactivatingRefills() {
+        val legacy = mapOf(
+            "daily_loot_mode" to "select", "daily_loot_rounds" to 999, "loot_budget_minutes" to 3,
+            "daily_event_mode" to "preview", "daily_event_rounds" to 1, "daily_event" to "hunt",
+            "overlay_ticket_refill_v1.daily_events.selected" to "hunt",
+            "overlay_ticket_refill_v1.daily_events.hunt.limit" to -1,
+            "mp_event_mode" to "preview", "mp_trial_mode" to "preview", "mp_trial_rounds_mode" to "custom",
+            "duel_event_mode" to "preview", "season_event_dryRun" to true, "season_event_rounds" to 5,
+        )
+        for (initial in listOf(emptyMap(), legacy, mapOf("dryRun" to true))) {
+            val prefs = InMemorySharedPreferences(initial)
+            val store = OverlayConfigStore(prefs)
+            assertFalse(prefs.all.containsValue("preview"))
+            assertFalse(prefs.getBoolean("dryRun", false))
+            assertFalse(prefs.getBoolean("season_event_dryRun", false))
+            fun live(id: String, rounds: Int) {
+                val p = store.buildParamsFor(id)
+                assertEquals("race", p.getString("mode"))
+                assertEquals(rounds, p.getInt("rounds"))
+                assertFalse(p.has("ticket_refill") || p.has("custom_rounds"))
+                assertFalse("预演" in store.badgeSummaryFor(id))
+            }
+            live("daily_loot", 5)
+            assertEquals(0, store.lootBudgetMinutes)
+            for (id in OverlayConfigStore.MP_SERIES_TASK_IDS + listOf("season_events", "gauntlet")) live(id, 1)
+            live("daily_events", -1)
+            if (initial == legacy) {
+                store.selectRaceEvent("daily_events", "D")
+                store.selectRaceEvent("daily_events", "hunt")
+                val task = OverlayConfigStore.QueuedTask("daily_events", store.buildParamsFor("daily_events"))
+                assertTrue(TicketRefillPolicy.requests(listOf(task), true, store::ticketRefillLimit).single().paid)
+                assertTrue(runCatching {
+                    TicketRefillPolicy.requests(listOf(task), false, true, store::ticketRefillLimit)
+                }.isFailure)
+            }
+            store.selectTicketRefill("season_events", "special", 0)
+            assertEquals(0, OverlayConfigStore(prefs).ticketRefillLimit("season_events", "special"))
+        }
+    }
+
+    @Test fun dailyDefaultsCoverAllCupsAndHuntsWhileRankingStaysSingle() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        for (event in OverlayConfigStore.DAILY_EVENTS.keys) {
+            store.selectRaceEvent("daily_events", event)
+            val p = store.buildParamsFor("daily_events")
+            assertEquals("race", p.getString("mode"))
+            assertEquals(if (event == "hunt_rank") 1 else -1, p.getInt("rounds"))
+            assertFalse(p.has("ticket_refill"))
+        }
+    }
+
+    @Test fun importedLegacyModesAndSpecialStageUseTheSameLiveContract() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val overlay = OverlayPrefs(prefs)
+        store.selectTicketRefill("season_events", "special", 3)
+        fun load(stage: Int) = OverlayConfigCodec.importJson(
+            """{"schema":"ma9_overlay_v1","queue":{"season_events":true},
+            "season_events":{"event":"special","mode":"preview","stage":$stage},
+            "daily_loot":{"mode":"select"},"mp_classic":{"mode":"preview"}}""", store, overlay)
+        assertTrue(load(30).ok)
+        assertTrue(store.isTaskChecked("season_events"))
+        val special = store.buildParamsFor("season_events")
+        assertEquals(30, special.getInt("stage"))
+        assertFalse(special.has("ticket_refill"))
+        for (id in listOf("daily_loot", "mp_classic", "season_events"))
+            assertEquals("race", store.buildParamsFor(id).getString("mode"))
+        assertFalse("preview" in OverlayConfigCodec.exportJson(store, overlay))
+        assertTrue(load(31).ok)
+        assertFalse(store.isTaskChecked("season_events"))
     }
 }

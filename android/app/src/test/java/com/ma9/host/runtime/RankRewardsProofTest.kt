@@ -43,7 +43,7 @@ class RankRewardsProofTest {
             assertEquals(before, prefs.all)
             val queued = store.buildCheckedQueue().single { it.taskId == task }
             assertEquals("hunt", queued.params.opt("event"))
-            assertEquals(mode, queued.params.opt("mode"))
+            assertEquals("race", queued.params.opt("mode"))
             assertEquals(mode == "race", queued.params.has("ticket_refill"))
         }
         assertFalse("rank_rewards" in OverlayConfigStore.DAILY_EVENTS)

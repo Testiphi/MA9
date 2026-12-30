@@ -33,10 +33,19 @@ internal object TicketRefillPolicy {
         items: List<OverlayConfigStore.QueuedTask>,
         fromTaskPicker: Boolean,
         selected: (String, String) -> Int?,
+    ): List<Request> = requests(items, fromTaskPicker, false, selected)
+
+    fun requests(
+        items: List<OverlayConfigStore.QueuedTask>,
+        fromTaskPicker: Boolean,
+        replay: Boolean,
+        selected: (String, String) -> Int?,
     ): List<Request> {
         require(items.count { it.params.opt("event") == "hunt_rank" } <= 1) { "寻车排名不能重复入队" }
         val values = items.mapNotNull { request(it.taskId, it.params) }
-        require(values.isEmpty() || fromTaskPicker) { "请在悬浮窗的对应赛事中设置补票" }
+        require(values.isEmpty() || if (replay) values.none { it.paid } else fromTaskPicker) {
+            "请在悬浮窗的对应赛事中设置补票"
+        }
         require(values.map { it.task to it.event }.distinct().size == values.size) { "同一赛事不能重复授权" }
         require(values.all { selected(it.task, it.event) == it.limit }) { "赛事或额度已变化，请重新选择" }
         return values

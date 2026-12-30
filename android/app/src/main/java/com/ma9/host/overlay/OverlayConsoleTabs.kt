@@ -458,7 +458,7 @@ internal class OverlayConsoleTabs(
 
             in OverlayConfigStore.MP_TASK_TO_EVENT -> {
                 carFilters()
-                if (config.mpMode(id) == "race") customLimits(null)
+                customLimits(null)
                 MpSeriesDetailControls.append(
                     context = context,
                     rawContext = rawContext,
@@ -480,8 +480,6 @@ internal class OverlayConsoleTabs(
             in OverlayConfigStore.RACE_OPTIONS -> {
                 val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
                 val selected = config.raceEvent(slot.taskId)
-                val mode = config.raceMode(slot.taskId)
-                val live = if (slot.taskId == "gauntlet") "已进组进攻" else "实车比赛"
                 host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
@@ -530,33 +528,25 @@ internal class OverlayConsoleTabs(
                         })
                     }
                 }
-                host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
-                host.addView(OverlayWidgets.makeSegmentedControl(context,
-                    listOf("preview" to "预演（不发车）", "race" to live), mode) { key ->
-                    config.selectRaceMode(slot.taskId, key, fromTaskPicker = true)
+                host.addView(OverlayWidgets.makeFieldLabel(context, if (id == "gauntlet") "进攻券数" else "比赛局数"))
+                val limits = config.roundOptions(slot.taskId)
+                host.addView(OverlayWidgets.makeSegmentedControl(
+                    context, limits.toList(), config.raceRounds(slot.taskId).toString(),
+                ) { key ->
+                    config.selectRaceRounds(slot.taskId, key.toInt())
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
-                if (mode == "race") {
-                    val limits = config.roundOptions(slot.taskId)
-                    host.addView(OverlayWidgets.makeSegmentedControl(
-                        context, limits.toList(), config.raceRounds(slot.taskId).toString(),
-                    ) { key ->
-                        config.selectRaceRounds(slot.taskId, key.toInt())
-                        refreshTasksUi()
-                        actions.onConfigMutated()
-                    })
-                    if (selected != "hunt_rank") customLimits(config.raceRounds(id))
-                    addTicketRefillControls(host, config, slot.taskId, selected, actions) { redraw ->
-                        if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
-                    }
+                if (selected != "hunt_rank") customLimits(config.raceRounds(id))
+                addTicketRefillControls(host, config, slot.taskId, selected, actions) { redraw ->
+                    if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
                 }
                 val singleRunLabel = when {
-                    selected in setOf("hunt", "hunt_rank") -> (if (mode == "race") "仅跑" else "预演") + events.getValue(selected)
+                    selected in setOf("hunt", "hunt_rank") -> "仅跑" + events.getValue(selected)
                     else -> "仅跑「${config.displayTitleFor(slot.taskId)}」"
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
-                if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
+                if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S")) {
                     lane.orientation = LinearLayout.VERTICAL
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
@@ -566,7 +556,7 @@ internal class OverlayConsoleTabs(
                     ), 0)
                 }
                 host.addView(lane)
-                if (slot.taskId == "daily_events" && mode == "preview") {
+                if (slot.taskId == "daily_events") {
                     host.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅领取已结束的排名奖励（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
@@ -582,7 +572,7 @@ internal class OverlayConsoleTabs(
                 host.addView(
                     OverlayWidgets.makeSegmentedControl(
                         context,
-                        listOf("inspect" to "只读观察", "select" to "选车预演", "race" to "0票实车"),
+                        listOf("inspect" to "只读观察", "race" to "0票实车"),
                         config.dailyLootMode,
                     ) { key ->
                         config.dailyLootMode = key
