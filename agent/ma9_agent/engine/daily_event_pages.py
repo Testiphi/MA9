@@ -395,9 +395,8 @@ def daily_cups_hub(
     )
     return PageRead(
         ("cups_hub", grade, ranking_tab, goal_sig, tickets_left, ticket_cost, play is not None, pending_cars),
-        facts,
-        controls,
-        tuple(explained_rows),
+        facts, controls, tuple(explained_rows),
+        prefer_full_ocr=bool(not ranking_tab and not pass_locked and not goals),
     )
 
 

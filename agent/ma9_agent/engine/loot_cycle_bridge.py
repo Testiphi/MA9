@@ -45,13 +45,14 @@ def solo_fuel_report(summary, payload, limit, context, live):
     result = dict(completed_runs=played, fuel_exhausted=False)
     facts = payload["facts"] or {}
     reason = facts.get("reason")
+    cups_cooling = reason == "all_open_cups_finished" and bool(facts.get("exhausted_cup_grades"))
     implicit = reason in (None, "", "empty") and (
         summary.status_code == "selection_failed:no_playable_car_found"
         or played > 0 and summary.status_code in ("completed", "finished"))
     if (not live or summary.report.status != "finished" or payload["race_in_flight"]
             or summary.starts_sent > played or summary.terminal != "empty"
             or limit not in (None, -1) and played >= limit
-            or reason not in _FUEL_REASONS and not implicit):
+            or reason not in _FUEL_REASONS and not implicit and not cups_cooling):
         return result
 
     now = int(time.time())
