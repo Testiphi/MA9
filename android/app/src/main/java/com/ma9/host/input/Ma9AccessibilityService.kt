@@ -7,7 +7,9 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.Point
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
+import com.ma9.host.input.AccessibilityMultiTouchScheduler.Op
 import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -52,17 +54,10 @@ internal fun accessibilityWindowIdentity(
     return BoundGameClient.windowIdentity(eventPackage, eventClass)
 }
 
-/**
- * AccessibilityService providing:
- *   1. Non-root single-touch tap, anti-fling swipe, AND continuous single-finger hold/move/release
- *      (via chained `continueStroke` slices) so TouchDrive brake/drift & carousels work out-of-the-box.
- *   2. Hardware-priority Emergency Stop on physical Volume-Down key press.
- */
+/** Gesture injection and hardware emergency stop. No window content access. */
 class Ma9AccessibilityService : AccessibilityService() {
 
     companion object {
-        private const val HOLD_SLICE_MS = 65L
-
         @Volatile
         var instance: Ma9AccessibilityService? = null
             private set
@@ -88,15 +83,39 @@ class Ma9AccessibilityService : AccessibilityService() {
         }
     }
 
-    private val holdLock = Any()
-    private var heldContact: Int = -1
-    private var holdEpoch: Long = -1L
-    private var curX: Float = 0f
-    private var curY: Float = 0f
-    private var targetX: Float = 0f
-    private var targetY: Float = 0f
-    private var releasing: Boolean = false
-    private var releaseLatch: CountDownLatch? = null
+    @Volatile internal var scheduler: AccessibilityMultiTouchScheduler? = null
+        private set
+    private val invalidate: () -> Unit = { releaseAllTouches() }
+
+    private fun createScheduler(): AccessibilityMultiTouchScheduler {
+        val handler = Handler(Looper.getMainLooper())
+        var previous = mapOf<Int, GestureDescription.StrokeDescription>()
+        return AccessibilityMultiTouchScheduler(
+            current = { instance === this && EmergencyStopBus.inputStillCurrent(it) },
+            post = { delay, work -> handler.postDelayed({ work() }, delay) },
+        ) { frame, finish ->
+            val next = mutableMapOf<Int, GestureDescription.StrokeDescription>()
+            val builder = newGestureBuilder()
+            for (part in frame) {
+                val p = part.points
+                val path = Path().apply {
+                    moveTo(p[0], p[1])
+                    for (i in 2 until p.size step 2) lineTo(p[i], p[i + 1])
+                }
+                val stroke = if (part.continued) {
+                    previous.getValue(part.slot).continueStroke(path, 0L, part.duration, part.keep)
+                } else GestureDescription.StrokeDescription(path, part.startMs, part.duration, part.keep)
+                builder.addStroke(stroke)
+                if (part.keep) next[part.slot] = stroke
+            }
+            val accepted = dispatchGesture(builder.build(), object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+            }, handler)
+            if (accepted) previous = next
+            accepted
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -111,6 +130,12 @@ class Ma9AccessibilityService : AccessibilityService() {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             }
         }
+        scheduler?.close()
+        val capabilities = serviceInfo?.capabilities ?: 0
+        scheduler = if (Build.VERSION.SDK_INT >= 26 &&
+            capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES != 0
+        ) createScheduler() else null
+        EmergencyStopBus.addInvalidationListener(invalidate)
         instance = this
         notifyConnectionChanged(true)
     }
@@ -155,7 +180,9 @@ class Ma9AccessibilityService : AccessibilityService() {
     private fun disconnect() {
         startupObservation = StartupObservation()
         foregroundWindow = ""
-        releaseAllTouches()
+        EmergencyStopBus.removeInvalidationListener(invalidate)
+        scheduler?.close()
+        scheduler = null
         if (instance === this) {
             instance = null
             notifyConnectionChanged(false)
@@ -187,25 +214,27 @@ class Ma9AccessibilityService : AccessibilityService() {
             }
         }
 
-    fun performTap(x: Int, y: Int, holdMs: Long = 55L): Boolean {
-        val epoch = EmergencyStopBus.captureEpoch()
-        if (epoch < 0L) return false
-        releaseAllTouches()
+    fun performTap(x: Int, y: Int, holdMs: Long = 55L, contact: Int = 0,
+                   epoch: Long = EmergencyStopBus.captureEpoch()): Boolean {
+        if (epoch < 0L || Looper.myLooper() == Looper.getMainLooper()) return false
+        if (Build.VERSION.SDK_INT >= 26) return scheduler?.perform(
+            Op.TAP, contact, epoch, floatArrayOf(x.toFloat(), y.toFloat()), holdMs.coerceIn(25L, 300L)
+        ) == true
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs.coerceIn(25L, 300L))
         return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), holdMs + 1500L, epoch)
     }
 
     @Suppress("DEPRECATION")
-    fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+    fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int = 0): Boolean {
         val epoch = EmergencyStopBus.captureEpoch()
-        if (epoch < 0L) return false
-        releaseAllTouches()
+        if (epoch < 0L || Looper.myLooper() == Looper.getMainLooper()) return false
         val dur = durationMs.toLong().coerceIn(80L, 2500L)
         val bounds = Point()
         getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(bounds)
         val points = SwipeGeometry.points(bounds.x, bounds.y, x1, y1, x2, y2, dur)
         if (points.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= 26) return scheduler?.perform(Op.SWIPE, contact, epoch, points, dur) == true
         val path = Path().apply {
             moveTo(points[0], points[1])
             for (i in 2 until points.size step 2) lineTo(points[i], points[i + 1])
@@ -214,163 +243,17 @@ class Ma9AccessibilityService : AccessibilityService() {
         return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), dur + 2000L, epoch)
     }
 
-    fun performTouchDown(x: Int, y: Int, contact: Int): Boolean {
-        val epoch = EmergencyStopBus.captureEpoch()
-        if (epoch < 0L || !EmergencyStopBus.inputStillCurrent(epoch)) return false
-        releaseAllTouches()
-        val fx = x.toFloat()
-        val fy = y.toFloat()
-        val startedLatch = CountDownLatch(1)
-        val doneLatch = CountDownLatch(1)
-        val acceptedFlag = AtomicBoolean(false)
-
-        val initPath = Path().apply {
-            moveTo(fx, fy)
-            lineTo(fx, fy)
-        }
-        val initStroke = GestureDescription.StrokeDescription(initPath, 0L, HOLD_SLICE_MS, true)
-        synchronized(holdLock) {
-            heldContact = contact
-            holdEpoch = epoch
-            curX = fx
-            curY = fy
-            targetX = fx
-            targetY = fy
-            releasing = false
-            releaseLatch = doneLatch
-        }
-        val ok = dispatchHoldSlice(initStroke, doneLatch, epoch, startedLatch, acceptedFlag)
-        if (!ok) {
-            clearHoldState(doneLatch)
-            return false
-        }
-        startedLatch.await(150L, TimeUnit.MILLISECONDS)
-        return acceptedFlag.get() && EmergencyStopBus.inputStillCurrent(epoch)
+    private fun contact(op: Op, slot: Int, x: Int, y: Int): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        return scheduler?.perform(op, slot, EmergencyStopBus.captureEpoch(), floatArrayOf(x.toFloat(), y.toFloat())) == true
     }
 
-    fun performTouchMove(x: Int, y: Int, contact: Int): Boolean {
-        synchronized(holdLock) {
-            if (heldContact != contact || releasing || !EmergencyStopBus.inputStillCurrent(holdEpoch)) {
-                return false
-            }
-            targetX = x.toFloat()
-            targetY = y.toFloat()
-            return true
-        }
-    }
-
-    fun performTouchUp(contact: Int): Boolean {
-        val latch: CountDownLatch?
-        synchronized(holdLock) {
-            if (heldContact < 0 || (contact >= 0 && heldContact != contact)) return true
-            releasing = true
-            latch = releaseLatch
-        }
-        latch?.await(260L, TimeUnit.MILLISECONDS)
-        return true
-    }
+    fun performTouchDown(x: Int, y: Int, contact: Int) = contact(Op.DOWN, contact, x, y)
+    fun performTouchMove(x: Int, y: Int, contact: Int) = contact(Op.MOVE, contact, x, y)
+    fun performTouchUp(contact: Int) = contact(Op.UP, contact, 0, 0)
 
     fun releaseAllTouches() {
-        val latch: CountDownLatch?
-        synchronized(holdLock) {
-            if (heldContact < 0) return
-            releasing = true
-            latch = releaseLatch
-        }
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            latch?.await(260L, TimeUnit.MILLISECONDS)
-        }
-    }
-
-    private fun clearHoldState(latch: CountDownLatch?) {
-        synchronized(holdLock) {
-            if (releaseLatch === latch) {
-                heldContact = -1
-                holdEpoch = -1L
-                releasing = false
-                releaseLatch = null
-            }
-        }
-        latch?.countDown()
-    }
-
-    private fun dispatchHoldSlice(
-        stroke: GestureDescription.StrokeDescription,
-        latch: CountDownLatch,
-        epoch: Long,
-        startedLatch: CountDownLatch? = null,
-        acceptedFlag: AtomicBoolean? = null,
-    ): Boolean {
-        if (instance !== this || !EmergencyStopBus.inputStillCurrent(epoch)) return false
-        val gesture = newGestureBuilder().addStroke(stroke).build()
-        val dispatched = dispatchGesture(
-            gesture,
-            object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    acceptedFlag?.set(true)
-                    startedLatch?.countDown()
-                    chainNextHoldSlice(stroke, latch, epoch)
-                }
-
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    acceptedFlag?.set(false)
-                    startedLatch?.countDown()
-                    clearHoldState(latch)
-                }
-            },
-            null,
-        )
-        if (dispatched) {
-            acceptedFlag?.set(true)
-            startedLatch?.countDown()
-        }
-        return dispatched
-    }
-
-    private fun chainNextHoldSlice(
-        prevStroke: GestureDescription.StrokeDescription,
-        latch: CountDownLatch,
-        epoch: Long,
-    ) {
-        if (instance !== this) {
-            clearHoldState(latch)
-            return
-        }
-        val segPath: Path
-        val finishNow: Boolean
-        synchronized(holdLock) {
-            if (releaseLatch !== latch) return
-            finishNow = releasing || !EmergencyStopBus.inputStillCurrent(epoch)
-            val nextX = if (finishNow) curX else targetX
-            val nextY = if (finishNow) curY else targetY
-            segPath = Path().apply {
-                moveTo(curX, curY)
-                lineTo(nextX, nextY)
-            }
-            curX = nextX
-            curY = nextY
-        }
-        if (finishNow) {
-            val endStroke = runCatching { prevStroke.continueStroke(segPath, 0L, 20L, false) }.getOrNull()
-            if (endStroke != null && instance === this) {
-                val dispatched = dispatchGesture(
-                    newGestureBuilder().addStroke(endStroke).build(),
-                    object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) = clearHoldState(latch)
-                        override fun onCancelled(gestureDescription: GestureDescription?) = clearHoldState(latch)
-                    },
-                    null,
-                )
-                if (!dispatched) clearHoldState(latch)
-            } else {
-                clearHoldState(latch)
-            }
-            return
-        }
-        val nextStroke = runCatching { prevStroke.continueStroke(segPath, 0L, HOLD_SLICE_MS, true) }.getOrNull()
-        if (nextStroke == null || !dispatchHoldSlice(nextStroke, latch, epoch)) {
-            clearHoldState(latch)
-        }
+        scheduler?.releaseAll()
     }
 
     private fun dispatchBlocking(gesture: GestureDescription, timeoutMs: Long, epoch: Long?): Boolean {

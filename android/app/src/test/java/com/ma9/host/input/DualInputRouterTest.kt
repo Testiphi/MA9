@@ -13,7 +13,7 @@ class DualInputRouterTest {
         var probe: () -> Unit = {}
         var during: (String) -> Unit = {}
         val sent = mutableListOf<String>()
-        override val supportsMultitouch = name == "primary"
+        override var supportsMultitouch = name == "primary"
         override fun isReady(): Boolean { probe(); return ready }
         private fun record(op: String): Boolean { sent.add(op); during(op); return accepted }
         override fun tap(x: Int, y: Int, contact: Int) = record("tap")
@@ -45,6 +45,68 @@ class DualInputRouterTest {
     }
 
     @After fun finish() = bus.markIdle()
+
+    @Test fun bothChannelsWaitOnlyTheRemainingGapOnTheSelectedBackend() {
+        for (mode in listOf(InputMode.SHIZUKU, InputMode.ACCESSIBILITY)) {
+            val waits = mutableListOf<Long>()
+            val selected = DualInputRouter(primary, fallback, initialMode = mode, clockMs = { nowMs },
+                sleeper = { waits.add(it); nowMs += it }).selectForInput()!!
+            for ((delay, slot) in listOf(0L to 2, 13L to 0, 40L to 2, 5L to 3)) {
+                assertTrue(selected.touchDown(1, 1, 1))
+                assertTrue(selected.touchUp(1))
+                nowMs += delay
+                assertTrue(selected.tap(2, 2, slot))
+                assertTrue(selected.tap(2, 2, slot))
+            }
+            assertEquals(listOf(40L, 27L), waits)
+        }
+    }
+
+    @Test fun customGapAlsoAppliesToNitroDownButNeverAfterAnUnownedRelease() {
+        val waits = mutableListOf<Long>()
+        val r = DualInputRouter(primary, fallback, preNitroReleaseGapMs = 32L,
+            clockMs = { nowMs }, sleeper = { waits.add(it); nowMs += it })
+        assertTrue(r.touchUp(1))
+        assertTrue(r.tap(2, 2, 2))
+        assertTrue(r.touchDown(1, 1, 1))
+        assertTrue(r.touchUp(1))
+        assertTrue(r.touchDown(2, 2, 2))
+        assertTrue(r.touchUp(2))
+        assertEquals(listOf(32L), waits)
+    }
+
+    @Test fun releaseDuringGapCancelsTapAndDoesNotTripTheBreaker() {
+        lateinit var r: DualInputRouter
+        r = DualInputRouter(primary, fallback, clockMs = { nowMs }, sleeper = { r.releaseAll() })
+        assertTrue(r.touchDown(1, 1, 1))
+        assertTrue(r.touchUp(1))
+        assertFalse(r.tap(2, 2, 2))
+        assertFalse("tap" in primary.sent)
+        assertEquals(0, r.consecutiveFailureCount)
+    }
+
+    @Test fun accessibilityCanOwnAllSlotsWhilePrimaryIsOfflineOrCoolingDown() {
+        fallback.supportsMultitouch = true
+        primary.ready = false
+        assertTrue(router.isMultitouchReady())
+        assertTrue(router.supportsMultitouch)
+        assertEquals(fallback.name, router.selectForInput(multitouch = true)?.name)
+        primary.ready = true
+        primary.accepted = false
+        repeat(2) { assertFalse(router.tap(1, 2)) }
+        assertTrue(router.isDegradedToAccessibility)
+        assertTrue(router.supportsMultitouch)
+        val drift = requireNotNull(router.selectForInput(multitouch = true))
+        assertTrue(drift.touchDown(1, 2, 1))
+        nowMs += 30_001
+        primary.accepted = true
+        val route = requireNotNull(router.selectForInput(multitouch = true))
+        assertTrue(route.tap(3, 4, 3))
+        assertTrue(router.swipe(3, 4, 5, 6, 200, 3))
+        assertTrue(drift.touchUp(1))
+        assertEquals(listOf("down", "tap", "swipe", "up"), fallback.sent)
+        assertEquals(listOf("tap", "tap"), primary.sent)
+    }
 
     @Test fun accessibilityNeverProbesShizukuEvenDuringReadinessChecksAndRelease() {
         primary.probe = { error("Shizuku must stay dormant") }

@@ -37,6 +37,8 @@ class DualInputRouter(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val logSink: (String) -> Unit = { msg -> runCatching { Log.w(TAG, msg) } },
     initialMode: InputMode = InputMode.AUTO,
+    private val preNitroReleaseGapMs: Long = 40L,
+    private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
 ) : InputBackend {
 
     companion object {
@@ -48,6 +50,7 @@ class DualInputRouter(
     init {
         require(failureThreshold >= 1) { "failureThreshold must be >= 1" }
         require(cooldownMs >= 0L) { "cooldownMs must be >= 0" }
+        require(preNitroReleaseGapMs >= 0)
     }
 
     private val stateLock = Any()
@@ -65,6 +68,8 @@ class DualInputRouter(
 
     private var releasesInProgress = 0
     @Volatile private var releaseVersion = 0L
+    private var driftEpoch = -1L
+    private var driftReleasedAt = 0L
     private val invalidationListener: () -> Unit = {
         releaseMatching { !EmergencyStopBus.inputStillCurrent(it.epoch) }
     }
@@ -129,15 +134,20 @@ class DualInputRouter(
 
     override val supportsMultitouch: Boolean
         get() {
-            pinned()?.let { return it.supportsMultitouch && it.isReady() }
-            val degraded = synchronized(stateLock) { degradedToAccessibility }
-            if (degraded && accessibility.isReady()) return false
-            return shizuku.isReady() && shizuku.supportsMultitouch
+            val backend = heldBackend(EmergencyStopBus.captureEpoch()) ?: active()
+            return backend.supportsMultitouch && backend.isReady()
         }
 
     override fun isReady(): Boolean = pinned()?.isReady() ?: (shizuku.isReady() || accessibility.isReady())
 
-    fun isMultitouchReady(): Boolean = mode != InputMode.ACCESSIBILITY && shizuku.supportsMultitouch && shizuku.isReady()
+    private fun multiBackend(): InputBackend? {
+        fun InputBackend.available() = supportsMultitouch && isReady()
+        (pinned() ?: heldBackend(EmergencyStopBus.captureEpoch()))?.let { return it.takeIf { it.available() } }
+        if (isDegradedToAccessibility && accessibility.available()) return accessibility
+        return if (shizuku.available()) shizuku else accessibility.takeIf { it.available() }
+    }
+
+    fun isMultitouchReady(): Boolean = multiBackend() != null
 
     internal fun selectForInput(
         capturedAt: Long = EmergencyStopBus.captureEpoch(),
@@ -167,15 +177,16 @@ class DualInputRouter(
             val ready = held.isReady()
             if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
             if (ready) {
-                if (multitouch && held !== shizuku) return null
+                if (multitouch && !held.supportsMultitouch) return null
                 return wrapSelected(held, capturedAt)
             }
             releaseMatching { it.epoch == capturedAt && it.backend === held }
         }
 
         if (multitouch) {
-            if (!isMultitouchReady() || !EmergencyStopBus.inputStillCurrent(capturedAt)) return null
-            return wrapSelected(shizuku, capturedAt)
+            val backend = multiBackend() ?: return null
+            if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
+            return wrapSelected(backend, capturedAt)
         }
 
         val (degraded, cooldownExpired) = synchronized(stateLock) {
@@ -237,7 +248,7 @@ class DualInputRouter(
     private fun wrapHalfOpenProbe(capturedAt: Long): InputBackend = object : InputBackend {
         private val version = releaseVersion
         override val name: String get() = accessibility.name
-        override val supportsMultitouch: Boolean get() = false
+        override val supportsMultitouch: Boolean get() = accessibility.supportsMultitouch
         override fun isReady(): Boolean = shizuku.isReady() || accessibility.isReady()
 
         override fun tap(x: Int, y: Int, contact: Int): Boolean {
@@ -245,7 +256,7 @@ class DualInputRouter(
                 if (!EmergencyStopBus.inputStillCurrent(capturedAt) || !accessibility.isReady()) return false
                 return wrapSelected(accessibility, capturedAt).tap(x, y, contact)
             }
-            return dispatchPrimaryTracked(shizuku, capturedAt, isProbe = true, "tap") {
+            return dispatchPrimaryTracked(shizuku, capturedAt, true, "tap", version, contact) {
                 shizuku.tap(x, y, contact)
             }
         }
@@ -262,7 +273,7 @@ class DualInputRouter(
                 if (!EmergencyStopBus.inputStillCurrent(capturedAt) || !accessibility.isReady()) return false
                 return wrapSelected(accessibility, capturedAt).swipe(x1, y1, x2, y2, durationMs, contact)
             }
-            return dispatchPrimaryTracked(shizuku, capturedAt, isProbe = true, "swipe") {
+            return dispatchPrimaryTracked(shizuku, capturedAt, true, "swipe", version) {
                 shizuku.swipe(x1, y1, x2, y2, durationMs, contact)
             }
         }
@@ -288,7 +299,7 @@ class DualInputRouter(
         override fun isReady(): Boolean = backend.isReady()
 
         override fun tap(x: Int, y: Int, contact: Int): Boolean =
-            dispatchPrimaryTracked(backend, capturedAt, isProbe = false, "tap") {
+            dispatchPrimaryTracked(backend, capturedAt, false, "tap", version, contact) {
                 backend.tap(x, y, contact)
             }
 
@@ -299,7 +310,7 @@ class DualInputRouter(
             y2: Int,
             durationMs: Int,
             contact: Int,
-        ): Boolean = dispatchPrimaryTracked(backend, capturedAt, isProbe = false, "swipe") {
+        ): Boolean = dispatchPrimaryTracked(backend, capturedAt, false, "swipe", version) {
             backend.swipe(x1, y1, x2, y2, durationMs, contact)
         }
 
@@ -318,14 +329,35 @@ class DualInputRouter(
         EmergencyStopBus.inputStillCurrent(capturedAt) && (pinned() ?: backend) === backend && backend.isReady() &&
             EmergencyStopBus.inputStillCurrent(capturedAt)
 
+    // Time from confirmed brake UP, including any time already spent selecting a backend.
+    // Never hold the routing lock over a sleep. The caller rechecks stop and release after it.
+    private fun waitForDriftRelease(epoch: Long, contact: Int): Boolean {
+        if (contact != 0 && contact != 2) return true
+        val remaining = synchronized(stateLock) {
+            if (driftEpoch != epoch) return true
+            preNitroReleaseGapMs - (clockMs() - driftReleasedAt).coerceAtLeast(0L)
+        }
+        try {
+            if (remaining > 0) sleeper(remaining)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        return true
+    }
+
     private inline fun dispatchPrimaryTracked(
         backend: InputBackend,
         capturedAt: Long,
         isProbe: Boolean,
         op: String,
+        version: Long,
+        contact: Int = -1,
         action: () -> Boolean,
     ): Boolean {
-        if (!canDispatch(backend, capturedAt)) return false
+        if (version != releaseVersion || !EmergencyStopBus.inputStillCurrent(capturedAt) ||
+            !waitForDriftRelease(capturedAt, contact) || !canDispatch(backend, capturedAt) ||
+            version != releaseVersion) return false
         if (backend !== shizuku || mode != InputMode.AUTO) {
             return action()
         }
@@ -446,6 +478,7 @@ class DualInputRouter(
         backend: InputBackend, epoch: Long, version: Long, slot: Int, down: Boolean, send: () -> Boolean,
     ): Boolean {
         if (version != releaseVersion || slot !in 0..9) return false
+        if (down && slot == 2 && !waitForDriftRelease(epoch, slot)) return false
         if (!canDispatch(backend, epoch)) {
             if (version != releaseVersion) return false
             releaseMatching { it.backend === backend && it.epoch == epoch }
@@ -474,7 +507,8 @@ class DualInputRouter(
         return false
     }
 
-    private fun releaseSlot(slot: Int, hold: HeldContact): Boolean {
+    private fun releaseSlot(slot: Int, hold: HeldContact, explicit: Boolean = false): Boolean {
+        val version = releaseVersion
         synchronized(stateLock) {
             if (heldContacts[slot] !== hold) return true
             hold.cancelled = true
@@ -482,7 +516,14 @@ class DualInputRouter(
             hold.busy = true
         }
         try {
-            return runCatching { hold.backend.touchUp(slot) }.getOrDefault(false)
+            val ok = runCatching { hold.backend.touchUp(slot) }.getOrDefault(false)
+            if (ok && explicit && slot == 1) synchronized(stateLock) {
+                if (version == releaseVersion && releasesInProgress == 0) {
+                    driftReleasedAt = clockMs()
+                    driftEpoch = hold.epoch
+                }
+            }
+            return ok
         } finally {
             synchronized(stateLock) {
                 heldContacts.remove(slot, hold)
@@ -506,17 +547,18 @@ class DualInputRouter(
     override fun touchUp(contact: Int): Boolean {
         if (contact !in 0..9) return false
         val hold = synchronized(stateLock) { heldContacts[contact] } ?: return true
-        return releaseSlot(contact, hold)
+        return releaseSlot(contact, hold, explicit = true)
     }
 
     override fun releaseAll() {
         synchronized(stateLock) {
             releaseVersion++
+            driftEpoch = -1L
             releasesInProgress++
         }
         try {
-            releaseMatching { true }
             if (mode != InputMode.SHIZUKU) runCatching { accessibility.releaseAll() }
+            releaseMatching { true }
             if (mode != InputMode.ACCESSIBILITY) runCatching { shizuku.releaseAll() }
         } finally {
             synchronized(stateLock) { releasesInProgress-- }
