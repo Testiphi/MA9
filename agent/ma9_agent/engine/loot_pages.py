@@ -272,7 +272,8 @@ def _gallery_entry(obs, images, read_line):
     elif len(green) == 1:
         face, label = green[0], "进入"
     elif not timed:
-        return None, "expired"
+        control, state = _faded_entry(obs) if not (green or gold) else (None, "expired")
+        return control, state if control else "expired"
     elif green or gold:
         return None, "title_without_action" if green else "claim_not_matched"
     else:

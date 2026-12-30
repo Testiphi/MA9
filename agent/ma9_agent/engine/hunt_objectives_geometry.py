@@ -66,8 +66,8 @@ def _side(frame, card: Panel, left: bool) -> bool:
     outer = x + (-2 if left else 2) * radius
     delta = np.abs(band.astype(np.int16) - frame[lo:hi, outer:outer + 1])
     line = delta.max(axis=(1, 2)) >= 38
-    if left and x < .08 * frame.shape[0]:
-        # The message tab can hide the middle, but not both corners.
+    if x < .08 * frame.shape[0]:
+        # The message tab can cover either side of a clipped card, but not both corners.
         end = len(line)//8
         if line[:end].mean() >= .85 and line[-end:].mean() >= .85 and line.mean() >= .5:
             return True

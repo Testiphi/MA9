@@ -241,8 +241,6 @@ def observe_hero(
 def _sidebar_bounds(layout):
     """Interior of the thumbnail rail, excluding the header, hero and bottom tabs."""
     left = round(layout.x_to_canvas(42, "left"))
-    if layout.is_ultrawide or layout.safe_inset_left:
-        left = min(left, max(layout.active_left, layout.safe_inset_left) + 8)
     right = round(layout.x_to_canvas(382, "left"))
     if layout.is_ultrawide:
         # The rail expands with the active viewport. The hero has its own anchor.
@@ -290,6 +288,10 @@ def find_sidebar_card(
     veh_tuple = tuple(vehicles)
     layout = layout_of_frame(frame)
     left, top, right, bottom = _sidebar_bounds(layout)
+    # A cutout shifts the title gutter, not the safe tap and drag axis.
+    tap_x = (left + right) // 2
+    if layout.safe_inset_left:
+        left = min(left, max(layout.active_left, layout.safe_inset_left) + 8)
     sub_hits: list[float] = []
     for r in rows:
         if r.get("confidence", 0.0) < 0.78:
@@ -327,7 +329,7 @@ def find_sidebar_card(
         car = match_catalog_car(raw_title, veh_tuple, target_car=target_car)
         if car:
             tap_y = max(95, min(bottom-10, int(round(sub_cy + 16))))
-            candidates.append((car, ((left+right)//2, tap_y)))
+            candidates.append((car, (tap_x, tap_y)))
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1 and target_car:
