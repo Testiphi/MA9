@@ -24,11 +24,11 @@ class OverlayDisplayGeometryTest {
             for (dpi in listOf(160, 320, 560)) {
                 val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi, safeLeft = 90)
                 val menu = OverlayDisplayGeometry.telemetry(display, false)
-                assertTrue(menu.x >= .24 * w && menu.x + menu.width <= .49 * w)
-                assertTrue(menu.y >= .015 * h && menu.y + menu.height <= .08 * h)
+                assertTrue(menu.x >= .135 * w && menu.x + menu.width <= .315 * w)
+                assertTrue(menu.y >= .006 * h && menu.y + menu.height <= .044 * h)
                 val race = OverlayDisplayGeometry.telemetry(display, true)
-                assertTrue(race.x >= .015 * w && race.x + race.width <= .32 * w)
-                assertTrue(race.y >= .80 * h && race.y + race.height <= .96 * h)
+                assertTrue(race.x >= .015 * w && race.x + race.width <= .28 * w)
+                assertTrue(race.y >= .82 * h && race.y + race.height <= .95 * h)
                 assertTrue(race.width > 0 && menu.height > 0)
             }
         }
@@ -37,9 +37,9 @@ class OverlayDisplayGeometryTest {
     @Test fun efficiencyExcludesSuspensionAndCountsOnlyThisRun() {
         val info = RunInfo("多人游戏", 6, 1000)
         info.races = 2
-        info.coins = 4200
+        info.settle(4200, 30000, 151000)
         assertEquals("第2/6局", info.round())
-        assertEquals("+4200 · 2100/分 · 02:00", info.totals(30000, 151000))
+        assertEquals("+4200 · 12.6万/时 · 02:00", info.totals(30000, 151000))
     }
 
     @Test fun actionRowsUseMeasuredWidthsIncludingGapsAtLargeFontAndDisplaySizes() {

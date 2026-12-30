@@ -94,10 +94,11 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     private fun checkStartupCaller() {
         val uid = Binder.getCallingUid()
         val pkg = BuildConfig.APPLICATION_ID
-        if (!privilegedUid(Process.myUid()) || uid !in 10000..99999 ||
-            localQuery(listOf("cmd", "package", "list", "packages", "-U", "--user", "0", pkg), 400)
+        val user = (uid / 100000).toString()
+        if (!privilegedUid(Process.myUid()) || uid % 100000 !in 10000..99999 ||
+            localQuery(listOf("cmd", "package", "list", "packages", "-U", "--user", user, pkg), 400)
                 ?.lineSequence()?.any { it.trim() == "package:$pkg uid:$uid" } != true ||
-            localQuery(listOf("cmd", "activity", "get-current-user"), 400)?.trim() != "0")
+            localQuery(listOf("cmd", "activity", "get-current-user"), 400)?.trim() != user)
             throw SecurityException("Invalid startup caller or user")
     }
 
@@ -113,6 +114,12 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     override fun startupWindow(): String? {
         checkStartupCaller()
         return StartupShell.window { localQuery(it, 1000) }
+    }
+
+    override fun sessionWindow(): String? {
+        checkStartupCaller()
+        val snapshot = localQuery(listOf("dumpsys", "-t", "1", "window", "displays"), 1000) ?: return null
+        return ShizukuInputBackend.focusedGame(snapshot.lineSequence(), session = true)
     }
 
     private fun localQuery(args: List<String>, timeoutMs: Long = 2500L): String? = runCatching {

@@ -1,0 +1,85 @@
+"""Android binding for the existing one-attempt DailyCredits workflow."""
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from ma9_agent.android_host import (
+    AccountConflictInterruption, AndroidHostSession, AndroidTaskResult, PHASE2_PILOT_TASK_IDS,
+)
+from ma9_agent.android_host_ext import bind_bridge_runtime_hooks
+from ma9_agent.daily_credits import DailyCredits
+from ma9_agent.engine.bridge import gray_engine_enabled
+from ma9_agent.event_refill_budget import pending_event_refill
+from ma9_agent.frame_decode import RgbaFrameDecoder, rgba_bytes_to_bgr
+from ma9_agent.ocr_pipeline import BridgeOcr
+from ma9_agent.viewport import ViewportLayout, bind_capture, capture_overlay
+
+
+class CreditsSession(AndroidHostSession):
+    # Keep run_task's conflict handling, stop checks and durable report. Only the
+    # event dispatcher differs because the generic ticket bridge lacks credits.
+    def _run_ticket_event(self, tid, opts, started):
+        if (tid != "daily_events" or opts.get("event") != "credits" or opts.get("mode") != "race"
+                or type(opts.get("rounds")) is not int or opts["rounds"] != 1
+                or opts.keys() - {"event", "mode", "rounds", "account_conflict_policy", "max_conflict_reconnects"}):
+            raise ValueError("每日金币赛仅限现有票油 1 局")
+        root = self.storage.data_root
+        if not gray_engine_enabled(root, mode=tid) or not self._can_live_drive(opts):
+            raise RuntimeError("请检查每日赛事和触控设置")
+        if self._stop_fn():
+            raise RuntimeError("stop")
+        if self._probe_live_account_conflict():
+            raise AccountConflictInterruption("concurrent_login_detected")
+        if pending_event_refill(root):
+            raise RuntimeError("存在待核对的补票记录，未继续")
+
+        session = uuid4().hex
+        log = self.storage.debug_dir / "daily_credits" / session
+        log.mkdir(parents=True)
+        args = SimpleNamespace(event="credits", mode="race", rounds=1, evidence=False)
+        race = DailyCredits(self.context, root, log, args)
+        if not race.play():
+            raise RuntimeError("金币赛未完成")
+        attempted = self.context.event_start_attempted
+        if race.result_verified != attempted or len(race.receipts) != int(attempted):
+            raise RuntimeError("金币赛发车与结算记录不一致")
+        rows = [dict(ticket_cost=row["tickets_used"], coins=row["coins"], solo_finish=True)
+                for row in race.receipts]
+        report = dict(session=session, mode="race", event="credits", starts_sent=int(attempted),
+                      rounds_settled=len(rows), race_in_flight=False, ticket_reconciliations=rows)
+        return AndroidTaskResult(True, tid, "completed" if rows else "skipped",
+                                 f"金币争夺战 +{rows[0]['coins']}" if rows else "今日已尝试、有成绩或门票不足，跳过金币赛",
+                                 elapsed_s=time.monotonic() - started, report=report)
+
+
+def run_chaquopy_task(bundle, data, task, params, bridge, cycle):
+    if cycle is not None or task != "daily_events":
+        raise ValueError("金币赛不参与轮转")
+    decoder = RgbaFrameDecoder()
+    ocr = BridgeOcr(bridge, Path(bundle) / "ocr")
+
+    def capture():
+        w, h, stride, left, right, *overlay = map(int, bridge.captureFrameMeta())
+        host.port.update_safe_insets(left, right)
+        frame = rgba_bytes_to_bgr(bytes(bridge.takeLastRgbaBytes()), w, h, stride, decoder=decoder)
+        layout = ViewportLayout.from_frame(frame, safe_inset_left=left, safe_inset_right=right)
+        return bind_capture(frame, layout=layout, overlay=tuple(overlay) or None)
+
+    host = CreditsSession(
+        bundle, data, capture_fn=capture,
+        ocr_fn=lambda image, roi, **kw: ocr(image, roi, exclude=capture_overlay(image), **kw),
+        tap_fn=bridge.tap, swipe_fn=bridge.swipe, touch_down_fn=bridge.touchDown,
+        touch_move_fn=bridge.touchMove, touch_up_fn=bridge.touchUp, stop_fn=bridge.isStopping,
+        pause_wait_fn=bridge.waitIfPausedOrStopping, overlay_stealth_fn=bridge.setOverlayStealth,
+        display_size_fn=lambda: tuple(bridge.getDisplaySize()), log_fn=bridge.onLog,
+        supports_multitouch=bool(bridge.getSupportsMultitouch()), input_backend_name=str(bridge.getInputBackendName()),
+        safe_inset_left=int(bridge.getSafeInsetLeft()), safe_inset_right=int(bridge.getSafeInsetRight()),
+    )
+    bind_bridge_runtime_hooks(host, bridge, task, PHASE2_PILOT_TASK_IDS)
+    try:
+        return host.run_task(task, json.loads(params)).to_json()
+    finally:
+        host.context.race_in_flight(False)
+        host.port.interrupt_contacts()

@@ -41,6 +41,7 @@ import com.ma9.host.input.InputMode
 import com.ma9.host.overlay.InputModeSelector
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayPrefs
 import com.ma9.host.overlay.OverlayTheme
 import com.ma9.host.runtime.AssetBundleExtractor
@@ -135,6 +136,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvChannelSummary: TextView
     private lateinit var tvEmergencyStopHint: TextView
     private lateinit var tvRulePackStatus: TextView
+    private lateinit var tvRunTotals: TextView
+    private val refreshTotals = object : Runnable {
+        override fun run() {
+            tvRunTotals.text = "本轮金币 " + (FloatingOverlayController.runTotals() ?: "+0 · 测算中 · 00:00")
+            if (Ma9ForegroundService.isTaskRunning) tvRunTotals.postDelayed(this, 1000L)
+        }
+    }
     private lateinit var tvLogOutput: TextView
 
     private lateinit var cbInspectOnly: CheckBox
@@ -261,6 +269,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        val path = filesDir.absolutePath
+        if (savedInstanceState == null && (listOf("/virtual/", "fuxi", "io.va").any { path.contains(it, true) } ||
+                packageName !in path.split('/') && !Ma9AccessibilityService.isConnected())) {
+            AlertDialog.Builder(this).setTitle("请在系统桌面打开 MA9")
+                .setMessage("检测到 MA9 运行在虚拟框架/多开沙盒内（系统无障碍无法在沙盒内生效）。请直接在真机桌面打开本体 MA9，将游戏渠道切换为「框架分身 / 手动前台」，再切入伏羲/分身内的游戏从悬浮窗点击开始。")
+                .setPositiveButton("知道了", null).show()
+        }
 
         rootScroll = findViewById(R.id.rootScroll)
         cardRunState = findViewById(R.id.cardRunState)
@@ -282,6 +297,7 @@ class MainActivity : AppCompatActivity() {
         tvChannelSummary = findViewById(R.id.tvChannelSummary)
         tvEmergencyStopHint = findViewById(R.id.tvEmergencyStopHint)
         tvRulePackStatus = findViewById(R.id.tvRulePackStatus)
+        tvRunTotals = findViewById(R.id.tvRunTotals)
         tvLogOutput = findViewById(R.id.tvLogOutput)
 
         cbInspectOnly = findViewById(R.id.cbInspectOnly)
@@ -334,9 +350,8 @@ class MainActivity : AppCompatActivity() {
             HostChannelAndRulesHelper.showChannelPicker(this, latestChannelSync) { pkg ->
                 ioExecutor.execute {
                     val updated = runCatching {
-                        PythonBridge.selectTargetChannel(dataRootPath(), pkg)
-                        HostChannelAndRulesHelper.channelDoc(File(dataRootPath()),
-                            HostChannelAndRulesHelper.detectInstalledMainlandPackages(this))
+                        HostChannelAndRulesHelper.saveChannels(File(dataRootPath()),
+                            HostChannelAndRulesHelper.detectInstalledMainlandPackages(this), pkg)
                     }.getOrNull()
                     runOnUiThread {
                         if (updated == null || updated.optString("selected_package") != pkg) {
@@ -736,6 +751,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        tvRunTotals.removeCallbacks(refreshTotals)
         if (startedActivity?.get() === this) startedActivity = null
         Ma9ForegroundService.removeLogListener(logListener)
         Ma9ForegroundService.removeStatusListener(statusListener)
@@ -776,7 +792,7 @@ class MainActivity : AppCompatActivity() {
             findViewById<TextView>(id).setTextColor(textPri)
         }
         for (id in listOf(
-            R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvEmergencyStopHint,
+            R.id.tvRunTotals, R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvEmergencyStopHint,
             R.id.tvRulePackStatus, R.id.tvAppUpdateStatus, R.id.ruleSourceInfo,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
@@ -1024,6 +1040,8 @@ class MainActivity : AppCompatActivity() {
         tvRunStateTitle.text = title
         tvRunStateTitle.setTextColor(OverlayTheme.color(fgHex))
         tvRunStateDetail.text = QueueRunPolicy.capturePauseHint(snap.state) ?: snap.detail
+        tvRunTotals.removeCallbacks(refreshTotals)
+        tvRunTotals.post(refreshTotals)
         tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
 
         btnPauseResume.isEnabled = snap.state in setOf(
@@ -1087,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     latestChannelSync = synced
                     tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(synced)
-                    if (pick && isForeground && !isFinishing && !isDestroyed) promptIfAmbiguous()
+                    if (pick && isForeground && !isFinishing && !isDestroyed) tvChannelSummary.performClick()
                 }
             }
         }

@@ -328,7 +328,8 @@ internal class OverlayConsoleTabs(
         val subtitle = when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
-            "season_events", "daily_events" -> when (config.raceEvent(slot.taskId)) {
+            "daily_credits" -> "每日 1 次自动选最高分有油车刷金币争夺战"
+            "season_events", in OverlayConfigStore.DAILY_TASK_IDS -> when (config.raceEvent(slot.taskId)) {
                 "cups_all" -> "自动巡检大厅全部开放的 D/C/B/A/S 杯赛并依次连刷，目标已满/油尽/未开放自动切换下一杯，0蓝币补油。"
                 "hunt" -> "建议从目标赛事详情页或奖励页启动。优先拿图纸，再刷无限包。需通行证时跳过。"
                 "hunt_rank" -> "建议从目标赛事详情页或奖励页启动。已有成绩或需通行证时跳过，否则只跑 1 局保底。"
@@ -477,19 +478,19 @@ internal class OverlayConsoleTabs(
                 )
             }
 
+            "daily_credits" -> host.addView(makeSecondarySingleRunRow("仅跑每日金币赛", id))
             in OverlayConfigStore.RACE_OPTIONS -> {
                 val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
                 val selected = config.raceEvent(slot.taskId)
-                host.addView(OverlayWidgets.makeFieldLabel(context,
+                if (id != "daily_condition") host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
                         else -> "选择赛事"
                     }))
-                val eventRows = if (slot.taskId == "daily_events" && "cups_all" in events) {
+                val eventRows = if (id == "daily_cups") {
                     listOf(
                         listOf("cups_all" to events.getValue("cups_all")),
                         listOf("D", "C", "B", "A", "S").mapNotNull { k -> events[k]?.let { k to it } },
-                        events.entries.filter { it.key !in setOf("cups_all", "D", "C", "B", "A", "S") }.map { it.key to it.value },
                     ).filter { it.isNotEmpty() }
                 } else {
                     events.toList().chunked(5).filter { events.size > 1 }
@@ -505,7 +506,7 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 }
-                if (slot.taskId in setOf("daily_events", "season_events")) {
+                if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
                     addCarSlotSpecInput(
                         host = host,
                         label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",
@@ -546,7 +547,7 @@ internal class OverlayConsoleTabs(
                     else -> "仅跑「${config.displayTitleFor(slot.taskId)}」"
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
-                if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S")) {
+                if (id in OverlayConfigStore.DAILY_TASK_IDS && selected in setOf("hunt","D","C","B","A","S")) {
                     lane.orientation = LinearLayout.VERTICAL
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
@@ -556,7 +557,7 @@ internal class OverlayConsoleTabs(
                     ), 0)
                 }
                 host.addView(lane)
-                if (slot.taskId == "daily_events") {
+                if (id == "daily_hunt") {
                     host.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅领取已结束的排名奖励（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
@@ -671,7 +672,7 @@ internal class OverlayConsoleTabs(
             bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 32f, hPadDp = 12f,
             strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f, textSizeSp = 11.5f,
-            onClick = { actions.onRunSingleTask(taskId, config.buildParamsFor(taskId)) },
+            onClick = { actions.onRunSingleTask(OverlayConfigStore.runtimeTaskId(taskId), config.buildParamsFor(taskId)) },
         ))
     }
 
@@ -764,7 +765,7 @@ internal class OverlayConsoleTabs(
                 context,
                 label = "战利品完赛",
                 value = "${snap.lootRaces} 局",
-                subLabel = if (snap.lootCoinsPerHour > 0) "约 ${snap.lootCoinsPerHour}/时" else "暂无实车记录",
+                subLabel = if (snap.lootCoinsPerHour > 0) RunInfo.formatHourly(snap.lootCoinsPerHour.toDouble()) else "测算中",
                 accentHex = OverlayTheme.STATE_PAUSED_TEXT,
             ),
             metricLp(startDp = 6f),

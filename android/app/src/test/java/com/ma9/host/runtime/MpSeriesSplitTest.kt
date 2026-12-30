@@ -14,7 +14,7 @@ class MpSeriesSplitTest {
     fun threeMultiplayerSeriesAreIndependentSlotsEmittingNativeMultiplayerProtocol() {
         val store = OverlayConfigStore(InMemorySharedPreferences())
         assertEquals(
-            listOf("free_rewards", "daily_loot", "daily_events", "season_events", "mp_classic", "mp_trial", "mp_weekend", "gauntlet"),
+            listOf("free_rewards", "daily_loot", "daily_hunt", "daily_condition", "daily_cups", "daily_credits", "season_events", "mp_classic", "mp_trial", "mp_weekend", "gauntlet"),
             store.defaultBusinessTaskOrder(),
         )
         store.applyPreset("clear")

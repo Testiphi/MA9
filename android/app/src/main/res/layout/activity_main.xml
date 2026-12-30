@@ -721,5 +721,14 @@
                 android:text="暂无日志"
                 android:textSize="11.5sp" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvRunTotals"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="本轮金币 +0 · 测算中 · 00:00"
+            android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

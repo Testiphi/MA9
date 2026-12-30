@@ -28,7 +28,7 @@ internal class StartupObservation(val pkg: String? = null) {
         app.isNullOrBlank() -> this
         app == host && (pkg == null || !hostVisible && cls?.substringAfterLast('.') != "MainActivity") -> this
         app != host && BoundGameClient.transientWindow(app, cls) -> this
-        else -> StartupObservation(if (app in BoundGameClient.MAINLAND_CHANNELS) app else "<other>")
+        else -> StartupObservation(if (BoundGameClient.known(app)) app else "<other>")
     }
 
     // Ignore stale history only for this overlay attempt. Never erase a newer service event.
@@ -134,6 +134,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         startupObservation = StartupObservation()
         foregroundWindow = ""
+        sessionWindow = ""
         homePackage = runCatching {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 .resolveActivity(packageManager)?.packageName?.takeUnless { it == "android" }
@@ -155,6 +156,12 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private var homePackage: String? = null
+    @Volatile internal var sessionWindow = ""
+        private set
+
+    internal fun windowFor(target: String?) =
+        if (BoundGameClient.session(target) != null) sessionWindow else foregroundWindow
+
     @Volatile internal var foregroundWindow = ""
         private set
     @Volatile internal var startupObservation = StartupObservation()
@@ -166,9 +173,18 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (pkg != null && pkg == homePackage) {
             startupObservation = StartupObservation("<other>")
             foregroundWindow = ""
+            sessionWindow = ""
             return
         }
         val cls = event.className?.toString()
+        val overlay = pkg == packageName && !MainActivity.isForeground &&
+            cls?.substringAfterLast('.') != "MainActivity"
+        val excluded = pkg == "com.tencent.mobileqq" || pkg == "com.android.settings" || pkg == packageName
+        if (!overlay && pkg != null && (excluded || !BoundGameClient.transientWindow(pkg, cls))) {
+            // Accessibility window events have no public owner UID. Scope to the service profile.
+            sessionWindow = if (BoundGameClient.manualCandidate(pkg, packageName, homePackage))
+                BoundGameClient.SessionTarget(android.os.Process.myUid() / 100000, pkg).key else ""
+        }
         startupObservation = startupObservation.next(packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(
             foregroundWindow, packageName, MainActivity.isForeground, pkg, cls,
@@ -194,6 +210,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     private fun disconnect() {
         startupObservation = StartupObservation()
         foregroundWindow = ""
+        sessionWindow = ""
         EmergencyStopBus.removeInvalidationListener(invalidate)
         scheduler?.close()
         scheduler = null

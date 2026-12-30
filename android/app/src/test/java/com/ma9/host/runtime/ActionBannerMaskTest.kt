@@ -10,6 +10,14 @@ class ActionBannerMaskTest {
     private val frame = ScreenCaptureManager.RgbaFrame(4, 3, 20, original.copyOf(), 1L)
     private val neutral = byteArrayOf(20, 24, 32, -1)
 
+    @Test fun transparentLeaseDeliversOriginalPixelsEvenWithStaleBannerBounds() {
+        val bounds = intArrayOf(1, 1, 3, 3)
+        assertSame(frame.rgbaBytes, PythonBridge.recognitionPixels(frame, true, bounds,
+            { error("hidden banner") }, { error("no scaling") }))
+        assertArrayEquals(PythonBridge.maskActionBanner(frame, bounds),
+            PythonBridge.recognitionPixels(frame, false, bounds, { null }, { it }))
+    }
+
     @Test fun convertsEdgesToDimensionsBeforeCaptureScaling() {
         assertArrayEquals(intArrayOf(530, 72, 540, 48),
             PythonBridge.bannerDisplayRect(intArrayOf(530, 72, 1070, 120)))

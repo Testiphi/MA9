@@ -25,6 +25,15 @@ internal object QueueResultProof {
         val starts = report.opt("starts_sent") as? Int ?: return false
         val settled = report.opt("rounds_settled") as? Int ?: return false
         if (starts < 0 || settled < 0 || report.opt("suspected_start") == true) return false
+        if (params.opt("event") == "credits") {
+            if (task != "daily_events" || mode != "race" || params.opt("rounds") != 1 ||
+                params.has("custom_rounds") || params.has("ticket_refill") || report.has("ticket_refill")) return false
+            val rows = objectRows(report, "ticket_reconciliations") ?: return false
+            if (status == "skipped") return starts == 0 && settled == 0 && rows.isEmpty()
+            val row = rows.singleOrNull() ?: return false
+            return starts == 1 && settled == 1 && row.opt("ticket_cost") == 1 &&
+                row.opt("solo_finish") == true && (row.opt("coins") as? Int ?: 0) > 0
+        }
         if (mode == "preview") return starts == 0 && settled == 0
         val limit = params.opt("rounds") as? Int ?: return false
         if (mode != "race" || !OverlayConfigStore.validRounds(limit) || (limit > 0 && maxOf(starts, settled) > limit)) return false

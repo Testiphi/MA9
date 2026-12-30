@@ -79,8 +79,8 @@ internal fun addRaceTargetControls(
     changed: () -> Unit,
 ) {
     val context = host.context
-    if (taskId == "daily_events" && selected == "condition") {
-        host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛范围 · 仅用现有票券"))
+    if (taskId == "daily_condition" && selected == "condition") {
+        host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛范围"))
         host.addView(OverlayWidgets.makeSegmentedControl(
             context, OverlayConfigStore.CONDITION_TARGETS.toList(), config.conditionTarget,
         ) {

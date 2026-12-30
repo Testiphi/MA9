@@ -172,7 +172,7 @@ internal class OverlayStatsTracker(
     }
 
     // Only the accepted structured result counts. Console messages can be duplicated or shortened.
-    fun recordTicketResult(taskId: String, session: String, coins: Int?, used: Int) {
+    fun recordTicketResult(taskId: String, session: String, coins: Int?, used: Int, cardId: String) {
         val (raceKey, coinKey, ticketKey) = when (taskId) {
             "daily_events" -> Triple(KEY_DAILY_RACES, KEY_DAILY_COINS, KEY_DAILY_TICKETS)
             "season_events" -> Triple(KEY_SEASON_RACES, KEY_SEASON_COINS, KEY_SEASON_TICKETS)
@@ -191,7 +191,7 @@ internal class OverlayStatsTracker(
             .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
             .putString(KEY_LAST_NODE, "结算·返回赛事详情")
         recordReceiptKey(edit, receiptKey)
-        markTaskDone(taskId, edit)
+        markTaskDone(cardId, edit)
         edit.apply()
     }
 
@@ -419,7 +419,10 @@ internal class OverlayStatsTracker(
             s.contains("多人下") || s.contains("多人右") -> "mp_weekend"
             s.contains("多人游戏") -> "mp_classic"
             s.contains("赛季特赛") -> "season_events"
-            s.contains("每日赛事") -> "daily_events"
+            s.contains("寻车") -> "daily_hunt"
+            s.contains("条件赛事") -> "daily_condition"
+            s.contains("杯赛") || s.contains("杯蓝币") -> "daily_cups"
+            s.contains("金币赛") || s.contains("金币争夺战") -> "daily_credits"
             s.contains("战利品") -> "daily_loot"
             s.contains("延迟") -> "latency_probe"
             s.contains("自检") -> "screen_probe"
@@ -436,7 +439,7 @@ internal class OverlayStatsTracker(
         line.contains("[多人下]") || line.contains("[多人右]") -> "mp_weekend"
         line.contains("[多人游戏]") -> "mp_classic"
         line.contains("[赛季特赛]") -> "season_events"
-        line.contains("[每日赛事]") -> "daily_events"
+        line.contains("[每日赛事]") || line.contains("[金币争夺战]") -> inferTaskIdFromLabel(line)
         line.contains("[车辆战利品]") -> "daily_loot"
         line.contains("[延迟校准]") -> "latency_probe"
         line.contains("[页面自检]") -> "screen_probe"
@@ -520,9 +523,14 @@ internal object OverlayConfigCodec {
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
-            if (id in setOf("daily_events", "season_events")) {
+            if (id in OverlayConfigStore.DAILY_TASK_IDS) {
+                race.put("rounds", config.raceRounds(id))
+                if (id == "daily_condition") race.put("event_keyword", config.conditionTarget)
+                if (id == "daily_hunt") race.put("hunt_strategy", config.option(id, "hunt_strategy"))
+            }
+            if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
                 val spec = config.carSlotSpecFor(id)
-                if (spec.isNotEmpty()) race.put("car_slot_spec", spec)
+                if (spec.isNotEmpty() || id in OverlayConfigStore.DAILY_TASK_IDS) race.put("car_slot_spec", spec)
             }
             root.put(id, race)
         }
@@ -582,6 +590,19 @@ internal object OverlayConfigCodec {
         }
 
         val diffs = mutableListOf<String>()
+        val queue = obj.optJSONObject("queue")
+        val legacy = obj.optJSONObject("daily_events")
+        if (legacy != null && OverlayConfigStore.DAILY_TASK_IDS.none { obj.has(it) || queue?.has(it) == true }) {
+            OverlayConfigStore.dailyCard(legacy.optString("event"))?.let { card ->
+                obj.put(card, legacy)
+                queue?.put(card, queue.optBoolean("daily_events"))
+                for (key in listOf("task_order", "hidden_tasks")) {
+                    val ids = obj.optJSONArray(key) ?: continue
+                    for (i in 0 until ids.length()) if (ids.opt(i) == "daily_events") ids.put(i, card)
+                }
+                obj.optJSONObject("custom_titles")?.let { if (it.has("daily_events")) it.put(card, it.remove("daily_events")) }
+            }
+        }
 
         obj.optJSONObject("queue")?.let { q ->
             applyBool(diffs, "队列·免费福利", config.isTaskChecked("free_rewards"), q, "free_rewards") {
@@ -720,7 +741,7 @@ internal object OverlayConfigCodec {
             val valid = selected in options && target is Int && target in 0..OverlayConfigStore.MAX_SPECIAL_STAGE
             if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
             val oldEvent = config.raceEvent(id)
-            val changedToRank = id == "daily_events" && selected == "hunt_rank" && selected != oldEvent
+            val changedToRank = id == "daily_hunt" && selected == "hunt_rank" && selected != oldEvent
             val checked = valid && !changedToRank && obj.optJSONObject("queue")?.optBoolean(id, false) == true
             if (config.isTaskChecked(id) != checked) {
                 config.setTaskChecked(id, checked)
@@ -741,7 +762,17 @@ internal object OverlayConfigCodec {
                     config.mpAllowLowerLeagueFallback = it
                 }
             }
-            if (id in setOf("daily_events", "season_events") && event?.has("car_slot_spec") == true) {
+            if (valid && event != null && id in OverlayConfigStore.DAILY_TASK_IDS) {
+                val rounds = event.opt("rounds") as? Int
+                if (rounds != null && OverlayConfigStore.validRounds(rounds) && selected !in setOf("credits", "hunt_rank")) {
+                    config.selectRaceRounds(id, rounds)
+                }
+                if (id == "daily_condition" && event.has("event_keyword")) config.conditionTarget = event.optString("event_keyword")
+                if (id == "daily_hunt" && event.has("hunt_strategy")) {
+                    config.option(id, "hunt_strategy", event.optString("hunt_strategy"))
+                }
+            }
+            if ((id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") && event?.has("car_slot_spec") == true) {
                 val nextSpec = event.optString("car_slot_spec", "").trim().take(160)
                 if (nextSpec != config.carSlotSpecFor(id)) {
                     config.setCarSlotSpecFor(id, nextSpec)

@@ -75,6 +75,7 @@ class PythonBridge(
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val actionBannerBoundsProvider: () -> IntArray? = { null },
+    private val captureStealth: () -> Boolean = { false },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     private val raceInFlightChanged: (Boolean) -> Unit = {},
@@ -115,7 +116,8 @@ class PythonBridge(
                     }
                 }
                 // The timer can hide the banner while its last frame is still in flight.
-                val bannerAtRequest = actionBannerBoundsProvider()
+                val clean = captureStealth()
+                val bannerAtRequest = if (clean) null else actionBannerBoundsProvider()
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
                 } catch (_: ScreenCaptureManager.FreshFrameTimeout) {
@@ -133,10 +135,8 @@ class PythonBridge(
                 )
                 val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                     captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
-                var pixels = frame.rgbaBytes
-                for (bounds in listOfNotNull(bannerAtRequest, actionBannerBoundsProvider()).distinctBy { it.toList() }) {
-                    val mask = captureManager.scaleRectToCapture(bannerDisplayRect(bounds), cw = frame.width, ch = frame.height)
-                    pixels = maskActionBanner(frame.copy(rgbaBytes = pixels), mask)
+                val pixels = recognitionPixels(frame, captureStealth(), bannerAtRequest, actionBannerBoundsProvider) { bounds ->
+                    captureManager.scaleRectToCapture(bannerDisplayRect(bounds), cw = frame.width, ch = frame.height)
                 }
                 lastRgbaBytes = pixels
                 val now = android.os.SystemClock.uptimeMillis()
@@ -362,7 +362,8 @@ class PythonBridge(
 
     fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: com.chaquo.python.PyObject? = null): JSONObject {
         val py = Python.getInstance()
-        val mod = py.getModule("ma9_agent.android_host")
+        val credits = taskId == "daily_events" && params.opt("event") == "credits"
+        val mod = py.getModule(if (credits) "ma9_credits" else "ma9_agent.android_host")
         val rawJson = mod.callAttr(
             "run_chaquopy_task",
             sandbox.bundleRoot.absolutePath,
@@ -377,6 +378,18 @@ class PythonBridge(
 
     companion object {
         // scaleRectToCapture expects display [x, y, width, height] and returns capture LTRB.
+        internal inline fun recognitionPixels(
+            frame: ScreenCaptureManager.RgbaFrame, stealth: Boolean, initial: IntArray?,
+            current: () -> IntArray?, scale: (IntArray) -> IntArray?,
+        ): ByteArray {
+            if (stealth) return frame.rgbaBytes
+            var pixels = frame.rgbaBytes
+            for (bounds in listOfNotNull(initial, current()).distinctBy { it.toList() }) {
+                pixels = maskActionBanner(frame.copy(rgbaBytes = pixels), scale(bounds))
+            }
+            return pixels
+        }
+
         internal fun bannerDisplayRect(bounds: IntArray): IntArray? {
             if (bounds.size != 4 || bounds[2] <= bounds[0] || bounds[3] <= bounds[1]) return null
             return intArrayOf(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1])

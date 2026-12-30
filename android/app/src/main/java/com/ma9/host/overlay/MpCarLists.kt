@@ -42,7 +42,7 @@ internal data class MpCarLists(
     }
 }
 
-internal data class MpCar(val id: String, val name: String, val league: String, val terms: List<String>) {
+internal data class MpCar(val id: String, val name: String, val league: String, val terms: List<String>, val grade: String = "?") {
     /**
      * Primary player-facing nickname, prioritizing Chinese community nicknames (CJK)
      * from `planner_names.json` / `duel_mea_strategy.json`, falling back to short aliases.

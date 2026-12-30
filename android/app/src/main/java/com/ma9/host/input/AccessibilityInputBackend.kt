@@ -59,7 +59,7 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
     private val callbacks by lazy { Handler(HandlerThread("ma9-gesture-results").apply { start() }.looper) }
     private var display: PrimaryDisplayReader? = null
     override fun inspectCurrentGame(boundGame: String): String =
-        BoundGameClient.gameForWindow(Ma9AccessibilityService.instance?.foregroundWindow.orEmpty(), boundGame)
+        BoundGameClient.gameForWindow(Ma9AccessibilityService.instance?.windowFor(boundGame).orEmpty(), boundGame)
 
     override val name: String = "accessibility"
     override val supportsMultitouch: Boolean

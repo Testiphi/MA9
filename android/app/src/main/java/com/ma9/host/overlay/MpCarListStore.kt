@@ -52,7 +52,7 @@ internal class MpCarListStore(context: Context) {
                 if (clean.isNotEmpty()) mergedTerms.add(clean)
             }
             duelNicknamesById[id]?.takeIf { it.isNotEmpty() }?.let { mergedTerms.add(it) }
-            MpCar(id, name, item.getString("league"), mergedTerms.toList())
+            MpCar(id, name, item.getString("league"), mergedTerms.toList(), item.optString("class", "?"))
         }
         val configuredAliases = mergedAliases(readLocal())
         val entries = configuredAliases.keys().asSequence().associateWith { configuredAliases.getString(it) }

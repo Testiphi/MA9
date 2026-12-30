@@ -301,7 +301,8 @@ class OverlayConfigStorePolicyTest {
         assertEquals("冬至庆典", params.getString("event_keyword"))
         assertEquals("race", params.getString("mode"))
         assertEquals(47, params.getInt("budget_minutes"))
-        assertEquals(71, params.getInt("custom_rounds"))
+        assertFalse(params.has("custom_rounds"))
+        assertEquals(71, store.raceRounds("daily_hunt"))
         assertEquals(-1, params.getInt("rounds"))
         for (key in listOf("min_rank", "car_keyword", "hunt_strategy")) assertFalse(params.has(key))
         store.selectRaceEvent(id, "hunt")
@@ -356,7 +357,7 @@ class OverlayConfigStorePolicyTest {
             store.conditionTarget = selection
             val params = OverlayConfigStore(prefs).buildParamsFor(id)
             assertEquals(selection, params.getString("event_keyword"))
-            assertFalse(params.has("ticket_refill"))
+            assertEquals(3, params.getJSONObject("ticket_refill").getInt("limit"))
         }
         store.pickLive(id, "hunt")
         assertFalse(store.buildParamsFor(id).has("event_keyword"))
@@ -417,7 +418,8 @@ class OverlayConfigStorePolicyTest {
             assertEquals(if (limit == 0) "free" else "blue", refill.getString("mode"))
             assertEquals(limit, refill.get("limit"))
             assertFalse(params.has("refill"))
-            assertEquals(null, restored.ticketRefillLimit(task, events.keys.first { it != event }))
+            events.keys.filter { it != event && OverlayConfigStore.dailyCard(it) == OverlayConfigStore.dailyCard(event) }
+                .forEach { assertEquals(null, restored.ticketRefillLimit(task, it)) }
         }
     }
 
@@ -602,7 +604,9 @@ class OverlayConfigStorePolicyTest {
             if (initial == legacy) {
                 store.selectRaceEvent("daily_events", "D")
                 store.selectRaceEvent("daily_events", "hunt")
-                val task = OverlayConfigStore.QueuedTask("daily_events", store.buildParamsFor("daily_events"))
+                assertFalse(store.buildParamsFor("daily_hunt").has("ticket_refill"))
+                store.selectRaceMode("daily_hunt", "race", fromTaskPicker = true)
+                val task = OverlayConfigStore.QueuedTask("daily_events", store.buildParamsFor("daily_hunt"))
                 assertTrue(TicketRefillPolicy.requests(listOf(task), true, store::ticketRefillLimit).single().paid)
                 assertTrue(runCatching {
                     TicketRefillPolicy.requests(listOf(task), false, true, store::ticketRefillLimit)
@@ -619,7 +623,7 @@ class OverlayConfigStorePolicyTest {
             store.selectRaceEvent("daily_events", event)
             val p = store.buildParamsFor("daily_events")
             assertEquals("race", p.getString("mode"))
-            assertEquals(if (event == "hunt_rank") 1 else -1, p.getInt("rounds"))
+            assertEquals(if (event in setOf("hunt_rank", "credits")) 1 else -1, p.getInt("rounds"))
             assertFalse(p.has("ticket_refill"))
         }
     }

@@ -122,7 +122,7 @@ class ShizukuInputBackendTest {
         val window = "mCurrentFocus=Window{aaaa u0 $oppo/.MainActivity}"
         assertEquals(oppo, StartupShell.window { window })
         assertNull(StartupShell.window { "$window\nmFocusedApp=null" })
-        assertNull(StartupShell.window { window.replace("u0", "u10") })
+        assertEquals("u10:$oppo", StartupShell.window { window.replace("u0", "u10") })
     }
 
     @Test fun bindingWaitIsBoundedAndPermissionDenialDoesNotWait() {

@@ -73,7 +73,8 @@ class QueueHotSyncTest {
 
     @Test fun legacyQueueRetainsIdentityAcrossRenameAndOptionChanges() {
         val old = OverlayConfigStore.deserializeQueue("""[{"task_id":"daily_events","params":{"event":"hunt"}}]""").single()
-        assertEquals(old.taskInstanceId, task("daily_events", "event" to "condition").taskInstanceId)
+        assertEquals(old.taskInstanceId, task("daily_events", "event" to "hunt_rank").taskInstanceId)
+        assertFalse(old.taskInstanceId == task("daily_events", "event" to "condition").taskInstanceId)
         assertFalse(old.params.has("task_instance_id"))
     }
 
