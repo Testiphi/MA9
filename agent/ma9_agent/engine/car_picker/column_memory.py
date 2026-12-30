@@ -229,8 +229,11 @@ class EventColumnMemory:
         if changed:
             self._save(changed, self.events[changed])
 
-    def invalidate(self, event_key):
-        self._save(event_key, [])
+    def invalidate(self, scope_key):
+        """Drop exactly one scope, preserving updates made by other event hosts."""
+        self.refresh()
+        if scope_key in self.events:
+            self._save(scope_key, [])
 
     def invalidate_car(self, car_keys, *, event_key=None):
         for key in [event_key] if event_key else list(self.events):
@@ -277,6 +280,94 @@ class EventColumnMemory:
             self.refresh()
             self._save(key, dict(league=league, page=page, model=perf["model"], rating=perf["rating"]))
         return selected
+
+
+def probe_classic_detail(frame, rows, detail, rating, *, capture, read, sleep, stopping):
+    """Confirm a fuelled, non-purchasable detail with a missing Start on three samples."""
+    from ...common_popups import classify_common_popup, is_modal_top_bar_dimmed
+    from ...mp_card_screen import is_blueprint_modal_open
+    from ...mp_classic_screen import read_mp_detail_status, selected_league
+    from ...mp_detail_match import detail_identity
+    from ...popup_recognition import PopupObservation
+    from ...screen_evidence import back_arrow_point, merged
+    from ...screen_risk import risk_words, vehicle_risk_rows
+    from ..classic_detail_reader import is_play_button_pulsing
+
+    fuel = detail.fuel_cur
+    for attempt in range(3):
+        if attempt:
+            sleep(.28)
+            if stopping():
+                return False, frame, rows, detail
+            frame = capture()
+            rows = read(frame)
+            detail = read_mp_detail_status(frame, rows, require_verified_fuel=True)
+        if (stopping() or detail.playable or detail.play_button_lit or detail.touchdrive_on is None
+                or type(fuel) is not int or fuel <= 0 or detail.fuel_cur != fuel
+                or detail.blocked_reason not in (None, "car_unavailable_in_league", "forbidden_button:段位不可用")
+                or (detail.blocked_by_star_up_or_unlock and not detail.blocked_reason)
+                or detail.play_button_text not in (None, "", "段位不可用")
+                or selected_league(frame) is not None or is_modal_top_bar_dimmed(frame)
+                or is_blueprint_modal_open(frame) or is_play_button_pulsing(frame, detail)
+                or not back_arrow_point(frame) or classify_common_popup(rows, frame=frame, allow_settlement=True)):
+            return False, frame, rows, detail
+        panel = PopupObservation(frame, rows)
+        text = merged(rows)
+        if (panel.purchase_visual or panel.close_evidence.candidate or risk_words(vehicle_risk_rows(rows, frame))
+                or any(token in text for token in ("购买", "解锁", "升星", "缺少图纸", "缺少钥匙", "补油", "充值",
+                                                  "UNLOCK", "BUY", "REFILL", "STARUP", "¥", "$"))
+                or (detail.blocked_reason == "car_unavailable_in_league" and "段位不可用" not in text)
+                or detail_identity(rows, frame=frame)[1] not in (None, rating)):
+            return False, frame, rows, detail
+    return True, frame, rows, detail
+
+
+def seek_bookmark(memory, scroller, seen, bm, probe, limit):
+    """Probe one saved offset and at most one adjacent viewport before a full survey."""
+    from .scroll_driver import GarageScrollDriver
+    from .types import SwipeOpenedDetail
+
+    match, zone, snap, bm = probe(seen, bm, 0)
+    landed_swipes = bm.swipes_from_origin if match and not snap.at_left_edge else 0
+    offset = memory.offset(bm.event_key, snap)
+    if not match and bm.swipes_from_origin <= limit:
+        initial = seen
+        if offset is None:
+            origin = scroller.ensure_origin(arrival=seen)
+            if isinstance(origin, SwipeOpenedDetail):
+                return origin
+            seen, _ = origin
+            offset = 0
+        landed_swipes, delta = offset, bm.swipes_from_origin - offset
+        if delta:
+            direction = "next" if delta > 0 else "prev"
+            if abs(delta) > 1 and isinstance(scroller, GarageScrollDriver):
+                planner = scroller.swipe_planner
+                try:
+                    scroller.swipe_planner = jump_plan(abs(delta), planner)
+                    step = scroller.step(direction, before=seen)
+                finally:
+                    scroller.swipe_planner = planner
+            else:
+                step = scroller.step(direction, before=seen)
+            if isinstance(step, SwipeOpenedDetail):
+                return step
+            seen = scroller.last_settled or scroller.wait_settled_garage()
+            if step[0]:
+                landed_swipes += delta
+        if seen is not initial:
+            match, zone, snap, bm = probe(seen, bm, landed_swipes)
+        if not match and not any(bm.car_keys & candidate_keys(c) for c in snap.candidates_seen):
+            direction = "next" if bm.col_x >= seen.obs.frame.shape[1] // 2 else "prev"
+            if (direction == "prev" and landed_swipes or direction == "next" and landed_swipes < limit):
+                step = scroller.step(direction, before=seen)
+                if isinstance(step, SwipeOpenedDetail):
+                    return step
+                if step[0]:
+                    seen = scroller.last_settled or scroller.wait_settled_garage()
+                    landed_swipes += 1 if direction == "next" else -1
+                    match, zone, snap, bm = probe(seen, bm, landed_swipes, allow_adjacent_viewport=True)
+    return seen, match, zone, snap, bm, landed_swipes
 
 
 def jump_plan(pages, planner):
