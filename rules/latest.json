@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "pack_version": "2026.12.30-v035",
-  "pack_filename": "ma9-rules-2026.12.30-v035.ma9p",
-  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.30-v035.ma9p",
-  "pack_sha256": "e5fe2e9d0ccd2c0c9e671224ff1595344d6735356c122b050f931a6d7827d184",
-  "pack_size": 524467,
-  "min_app_version": "0.3.5",
+  "pack_version": "2026.12.31-v036",
+  "pack_filename": "ma9-rules-2026.12.31-v036.ma9p",
+  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.31-v036.ma9p",
+  "pack_sha256": "78318600225bb65c054f6d9cf9bb67133cdcecdd8f816ac5d65308b8a7d2ff8f",
+  "pack_size": 525668,
+  "min_app_version": "0.3.6",
   "min_engine_version": "1",
-  "created_at": "2026-12-30T14:23:07+00:00",
+  "created_at": "2026-12-30T16:55:22+00:00",
   "file_count": 22,
   "files": {
     "data/generated/all_261_strategies_v2.json": {
@@ -15,16 +15,16 @@
       "size": 2050811
     },
     "data/generated/champion_rotation.json": {
-      "sha256": "10248283a5e681159cfaf5c071bc7f6c49d6c5d3b5522b636cfec1ab5d199231",
-      "size": 13720
+      "sha256": "e62c80af941b1315ee1aaec00ac5c47254ea85478ae84c09dec8c6ccb8974185",
+      "size": 14214
     },
     "data/generated/duel_auto_candidates.json": {
-      "sha256": "f84dcd8d1adcf7615cda6b7d8f2e0f99608ddd39da41fa29b00cdb020c16069e",
-      "size": 34222
+      "sha256": "1689145cb750c2c4e68c747895ebc51c613af91ab22e851605c4597d983f0294",
+      "size": 35668
     },
     "data/generated/duel_mea_strategy.json": {
-      "sha256": "3a6368f78d7fbe6d93a596ea41b9baa8f77ef16447ae1f704e4f967b5bc429d5",
-      "size": 1079930
+      "sha256": "f8d061effb49cf9ba5b27de429c5b919f57aaa75a1810dbab3ba25a45aa586be",
+      "size": 1120356
     },
     "data/generated/gauntlet_strategies_v2.json": {
       "sha256": "96e75559e155d3ef2515c533f2c38eadbb35905c955c8c0b7c28fbe5e44e09f4",
@@ -35,8 +35,8 @@
       "size": 1599138
     },
     "data/generated/vehicle_catalog.json": {
-      "sha256": "6e09d719a2a6b327f132bcf56c7d2a0da4356f897863860a8c120b20807bf878",
-      "size": 47298
+      "sha256": "fe8b3716dbc02832b38eae3e15d8e5873489725f0e20c88202765d721d5d42fa",
+      "size": 49428
     },
     "data/sources/apk_legacy_track_aliases.json": {
       "sha256": "5e5ff5c2a5515c2c833eff654145659767e571373e6a9a4b623dc2652383bc48",
@@ -67,24 +67,24 @@
       "size": 2261
     },
     "data/sources/mp_reward_pools.json": {
-      "sha256": "3bfe928ecb45ddf5c1b0423cd7b4652789741bb9222a459f60e4ed39d9a1f353",
-      "size": 13323
+      "sha256": "81f6024cf3ea8e8e990b7ac742c04ebb2ef45fe756e65c864c73a63371b2c67d",
+      "size": 12841
     },
     "data/sources/mp_track_alias_evidence.json": {
-      "sha256": "51632989b4283c6ce91ce23d92a9ec6982657aff4723d4e176f161ce007a549a",
-      "size": 57033
+      "sha256": "171a37878d80f56e8403fefd224fff0071bef46c724b9091e7910ebab4202d6a",
+      "size": 59187
     },
     "data/sources/multiplayer_loop_model.json": {
-      "sha256": "4934a67dbd2b8c90f3ba00c5fc8b9679b30423cb77feb205ba022c9c90ad119d",
-      "size": 4203
+      "sha256": "8922dde4c8a1206a19ce3c180fb708bec9edc113e46fd4f8c5cb18bd669bb35b",
+      "size": 4366
     },
     "data/sources/multiplayer_tracks.json": {
-      "sha256": "43fc42f25b6d94756fc8e05cae47e145b61260c44846200a5935748d3bed384b",
-      "size": 862
+      "sha256": "c6606b84cfaa7f599b71b37feb7ed6b55d7a90c9c4fa18f4ef5d98cf4cf1dd40",
+      "size": 891
     },
     "data/sources/planner_names.json": {
-      "sha256": "ba4893a339fd0a24f7518dfc81c2245014d8ec203284f5638cc2528730bd9924",
-      "size": 9343
+      "sha256": "785a78df82a221dd4c3e6872cedb1701f93fd9fd3e4ebd020def4bdbf8f8af17",
+      "size": 9567
     },
     "data/sources/vehicle_league_overrides.json": {
       "sha256": "5e45ce4acebdadb626e50bc8f8c88849a54881afe106a4b8f3fab482d9f2ab3c",
@@ -95,8 +95,8 @@
       "size": 651
     },
     "data/sources/vehicle_recognition.json": {
-      "sha256": "32abd1d3247c7600037d4bd6cde59008146ab23d0dc7fe26b3e2f00295424a20",
-      "size": 9349
+      "sha256": "6d91bca93f95569c02ee35bdb3643eceb2f5f2c41f8eb54cc156dd1d7148aced",
+      "size": 9650
     }
   }
 }
