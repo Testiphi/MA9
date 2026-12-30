@@ -1087,16 +1087,16 @@ class AndroidHostSession:
         mode, event = opts.get("mode", "preview"), opts.get("event", "classic")
         options = {"classic": ("多人上", "classic"), "trial": ("多人中", Event.TRIAL),
                    "weekend": ("多人右", Event.WEEKEND)}
-        forbidden = ("refill", "allow_weak", "refresh", "repeat", "idle_recovery",
-                     "upload_race_tape_enabled", "allow_rank_fallback")
+        if opts.get("refill"):
+            raise ValueError("多人游戏仅允许使用现有免费燃油")
         if (mode == "settle" and event == "classic" and type(opts.get("rounds")) is int
-                and opts["rounds"] == 0 and not any(opts.get(k) for k in forbidden)):
+                and opts["rounds"] == 0):
             return self._resume_classic_pack(opts, started)
         from .race_limits import android_round_limit
 
         limit = android_round_limit(opts)
-        if not isinstance(event, str) or event not in options or any(opts.get(k) for k in forbidden):
-            raise ValueError("多人游戏仅允许使用现有免费燃油")
+        if not isinstance(event, str) or event not in options:
+            raise ValueError("请选择支持的多人赛事")
         if (getattr(self.context, "basic_cycle", None) is not None
                 or opts.get("full_milestone_trial") is True) and limit != 1:
             raise ValueError("轮转与满分核验每次只处理一局")
@@ -1228,14 +1228,12 @@ class AndroidHostSession:
         season = tid == "season_events"
         mode = opts.get("mode", "preview")
         event = opts.get("event", "special" if season else "D")
+        if opts.get("refill"):
+            raise ValueError("赛事仅允许使用现有免费票油")
         if not season and (mode == "claim" or event == "rank_rewards"):
             from .engine.rank_claim_task import run_rank_claim
 
             return run_rank_claim(self, opts, started, AndroidTaskResult)
-        forbidden = ("refill", "claim_old", "retry_close", "wait_recovery", "auto", "backfill",
-                     "wait_minutes", "refresh", "allow_weak", "idle_recovery")
-        if any(opts.get(key) for key in forbidden):
-            raise ValueError("赛事仅允许使用现有免费票油")
         if "ticket_refill" in opts:
             ticket_refill_for(opts, tid, event, self.storage.data_root)
         if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
@@ -1283,8 +1281,11 @@ class AndroidHostSession:
         mode = str(opts.get("mode", "select")).strip().lower()
         if mode not in ("inspect", "select", "race"):
             mode = "select"
-        rounds = opts.get("rounds", 1)
-        if type(rounds) is not int or not (rounds == -1 or 1 <= rounds <= 20):
+        if opts.get("refill"):
+            raise ValueError("战利品仅允许使用现有免费燃油")
+        custom = opts.get("custom_rounds") if mode == "race" else None
+        rounds = opts.get("rounds", 1) if custom is None else custom
+        if type(rounds) is not int or not (custom is None and rounds == -1 or 1 <= rounds <= 999):
             raise ValueError("战利品局数无效")
         if mode == "select":
             # A saved continuous race limit must not turn a preview into range(-1).
@@ -1302,16 +1303,9 @@ class AndroidHostSession:
                 report={"mode": mode, "input_backend": self._input_backend_name, "supports_multitouch": False},
             )
 
-        required_assets = [
-            "data/generated/vehicle_catalog.json",
-        ]
+        required_assets = ["data/generated/vehicle_catalog.json"]
         if mode == "race":
-            required_assets.extend(
-                [
-                    "data/generated/td_progress_digits.npz",
-                    "data/generated/all_261_strategies_v2.json",
-                ]
-            )
+            required_assets.extend(["data/generated/td_progress_digits.npz", "data/generated/all_261_strategies_v2.json"])
         missing = [rel for rel in required_assets if not (self.storage.bundle_root / rel).is_file()]
         if not (
             (self.storage.bundle_root / "data/sources/cn_max_rank_catalog.csv").is_file()
@@ -1330,11 +1324,11 @@ class AndroidHostSession:
                 elapsed_s=time.monotonic() - started,
                 report={"mode": mode, "missing_assets": missing},
             )
-        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
+        from .engine.bridge import ANDROID_UI_OPTIONS, gray_engine_enabled, run_android_bridged_task
         if (mode in ("select", "race")
                 and gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_loot")):
             with _engine_progress(self, rounds, mode != "race"):
-                return run_android_bridged_task(self, "daily_loot", opts, started, AndroidTaskResult)
+                return run_android_bridged_task(self, "daily_loot", {**opts, "rounds": rounds}, started, AndroidTaskResult)
 
         cal_profile: dict[str, Any] | None = None
         cal_path = self.storage.data_root / LATENCY_CALIBRATION_REL
@@ -1380,6 +1374,8 @@ class AndroidHostSession:
             evidence=bool(opts.get("evidence", False)),
             require_milestones=False,
             restart_missing=False,
+            target_package=opts.get("target_package") or opts.get("selected_package"),
+            **{key: opts[key] for key in ANDROID_UI_OPTIONS if key in opts},
         )
         cycle = getattr(self.context, "basic_cycle", None)
         if cycle is not None and mode == "race" and cycle.duration:

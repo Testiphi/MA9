@@ -228,8 +228,9 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
     mode, event = opts.get("mode", "preview"), opts.get("event", "special")
     live, limit = mode == "race", android_round_limit(opts)
     stage = opts.get("stage") if event == "special" else None
-    if stage is not None and (type(stage) is not int or not 1 <= stage <= 25):
-        raise ValueError("阶段应在 1 至 25 之间")
+    if stage is not None and (type(stage) is not int or not 1 <= stage <= 30):
+        raise ValueError("阶段应在 1 至 30 之间")
+    auto = event == "special" and (opts.get("auto") is True or opts.get("backfill") is True)
     klass, folder, label = {
         "special": (_AndroidSpecial, "special_event", "特殊赛事"),
         "rampage": (_AndroidRampage, "weekend_rampage", "周末爆冲"),
@@ -238,8 +239,9 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
     car_order = parse_car_slot_spec(opts.get("car_order") or opts.get("car_slot_spec"), max_per_range=200, max_total=200, max_slot=200)
     args = SimpleNamespace(
         event="hunt", mode=mode, rounds=(limit or sys.maxsize) if live else 0, preview_car=not live,
-        kind=event, refill=False, refill_limit=0, auto=False, backfill=False, wait_minutes=0,
-        stage=stage, car=None, car_order=car_order or None, event_keyword=None, stop_file=None, evidence=False,
+        kind=event, refill=False, refill_limit=0, auto=auto, backfill=auto, wait_minutes=0,
+        stage=stage, car=None, car_order=car_order or None, event_keyword=None, stop_file=None,
+        evidence=opts.get("evidence") is True,
     )
     ledger = StartLedger(Path(host.storage.data_root) / "debug/engine/starts.jsonl" if live else None, time.time)
     if live and ledger.in_flight:
@@ -288,7 +290,7 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
                               f"{label} · " + ("赛事已结束" if closed else "未确认切换到赛季赛事"),
                               None if closed else reason, time.monotonic() - started, report)
         if session.n and not host._stop_fn():
-            session.save()
+            session.save(force=True)
         raise
     return _format_season(session, event, label, live, started, result_cls)
 

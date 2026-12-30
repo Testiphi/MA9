@@ -337,8 +337,8 @@ class MobileRacingTests(IsolatedMPTest):
 
         if "multiplayer" in PHASE2_LOCKED_TASK_IDS:
             self.assertEqual(host.run_task("multiplayer", {"mode": "race"}).status, "phase2_locked")
-        for invalid in ({"mode": "continuous"}, {"refill": True}, {"allow_weak": True}, {"event": "event"},
-                        {"rounds": True}, {"rounds": 2}, {"upload_race_tape_enabled": True}):
+        for invalid in ({"mode": "continuous"}, {"refill": True}, {"event": "event"},
+                        {"rounds": True}, {"rounds": 2}):
             with self.assertRaises(ValueError):
                 run(host, **invalid)
         self.assertEqual(run(no_touch, mode="race").status, "shizuku_required")

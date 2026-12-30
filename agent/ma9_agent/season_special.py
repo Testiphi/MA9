@@ -270,7 +270,11 @@ class DynamicSeasonBase(Season):
 
     def next_stage(self, level: int) -> int | None:
         require(self.valid_stage(level), "非法阶段")
-        return level + 1 if level < 30 else None
+        return level + 1 if self.valid_stage(level + 1) else None
+
+    def save(self, *, force=False):
+        if force or self.season_kind == "daily_condition" or getattr(getattr(self, "args", None), "evidence", False):
+            super().save()
 
     def _car_detail_open(self) -> bool:
         return "性能分" in self.text and (
@@ -763,12 +767,19 @@ class DynamicSeasonBase(Season):
             self.read(0.9)
             self.stable()
         frames = condition_card_frames(self.frame)
-        compact = not self.long_strip_reset and centered_card_strip(self.frame, self.rows, frames)
+        compact = centered_card_strip(self.frame, self.rows, frames)
         if not compact:
+            # A second reset is useful only if the visible cards actually moved.
+            samples = [(x, y, self.frame[y:y+h, x:x+w].copy())
+                       for x, y, w, h in frames] if self.long_strip_reset else []
             self._scroll_cards(290, 1120)
-            if self.long_strip_reset:
+            if samples:
                 self.stable()
-                self._scroll_cards(290, 1120)
+                for x, y, old in samples:
+                    fresh = self.frame[y:y+old.shape[0], x:x+old.shape[1]]
+                    if fresh.shape != old.shape or cv2.absdiff(old, fresh).mean() >= 2.5:
+                        self._scroll_cards(290, 1120)
+                        break
         completed = 0
         for step in range(7):
             current, repeated = self.read_card_page(goals, step)
@@ -812,7 +823,7 @@ class DynamicSeasonBase(Season):
         first_unverified = None
         for attempt in range(3):
             goals = self.scan_pages()
-            if self.percent is not None or prior is not None:
+            if self.percent is not None or prior is not None or self.season_kind == "weekend_rampage":
                 if dynamic_consistent_goals(goals, self.percent, prior):
                     return goals
             else:
@@ -1008,7 +1019,7 @@ class SpecialEventSession(DynamicSeasonBase):
         return self.featured_header(overview=True)
 
     def overview(self):
-        # Entry and both pre-tap overview reads must agree on the same artwork.
+        # Verify the current overview before acting on any stage card.
         # Never remove the suspect word from the session's original evidence.
         if not any(screen.compact(r["text"]) in ("¥", "$", "€") for r in self.rows):
             self.safe()
@@ -1078,19 +1089,6 @@ class SpecialEventSession(DynamicSeasonBase):
                 detail = screen.text_in(self.rows, area, 0.55)
                 needed = required_conditions(self.rows, target, max_total=self.total, frame=self.frame)
                 padlocked = stage_card_padlocked(self.frame, target)
-                self.read(0.55)
-                require(self.overview() == progress, "总览进度变化")
-                fresh_cards = stage_cards(self.rows, frame=self.frame)
-                if (
-                    cards.keys() != fresh_cards.keys()
-                    or any(abs(x - fresh_cards[k]) > 4 for k, x in cards.items())
-                    or not stage_gate_visible(self.layout(), fresh_cards[level])
-                    or required_conditions(self.rows, fresh_cards[level], max_total=self.total, frame=self.frame)
-                    != needed
-                    or stage_card_padlocked(self.frame, fresh_cards[level]) != padlocked
-                ):
-                    self.record("gate_recheck", stage=level)
-                    continue
                 if needed and self.done < needed:
                     self.required = needed
                     self.record(
@@ -1101,7 +1099,7 @@ class SpecialEventSession(DynamicSeasonBase):
                         short=max(0, needed - self.done),
                     )
                     return False
-                if padlocked or re.search("条件|解锁", detail + screen.text_in(self.rows, area, 0.55)):
+                if padlocked or re.search("条件|解锁", detail):
                     self.date_locked = True
                     self.record("date_or_padlock_locked", stage=level, detail=detail)
                     return False
@@ -1406,9 +1404,6 @@ class WeekendRampageSession(DynamicSeasonBase):
     def valid_stage(self, level) -> bool:
         return level == 1
 
-    def next_stage(self, level: int) -> int | None:
-        return None
-
     def has_overview(self) -> bool:
         return False
 
@@ -1701,6 +1696,8 @@ def run_season_event(context, root, log, args):
             _emit_mp_gui_log(context, gui_line(s.mode_label, text, detail, level=level))
         return True
     except Exception as exc:
+        if s.n:
+            s.save(force=True)
         s.record("stopped", reason=str(exc), stage=getattr(s, "level", None))
         (log / "stop.txt").write_text(str(exc), encoding="utf8")
         if hasattr(s, "state") and s.state.is_file():
@@ -1711,9 +1708,6 @@ def run_season_event(context, root, log, args):
             if isinstance(last, dict) and last.get("log") == log.name:
                 s.write_report(last, stop=str(exc))
         raise
-    finally:
-        if s.n:
-            s.save()
 
 
 run = run_season_event

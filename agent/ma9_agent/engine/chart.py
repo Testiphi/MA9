@@ -444,8 +444,8 @@ class Engine:
         return None, inputs, held, dismissed_hazard
 
     def _wait_midnight_refresh(self, run: Run, state: State) -> Decision | None:
-        """Silently wait in menus during Beijing 23:58..00:02; never interrupt an open/entered race."""
-        if not self.midnight_silence or self.ledger.in_flight or run.launched:
+        """Only a live unattended loop opts into the Beijing 23:58..00:02 pause."""
+        if not self.midnight_silence or self.preview or self.ledger.in_flight or run.launched:
             return None
         wait = midnight_wait_seconds(self.clock.wall())
         if wait <= 0.0:
@@ -488,7 +488,7 @@ class Engine:
         owner, since, latest = None, 0.0, None
         unknown_frame = frozen_since = dismissed_hazard = None
         while True:
-            if (mid := self._wait_midnight_refresh(run, state)) is not None:
+            if self.midnight_silence and (mid := self._wait_midnight_refresh(run, state)) is not None:
                 if isinstance(mid, Go):
                     return mid
                 known = self.clock.monotonic()
@@ -506,6 +506,8 @@ class Engine:
             now = self.gateway.look(force_ocr=Effect.START_RACE in state.effects)
             streak = self.gateway.tracker.streak
             if (now.page, now.note) != last_seen:
+                if last_seen and now.page != last_seen[0]:
+                    owner = None  # A shared handler cannot carry its watched time across pages.
                 last_seen = now.page, now.note
                 self.journal("page", page=now.page, note=now.note, risk=now.risk.level.name, words=list(now.risk.words))
             if now.page is not None and streak >= 2:

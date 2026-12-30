@@ -240,14 +240,15 @@ class Recorded(TestCase):
         events = [json.loads(line) for line in (QA / "season.jsonl").read_bytes().splitlines()]
         self.assertEqual(sum(e["event"] == "swipe" for e in events), 4)
         s = session(*screens[55])
-        # The post-card animation wait consumes one read before hero confirmation.
-        sequence = iter((55, 56, 57, 66, 66, 66, 67))
+        # The swipe itself captures the next frame. A moving thumbnail must not cause a second tap.
+        sequence = iter((56, 57, 66, 67))
 
         def advance(_):
             s.frame, s.rows = screens[next(sequence)]
             s.text = "".join(r["text"].replace(" ", "") for r in s.rows)
 
         s.read = advance
+        s.swipe.side_effect = lambda *_: advance(.6)
         self.assertEqual(entry.open_season_event(s, kind="special_event", inside_predicate=s.is_overview), R34)
         s.swipe.assert_called_once()
         self.assertEqual(s.tap.call_args_list, [call(277, 392, f"{R34}赛事卡"),

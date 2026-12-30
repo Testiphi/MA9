@@ -57,8 +57,4 @@ class WideNavigationTests(TestCase):
         self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
         self.assertEqual(step("shop.packs"), Press("返回", Effect.BACK))
         run.streak = 2
-        self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
-        run.streak = 3
-        self.assertEqual(step("menu.subpage"), Wait("confirm_generic_menu"))
-        run.streak = 4
         self.assertEqual(step("menu.subpage"), Press("返回", Effect.BACK))

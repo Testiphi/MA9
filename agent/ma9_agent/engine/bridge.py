@@ -39,7 +39,8 @@ from .telemetry_channel import stopped as report_stop
 
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
-
+ANDROID_UI_OPTIONS = ("inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
+                      "hunt_stop_on_finite_done", "condition_keyword")
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
     "enabled": True,
     "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True},
@@ -335,8 +336,6 @@ def _build_mode_job(
         raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
     else:
         raise ValueError(f"unsupported bridged mode: {mode_key}")
-    if hasattr(raw_job, "engine"):
-        raw_job.engine.midnight_silence = not preview
     return port, raw_job, loot_meta
 
 
@@ -375,7 +374,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         daily_options=daily_options, daily_event_arg=daily_event_arg, allow_weak=allow_weak,
         cycle=cycle, require_post_lobby=require_post_lobby, on_loot_progress=on_loot_progress,
     )
-
+    midnight_silence = wait_when_parked and not preview
+    if hasattr(raw_job, "engine"):
+        raw_job.engine.midnight_silence = midnight_silence
     if strict_rounds and not preview and host.start_tap_wrapper is None:
         def send_once(send: Callable[[], bool]) -> bool:
             context.event_start_attempted = True
@@ -391,16 +392,14 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     campaign = Campaign(
         [plan], host.ledger, host.clock, store,
         restart=None if local_android(context) or getattr(host, "local_android", False) else host.restart,
-        stopping=host.stopping, preview=preview, midnight_silence=not preview,
+        stopping=host.stopping, preview=preview, midnight_silence=midnight_silence,
         retry_navigation=(daily_options or {}).get("ticket_refiller") is None,
         ladders=ladders(conflict=conflict, retry_refused=retry_refused), journal=host.journal,
     )
     mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")
     report = campaign.run(seconds=max(0.1, float(hours)) * HOUR)
-    new_starts = [
-        e for eid, e in host.ledger.entries.items()
-        if eid > starts_before and e.job == mode_key and e.phase not in ("cancelled", "rejected")
-    ]
+    new_starts = [e for eid, e in host.ledger.entries.items()
+                  if eid > starts_before and e.job == mode_key and e.phase not in ("cancelled", "rejected")]
     if preview and new_starts:
         raise RuntimeError("状态机预演出现异常发车账本记录")
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.played_rounds,
@@ -413,15 +412,10 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         host.journal("round_report", mode=mode_key, status=report.status, result=bounded.terminal_result,
                      starts_sent=len(new_starts), rounds_settled=bounded.played_rounds, race_in_flight=host.ledger.in_flight)
     return BridgeSummary(
-        ok=ok,
-        status_code=code,
-        terminal=bounded.terminal_result or report.status,
-        booked_rounds=bounded.booked_rounds,
-        played_rounds=bounded.played_rounds,
-        booked_coins=bounded.booked_coins,
-        starts_sent=len(new_starts),
-        report=report,
-        facts=dict(bounded.terminal_facts),
+        ok=ok, status_code=code, terminal=bounded.terminal_result or report.status,
+        booked_rounds=bounded.booked_rounds, played_rounds=bounded.played_rounds,
+        booked_coins=bounded.booked_coins, starts_sent=len(new_starts),
+        report=report, facts=dict(bounded.terminal_facts),
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
         port_error=dict(getattr(port, "last_error_facts", None) or {}),
         loot_meta=loot_meta,
@@ -579,20 +573,26 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap,
             stop_rule=opts.get("stop_rule"), stop_target_league=opts.get("stop_target_league"))
         sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
-                    "allow_rank_fallback": False, "auto_enable_td": live,
+                    "allow_rank_fallback": opts.get("allow_rank_fallback") is True, "auto_enable_td": live,
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
         max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
             max_rounds=max_rounds, wait_when_parked=False, hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35),
             goal=goal, strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
-            use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=(ev == "trial" and opts.get("allow_weak_fallback") is True),
+            use_default_series_goal=use_def_goal, conflict=conflict,
+            allow_weak=ev == "trial" and opts.get("allow_weak_fallback", opts.get("allow_weak")) is True,
             selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log)
         return format_android_mp_result(
             session, ev, label, live=live, started=started, summary=summary, max_rounds=max_rounds,
             port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,
             evidence_fn=selection_evidence, result_cls=result_cls,
         )
-    elif task_id == "daily_loot":
-        return run_android_loot_task(session, opts, started, conflict, execute_bridged_job, result_cls)
-    return run_android_daily_event_task(session, task_id, opts, started, conflict, execute_bridged_job, result_cls)
+    def execute(*args, daily_options, **kwargs):
+        extra = {k: opts[k] for k in ANDROID_UI_OPTIONS if k in opts}
+        if opts.get("event") == "condition" and extra.get("condition_keyword") and not daily_options.get("event_keyword"):
+            extra["event_keyword"] = extra["condition_keyword"]
+        return execute_bridged_job(*args, **kwargs, daily_options={**extra, **daily_options})
+    if task_id == "daily_loot":
+        return run_android_loot_task(session, opts, started, conflict, execute, result_cls)
+    return run_android_daily_event_task(session, task_id, opts, started, conflict, execute, result_cls)

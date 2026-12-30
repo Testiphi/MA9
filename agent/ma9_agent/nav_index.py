@@ -1905,19 +1905,17 @@ class NavExplorer:
             raise RuntimeError("stopped")
         if self.port.tap(tx, ty, anchor=anchor, v_anchor=v_anchor) is False:
             raise RuntimeError("nav_tap_failed")
-        self.sleep(1.05)
-        obs_after = obs2
         for poll in range(6):
+            self.sleep(.35)
+            if self.stop_check():
+                raise RuntimeError("stopped")
             frame_after, _rows_after, obs_after = self.observe()
-            if frame_after.mean() > 12 and obs_after.node_id != "unknown":
-                # Exit immediately once we genuinely transitioned off obs2, or after 2 polls if unchanged
-                if obs_after.node_id != obs2.node_id or poll >= 1:
-                    break
-            self.sleep(0.45)
+            if (frame_after.mean() > 12 and obs_after.node_id != "unknown"
+                    and (obs_after.node_id != obs2.node_id or poll >= 3)):
+                break
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
         self.total_edges_executed += 1
         self.store.record_transition(obs2.node_id, edge.edge_id, obs_after.node_id, elapsed_ms)
-        self.store.save()
         return obs_after
 
     def navigate_to(self, target_node: str, *, max_hops: int = 5) -> ScreenObservation:
@@ -1926,64 +1924,65 @@ class NavExplorer:
         hop_counts: dict[tuple[str, str], int] = {}
         node_history: list[str] = []
         no_op_streak = 0
-        for _ in range(max_hops):
-            if self.stop_check():
-                raise RuntimeError("stopped")
-            if self.total_edges_executed >= self.max_total_edges:
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = "session_edge_budget_exceeded"
-                self.emit_log("已达本次会话导航步数上限，安全终止")
-                break
-            _f, _r, obs = self.observe(reuse_if_unchanged=True)
-            if obs.node_id == target_node or (target_node == "home.*" and obs.is_home):
-                self.store.save()
-                return obs
-            if not node_history or node_history[-1] != obs.node_id:
-                node_history.append(obs.node_id)
-
-            if (
-                obs.node_id in ("modal.promo", "shop.pack_detail")
-                and target_node != obs.node_id
-                and obs.modal_close_x is not None
-            ):
-                edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
-            else:
-                plan = self.graph.plan_route(obs, target_node)
-                if not plan:
+        try:
+            for _ in range(max_hops):
+                if self.stop_check():
+                    raise RuntimeError("stopped")
+                if self.total_edges_executed >= self.max_total_edges:
                     self.last_nav_aborted = True
-                    self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
+                    self.last_nav_abort_reason = "session_edge_budget_exceeded"
+                    self.emit_log("已达本次会话导航步数上限，安全终止")
                     break
-                edge = plan[0]
+                _f, _r, obs = self.observe(reuse_if_unchanged=True)
+                if obs.node_id == target_node or (target_node == "home.*" and obs.is_home):
+                    return obs
+                if not node_history or node_history[-1] != obs.node_id:
+                    node_history.append(obs.node_id)
 
-            # 1. Immediate 2-cycle oscillation breaker (e.g. A -> B -> A repeating same hop)
-            key = (obs.node_id, edge.edge_id)
-            prev_attempts = hop_counts.get(key, 0)
-            if len(node_history) >= 3 and node_history[-3] == obs.node_id and prev_attempts >= 1:
-                other = node_history[-2]
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = f"oscillation:{obs.node_id}<->{other}"
-                self.emit_log(f"检测到页面往返循环（{obs.node_id} ↔ {other}），终止当前跳转")
-                break
-            hop_counts[key] = prev_attempts + 1
-            if hop_counts[key] > 2:
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = f"repeat_hop:{obs.node_id}:{edge.edge_id}"
-                self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
-                break
+                if (
+                    obs.node_id in ("modal.promo", "shop.pack_detail")
+                    and target_node != obs.node_id
+                    and obs.modal_close_x is not None
+                ):
+                    edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
+                else:
+                    plan = self.graph.plan_route(obs, target_node)
+                    if not plan:
+                        self.last_nav_aborted = True
+                        self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
+                        break
+                    edge = plan[0]
 
-            obs_after = self.execute_edge(edge)
-            if obs_after.node_id == obs.node_id:
-                no_op_streak += 1
-                if no_op_streak >= 2:
+                # Allow one round trip before stopping a repeated route.
+                key = (obs.node_id, edge.edge_id)
+                prev_attempts = hop_counts.get(key, 0)
+                if len(node_history) >= 5 and node_history[-5] == node_history[-3] == obs.node_id and prev_attempts >= 2:
+                    other = node_history[-2]
                     self.last_nav_aborted = True
-                    self.last_nav_abort_reason = f"stuck:{obs.node_id}"
-                    self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
+                    self.last_nav_abort_reason = f"oscillation:{obs.node_id}<->{other}"
+                    self.emit_log(f"检测到页面往返循环（{obs.node_id} ↔ {other}），终止当前跳转")
                     break
-            else:
-                no_op_streak = 0
-        _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
-        self.store.save()
-        return final_obs
+                hop_counts[key] = prev_attempts + 1
+                if hop_counts[key] > 2:
+                    self.last_nav_aborted = True
+                    self.last_nav_abort_reason = f"repeat_hop:{obs.node_id}:{edge.edge_id}"
+                    self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
+                    break
+
+                obs_after = self.execute_edge(edge)
+                if obs_after.node_id == obs.node_id:
+                    no_op_streak += 1
+                    if no_op_streak >= 2:
+                        self.last_nav_aborted = True
+                        self.last_nav_abort_reason = f"stuck:{obs.node_id}"
+                        self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
+                        break
+                else:
+                    no_op_streak = 0
+            _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
+            return final_obs
+        finally:
+            self.store.save()
 
     def random_walk(self, *, steps: int = 6, seed: int | None = None) -> dict[str, Any]:
         """Perform a bounded, zero-spend random walk prioritizing unvisited canonical screens."""

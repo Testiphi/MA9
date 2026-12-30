@@ -3588,7 +3588,7 @@ def cup_gallery_home(root, frame, rows, read_full, *, previous=None, index=0):
 def _prepare_loot(context, session, args):
     if getattr(args, "auto_navigate", False) and not session.hub() and not (
             "每日车辆战利品" in session.text and "活动规则" in session.text or "精选奖励" in session.text):
-        from .navigation import recover_navigation
+        from .navigation import huawei_target, recover_navigation
         from . import huawei_overlay as hms
         stealth_fn = getattr(context, "set_overlay_stealth", None)
         hidden = callable(stealth_fn) and stealth_fn(True)
@@ -3600,8 +3600,8 @@ def _prepare_loot(context, session, args):
                     or ("比赛奖励" in session.text and "总金币" in session.text)
                     or "你获得了这些奖励" in session.text):
                 options = dict(startup="stop")
-            elif hms.candidate(session.frame) or hms.LABEL in session.text:
-                options = dict(huawei=True, interrupted=True, startup="stop")
+            elif (hms.candidate(session.frame) or hms.LABEL in session.text) and (huawei := huawei_target(context, args)):
+                options = dict(huawei=huawei, interrupted=True, startup="stop")
             require(recover_navigation(context, session.bundle_root, "daily", **options), "无法安全返回每日赛事")
             session.read(home=True)
         finally:

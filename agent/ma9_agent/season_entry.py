@@ -269,7 +269,7 @@ def _scroll_sidebar(s, start, end):
     s._frame_valid = False
     s.record("swipe", start=start, end=end)
     require(swipe_canvas(SimpleNamespace(context=s.ctx), start, end, 480), "滑动失败")
-    s.read(1.05)
+    s.read(.6)
 
 
 def find_sidebar_card(
@@ -452,23 +452,24 @@ def guard_reason(frame, rows):
     return hit.group() if hit else daily_guard_reason(frame, rest)
 
 
-def _switch_season(s, layout, selected, switches, previous):
+def _save_entry(s):
+    if getattr(getattr(s, "args", None), "evidence", False):
+        s.save()
+
+
+def _switch_season(s, layout, selected, switches):
     if selected is not False or switches >= 2:
-        return switches, None
+        return switches
     point = season_tab_point(s.rows, layout)
-    candidate = ("切换赛季赛事", None, point)
-    if not previous or previous[0] != candidate[0] or max(abs(a-b) for a, b in zip(previous[2], point)) > 8:
-        return switches, candidate
-    s.save()
+    _save_entry(s)
     s.tap(*point, "切换赛季赛事")
-    s.read(1.5)
-    return switches + 1, None
+    return switches + 1
 
 
 def _enter_hero(s, hero, inside_predicate):
-    s.save()
+    _save_entry(s)
     s.tap(*hero.cta_point, f"{hero.car} {hero.subtitle}入口")
-    s.read(1.8)
+    s.read(.65)
     for _ in range(8):
         require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
         require(not guard_reason(s.frame, s.rows), f"进入{hero.subtitle}时检测到异常提示")
@@ -476,17 +477,6 @@ def _enter_hero(s, hero, inside_predicate):
             return hero.car
         s.read(0.55)
     raise RuntimeError(f"未确认进入 {hero.car} {hero.subtitle}，已停止")
-
-
-def _select_sidebar(s, card, previous):
-    car, point = card
-    candidate = ("选择赛事卡", car, point)
-    if not previous or previous[:2] != candidate[:2] or abs(previous[2][1]-point[1]) > 6:
-        return candidate
-    s.save()
-    s.tap(*point, f"{car}赛事卡")
-    s.read(1.5)
-    return None
 
 
 def open_season_event(
@@ -512,56 +502,51 @@ def open_season_event(
     folder = s.images / "navigation/home/season"
     unconfirmed = switches = 0
     upper, lower = _sidebar_drag(layout)
-    previous_action = None
+    delay = 0
     scroll_dir = -1  # -1 = swipe up (scroll down list), +1 = swipe down (scroll up list)
     reversals = 0
-    prev_strip = None
+    prev_strip = pending_card = None
 
-    for attempt in range(26):
+    for _ in range(26):
         if unconfirmed >= 8:
             raise SeasonBoundary()
-        if attempt:
-            s.read(0.42)
+        if delay:
+            s.read(delay)
+        delay = .42
         require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
         require(not event_menu_warning(s.frame, s.rows), "赛季入口有价格、确认提示或商店，未操作")
         if inside_predicate is not None and inside_predicate():
             return getattr(s, "featured_car", None)
         unconfirmed += 1
         if guard_reason(s.frame, s.rows):
-            previous_action = None
             continue
         if (not season_label(s.rows, frame=s.frame)
                 or route(s.frame, s.rows, "main", home) not in (("ready", "main_tabs"), ("ready", "hub"))):
-            previous_action = None
             continue
         selected = season_tab_selected(s.frame, folder, layout, s.rows)
         if selected is not True:
-            switches, previous_action = _switch_season(s, layout, selected, switches, previous_action)
+            count = _switch_season(s, layout, selected, switches)
+            if count != switches:
+                switches, delay = count, .6
             continue
 
         unconfirmed = 0
         hero = observe_hero(s.rows, s.frame, s.vehicles, kind=kind, target_car=target_car)
         if hero is not None:
-            candidate = ("进入赛季赛事", hero.car, hero.cta_point)
-            if previous_action == candidate:
-                return _enter_hero(s, hero, inside_predicate)
-            previous_action = candidate
-            continue
+            return _enter_hero(s, hero, inside_predicate)
 
         card = find_sidebar_card(s.rows, s.vehicles, kind=kind, target_car=target_car, frame=s.frame,
                                  read_line=lambda roi: s.reader.read(s.ctx, s.frame, roi, only_rec=True))
         if card is not None:
-            previous_action = _select_sidebar(s, card, previous_action)
-            if previous_action is None:
-                prev_strip = None
+            car, point = card
+            if pending_card == car:
+                continue
+            pending_card = car
+            _save_entry(s)
+            s.tap(*point, f"{car}赛事卡")
+            delay, prev_strip = .6, None
             continue
 
-        # Scroll only after observing the same search direction twice.
-        candidate = ("滚动赛事栏", str(scroll_dir), (lower if scroll_dir < 0 else upper))
-        if previous_action != candidate:
-            previous_action = candidate
-            continue
-        previous_action = None
         before_strip = _sidebar_strip(s.frame).copy()
         if prev_strip is not None and float(cv2.absdiff(before_strip, prev_strip).mean()) < 2.5:
             reversals += 1
@@ -572,7 +557,10 @@ def open_season_event(
             continue
         prev_strip = before_strip
         start, end = (lower, upper) if scroll_dir < 0 else (upper, lower)
+        pending_card = None
+        _save_entry(s)
         _scroll_sidebar(s, start, end)
+        delay = 0  # Both swipe paths refresh the observation.
 
     if unconfirmed:
         raise SeasonBoundary()
