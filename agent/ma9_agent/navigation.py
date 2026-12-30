@@ -452,10 +452,9 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     trace = report if report is not None else {}
     steps = []
     trace.update(goal=str(goal), steps=steps, reason="interrupted")
-    join = None
-    if startup is not None:
-        from .startup import JoinRace
-        join = JoinRace(context, root, startup, ocr, trace)
+    from .startup import JoinRace
+    join = JoinRace(context, root, startup, ocr, trace) if startup is not None else None
+    receipts = join or (JoinRace(context, root, "stop", ocr, trace) if menu_only else None)
     ready_since = None
     previous = last = None
     sent = set()
@@ -556,9 +555,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
         if join and join.pending:
             from .startup import check_risk
             check_risk(frame, words)
-        result = join.solo_receipt(frame, words, sent) if join else None
-        if menu_only and result:
-            raise Halt("daily_recovery_unverified")
+        # This reader only returns fixed, risk-checked exits or a wait for animation.
+        result = receipts.solo_receipt(frame, words, sent) if receipts else None
         if (not result and not price_reference and (not join or not join.pending)
                 and (banner_wallet or "山道宗师:第二赛季" in merged(words))):
             from .season_reward import banner_reference, pack_notice
@@ -640,7 +638,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
         if grid_review and result != ("home", _home_point(frame, home)):
             raise Halt("popup:unverified_spend")
         if menu_only and result[0] in ("standings", "rewards", "skip_ad", "showcase"):
-            raise Halt("daily_recovery_unverified")
+            popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+            reject_risk(Sample(frame, words, None, None), popup=popup)
         if result[0] == "recheck_price" and hub_price_recheck(words, frame):
             price_reference = hub_reference(frame, words)
             if not price_reference:

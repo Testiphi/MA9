@@ -186,6 +186,7 @@ class FreeRewardsSession:
         self.targets = tuple(targets)
         self.allowed_shop_tabs = tuple(shop_tabs) if shop_tabs is not None else self.DEFAULT_SHOP_TABS
         self.report = FreeRewardsReport(mode=mode)
+        self.handoff_blocked = False
 
     def _swipe(self, x0, y0, x1, y1, duration_ms, *, anchor="center"):
         x0, x1 = round(x0*REF_WIDTH), round(x1*REF_WIDTH)
@@ -197,13 +198,7 @@ class FreeRewardsSession:
             raise RuntimeError("商店滑动失败，已停止操作")
 
     def _check_archive(self, frame, rows, source: str) -> None:
-        saved = archive_star_or_unlock(
-            self.explorer.root,
-            frame,
-            rows,
-            source=source,
-            vehicles=self.explorer.vehicles,
-        )
+        saved = archive_star_or_unlock(self.explorer.root, frame, rows, source=source, vehicles=self.explorer.vehicles)
         if saved is not None:
             rel = str(saved.relative_to(self.explorer.root).as_posix())
             self.report.archived_screenshots.append(rel)
@@ -214,6 +209,7 @@ class FreeRewardsSession:
                              allow_pack=pack, snapshot_root=self.explorer.root if pack and self.save_pack_snapshots else None)
         if not obs.node_id.startswith(expected_return_prefix):
             self.report.status = "nav_stalled"
+            self.handoff_blocked = True
             raise _RewardStalled(f"{source} · 未确认奖励结算完成，已停止领取")
         return obs
 
@@ -482,18 +478,19 @@ class FreeRewardsSession:
 
         # Switching foreground apps can briefly return the assistant or a blank
         # frame. Never navigate during this interval or spend a target retry.
-        deadline = time.monotonic() + 2.5
-        for poll in range(11):
+        deadline = time.monotonic() + 6.0
+        for poll in range(25):
             if self.explorer.stop_check():
                 raise RuntimeError("已停止领取奖励")
             frame, rows, start_obs = self.explorer.observe()
             if positive_spend_modal(Observation(0, 0., frame, tuple(rows))):
+                self.handoff_blocked = True
                 self.report.status = "nav_stalled"
                 return self.report
             if start_obs.node_id != "unknown":
                 break
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or poll == 10:
+            if remaining <= 0 or poll == 24:
                 self.report.status = "nav_stalled"
                 return self.report
             self.explorer.sleep(min(.25, remaining))

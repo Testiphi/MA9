@@ -12,6 +12,7 @@ from .page_rois import PageRoiProvider, Rect, roi_union_pixels
 from .result_candidates import RESULT_PAGES, complete_result_probe
 
 MAX_PROBE_PIXEL_RATIO = 0.48
+GUARDED_HINTS = frozenset({"loot_hub", "reveal", "receipt", "shop_packs", "pass_rewards", "club_hub", "duel_lobby"})
 
 
 def retry_full_on_miss(page: str, frame: Any) -> bool:
@@ -29,7 +30,14 @@ def probe_has_prompt(seen: Sighting) -> bool:
     if seen.raw.level < Risk.ASK:
         return False
     if any(PRICE_OR_CONFIRMATION.search(word) for word in seen.raw.words):
-        return True
+        # Only the passive trade caption at the left of the loot shelf may persist.
+        if seen.page != "loot_hub" or set(seen.raw.words) != {"兑换"}:
+            return True
+        layout = action_layout(seen.obs.frame)
+        hits = [w for w in seen.obs.evidence.words if "兑换" in w.text]
+        if not layout or len(hits) != 1 or not (.15 < hits[0].x / layout.canvas_width < .21
+                                                and .75 < hits[0].y / layout.canvas_height < .82):
+            return True
     return modal_token_price(seen.obs)
 
 
@@ -51,6 +59,8 @@ def visible_probe_pages(pages: tuple[str, ...], frame: Any, provider: PageRoiPro
     close = modal_close_evidence(frame, bgr=True)
     if close.point is not None or (close.candidate and close.artwork_center is None):
         return ()
+    if "loot_hub" in pages or RESULT_PAGES.intersection(pages):
+        pages = (*pages, "reveal", "receipt")
     allowed = tuple(p for p in dict.fromkeys(pages) if provider.has_page(p))
     # read_roi_batch masks the overlap only. The recognizer still has to find its
     # exact control and the gateway rejects a covered tap on this same capture.

@@ -1,16 +1,4 @@
-"""Android standalone host entrypoint (Chaquopy / embedded Python, zero ``maa`` imports).
-
-MVP Phase 1 (low-risk non-racing mode):
-  - ``screen_probe``: read-only screen identification + viewport/balance self-check.
-  - ``free_rewards``: claim (or inspect) zero-cost shop packs (excluding Drive Syndicate),
-    daily goals, club milestones, and Legend Pass free tier.
-  - ``treasure_hunt``: run (or inspect) daily 3 random-coin tosses + mission claim loop.
-  - ``webhook_test``: read/save local notification config and run connectivity self-test.
-
-Phase 2:
-  - Shared TouchDrive modes require Shizuku for live input. Arena attacks also require
-    an enrolled account, existing ticket and a local verified garage.
-"""
+"""Android standalone host entrypoint (Chaquopy / embedded Python, zero maa imports)."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -393,6 +381,10 @@ class _AndroidPort(CallableDevicePort):
         return frame
 
 
+_SHARED_GALLERY_ORDER = {}
+_GALLERY_TTL = 30 * 60
+
+
 class AndroidHostSession:
     """High-level coordinator bridging Kotlin host capabilities to MA9's zero-``maa`` Python core."""
 
@@ -473,6 +465,12 @@ class AndroidHostSession:
             storage=self.storage,
             gui_log_fn=self._emit_log,
         )
+        from .engine.gallery_navigation import GalleryOrder
+        now = time.monotonic()
+        for root, (expires, _) in list(_SHARED_GALLERY_ORDER.items()):
+            if expires <= now:
+                _SHARED_GALLERY_ORDER.pop(root, None)
+        self.context._gallery_order = _SHARED_GALLERY_ORDER.get(self.storage.data_root, (0, GalleryOrder()))[1]
 
     @staticmethod
     def _missing_capture() -> np.ndarray:
@@ -769,6 +767,8 @@ class AndroidHostSession:
             cycle = getattr(self.context, "basic_cycle", None)
             if cycle is not None:
                 cycle.guard_detail = detail
+        if not self.desktop and tid in ("daily_events", "daily_loot"):
+            _SHARED_GALLERY_ORDER[self.storage.data_root] = (time.monotonic() + _GALLERY_TTL, self.context._gallery_order)
         if self._save_run_report(res) is None and is_business_task and res.ok and res.status != "stopped":
             res.ok = False
             res.status = res.stop_reason = "report_write_failed"
@@ -1429,16 +1429,18 @@ class AndroidHostSession:
         self._emit_log(
             f"[免费福利] 开始执行（模式：{'一键领取' if mode == 'claim' else '只读巡检'}，范围：{'/'.join(targets)}{hold_note}）"
         )
-        explorer = NavExplorer(
-            self.port,
-            self.storage.data_root,
-            storage=self.storage,
-            log_fn=self._emit_log,
-            max_total_edges=45,
-        )
+        explorer = NavExplorer(self.port, self.storage.data_root, storage=self.storage,
+                               log_fn=self._emit_log, max_total_edges=45)
         session = FreeRewardsSession(explorer, mode=mode, targets=targets,
                                      save_pack_snapshots=opts.get("save_pack_snapshots", True) is True)
-        rep = session.run_verified(max_hops=4)
+        from .engine.host import Host
+        from .engine.nav.navigator import reset_portal
+        host = Host(self.context, self.storage.bundle_root)
+        if reset_portal(host):
+            rep = session.run_verified(max_hops=4)
+        else:
+            rep = session.report
+            rep.status = "nav_stalled"
         rep_status = rep.status
         if mode == "inspect":
             summary = f"只读巡检完成，未执行领取{hold_note}" if rep_status == "completed" else "未确认返回主页，已停止巡检"
@@ -1453,6 +1455,23 @@ class AndroidHostSession:
                 summary = f"导航受阻已安全终止（{counts}）"
             else:
                 summary = counts
+        report = rep.to_dict()
+        if rep_status in ("nav_stalled", "step_limit_stopped") and not self._stop_fn():
+            from .engine.evidence import Observation, Risk, assess_risk
+            from .engine.menu_evidence import positive_spend_modal
+            from .currency_guard import is_forbidden_purchase_visual
+            from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION
+            frame, rows, current = explorer.observe()
+            obs = Observation(0, 0., frame, tuple(rows))
+            if (host.ledger.in_flight or is_forbidden_purchase_visual(frame) or positive_spend_modal(obs)
+                    or assess_risk(rows, frame).level >= Risk.OFFER or CRITICAL.search(obs.text)
+                    or PRICE_OR_CONFIRMATION.search(obs.text.upper())):
+                rep_status, summary = "safety_stopped", "存在待核对的发车、消费或确认提示，已安全停止"
+            elif (current.node_id not in ("unknown", "shop.pack_detail") and current.modal_close_x is None
+                  and not current.node_id.startswith(("modal.", "reward.", "race."))
+                  and not session.handoff_blocked and not self._stop_fn()):
+                rep_status, summary = "completed", "部分分类导航受阻，已安全跳过，下一任务将重新定位"
+            report.update(navigation_status=rep.status, status=rep_status, summary=summary)
         self._emit_log("[免费福利] " + ("完成 · " if rep_status == "completed" else "停止 · ") + summary)
         return AndroidTaskResult(
             ok=rep_status == "completed",
@@ -1460,7 +1479,7 @@ class AndroidHostSession:
             status=rep_status,
             summary=summary,
             elapsed_s=time.monotonic() - started,
-            report=rep.to_dict(),
+            report=report,
         )
 
     def _run_treasure_hunt(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:

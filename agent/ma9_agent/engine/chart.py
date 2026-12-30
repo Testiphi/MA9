@@ -452,7 +452,8 @@ class Engine:
             return Go(decision.then), inputs, held, dismissed_hazard
         if interrupt is None:
             self._set_probes(state.next_probes.get(now.page, state.probe_pages))
-        self.clock.sleep(self.COOLDOWN if decision.effect in (Effect.OPEN, Effect.CONTINUE, Effect.DISMISS) else 1.2)
+        delay = .50 if decision.effect is Effect.BACK else 1.2
+        self.clock.sleep(self.COOLDOWN if decision.effect in (Effect.OPEN, Effect.CONTINUE, Effect.DISMISS) else delay)
         return None, inputs, held, dismissed_hazard
 
     def _wait_midnight_refresh(self, run: Run, state: State) -> Decision | None:

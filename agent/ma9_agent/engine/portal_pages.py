@@ -1,6 +1,7 @@
 """Read-only portal anchors. A product, claim, challenge or ticket is never an exit."""
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache, partial
 import re
 
@@ -8,8 +9,8 @@ from ..popup_vision import modal_close_evidence
 from ..screen_evidence import center, compact, home_icon_point, only
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, capture_overlay
-from .common_pages import _back, _home, _tabs, _wallet
-from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
+from .common_pages import _back, _home, _home_tab_controls, _tabs, _wallet
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, frozen
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 
@@ -17,6 +18,26 @@ PORTALS = {"duel_lobby": "duel.lobby", "shop_packs": "shop.packs",
            "pass_rewards": "pass.rewards", "club_hub": "club.hub"}
 _BLOCKED = re.compile("确认购买|确认支付|是否|确定购买|取消|确认兑换|补充票券|对手信息|资格赛结果|放弃比赛")
 _ENDED = re.compile("已结束|未开放|尚未开始|即将开始|敬请期待|解锁")
+
+
+DEEP_MENUS = frozenset({"detail", "lobby", "series", "garage"})
+
+
+def with_navigation_controls(seen, root):
+    """Publish only verified shortcuts on a non-modal deep menu, including on Gateway rechecks."""
+    obs = seen.obs
+    if (seen.page not in DEEP_MENUS or not seen.complete or obs.ocr_reused or obs.reused_from is not None
+            or not seen.spec or seen.spec.modal or seen.spec.hazard or seen.read.provisional
+            or seen.raw.level >= Risk.OFFER or seen.risk.level >= Risk.OFFER
+            or not action_layout(obs.frame) or obs.once(positive_spend_modal)):
+        return seen
+    extra = _home(obs, root) if "主页" not in seen.read.controls else {}
+    if obs.once(_tabs) >= 3:
+        extra.update(_home_tab_controls(obs))
+    safe = {k: c for k, c in extra.items() if not button_risk(obs, c.point, size=c.size, label=c.label)}
+    if not safe:
+        return seen
+    return replace(seen, read=replace(seen.read, controls=frozen({**safe, **seen.read.controls})))
 
 
 def _labels(obs):

@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 import numpy as np
 
 from ..currency_guard import is_forbidden_purchase_visual
-from ..viewport import Anchor, VAnchor, ViewportLayout, capture_overlay, layout_of_frame
+from ..viewport import REF_HEIGHT, REF_WIDTH, Anchor, VAnchor, ViewportLayout, capture_overlay, layout_of_frame
 from .closeup import add_rows
 
 Rect = tuple[int, int, int, int]  # Half-open (left, top, right, bottom) on canvas.
@@ -118,7 +118,29 @@ _OFFER_BANNER_ROI = AnchorRoi("offer_banner", (520, 212, 784, 266), "center", "c
 _OFFER_AD_ROI = AnchorRoi("offer_ad_btn", (1026, 498, 1156, 548), "right", "bottom")
 
 
+def _band(left: float, top: float, right: float, bottom: float) -> Rect:
+    """Map normalized page bands to the viewport reference before Unity anchor projection."""
+    return round(left * REF_WIDTH), round(top * REF_HEIGHT), round(right * REF_WIDTH), round(bottom * REF_HEIGHT)
+
+
+GENERIC_MENU = "menu"
+_REVEAL_FOOTER = AnchorRoi("reward_footer", _band(0, .828, 1, 1), "stretch", "bottom")
+_RECEIPT_TITLE = AnchorRoi("receipt_title", _band(.137, .083, .7125, .228), "center", "top")
+_PORTAL_ROIS = (
+    WALLET_ROI, _TABS_ROI,
+    AnchorRoi("portal_header", _band(.009, .083, .82, .275), "stretch", "top"),
+    AnchorRoi("portal_caption", _band(.031, .344, .93, .583), "stretch", "center"),
+    AnchorRoi("portal_actions", _band(.109, .667, .975, .836), "stretch", "bottom"),
+)
+
+
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
+    "reveal": PageRoiSet("reveal", (_REVEAL_FOOTER, _RECEIPT_TITLE, _CONTINUE_ROI)),
+    "receipt": PageRoiSet("receipt", (_RECEIPT_TITLE, _REVEAL_FOOTER, _CONTINUE_ROI)),
+    **{page: PageRoiSet(page, _PORTAL_ROIS) for page in ("pass_rewards", "club_hub", "duel_lobby")},
+    "shop_packs": PageRoiSet("shop_packs", (*_PORTAL_ROIS,
+        AnchorRoi("shop_categories", _band(0, .097, .211, .9375), "left", "top"),
+    )),
     "home": PageRoiSet("home", (
         WALLET_ROI,
         replace(_TABS_ROI, ultrawide_pad=(0, 28, 0, -4)),

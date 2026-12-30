@@ -9,16 +9,18 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping
 
+from ...viewport import action_layout
 from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Handler, Interrupt, Outcome, Press, State, Wait
 from ..evidence import Risk, Sighting
 from ..menu_evidence import navigation_risk, positive_spend_modal
-from ..portal_pages import PORTALS, portal_node
+from ..portal_pages import DEEP_MENUS, PORTALS, portal_node
 from ..gateway import Effect
 from ..overlay_pages import handle_notice
 from ..recovery import Fault
-from .graph import DEFAULT_NAV_GRAPH, NAV_SAFE_EFFECTS, NavGraph
+from .graph import DEFAULT_NAV_GRAPH, HOME_TABS, NAV_SAFE_EFFECTS, NavGraph
 
 F = frozenset
+_SHORTCUTS = F({"主页", *(control for _, control, _ in HOME_TABS)})
 
 
 class _NavTracker:
@@ -171,6 +173,10 @@ def make_navigate_state(
             return target_fn(run, now)
         if node_id is None:
             return Wait("unknown_nav_node")
+        if now.page in DEEP_MENUS and action_layout(now.obs.frame):
+            clear = now.raw.level < Risk.OFFER and now.risk.level < Risk.OFFER
+            controls = {key: control for key, control in controls.items()
+                        if key not in _SHORTCUTS or clear and navigation_risk(now, control).level == Risk.CLEAR}
         route = graph.plan_route(node_id, target, available_controls=controls)
         if not route:
             return Wait("nav_control_unavailable")
