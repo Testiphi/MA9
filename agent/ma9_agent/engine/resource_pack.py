@@ -50,9 +50,7 @@ def normalize_rel_path(rel_path: str | Path) -> str:
     parts = raw.split("/")
     if any(not p or p in (".", "..") for p in parts):
         raise ValueError(f"path traversal rejected: {rel_path!r}")
-    norm = "/".join(parts)
-    if norm.startswith("assets/resource/image/"):
-        norm = norm[len("assets/"):]
+    norm = raw.removeprefix("assets/") if raw.startswith("assets/resource/image/") else raw
     ext = PurePosixPath(norm).suffix.lower()
     if ext in FORBIDDEN_EXTENSIONS or ext not in ALLOWED_EXTENSIONS:
         raise ValueError(f"forbidden resource extension in {norm!r}")
@@ -142,6 +140,10 @@ def _validate_mp_reward_pools_schema(doc: Mapping[str, Any]) -> None:
 
 
 def _validate_json_bytes(norm: str, data: bytes) -> None:
+    if norm.casefold() in {"data/sources/event_playbooks.json", "data/sources/vehicle_name_aliases.json"}:
+        from .event_playbooks import parse_resource
+        _scan_forbidden_keys(parse_resource(norm.casefold(), data))
+        return
     try:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -495,15 +497,12 @@ class ResourceResolver:
 
     def builtin_dir(self, rel_dir: str) -> Path:
         clean = rel_dir.replace("\\", "/").strip("/")
-        if clean == "resource/image" or clean.startswith("resource/image/"):
-            direct = self.bundle_root / clean
-            if direct.exists():
-                return direct
+        direct = self.bundle_root / clean
+        if (clean == "resource/image" or clean.startswith("resource/image/")) and not direct.exists():
             alt = self.bundle_root / "assets" / clean
             if alt.exists():
                 return alt
-            return direct
-        return self.bundle_root / clean
+        return direct
 
     def builtin_path(self, norm: str) -> Path:
         if norm == "data/sources/event_semantics.json" and not (self.bundle_root / norm).is_file():

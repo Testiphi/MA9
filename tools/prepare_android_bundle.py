@@ -36,6 +36,7 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/planner_names.json", "sources/planner_names.json"),
     ("sources/vehicle_recognition.json", "sources/vehicle_recognition.json"),
     ("sources/daily_loot_rules.json", "sources/daily_loot_rules.json"),
+    ("sources/event_playbooks.json", "sources/event_playbooks.json"),
     ("sources/live_events.json", "sources/live_events.json"),
     # Shared with the portable Python package. Only the destination enters the APK data tree.
     ("../agent/ma9_agent/data/sources/event_semantics.json", "sources/event_semantics.json"),

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "playbooks": [
+    {
+      "id": "mach_e1400", "mode": "hunt", "enabled": true,
+      "match": {"title_tokens": ["寻车", "MACH", "E1400"]},
+      "car_policy": {"priority_cars": ["Ford Mustang Mach-E1400"], "min_score": 0, "strict_priority": true, "allow_fallback": true},
+      "routes": [{
+        "city": "西部牧场", "track": "曲直高速", "event_id": 33,
+        "car": "Ford Mustang Mach-E1400", "min_rating": 3097, "max_rating": 3097,
+        "payload": {
+          "format": "ma9_route_share", "version": 1, "kind": "strategy_v2",
+          "city": "西部牧场", "track": "曲直高速", "event_id": 33,
+          "strategy": {
+            "status": "verified_live",
+            "nitro_policy": {"auto_sw": true, "auto_perfect_blue": true, "sw_suppress_ranges": [[24, 30], [52, 61], [78, 87]], "blue_suppress_ranges": [[25, 31], [53, 62], [79, 88]], "fallback_nitro_interval_ms": 4800, "min_nitro_for_fallback": 0.45},
+            "actions": [
+              {"id": "launch_orange", "progress_gte": 1, "not_after": 5, "action": "nitro_orange"},
+              {"id": "ramp1_right", "progress_gte": 7, "not_after": 10, "action": "swipe_right"},
+              {"id": "ramp1_air_orange", "progress_gte": 16, "not_after": 22, "action": "nitro_orange"},
+              {"id": "x2_drift_sw", "progress_gte": 25, "not_after": 32, "action": "hold_drift", "until_progress_gte": 31, "max_duration_ms": 2600, "exit_nitro": "sw"},
+              {"id": "x2_right", "progress_gte": 26, "not_after": 30, "action": "swipe_right"},
+              {"id": "ramp2_left_ensure", "progress_gte": 34, "not_after": 37, "action": "swipe_left"},
+              {"id": "jump3_air_orange", "progress_gte": 40, "not_after": 46, "action": "nitro_orange"},
+              {"id": "curve_drift_sw", "progress_gte": 51, "not_after": 63, "action": "hold_drift", "until_progress_gte": 62, "max_duration_ms": 5800, "exit_nitro": "sw"},
+              {"id": "x2b_left", "progress_gte": 59, "not_after": 63, "action": "swipe_left"},
+              {"id": "late_drift_sw", "progress_gte": 77, "not_after": 89, "action": "hold_drift", "until_progress_gte": 88, "max_duration_ms": 5800, "exit_nitro": "sw"},
+              {"id": "center_left", "progress_gte": 85, "not_after": 88, "action": "swipe_left"},
+              {"id": "final_orange", "progress_gte": 92, "not_after": 97, "action": "nitro_orange"}
+            ]
+          }
+        }
+      }]
+    },
+    {
+      "id": "ps_trial", "mode": "daily_conditional", "enabled": true,
+      "match": {"prefix": "LEGO TECHNIC BUGATTI", "title_tokens": ["CHIRON PUR SPORT"], "suffix": "试驾赛事",
+                "direct_prescribed_car": "LEGO Technic Bugatti Chiron Pur Sport"},
+      "car_policy": {"priority_cars": ["LEGO Technic Bugatti Chiron Pur Sport"], "min_score": 0, "strict_priority": true, "allow_fallback": false},
+      "routes": []
+    },
+    {
+      "id": "ps_debut", "mode": "daily_conditional", "enabled": true,
+      "match": {"prefix": "LEGO TECHNIC BUGATTI", "title_tokens": ["CHIRON PUR SPORT"], "suffix": "惊艳亮相"},
+      "car_policy": {"priority_cars": [], "min_score": 0, "strict_priority": false, "allow_fallback": true},
+      "routes": []
+    }
+  ]
+}

@@ -316,6 +316,9 @@ SHARED_DATA_FILES = (
     "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
     "data/sources/daily_loot_rules.json",
+    "data/sources/event_playbooks.json",
+    "data/sources/vehicle_name_aliases.json",
+    "data/sources/live_events.json",
     "agent/ma9_agent/data/sources/event_semantics.json",
 )
 
