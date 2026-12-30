@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -17,7 +18,6 @@ if __package__:
 else:
     import build_rule_pack as rules
 
-DEFAULT_DEST = "root@8.138.47.110:/var/www/ma9-rules/"
 DEFAULT_KEY = Path("~/.ssh/racepick_deploy_ed25519")
 _NAME = re.compile(r"ma9-rules-[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\.ma9p")
 
@@ -143,13 +143,16 @@ class Remote:
 
 
 def publish(*, root=rules.REPO_ROOT, version=None, baseline=None, out_dir=None, deploy=False,
-            destination=DEFAULT_DEST, key=DEFAULT_KEY, base_url=rules.DEFAULT_BASE_URL, notes=None):
+            destination=None, key=DEFAULT_KEY, base_url=rules.DEFAULT_BASE_URL, notes=None):
     """A dry run uses local files only. Deployment always compares the current server snapshot."""
     root = Path(root).resolve()
     version = version or datetime.now(timezone.utc).strftime("%Y.%m.%d-r%H%M%S")
     if not rules.resource_pack._SAFE_VERSION_RE.fullmatch(version):
         raise ValueError("invalid version")
     out = Path(out_dir or root / "dist/rule-releases").resolve()
+    destination = destination or os.environ.get("MA9_RULE_PACK_REMOTE", "").strip()
+    if deploy and not destination:
+        raise ValueError("--deploy requires --destination or MA9_RULE_PACK_REMOTE ([user@]host:/absolute/directory)")
     peer = Remote(destination, key) if deploy else None
     with tempfile.TemporaryDirectory(prefix="ma9-rules-") as tmp:
         work = Path(tmp)
@@ -200,7 +203,7 @@ def main(argv=None):
     parser.add_argument("--version")
     parser.add_argument("--baseline", type=Path, help="local .ma9p, latest.json or directory")
     parser.add_argument("--out-dir", type=Path)
-    parser.add_argument("--destination", default=DEFAULT_DEST)
+    parser.add_argument("--destination", help="SSH target (defaults to MA9_RULE_PACK_REMOTE)")
     parser.add_argument("--key", type=Path, default=DEFAULT_KEY)
     parser.add_argument("--base-url", default=rules.DEFAULT_BASE_URL)
     parser.add_argument("--notes")

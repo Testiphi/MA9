@@ -261,7 +261,7 @@ class BasicCycle:
         self.closed = False
         self.sending = self.delivered = False
         self.desktop_dispatch = False
-        self.pending = self.active_start = self.wallet = None
+        self.pending = self.active_start = self.wallet = self._blue_retry = None
         self.pending_rounds = 1
         self.initial, self.latest, self.blocked = {}, {}, {}
         self.plan_items = {}
@@ -462,17 +462,32 @@ class BasicCycle:
         self.offline_seconds += offline_seconds
         self.reconnect_used |= conflict
         self.wallet = self.segment_start = pair
+        self._blue_retry = None
         fields = {} if conflict else dict(source="daily_refresh", day=self.refresh_day)
         self.record("wallet_rebase", key=self.pending, wallet=pair, offline_seconds=offline_seconds, **fields)
         self.save("running")
 
-    def _checked_wallet(self, blue, coins):
-        return (blue, coins) if _int(blue) and _int(coins) else None
-
-    def check_wallet(self, blue, coins):
-        self.wallet = self._checked_wallet(blue, coins) or self.wallet
+    def check_wallet(self, blue, coins, *references, verify_only=False):
+        # Refills settle before a race. A start or a result cannot authorize a debit.
+        if self.emergency_reason == "blue_tokens_dropped":
+            raise RuntimeError(self.emergency_reason)
+        baseline = max((v for v in references if _int(v)), default=0)
+        if self.wallet:
+            baseline = max(baseline, self.wallet[0])
+        if _int(blue) and blue < baseline:
+            if len(str(blue)) < len(str(baseline)) and self._blue_retry != blue:
+                self._blue_retry = blue
+                return False  # A clipped OCR read must not replace the verified balance.
+            self.emergency_stop("blue_tokens_dropped")
+            raise RuntimeError(self.emergency_reason)
+        self._blue_retry = None
+        if verify_only:
+            return True
+        if _int(blue) and _int(coins):
+            self.wallet = blue, coins
         if self.segment_start is None:
             self.segment_start = self.wallet
+        return True
 
     def _preview_stop_outcome(self):
         if self.emergency_reason is not None or self.suspected_start:
@@ -676,7 +691,7 @@ class BasicCycle:
         _require(initial == final and all(initial.get(k) == proof.get(k) for k in
                  ("league", "rating", "title", "milestone", "model", "performance", "blue", "fuel", "capacity")),
                  "首次定级与预演不一致")
-        self.check_wallet(initial["blue"], initial["coins"])
+        _require(self.check_wallet(initial["blue"], initial["coins"]), "蓝币位数变化，需复核")
         with (self.base / "trial_placement_used.json").open("x", encoding="utf8") as stream:
             json.dump(dict(preview=sid, worker=self.log.name, started=self.wall), stream)
         self.placement = None
@@ -711,7 +726,7 @@ class BasicCycle:
             start = selection_evidence(key, row, stats, expected_milestone=expected)
             finish = selection_evidence(key, row, stats, expected_milestone=expected, final=True)
             _require(start == finish, "发车前后两次车辆核验不一致")
-            self.check_wallet(start["blue"], start["coins"])
+            _require(self.check_wallet(start["blue"], start["coins"]), "蓝币位数变化，需复核")
             standing = _standing(key, start)
         if (self.rotation_policy == "trial_milestone" and key == "trial"
                 and self.last_trial_score is not None and start["milestone"] != self.last_trial_score):
@@ -786,7 +801,7 @@ class BasicCycle:
             if settled > 0 and not self.target_reached():
                 self.drained_in_flight = True
             return False
-        self.check_wallet(*wallet)
+        _require(self.check_wallet(*wallet), "蓝币位数变化，需复核")
         from .daily_loot import game_date
         self.active_start = dict(wallet=wallet, index=settled + 1, game_day=game_date().isoformat())
         self.delivered = False
@@ -807,8 +822,10 @@ class BasicCycle:
         daily = key == "daily_loot"
         try:
             _require(self.delivered, "结算缺少发车交付凭据")
-            pair = self._checked_wallet(*(wallet or (None, None)))
+            pair = tuple(wallet) if wallet and all(_int(v) for v in wallet) else None
             blue, coins = start["wallet"] if daily else (start["blue"], start["coins"])
+            _require(self.check_wallet(*(wallet or (None, None)), blue, reported_start and reported_start[0],
+                                       verify_only=True), "蓝币位数变化，需复核")
             gain = gain if _int(gain) else 0
             net = pair[1] - coins if pair and _int(coins) and pair[1] >= coins else gain
             _require(self.receipt_ledger.record_once(key, session, index, gain, source="live"),

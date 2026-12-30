@@ -10,7 +10,7 @@ from ..screen_risk import (CHANNEL_CONSENT_PAUSE_PROMPT, PRICE_OR_CONFIRMATION, 
 from ..td_hud_reader import is_race_hud_alive
 from ..viewport import action_layout
 from .evidence import Control, PageRead, purchase_visual
-from .menu_evidence import _button_face, _two_buttons, button_risk
+from .menu_evidence import _two_buttons, button_risk
 
 _DEVICE = re.compile(r"(?:另(?:一台|一部|一)|其他|其它|别的|新)(?:设备|手机|终端)")
 _CONFLICT = re.compile(r"异地登[录陆]|账号冲突|帐号冲突|顶号|被挤下线|被迫下线|LOGGEDINELSEWHERE")
@@ -96,7 +96,9 @@ def title_cross(obs, title=None):
     x, y = point
     if title and (x <= title.x+title.width/2 or abs(y-title.y) > title.height):
         return None
-    if x < .6*obs.frame.shape[1] or button_risk(obs, point, label="X"):
+    if (x < .6*obs.frame.shape[1] or button_risk(obs, point, label="X")
+            or any(w.text in {"跳过", "关闭"} and abs(w.x-x) <= 22+w.width/2 and abs(w.y-y) <= 22+w.height/2
+                   for w in obs.evidence.words)):
         return None
     return Control("X", point, (44, 44))
 
@@ -120,16 +122,20 @@ def network_notice(obs):
         return PageRead(("network", body, close.point), dict(kind="network"), {"关闭": close}, prefer_full_ocr=True)
 
 
-def _corner(obs, ad):
+def spend_veto(obs):
+    raw = "|".join((obs.text.upper(), joined(obs.rows), spend_text(obs.rows, frame=obs.frame)))
+    # A channel splash may name itself 广告. No other spending cue is explained by that label.
+    return (PRICE_OR_CONFIRMATION.search(raw) or re.search(r"付费|消费|特惠|验证码|密码|观看广告", raw)
+            or any(hit.group() != "广告" for hit in SPEND.finditer(raw))
+            or store_grid(obs.rows, frame=obs.frame))
+
+
+def _corner(obs):
     h, width = obs.frame.shape[:2]
     mark = only(w for w in obs.evidence.words if w.score >= .83 and w.x > .65*width and w.y < .35*h
-                and w.text.upper() in {"X", "×", "✕", "关闭", "跳过"})
-    if not mark or button_risk(obs, mark.point, label="关闭"):
+                and w.text.upper() in {"X", "×", "✕"})
+    if not mark or button_risk(obs, mark.point, label="X"):
         return None
-    if mark.text in {"关闭", "跳过"}:
-        if not ad or not _button_face(obs.frame, *mark.point):
-            return None
-        return Control("关闭", mark.point, (round(mark.width), round(mark.height)))
     x, y = mark.point
     d = round(max(mark.width, mark.height))
     if not 0 < d < .15*h:
@@ -151,8 +157,8 @@ def close_only(obs):
     kind = "blueprint_sources" if blueprint else "channel_ad"
     ctrl = None
     if (fresh(obs) and not purchase_visual(obs.frame) and not is_race_hud_alive(obs.frame, bgr=True).alive
-            and not re.search("支付|充值|确认|取消|是否|验证码|密码", joined(obs.rows))):
-        ctrl = title_cross(obs) or _corner(obs, ad)
+            and not spend_veto(obs)):
+        ctrl = title_cross(obs) or _corner(obs)
     return PageRead((kind, ctrl and ctrl.point), dict(reason=kind), {"X": ctrl} if ctrl else {}, prefer_full_ocr=True)
 
 

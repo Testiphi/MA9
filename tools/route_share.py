@@ -41,6 +41,7 @@ def _load_route_share():
 
 
 rs = _load_route_share()
+from ma9_agent.resource_pack import import_route_share, refresh_route_overrides
 
 
 def _read_code_input(code_arg: str | None, code_file: Path | None) -> str:
@@ -259,6 +260,8 @@ def _cmd_encode(args: argparse.Namespace) -> int:
         resolved_kind = args.kind
         if resolved_kind == "auto":
             resolved_kind = rs.KIND_DAILY_LOOT if args.variant_key else rs.KIND_STRATEGY_V2
+        if args.data_root:
+            refresh_route_overrides(args.bundle_root, args.data_root)
         res = rs.export_route_share(
             args.bundle_root,
             kind=resolved_kind,
@@ -313,7 +316,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_import(args: argparse.Namespace) -> int:
     code = _read_code_input(args.code, args.code_file)
-    res = rs.import_route_share(code, args.bundle_root, args.data_root, target_bundle=args.target)
+    res = import_route_share(code, args.bundle_root, args.data_root, target_bundle=args.target)
     _print_summary(res, as_json=args.as_json, title="MA9 Route Share Import OK")
     return 0
 

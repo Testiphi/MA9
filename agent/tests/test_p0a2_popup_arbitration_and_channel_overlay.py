@@ -171,7 +171,7 @@ class Arbitration(TestCase):
             f = np.full_like(modal(), 24)
             f[60:110, 1030:1190] = 220
             rows = [word("九游推广", 250, 170), word(label, 1110, 85)]
-            self.assertEqual(review(read(f, rows), "X"), Verdict.SENT)
+            self.assertFalse(read(f, rows).read.controls)
             self.assertFalse(read(f, [rows[0], word(label, 650, 420)]).read.controls)
 
     def test_account_reentry_stops_on_first_channel_frame(self):

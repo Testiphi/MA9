@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .recovery import Fault, FaultError
 from .solo_finish import SoloFinish
 
 RESERVED, ARMED, PRESSED = "reserved", "armed", "pressed"
@@ -79,6 +80,8 @@ class Entry:
     # Transient evidence belongs to this start only. Never restore it on restart.
     loot_return: Balance | None = field(default=None, compare=False, repr=False)
     loot_base: int | None = field(default=None, compare=False, repr=False)
+    blue_retry: int | None = field(default=None, compare=False, repr=False)
+    blue_dropped: bool = field(default=False, compare=False, repr=False)
 
     @property
     def open(self):
@@ -263,10 +266,8 @@ class StartLedger:
                 marks, coins = (entry.id,), None
         if receipt.solo is not None or entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent"):
             # A visible bonus can increase net. Never promote it to race income.
-            dropped = (loot and before and after and type(before[0]) is int and type(after[0]) is int
-                       and after[0] < before[0])
             proven = loot and entry.loot_base == coins and type(coins) is int and 0 < coins <= 20_000
-            if (type(coins) is not int or coins < 0 or dropped or receipt.awards_uncertain
+            if (type(coins) is not int or coins < 0 or receipt.awards_uncertain
                     or (net is None and not proven) or (net is not None and coins > net)
                     or (entry.job == "daily.loot" and coins > 20_000)):
                 coins = None
@@ -278,27 +279,43 @@ class StartLedger:
 
     def _objection(self, entry: Entry, receipt: Receipt) -> str | None:
         before, after = entry.facts.get("before"), receipt.after
+        if entry.blue_dropped:
+            raise FaultError(Fault.WALLET, "blue_tokens_dropped")
+        if entry.blue_retry is not None and (not after or type(after[0]) is not int or after[0] < 0):
+            raise StartBlocked("blue_tokens_recheck_required")
         if not receipt.session or receipt.session != entry.facts.get("session"):
             return "another_session"
         if not entry.facts.get("delivered"):
             return "delivery_unconfirmed"
+        # A verified ticket refill rebases the purse before arming. No race may debit tokens.
+        if before and type(before[0]) is int:
+            for pair, verified in ((entry.loot_return, True), (after, False)):
+                if not pair or type(pair[0]) is not int or not 0 <= pair[0] < before[0]:
+                    continue
+                if not verified and len(str(pair[0])) < len(str(before[0])) and entry.blue_retry != pair[0]:
+                    entry.blue_retry = pair[0]
+                    raise StartBlocked("blue_tokens_recheck_required")
+                entry.blue_dropped = True
+                raise FaultError(Fault.WALLET, "blue_tokens_dropped")
         if receipt.solo is not None:
             if not isinstance(receipt.solo, SoloFinish):
                 return "finish_unconfirmed"
             return receipt.solo.objection(entry, receipt)
-        if (entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent")) and receipt.source == "result":
+        # Native results can prove a finish without a coin amount, after the token check above.
+        native = entry.facts.get("mp_start_sent") or entry.facts.get("season_start_sent")
+        if native and receipt.source == "result":
             return None
         if receipt.coins is None:
             return "no_result"
         if receipt.coins < 0:
             return "no_income"
-        if before is None or after is None:
+        if not before or not after or not all(type(n) is int and n >= 0 for n in (*before, *after)):
             return "balance_unreadable"
         if receipt.coins == 0 and not (
             receipt.source == "result" and (receipt.marks or after[0] > before[0])
         ):
             return "no_income"      # Zero balance delta without verified result marks/token gain proves nothing.
-        if after[0] < before[0] or after[1] - before[1] < receipt.coins:
+        if after[1] - before[1] < receipt.coins:
             return "balance_disagrees"
         if receipt.awards_uncertain:
             return "reward_input_unconfirmed"
