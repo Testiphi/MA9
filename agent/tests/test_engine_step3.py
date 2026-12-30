@@ -7,16 +7,21 @@ from __future__ import annotations
 
 import json
 from http.client import HTTPConnection
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import cv2
 import numpy as np
 
 from engine_kit import EPOCH, VirtualClock
+from test_engine_daily_cups_and_host import _cup_hub_frame
 from test_engine_pages import J50, ROOT, shot
 from ma9_agent.engine.chart import Budget, Chart, Engine, Finish, Press, State, Wait
+from ma9_agent.engine.daily_event_host import DailyEventHost
+from ma9_agent.engine.daily_event_pages import build_daily_events_page_pack
 from ma9_agent.engine.dashboard_data import build_dashboard_snapshot
 from ma9_agent.engine.evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk
 from ma9_agent.engine.gateway import Effect, Gateway, Observer
@@ -25,6 +30,7 @@ from ma9_agent.engine.ledger import BOOKED, UNRESOLVED, Receipt, StartLedger
 from ma9_agent.engine.loot_pages import build_daily_loot_page_pack
 from ma9_agent.engine.mp_pages import multiplayer_pages
 from ma9_agent.engine.resource_pack import (
+    ResourceImageDir,
     ResourceResolver,
     build_override_pack,
     install_override_pack,
@@ -233,6 +239,90 @@ class ControlledStaticOcrSkipTests(unittest.TestCase):
 
 
 class ResourceOverridePackTests(unittest.TestCase):
+    def test_active_pack_image_directory_rejects_links_and_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            override = root / "data/overrides/resource/image"
+            override.mkdir(parents=True)
+            outside = root / "outside"
+            (outside / "nested").mkdir(parents=True)
+            (outside / "nested/test.png").write_bytes(b"outside")
+            link = override / "linked"
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(link))
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+            images = ResourceResolver(root / "bundle", root / "data").image_dir()
+            self.assertFalse((images / "linked").is_dir())
+            self.assertFalse(images.joinpath("linked", "nested").exists())
+            self.assertEqual(list((images / "linked").glob("**")), [])
+            self.assertEqual(list(images.rglob("*")), [])
+            for unsafe in ("../outside", "/outside", "C:/outside"):
+                with self.assertRaises(ValueError):
+                    images.joinpath("folder", unsafe)
+                with self.assertRaises(ValueError):
+                    list(images.glob(unsafe + "/*"))
+
+    def test_active_pack_daily_event_host_and_cup_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            pack = data / "daily.ma9p"
+            rel = "resource/image/daily_events/cost_one.png"
+            build_override_pack({rel: ROOT / "assets" / rel}, pack, pack_version="cups")
+            self.assertTrue(install_override_pack(pack, data)["active"])
+            host = SimpleNamespace(host=SimpleNamespace(root=ROOT, data_root=data))
+            sub = DailyEventHost._resolve_event_image_dir(host)
+            self.assertEqual(sub, ResourceResolver(ROOT, data).image_dir() / "daily_events")
+            self.assertEqual(sub / "cost_one.png", data / "overrides" / rel)
+
+            pages = build_daily_events_page_pack(root=ROOT, data_root=data)
+            cup = next(page for page in pages.pages if page.name == "daily_cups_hub")
+            frame, rows = _cup_hub_frame("D", ())
+            read = cup.read(Observation(1, 0.0, frame, rows))
+            self.assertIsNotNone(read)
+            self.assertEqual((read.facts["grade"], read.facts["tickets"], read.facts["ticket_cost"]), ("D", 8, 1))
+
+    def test_active_pack_image_directory_protocol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, data = Path(tmp) / "bundle", Path(tmp) / "data"
+            prefix = "resource/image/daily_events"
+            builtin = bundle / "assets" / prefix
+            builtin.mkdir(parents=True)
+            (builtin / "old.png").write_bytes(b"builtin")
+            (builtin / "same.png").write_bytes(b"original")
+            png = (ROOT / "assets" / prefix / "tickets.png").read_bytes()
+            pack = Path(tmp) / "daily.ma9p"
+            build_override_pack({f"{prefix}/{name}": png for name in ("same.png", "new.png", "cups/d.png")},
+                                pack, pack_version="images")
+            self.assertTrue(install_override_pack(pack, data)["active"])
+            override = data / "overrides" / prefix
+            (override / "unlisted.png").write_bytes(png)
+            resolver = ResourceResolver(bundle, data)
+            img_dir = resolver.image_dir()
+            sub = img_dir / "daily_events"
+            for folder in (img_dir, sub, sub / "cups"):
+                self.assertIsInstance(folder, ResourceImageDir)
+                self.assertTrue(folder.is_absolute() and folder.is_dir() and folder.exists())
+                self.assertFalse(folder.is_file())
+            self.assertEqual(str(sub), str(builtin))
+            self.assertEqual(sub.as_posix(), builtin.as_posix())
+            self.assertEqual((sub.name, sub.stem, sub.suffix), ("daily_events", "daily_events", ""))
+            self.assertEqual(sub.parts, tuple(prefix.split("/")))
+            self.assertIn(img_dir.joinpath("daily_events"), {sub})
+            self.assertFalse((sub / "missing").exists())
+            self.assertTrue(ResourceImageDir(resolver, f"{prefix}/same.png").is_file())
+            nested = img_dir.joinpath("daily_events", "cups", "d.png")
+            self.assertEqual(nested, override / "cups/d.png")
+            files = [builtin / "old.png", override / "same.png", override / "new.png"]
+            self.assertCountEqual(sub.iterdir(), [*files, sub / "cups"])
+            self.assertCountEqual(sub.glob("*.png"), files)
+            self.assertCountEqual(sub.rglob("*.png"), [*files, nested])
+            self.assertCountEqual(sub.rglob("**/*.png"), [*files, nested])
+            self.assertEqual(list(sub.glob("cups/*.png")), [nested])
+            (override / "same.png").write_bytes(b"tampered")
+            self.assertEqual(list(sub.glob("same.png")), [builtin / "same.png"])
+
     def test_whitelist_blocks_traversal_code_and_config_paths(self):
         self.assertEqual(
             normalize_rel_path("assets/resource/image/daily_loot/hub_zero.png"),
