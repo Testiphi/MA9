@@ -25,6 +25,8 @@ _MAX_SWEEPS = 16
 class LootPort(Protocol):
     """Host activities for ``LOOT_CHART``. None of these may press Start."""
 
+    event_context_verified: bool
+
     def seek_gallery(self) -> bool: ...
     def choose(self, run: Run) -> PickerResult: ...
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
@@ -41,6 +43,7 @@ class LootRound:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     garage_arrival: Sighting | None = None  # Discovery only. The picker must recheck before tapping.
+    legacy_hub_entry: bool = False
     auto_claim_dispatched: bool = False
     auto_claim_attempts: int = 0
     auto_claim_at: float = float("-inf")
@@ -219,6 +222,9 @@ def at_loot_hub(run: Run, now) -> Any:
     # A slow recognizer may finish long after a pre-transition capture.
     captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
     if "选车" in controls:
+        port = run.memo.port
+        if port is not None and now.facts.get("ticket_cost") == TICKETS_PER_RACE:
+            port.event_context_verified = True
         run.memo.auto_claim_done = True
         # A HOLD leaves inputs unchanged. SENT and UNSURE can both open the garage
         # while OCR is still reading the old hub, so only retry on a later stable hub.
@@ -229,6 +235,9 @@ def at_loot_hub(run: Run, now) -> Any:
             return Wait("waiting_loot_garage")
         if previous is None:
             run.memo.garage_request_input = run.inputs
+        # Older ports expose only a semantic play control. Never carry it into another round.
+        run.memo.legacy_hub_entry = ("ticket_cost" not in now.facts and getattr(now, "page", None) == "loot_hub"
+                                     and getattr(controls["选车"], "label", None) == "比赛")
         return Press("选车", Effect.OPEN)
     if "自动领取" in controls:
         memo = run.memo
@@ -311,7 +320,10 @@ def _await_loot_hub(run: Run, now) -> Any:
     return Go("approach")
 
 
-def arrived_at_garage(run: Run, now: Sighting) -> Go:
+def arrived_at_garage(run: Run, now: Sighting) -> Go | Press:
+    verified = getattr(run.memo.port, "event_context_verified", None)
+    if verified is not True and (verified is False or not run.memo.legacy_hub_entry):
+        return Press("返回", Effect.BACK)
     run.memo.garage_arrival = now
     return Go("choose")
 
@@ -430,7 +442,8 @@ def _loot_approach() -> State:
     state = make_navigate_state(
         "approach", "daily.loot_hub", on_target=go("hub"),
         extra_on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, daily_gallery=at_daily_gallery,
-                      loot_hub=at_loot_approach_hub, loot_garage=arrived_at_garage),
+                      loot_hub=at_loot_approach_hub, loot_garage=arrived_at_garage,
+                      detail=press("返回", Effect.BACK)),
         pages=_LOOT_ALL_MENUS, waits=F({"matching", "loading", "race"}),
         exits=F({"hub", "gallery_seek", "choose", "entry_wait", "approach"}),
         extra_effects=SETTLE_EFFECTS, budget=_APPROACH_BUDGET,
@@ -504,18 +517,10 @@ LOOT_STATES = {
         ),
         State(
             "reconcile",
-            on=dict(
-                matching=accepted(),
-                loading=loaded("drive"),
-                race=loaded("drive"),
-                reveal=go("settle"),
-                **{p: go("settle") for p in _LOOT_RESULTS},
-                **{p: returned for p in _LOOT_RETURN_MENUS},
-            ),
-            exits=F({"drive", "settle"}),
-            budget=Budget(120),
+            on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
+                    **{p: go("settle") for p in _LOOT_RESULTS}, **{p: returned for p in _LOOT_RETURN_MENUS}),
+            exits=F({"drive", "settle"}), budget=Budget(120), frames=4,
             exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"),
-            frames=4,
         ),
     )
 }
@@ -531,11 +536,7 @@ class LootJob:
     """Native transactional job for ``daily.loot``."""
 
     def __init__(
-        self,
-        gateway: Gateway,
-        clock: Any,
-        port: LootPort,
-        *,
+        self, gateway: Gateway, clock: Any, port: LootPort, *,
         name: str = "daily.loot",
         preview: bool = False,
         before_launch: Callable[..., str | None] | None = None,
@@ -545,9 +546,9 @@ class LootJob:
     ):
         from .mode_plugin import ActionIntent
 
-        self.name = name
-        self.port = port
-        self.preview = preview
+        self.name, self.port, self.preview = name, port, preview
+        if getattr(port, "event_context_verified", None) is True:
+            port.event_context_verified = False
         self.before_launch = before_launch
         self.on_settled = on_settled
         self.uncredited: dict[str, Any] = {}

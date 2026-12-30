@@ -212,7 +212,7 @@ class CupsGalleryTests(unittest.TestCase):
         sweep.reset()
         self.assertTrue(sweep.can_scan_cups(port, seen))
 
-    def test_full_hub_return_then_left_edge_scans_right_until_cup_art(self):
+    def test_full_hub_return_scans_right_directly_until_cup_art(self):
         for grade in ("c", "b"):
             with self.subTest(grade=grade):
                 host = Mock(root=ROOT, data_root=ROOT, clock=VirtualClock())
@@ -234,11 +234,11 @@ class CupsGalleryTests(unittest.TestCase):
                 directions = []
 
                 def drag(host, start, end, duration):
-                    directions.append(start[0] > end[0])
+                    directions.append((start[0] > end[0], start[0]-end[0], duration))
                     return True
 
                 with patch("ma9_agent.engine.gallery_navigation.swipe_canvas", drag):
-                    host.observer.glance.side_effect = [first.obs]*2 + [middle.obs]*2 + [target.obs]*2
+                    host.observer.glance.side_effect = [middle.obs]*2 + [target.obs]*2
                     def look(*, force_full):
                         self.assertTrue(force_full)
                         host.observer.seq += 1
@@ -251,11 +251,11 @@ class CupsGalleryTests(unittest.TestCase):
                         self.assertEqual(seek(run), Go("approach"))
                         run.inputs = 0
                         if seq < 4:
-                            host.gateway.look.assert_called_once_with(force_full=True)
+                            host.gateway.look.assert_not_called()
                             host.tap.assert_not_called()
                             self.assertIsNone(port._sweep.pending_art)
-                self.assertEqual(directions, [False, True, True])
-                self.assertEqual(host.gateway.look.call_count, 2)
+                self.assertEqual(directions, [(True, 960, 280)] * 2)
+                host.gateway.look.assert_called_once_with(force_full=True)
                 host.tap.assert_called_once_with(362, 575)
                 self.assertIsNotNone(port._sweep.pending_art)
 

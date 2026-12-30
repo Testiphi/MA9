@@ -21,17 +21,19 @@ LEAGUE_CENTERS = (560, 616, 671, 727, 782, 837, 893, 948, 1003)
 def score_parts(text):
     """The first number is current performance. The optional second number is the star cap."""
     clean = unicodedata.normalize("NFKC", str(text)).strip()
-    if not re.fullmatch(r"\d[,.]?\d{3}(?:/\d[,.]?\d{3})?", clean):
+    number = r"(?:[1-9][,.]?\d{3}|[1-9]\d{2})"
+    if not re.fullmatch(rf"{number}(?:\s*/\s*{number})?", clean):
         return ()
     parts = tuple(int(n.replace(",", "").replace(".", "")) for n in clean.split("/"))
-    if not 1000 <= parts[0] <= 6000 or parts[0] > parts[-1]:
+    if not parts[0] <= parts[-1] <= 6000:
         return ()
     return parts
 
 
 def current_score(text):
     parts = score_parts(text)
-    return parts[0] if parts else None
+    # A loose three-digit token can be the tail of a split thousands group.
+    return parts[0] if parts and (len(parts) == 2 or parts[0] >= 1000) else None
 
 
 def normalize(image: np.ndarray) -> np.ndarray:
@@ -415,24 +417,33 @@ def match_vehicle(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]],
     # A unique complete name outranks a near-named variant (Nevera/Nevera R).
     # Keep the ambiguity margin for every non-exact reading and exact ties.
     unique_exact = score == 1.0 and second < 1.0
-    if score < .78 or (score - second < .05 and not unique_exact):
-        if league is None or len(observed) < 6:
+    if league is None and not unique_exact and len(observed) >= 6:
+        # The badge can be pure artwork. Match the entire model across the supplied
+        # catalog, including near matches below the picker's confidence threshold.
+        suffixes = [row for row in catalog if _key(row["title"]).endswith(observed)]
+        if len(suffixes) > 1:
             return None
-        matches = [row for row in catalog if row["league"] == league.label
+        if suffixes:
+            car = suffixes[0]
+            return {"id": car["id"], "title": car["title"], "confidence": .90}
+    if score < .78 or (score - second < .05 and not unique_exact):
+        if len(observed) < 6:
+            return None
+        matches = [row for row in catalog if league is not None and row["league"] == league.label
                    and any(_key(row["title"]).startswith(v) for v in variants)]
         if len(matches) == 1:
             car, score = matches[0], .8
         else:
             # Brand logos are often read poorly (e.g. Praga -> Proqo) while
             # the distinctive model line remains legible. Require an exact,
-            # unique model suffix within this league before accepting it.
+            # unique model suffix within the applicable catalog.
             model = _key(parts[-1]) if len(parts) >= 2 else ""
-            suffix_matches = ([row for row in catalog if row["league"] == league.label
+            suffix_matches = ([row for row in catalog if (league is None or row["league"] == league.label)
                                and _key(row["title"]).endswith(model)]
                               if len(model) >= 6 else [])
             if len(suffix_matches) != 1:
                 return None
-            car, score = suffix_matches[0], .85
+            car, score = suffix_matches[0], .90 if league is None else .85
     return {"id": car["id"], "title": car["title"], "confidence": round(score, 3)}
 
 

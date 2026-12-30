@@ -68,8 +68,6 @@ class _DailyRoundBase:
 
 @dataclass
 class ConditionRound(_DailyRoundBase):
-    """Working memory for one round of a Daily Condition Event (e.g. PS Dragon)."""
-
     target_keyword: str | None = None
     stop_loss: CarTimedStopLoss = field(default_factory=CarTimedStopLoss)
     speed_only_cars: set[str] = field(default_factory=set)
@@ -81,8 +79,6 @@ class ConditionRound(_DailyRoundBase):
 
 @dataclass
 class HuntRound(_DailyRoundBase):
-    """Working memory for one round of Daily Car Hunt (e.g. Nissan Z GT4)."""
-
     ticket_cost: int = 2
     target_car: str | None = None
     car_title: str | None = None
@@ -251,8 +247,15 @@ def _at_hub_menu(run: Run, now: Any) -> Any:
     return Wait("entering_event_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
 
 
+def _at_event_garage(run: Run, now: Any) -> Any:
+    return Go("choose") if run.memo.hub_seen else Press("返回", Effect.BACK)
+
+
 def _choose_condition(run: Run) -> Any:
     memo: ConditionRound = run.memo
+    if not memo.hub_seen:
+        # Delegated states cannot press. Reobserve in hub and back out there.
+        return Go("hub")
     plan = memo.plan or plan_condition_round(memo.before_cards)
     memo.selection = memo.port.choose(run, plan)
     return _handle_picker_outcome(run, memo.selection)
@@ -260,8 +263,10 @@ def _choose_condition(run: Run) -> Any:
 
 def _choose_hunt(run: Run) -> Any:
     memo: HuntRound = run.memo
+    if not memo.hub_seen:
+        return Go("hub")
     state = getattr(memo.port, "hunt_session", None)
-    if state and (state.ranked or not memo.hub_seen or not state.plan):
+    if state and (state.ranked or not state.plan):
         return Fail(Fault.HOST, "hunt_garage_unconfirmed")
     memo.selection = memo.port.choose(run, memo.car_title)
     if state:
@@ -271,6 +276,8 @@ def _choose_hunt(run: Run) -> Any:
 
 def _choose_cups(run: Run) -> Any:
     memo: CupsRound = run.memo
+    if not memo.hub_seen:
+        return Go("hub")
     memo.selection = memo.port.choose(run, memo.grade or (memo.target_grade or "D"), memo.pending_cars)
     return _handle_picker_outcome(run, memo.selection)
 
@@ -326,13 +333,9 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
         return Finish("preview", dict(facts, selection=sel_facts, balance=balance, car_score=car.score))
-    return Press(
-        "票券发车", Effect.START_RACE, then="drive",
-        facts=dict(
-            before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
-            vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity, ticket_button_verified=True,
-        ),
-    )
+    return Press("票券发车", Effect.START_RACE, then="drive", facts=dict(
+        before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
+        vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity, ticket_button_verified=True))
 
 
 def _run_drive(run: Run, call_drive: Callable[[Callable[[], None], bool], Drive]) -> Any:
@@ -353,16 +356,15 @@ def _drive_condition(run: Run) -> Any:
 
 
 def _drive_hunt(run: Run) -> Any:
-    memo: HuntRound = run.memo
-    selection = memo.selection
+    memo, selection = run.memo, run.memo.selection
     actual = selection.facts.get("vehicle_title") if selection else None
     return _run_drive(run, lambda cb, j: memo.port.drive(cb, joining=j, car_title=actual or memo.car_title))
 
 
 def _drive_cups(run: Run) -> Any:
     memo: CupsRound = run.memo
-    grade = memo.grade or (memo.target_grade or "D")
-    return _run_drive(run, lambda cb, j: memo.port.drive(cb, joining=j, grade=grade, rotation_track=memo.rotation_track))
+    return _run_drive(run, lambda cb, j: memo.port.drive(
+        cb, joining=j, grade=memo.grade or memo.target_grade or "D", rotation_track=memo.rotation_track))
 
 
 def _returned_condition(run: Run, now: Any) -> Any:
@@ -467,13 +469,13 @@ def _build_daily_event_chart(
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
-            on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),
+            on={hub_page: hub_handler, "daily_event_garage": _at_event_garage, "loot_garage": _at_event_garage,
                 "detail": detail, "menu": _at_hub_menu},
             exits=hub_exits,
             effects=F({Effect.OPEN, Effect.BACK}),
             budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
-        State("choose", run=choose_fn, exits=F({"launch", "refill_check"})),
+        State("choose", run=choose_fn, exits=F({"hub", "launch", "refill_check"})),
         State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
               budget=Budget(25), exhausted=Fail(Fault.HOST, "refill_detail_unconfirmed")),
         State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
@@ -532,10 +534,9 @@ class ConditionEventJob:
                  on_settled: Callable[[Mapping[str, Any]], None] | None = None,
                  journal: Callable[..., Any] = lambda event, **fields: None):
         self.name, self.port, self.preview = name, port, preview
-        self.target_keyword = target_keyword
+        self.target_keyword, self.on_settled = target_keyword, on_settled
         self.stop_loss = stop_loss if stop_loss is not None else CarTimedStopLoss()
         self.speed_only_cars = speed_only_cars if speed_only_cars is not None else set()
-        self.on_settled = on_settled
         self.engine = _make_ticket_engine(CONDITION_EVENT_CHART, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
@@ -565,9 +566,8 @@ class HuntEventJob:
         session = getattr(self.port, "hunt_session", None)
         if session and (stop := session.end_if_done()):
             return stop
-        return self.engine.run(self.name, HuntRound(
-            self.port, preview=self.preview, on_settled=self.on_settled, target_car=self.target_car,
-        ))
+        memo = HuntRound(self.port, preview=self.preview, on_settled=self.on_settled, target_car=self.target_car)
+        return self.engine.run(self.name, memo)
 
 
 class CupsEventJob:

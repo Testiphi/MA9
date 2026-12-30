@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import date
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
@@ -128,16 +129,20 @@ class LootHost:
     catalog: Any
     options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     max_race_s: float = 195.0
+    event_context_verified: bool = field(default=False, init=False)
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _absent_priority: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
     _free_fuel_exhausted: set[str] = field(default_factory=set, init=False)
-    _column_memory: EventColumnMemory = field(default_factory=EventColumnMemory, init=False)
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
+
+    @cached_property
+    def _column_memory(self) -> EventColumnMemory:
+        return EventColumnMemory(data_root=getattr(self.host, "data_root", None))
 
     def __post_init__(self) -> None:
         self._recognizer = TrackRecognizer(self.catalog)
@@ -191,6 +196,7 @@ class LootHost:
 
     def choose(self, run: Run) -> PickerResult:
         """Select a fuelled Daily Car Loot vehicle via ``CarPicker`` without pressing Start."""
+        self._drained.difference_update(self._column_memory.tracked_keys("daily.loot", getattr(self.host, "ledger", None)))
         self.last_error_facts = {}
         priority_ids, slot_order = _resolve_loot_policy_config(self.host, self.options)
         policy = _LootPolicy(
@@ -328,6 +334,7 @@ class LootHost:
         if not car_key:
             return
         fuel_before = detail.get("fuel")
+        self._column_memory.consume({car_key}, fuel_before, detail.get("tank"))
         if fuel_before == 1:
             self._drained.add(car_key)
         elif type(fuel_before) is int and fuel_before > 1:
