@@ -51,7 +51,7 @@
       "route_id": "daily_ktm_rail_v1",
       "reason_prefix": "rail",
       "independent_drift": false,
-      "ktm_only": false,
+      "ktm_only": true,
       "allow_ds_unrated_verified": false,
       "requires_loading_ocr": false,
       "actions": [
@@ -206,8 +206,8 @@
       "route_id": "daily_ktm_leap_v1",
       "reason_prefix": "leap",
       "independent_drift": false,
-      "ktm_only": false,
-      "allow_ds_unrated_verified": true,
+      "ktm_only": true,
+      "allow_ds_unrated_verified": false,
       "requires_loading_ocr": false,
       "actions": [
         {

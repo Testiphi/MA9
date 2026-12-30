@@ -141,14 +141,14 @@ def default_loot_rules() -> dict[str, Any]:
         "routes": {
             "2": {
                 "event_id": 2, "city": "大桥海湾", "track": "喧闹铁路", "route_id": ROUTE,
-                "reason_prefix": "rail", "independent_drift": False, "ktm_only": False,
+                "reason_prefix": "rail", "independent_drift": False, "ktm_only": True,
                 "allow_ds_unrated_verified": False, "requires_loading_ocr": False,
                 "actions": deepcopy(ACTIONS),
             },
             "45": {
                 "event_id": 45, "city": "神山垭口", "track": "信仰之跃", "route_id": LEAP_ROUTE,
-                "reason_prefix": "leap", "independent_drift": False, "ktm_only": False,
-                "allow_ds_unrated_verified": True, "requires_loading_ocr": False,
+                "reason_prefix": "leap", "independent_drift": False, "ktm_only": True,
+                "allow_ds_unrated_verified": False, "requires_loading_ocr": False,
                 "actions": deepcopy(LEAP_SHARED_ACTIONS),
                 "variants": {
                     "ktm_1738": {
@@ -215,7 +215,7 @@ def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
         return False
     title = car.get("vehicle_title")
     eligible = set(cfg.get("eligible_vehicles") or DEFAULT_ELIGIBLE_VEHICLES)
-    if route_spec.get("ktm_only"):
+    if route_spec.get("ktm_only") or route_spec.get("route_id") in (ROUTE, LEAP_ROUTE, PARIS_ROUTE):
         return title == "KTM X BOW GTX" and type(car.get("rating")) is int and car["rating"] > 0
     rated = type(car.get("rating")) is int and car["rating"] > 0
     ds_ok = (bool(route_spec.get("allow_ds_unrated_verified")) and car.get("rating") is None

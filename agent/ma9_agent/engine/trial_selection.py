@@ -15,14 +15,17 @@ from ..mp_event_pool import Event
 from ..viewport import layout_of_frame
 from .car_picker import (
     CarPicker,
+    EventColumnMemory,
     GarageScrollDriver,
     PickerStatus,
     TrialCarPolicy,
     TrialCardReader,
+    candidate_keys,
     is_trial_left_origin,
     trial_swipe_points,
 )
 from .classic_selection import switch_detail_touchdrive_on
+from .ledger import BOOKED
 from .menu_evidence import button_risk, navigation_blocked
 from .mp_flow import Choice, Selection
 from .mp_preview_explain import with_preview
@@ -97,6 +100,21 @@ def _open_trial_garage(host: Any) -> Selection | None:
     return Selection(Choice.UNSURE, "trial_lobby_unverified")
 
 
+def _trial_memory(host, key):
+    session = host.gateway.purse.session
+    if getattr(host, "_trial_memory_session", None) != session or not hasattr(host, "_trial_memory"):
+        host._trial_memory_session, host._trial_memory = session, EventColumnMemory()
+    pending = getattr(host, "_trial_last_fuel", None)
+    host._trial_last_fuel = None
+    if pending:
+        expected, previous, car, keys = pending
+        entry = host.ledger.entries.get(expected)
+        if (previous == key and entry and entry.phase == BOOKED and entry.job == "series.trial"
+                and entry.facts.get("session") == session and entry.facts.get("car") == car):
+            host._trial_memory.invalidate_car(keys, event_key=key)
+    return host._trial_memory
+
+
 def choose_trial_car(
     host: Any,
     league: str,
@@ -128,6 +146,7 @@ def choose_trial_car(
         swipe_planner=trial_swipe_points,
     )
     policy = TrialCarPolicy(player_league=league, allow_weak=allow_weak)
+    key = f"series.trial:{league}:{allow_weak}"
     pages = []
     picker = CarPicker(
         host.gateway,
@@ -140,11 +159,14 @@ def choose_trial_car(
         read_line=read_line,
         switch_td_on=lambda: switch_detail_touchdrive_on(host),
         max_swipes=14,
+        column_memory=_trial_memory(host, key), event_key=key,
         on_page=pages.append, journal=getattr(host, "journal", None),
     )
     res = picker.pick()
     if res.status is PickerStatus.READY and res.car is not None and res.candidate is not None:
         cand = res.candidate
+        if res.car.fuel == 1:
+            host._trial_last_fuel = max(host.ledger.entries, default=0)+1, key, res.car, candidate_keys(cand)
         score = res.car.score or cand.score
         max_score = cand.max_score
         weak = bool(

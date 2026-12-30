@@ -5,7 +5,7 @@ Completely independent of ``daily_loot.Loot`` and ``session_hooks._hooked``.
 from __future__ import annotations
 
 from datetime import date
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
@@ -31,6 +31,7 @@ from .car_picker import (
     EventColumnMemory,
     GarageScrollDriver,
     LootCarPolicy,
+    PolicyAction,
     PickerResult,
     PickerStatus,
     candidate_keys,
@@ -80,6 +81,38 @@ def _resolve_loot_policy_config(
     return DEFAULT_LOOT_PRIORITY, ()
 
 
+class _LootCards(CardReader):
+    """Keep the whole catalogue for recognition, including locked cars past the D boundary."""
+    def read_visible(self, *args, **kwargs):
+        cards = super().read_visible(*args, **kwargs)
+        return [c if c.tier else replace(c, tier=self.catalog.get(c.vehicle_id, {}).get("class")) for c in cards]
+
+
+@dataclass(frozen=True)
+class _LootPolicy(LootCarPolicy):
+    allow_cross_grade: bool = False
+
+    def is_eligible(self, candidate):
+        allowed = candidate.tier in (None, "D") or self.allow_cross_grade and candidate.tier == "C"
+        return allowed and super().is_eligible(candidate)
+
+    def preferred(self, candidate):
+        if not self.slot_order and candidate_keys(candidate).intersection(self.priority_ids):
+            return self.is_eligible(candidate)
+        return super().preferred(candidate)
+
+    def decide(self, visible, summary):
+        # Finish the D search before considering even a fully upgraded C car.
+        pool = (*summary.candidates_seen, *visible)
+        if self.allow_cross_grade and not self.slot_order and any(c.tier != "C" and self.is_eligible(c) for c in pool):
+            return replace(self, allow_cross_grade=False).decide(visible, summary)
+        action, car, why = super().decide(visible, summary)
+        if (not self.slot_order and action is PolicyAction.UNSURE and why == "scan_not_at_end"
+                and not summary.at_right_edge and summary.swipes < summary.max_swipes):
+            return PolicyAction.SCROLL_NEXT, None, "seek_grade_boundary"
+        return action, car, why
+
+
 @dataclass
 class LootHost:
     """Pure engine host adapter for ``daily.loot`` (``LOOT_CHART``)."""
@@ -102,7 +135,7 @@ class LootHost:
     def __post_init__(self) -> None:
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
-        self._card_reader = CardReader(self.host.root, grade_filter="D", use_loot_templates=True)
+        self._card_reader = _LootCards(self.host.root, use_loot_templates=True)
         self._loot_rules = load_loot_rules(self.host.root, self.host.data_root)
         self._routes = weekly_routes(self.catalog, self._loot_rules)
 
@@ -153,7 +186,8 @@ class LootHost:
         """Select a fuelled Daily Car Loot vehicle via ``CarPicker`` without pressing Start."""
         self.last_error_facts = {}
         priority_ids, slot_order = _resolve_loot_policy_config(self.host, self.options)
-        policy = LootCarPolicy(
+        policy = _LootPolicy(
+            allow_cross_grade=self.options.get("allow_cross_grade") is True,
             priority_ids=priority_ids,
             slot_order=slot_order,
             drained_ids=frozenset(self._drained),
