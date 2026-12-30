@@ -25,7 +25,7 @@ from ma9_agent.engine.dashboard_data import build_dashboard_snapshot
 from ma9_agent.engine.ledger import UNRESOLVED, StartLedger
 from ma9_agent.engine.resource_pack import build_override_pack, override_status
 from ma9_agent.engine.resource_updater import (
-    DEFAULT_RULE_MANIFEST_URL,
+    BACKUP_RULE_MANIFEST_URL, DEFAULT_RULE_MANIFEST_URL,
     import_local_override_pack,
     pull_online_override_pack,
     reset_override_pack,
@@ -243,6 +243,10 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
         self.assertIn('html[data-theme="dark"]', DASHBOARD_HTML)
         self.assertIn('html[data-theme="light"]', DASHBOARD_HTML)
         self.assertIn("跟随系统", DASHBOARD_HTML)
+        self.assertNotIn("折算金币时薪", DASHBOARD_HTML)
+        self.assertIn("<small>金币效率</small>", DASHBOARD_HTML)
+        self.assertIn("s.active_run_s", DASHBOARD_HTML)
+        self.assertIn("s.coins_per_min", DASHBOARD_HTML.split("function buildDesensitizedSummary", 1)[1])
         self.assertNotIn("radial-gradient", DASHBOARD_HTML)
         self.assertNotIn("backdrop-filter", DASHBOARD_HTML)
         self.assertNotIn("text-transform: uppercase", DASHBOARD_HTML)
@@ -448,11 +452,15 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
         self.assertIn('"regular"', helper_kt)
 
         guide_md = (ROOT / "docs/open-beta-guide.md").read_text(encoding="utf-8")
-        for needle in ("共享整个屏幕", "连续挂多人中（2 小时）", "复制脱敏诊断摘要", "蓝币 0 消耗"):
+        for needle in ("共享整个屏幕", "连续挂多人中（2 小时）", "复制诊断摘要", "自动脱敏",
+                       "拦截真钱礼包和未经授权的蓝币消费", "蓝币异常减少会立即停机"):
             self.assertIn(needle, guide_md)
+        for needle in ("复制脱敏诊断摘要", "蓝币 0 消耗已核账"):
+            self.assertIn(needle, DASHBOARD_HTML)
 
         # Default online rule hot-update source points to racepick.cn
         self.assertEqual(DEFAULT_RULE_MANIFEST_URL, "https://racepick.cn/ma9-rules/latest.json")
+        self.assertEqual(BACKUP_RULE_MANIFEST_URL, "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/latest.json")
 
         # Release UI copy & debug gating checks
         fg_kt = (
@@ -471,6 +479,8 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
             ROOT / "android/app/src/main/java/com/ma9/host/overlay/OverlayToolsHelper.kt"
         ).read_text(encoding="utf-8")
         self.assertIn("剪贴板导入路线码（MA9R1）", tools_kt)
+        self.assertIn('label = "复制诊断摘要"', tools_kt)
+        self.assertIn("已复制脱敏诊断摘要", tools_kt)
         self.assertIn("还原默认路线", tools_kt)
         idx_tools_sim = tools_kt.index('label = "本地模拟"')
         self.assertIn("BuildConfig.DEBUG", tools_kt[max(0, idx_tools_sim - 180):idx_tools_sim])

@@ -251,7 +251,7 @@ class _LastCheck(SettlementWindow):
 
 
 class Gateway:
-    DANGER_FRAMES, FRESH, STALE, CONFIRM_TRIES, LOOKS = 3, .30, 2.0, 8, 12
+    DANGER_FRAMES, FRESH, STALE, CONFIRM_TRIES, LOOKS = 3, .45, 2.0, 8, 12
     NAVIGATION_FRESH = 1.8  # Relative to OCR completion, never the capture start.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
 

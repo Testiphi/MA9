@@ -130,7 +130,7 @@ def _state_handler(state: State, now: Sighting):
 
 class Engine:
     STRAY_FRAMES = 3
-    COOLDOWN = .42       # Short transition pause. A repeated action still needs new evidence.
+    COOLDOWN = .24       # Short transition pause. A repeated action still needs new evidence.
     REPEAT_GAP = 1.25
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
     GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.

@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+from math import isfinite
 from pathlib import Path
+import re
 import time
 from typing import Any, Mapping
 
 from .dashboard_diag import build_diagnostics, human_stop_advice, read_json_dict
-from .ledger import BOOKED, CLOSED, RESERVED, UNCREDITED, UNRESOLVED
-from .recovery import game_day
+from .ledger import BOOKED, CERTAIN, CLOSED, RESERVED, UNCREDITED, UNRESOLVED
+from .recovery import day_start, game_day
 from .resource_pack import override_status
 
 DEFAULT_GRAY_MODES: dict[str, bool] = {
@@ -141,7 +143,7 @@ def _booked_coins(facts: Mapping[str, Any]) -> int | None:
     return int(facts.get("net") if type(facts.get("net")) is int else (facts.get("coins") or 0))
 
 
-def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
+def _parse_ledger(starts_path: Path, today: str, now_ts: float) -> dict[str, Any]:
     entries, damaged = _load_raw_ledger_entries(starts_path)
     by_mode = {
         k: {"label_zh": MODE_LABELS_ZH[k], "rounds": 0, "coins": 0}
@@ -153,7 +155,6 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
     blue_delta = 0
     blue_drop_seen = False
     open_entry: dict[str, Any] | None = None
-    today_booked: list[dict[str, Any]] = []
 
     for eid in sorted(entries):
         entry = entries[eid]
@@ -172,7 +173,7 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
                 blue_drop_seen = True
             if game_day(ts) == today:
                 blue_delta += diff_blue
-        if phase != BOOKED or game_day(ts) != today:
+        if phase != BOOKED or ts > now_ts or game_day(ts) != today:
             continue
         job = str(entry.get("job") or "classic")
         bucket = "daily.cups" if job in ("daily.cups", "daily.hunt", "daily.hunt_native") else job
@@ -189,7 +190,6 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
                 mode["unknown_coin_rounds"] = mode.get("unknown_coin_rounds", 0) + 1
             else:
                 by_mode[bucket]["coins"] += coins
-        today_booked.append(entry)
 
     return {
         "entries": entries,
@@ -201,23 +201,84 @@ def _parse_ledger(starts_path: Path, today: str) -> dict[str, Any]:
         "unknown_coin_rounds": unknown_coin_rounds,
         "blue_delta": blue_delta,
         "blue_drop_seen": blue_drop_seen,
-        "today_booked": today_booked,
     }
 
 
-def _estimate_coins_per_hour(today_booked: list[dict[str, Any]], today_coins: int) -> int:
-    if not today_booked or today_coins <= 0:
-        return 0
-    first_open = min(float(e.get("opened") or 0.0) for e in today_booked)
-    last_close = max(float(e.get("updated") or e.get("opened") or 0.0) for e in today_booked)
-    active_s = max(60.0, last_close - first_open)
-    if active_s > 4 * 3600.0:
-        race_span = sum(
-            max(45.0, min(300.0, float(e.get("updated") or 0.0) - float(e.get("opened") or 0.0)))
-            for e in today_booked
-        )
-        active_s = max(60.0, race_span)
-    return int(round(today_coins * 3600.0 / active_s))
+_BOUNDARY = re.compile(rb'"event"\s*:\s*"(job|job_end|end|campaign_end|idle|input_suspended|input_resumed)"')
+
+
+def _run_events(folder, now):
+    """The timeline tail is too short for a day. Decode only boundaries across journal rotation."""
+    for name in ("journal.old.jsonl", "journal.jsonl"):
+        try:
+            with (folder / name).open("rb") as stream:
+                for line in stream:
+                    if not _BOUNDARY.search(line):
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    at = row.get("at") if isinstance(row, dict) else None
+                    if type(at) in (int, float) and 0 < at <= now:
+                        yield at, row.get("event"), row.get("seconds")
+        except OSError:
+            continue
+
+
+def _estimate_coins_per_hour(folder, ledger, now):
+    """Union jobs and confirmed race spans, then subtract waits even where a race overlaps."""
+    midnight = day_start(now)
+    edges = []
+
+    def add(start, stop, *, wait=False):
+        if (type(start) not in (int, float) or type(stop) not in (int, float)
+                or not 0 < start < stop or not isfinite(stop)):
+            return
+        left, right = max(midnight, start), min(now, stop)
+        if left < right:
+            run_delta, wait_delta = (0, 1) if wait else (1, 0)
+            edges.extend(((left, run_delta, wait_delta), (right, -run_delta, -wait_delta)))
+
+    for entry in ledger["entries"].values():
+        if entry.get("phase") in CERTAIN:
+            add(entry.get("opened"), entry.get("updated"))
+    job = ended = suspended = idle = None
+    idle_until = now
+    for at, event, seconds in _run_events(folder, now):
+        if event in ("job", "job_end", "campaign_end"):
+            # A chart end can precede job_end. Use it as a fallback if that boundary was lost.
+            close = at if event == "job_end" else ended or (idle if event == "job" else at)
+            add(job, close)
+            add(suspended, at, wait=True)
+            add(idle, min(at, idle_until), wait=True)
+            job = at if event == "job" else None
+            ended = suspended = idle = None
+        elif event == "end":
+            ended = at
+        elif event == "input_suspended" and suspended is None:
+            suspended = at
+        elif event == "input_resumed":
+            add(suspended, at, wait=True)
+            suspended = None
+        elif event == "idle":
+            add(idle, min(at, idle_until), wait=True)
+            idle = at
+            idle_until = at + seconds if type(seconds) in (int, float) and seconds >= 0 else now
+    add(job, ended or now)
+    add(suspended, now, wait=True)
+    add(idle, idle_until, wait=True)
+
+    active = waiting = elapsed = 0
+    previous = midnight
+    for at, running_delta, wait_delta in sorted(edges):
+        if active and not waiting:
+            elapsed += at - previous
+        active += running_delta
+        waiting += wait_delta
+        previous = at
+    rate = ledger["today_coins_net"] / elapsed if elapsed else 0
+    return dict(active_run_s=round(elapsed, 3), coins_per_min=round(rate * 60), coins_per_hour=round(rate * 3600))
 
 
 def _summarize_journal(journal_rows: list[dict[str, Any]], mp_snap: Mapping[str, Any],
@@ -389,7 +450,7 @@ def build_dashboard_snapshot(
     engine_dir = debug_dir / "engine"
     gray = _read_engine_gray(d_root)
     ov_status = override_status(d_root)
-    ledger_info = _parse_ledger(engine_dir / "starts.jsonl", today)
+    ledger_info = _parse_ledger(engine_dir / "starts.jsonl", today, now_ts)
     journal_rows = _tail_jsonl(engine_dir / "journal.jsonl")
     mp_snap = _latest_mp_snapshot(debug_dir)
     stop_doc = read_json_dict(debug_dir / "player-stop.json")
@@ -419,7 +480,7 @@ def build_dashboard_snapshot(
     level_zh, reason_zh, next_step_zh = human_stop_advice(j_sum["last_code"], j_sum["last_fault"])
     phase = j_sum["phase"]
     batch_rounds = j_sum["batch_rounds"] or ledger_info["today_rounds"]
-    coins_per_hour = _estimate_coins_per_hour(ledger_info["today_booked"], ledger_info["today_coins_net"])
+    efficiency = _estimate_coins_per_hour(engine_dir, ledger_info, now_ts)
 
     return {
         "generated_at": datetime.fromtimestamp(now_ts).isoformat(timespec="seconds"),
@@ -436,7 +497,7 @@ def build_dashboard_snapshot(
             "today_coins_net": ledger_info["today_coins_net"],
             "unknown_coin_rounds": ledger_info["unknown_coin_rounds"],
             "coins_known": ledger_info["unknown_coin_rounds"] == 0,
-            "coins_per_hour": coins_per_hour,
+            **efficiency,
             "by_mode": ledger_info["by_mode"],
             "blue_tokens_delta": blue_delta,
             "zero_spend_verified": zero_spend_ok,

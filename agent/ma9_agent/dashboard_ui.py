@@ -305,8 +305,9 @@ body.embed .embed-bar { display: flex; }
           <span class="kpi-num" id="coins-net">+0</span>
         </div>
         <div class="kpi-tile">
-          <small>折算金币时薪</small>
+          <small>金币效率</small>
           <span class="kpi-num blue" id="coins-hr">0 /时</span>
+          <small id="active-time">有效运行 00:00:00</small>
         </div>
       </div>
       <div class="mode-list" id="mode-list"></div>
@@ -373,8 +374,10 @@ function applyThemeMode(mode, persist) {
 
 window.ma9SetTheme = function(mode) { applyThemeMode(mode, true); };
 
-function fmtInt(n) {
-  return Number(n || 0).toLocaleString('zh-CN');
+function fmtInt(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function activeTime(s) {
+  const n = Math.floor(s.active_run_s || 0);
+  return '有效运行 ' + [Math.floor(n/3600), Math.floor(n/60)%60, n%60].map(v => String(v).padStart(2, '0')).join(':');
 }
 
 function renderModes(byMode) {
@@ -502,6 +505,7 @@ function renderDashboard(d) {
   document.getElementById('game-day').textContent = d.game_day || '--';
   document.getElementById('coins-net').textContent = '+' + fmtInt(s.today_coins_net || 0);
   document.getElementById('coins-hr').textContent = fmtInt(s.coins_per_hour || 0) + ' /时';
+  document.getElementById('active-time').textContent = activeTime(s);
   renderModes(s.by_mode);
   renderDiagnostics(d.diagnostics);
 
@@ -533,7 +537,8 @@ function buildDesensitizedSummary(d) {
     '时间: ' + (d.generated_at || '--') + ' | 游戏日: ' + (d.game_day || '--'),
     '阶段: ' + (s.active_mode_zh || '--') + ' / ' + (s.phase_zh || '--') + ' [state=' + (s.state_name || 'idle') + ']',
     '蓝币核账: ' + (s.blue_badge_zh || '--') + ' (delta=' + (s.blue_tokens_delta ?? 0) + ')',
-    '战绩: ' + (s.today_rounds || 0) + ' 局 | 金币 +' + (s.today_coins_net || 0) + ' | 时薪 ' + (s.coins_per_hour || 0) + '/h',
+    '战绩: ' + (s.today_rounds || 0) + ' 局 | 金币 +' + (s.today_coins_net || 0),
+    '金币效率 ' + fmtInt(s.coins_per_hour) + '/时 · ' + fmtInt(s.coins_per_min) + '/分 | ' + activeTime(s),
     'OCR省电: calls=' + (ocr.calls || 0) + ' skips=' + (ocr.skips || 0),
     '规则包: ' + (ov.pack_version || 'builtin') + ' (valid=' + Boolean(ov.valid) + ', files=' + (ov.file_count || 0) + ')',
     '状态码: [' + (stop.level_zh || '--') + '] code=' + (stop.code || 'ready') + ' | ' + (stop.reason_zh || '--'),
