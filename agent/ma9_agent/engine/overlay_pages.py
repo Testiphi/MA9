@@ -20,7 +20,7 @@ from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .menu_evidence import positive_spend_modal
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
-from .screen_risk import pass_unlock_veto
+from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body
 from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
@@ -196,20 +196,19 @@ def server_error(obs: Observation):
 
 def _reveal_skip(obs: Observation) -> Control | None:
     """Verified safe skip/continue prompt on a reward card-flip reveal screen."""
-    if (obs.frame is None or purchase_visual(obs.frame) or store_grid(obs.rows, frame=obs.frame)
-            or _ELSEWHERE.search(obs.text) or _REVEAL_FORBID.search(obs.text.upper())
-            or CRITICAL.search(obs.text.upper()) or PRICE_OR_CONFIRMATION.search(obs.text.upper())
-            or sum(obs.text.count(prompt) for prompt in REVEAL_PROMPTS) != 1
-            or SPEND.search(spend_text(obs.rows, frame=obs.frame))):
+    if sum(obs.text.count(prompt) for prompt in REVEAL_PROMPTS) != 1:
+        return None
+    clean = reveal_body(obs)
+    if not clean or _ELSEWHERE.search(obs.text) or _REVEAL_FORBID.search(clean.text.upper()):
         return None
     popup = obs.once(_popup)
+    if clean is not obs and popup and popup.reason in {"unresolved_spend_overlay", "forbidden_purchase_no_safe_dismiss"}:
+        popup = clean.once(_popup)
     if popup is not None and popup.kind != Kind.SETTLEMENT_CONTINUE:
         return None
     btn = obs.button(REVEAL_PROMPTS, (420, 600, 860, 712),
                      anchor="center", v_anchor="bottom", threshold=0.84)
-    if btn is None or not _safe_close_point(obs.frame, btn.point, radius=40):
-        return None
-    return Control(btn.label, btn.point, btn.size)
+    return btn if btn and _safe_close_point(obs.frame, btn.point, radius=40) else None
 
 
 def pause(obs: Observation):
@@ -397,8 +396,11 @@ def purchase(obs: Observation, *, root=None):
     if not layout or purchase_visual(obs.frame):
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     white_x = _modal_white_close_x(obs)
+    league = league_change(obs) if popup.reason == "unverified_spend" else None
+    if league and league_glyph_only(obs, league.controls.get("确定"), _popup):
+        return None
     if (popup.reason in _ONLY_WORDS | {"unverified_receipt_control"} and white_x is None
-            and verified_trade_receipt(obs, layout, root)):
+            and (verified_trade_receipt(obs, layout, root) or obs.once(_reveal_skip))):
         return None
     if popup.reason in _ONLY_WORDS:
         if white_x is None and "£" not in obs.text and _poster_host(obs, layout, root):
@@ -411,10 +413,8 @@ def purchase(obs: Observation, *, root=None):
             return None
     close = channel.title_cross(obs)
     unlock = popup.reason == "season_pass_unlock_needs_verification"
-    if unlock:
-        blocked = not close or close.point != popup.target or pass_unlock_veto(obs, layout)
-    else:
-        blocked = channel.spend_veto(obs)
+    blocked = (not close or close.point != popup.target or pass_unlock_veto(obs, layout)
+               if unlock else channel.spend_veto(obs))
     if blocked:
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     point = close.point if close else white_x

@@ -7,13 +7,63 @@ import numpy as np
 
 from ..popup_vision import modal_close_evidence
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
-from ..screen_risk import SPEND, TRADE_CAPTION, receipt_control_veto
+from ..screen_risk import SPEND, TRADE_CAPTION, receipt_control_veto, spend_text, store_grid
 from ..viewport import action_layout, layout_of_frame
-from .evidence import Observation
+from .evidence import Observation, Risk, assess_risk
 from .gallery_semantics import carousel_slots
 from .gallery_ticket import _TRIAL_INTRO
 from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal, trial_poster_tail
 from .receipt_trade import _rows_matching_words, passive_trade_pairs
+
+
+def league_glyph_only(obs, button, classify):
+    """Verify the same rank-change action without a single stray HUD glyph."""
+    from ..popup_model import CommonPopupKind
+
+    layout = action_layout(obs.frame)
+    if (not button or not layout or positive_spend_modal(obs) or _two_buttons(obs.frame, layout)
+            or modal_close_evidence(obs.frame).candidate or assess_risk(obs.rows, obs.frame).level != Risk.ASK):
+        return False
+    body = replace(obs, rows=tuple(r for r in obs.rows if compact(r.get("text")) != button.label))
+    if len(body.rows) != len(obs.rows)-1 or button_risk(body, button.point, label=button.label):
+        return False
+    glyph = only(w for w in obs.evidence.words if re.fullmatch("[¥￥$€£]", w.text)
+                 and w.score < .5 and w.y < layout.canvas_height*.08)
+    if not glyph or sum(bool(re.search("[¥￥$€£]", w.text)) for w in obs.evidence.words) != 1:
+        return False
+    stray = _rows_matching_words(obs, (glyph,))
+    rest = tuple(r for r in obs.rows if r not in stray)
+    result = classify(replace(obs, rows=rest))
+    return bool(result and result.kind == CommonPopupKind.SETTLEMENT_CONTINUE
+                and result.reason == "settlement_league_rank_change_confirm" and result.target == button.point)
+
+
+def reveal_awards(obs):
+    """Only isolated card titles above an unpriced prompt can be explained."""
+    layout = action_layout(obs.frame)
+    if (not layout or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or any(re.search(r"\d", text) and text != "M9" for text in
+                   (compact(r.get("text")).upper() for r in obs.rows))
+            or modal_close_evidence(obs.frame).candidate):
+        return ()
+    return tuple(row for row in obs.rows if compact(row.get("text")) in {"蓝币", "门票"}
+                 and (p := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
+                 and layout.active_left <= p[0] < layout.active_right
+                 and layout.canvas_height*.15 < p[1] < layout.y_to_canvas(600, "bottom"))
+
+
+def reveal_body(obs):
+    layout = action_layout(obs.frame)
+    if (not layout or positive_spend_modal(obs) or _two_buttons(obs.frame, layout)
+            or store_grid(obs.rows, frame=obs.frame)):
+        return None
+    awards = obs.once(reveal_awards)
+    clean = replace(obs, rows=tuple(r for r in obs.rows if not any(r is a for a in awards))) if awards else obs
+    cues = clean.text + "|" + spend_text(clean.rows, frame=obs.frame)
+    if (receipt_control_veto(clean.rows, obs.frame) or SPEND.search(cues)
+            or re.search(r"消费|交易|补充|使用|再抽|续购|订阅|刷新|付款|USD|CNY|EUR|元|円|售价|购入|买入", cues)):
+        return None
+    return clean
 
 
 def pass_unlock_veto(obs, layout):
@@ -49,7 +99,7 @@ def token_awards(obs):
     horizontal = scale if layout.is_ultrawide else 1.
     pairs = []
     for t in words:
-        if t.text != "蓝币" or t.score < .40 or not 150*scale <= t.y <= 310*scale:
+        if t.text != "蓝币" or t.score < .40 or not layout.y_to_canvas(150, "center") <= t.y <= 310*scale:
             continue
         column = [w for w in words if -110*horizontal <= w.x-t.x <= 20*horizontal and w.score >= .75]
         value = only(w for w in column if (
@@ -58,7 +108,8 @@ def token_awards(obs):
         if not value or any(w is not t and w is not value and w.text != "M9" and abs(w.y-t.y) <= 16*scale
                             and abs(w.x-t.x) < (w.width+t.width)/2 + 60*scale for w in words):
             continue
-        strong = min(t.score, value.score) >= .85 and 190 <= value.y-t.y <= round(260*scale)
+        # A vertically cropped wide capture can shift the ribbon up. Require the card paint there.
+        strong = t.y >= 150*scale and min(t.score, value.score) >= .85 and 190 <= value.y-t.y <= round(260*scale)
         if strong or ("," not in value.text and _blue_card(obs.frame, t, value, scale)):
             pairs.append((t, value))
     return tuple((t, value) for t, value in pairs if sum(v is value for _, v in pairs) == 1)
@@ -100,13 +151,10 @@ def token_receipt_veto(obs, button, explained):
     if not face:
         return True
     x, y, w, h = face
-    pad = h//3
-    left, top = max(0, x-pad), max(0, y-pad)
-    roi = left, top, x+w+pad-left, y+h+pad-top
-    if button_risk(obs, button.point, button_rect=roi):
+    if button_risk(obs, button.point, button_rect=face):
         return True
     # Gold and lime symbols may be absent from OCR even on a white button.
-    blue, green, _ = cv2.split(obs.frame[top:y+h+pad, left:x+w+pad].astype(np.int16))
+    blue, green, _ = cv2.split(obs.frame[y:y+h, x:x+w].astype(np.int16))
     return bool(cv2.erode(((green > 130) & (green-blue > 45)).astype(np.uint8), None).any())
 
 

@@ -530,25 +530,22 @@ def risk_record(rows, action, target, *, frame=None):
 
 
 def filter_brand_art(rows, frame, *, bgr=True):
-    """Identify the static brand grid behind the two sort switches.
+    """Explain unpaired logo colour only on a complete vehicle filter panel."""
+    import cv2
+    from .currency_guard import PURCHASE_MODAL_ROIS_720P, is_forbidden_purchase_visual
+    from .daily_credit_screen import PANEL_TITLE
 
-    The blue strokes of the third-row logo overlap the generic price ROI.
-    Require *every byte* of the entire prospective button to match the clean
-    artwork. Another renderer or even one extra pixel fails closed. This proof
-    can only disambiguate unpaired paint, never a label, amount or modal.
-    """
-    from hashlib import sha256
-    from .currency_guard import PURCHASE_MODAL_ROIS_720P
-
-    if getattr(frame, "shape", ()) != (720, 1280, 3):
+    frame, layout = _viewport().try_to_height_720p(frame)
+    if frame is None or not _viewport().action_layout(frame) or is_forbidden_purchase_visual(frame, bgr=bgr):
         return False
+    rows = tuple(rows)
     words = Evidence.for_frame(rows, frame)
-    if not words.unique((42, 70, 245, 126), {"筛选条件"}, .9):
+    if (risk_words(rows) or receipt_control_veto(rows, frame)
+            or re.search(r"消费|不足|现金|USD|CNY|EUR|円|刷新|解锁|跳过|立即|收取|获得|券", words.all_text)
+            or any("元" in compact(r.get("text")) and price_near(rows, r, frame=frame) for r in rows)):
         return False
-    if (event_menu_warning(frame, rows) or risk_words(rows)
-            or re.search(r"购买|刷新|交易|是否|解锁|跳过|立即|收取|获得|券|付费|花费|[¥￥$€£]", merged(rows))):
-        return False
-    for rect, labels in (
+    panel = (
+        (PANEL_TITLE, {"筛选条件"}),
         ((44, 122, 205, 173), {"品牌"}),
         ((44, 183, 205, 240), {"已拥有"}),
         ((44, 256, 235, 301), {"排序方式"}),
@@ -556,17 +553,22 @@ def filter_brand_art(rows, frame, *, bgr=True):
         ((44, 331, 215, 378), {"星级"}),
         ((44, 390, 215, 455), {"性能分"}),
         ((66, 570, 353, 640), {"完成"}),
-    ):
-        if not words.unique(rect, labels, .85):
-            return False
-    x, y, w, h = PURCHASE_MODAL_ROIS_720P["right_btn"]
-    if any(token.text.upper() != "ARTEGA" or abs(token.x-x) > 4 or abs(token.y-(y+30)) > 4
+    )
+    project = layout.bounds_ltrb_to_canvas
+    if not any(all(words.unique(project(rect, a, v_anchor=v), labels, .85 if i else .9)
+                   or labels == {"完成"} and words.unique(project(rect, a, v_anchor="bottom"), labels)
+                   for i, (rect, labels) in enumerate(panel))
+               for a in ("left", "center") for v in ("top", "center")):
+        return False
+    x, y, w, h = layout.roi_xywh_to_canvas(PURCHASE_MODAL_ROIS_720P["right_btn"], "center", v_anchor="center")
+    if any(not re.fullmatch(r"ARTEGA|BYD|比亚迪|元|比亚迪元", token.text.upper())
            for token in words.region((x, y, x+w, y+h), 0)):
         return False
-    pixels = frame[y:y+h, x:x+w]
-    if not bgr:
-        pixels = pixels[..., ::-1]
-    return sha256(pixels.tobytes()).hexdigest() == "f789dcdf49fc7154b91157f7d4888edc0043b74c9005e56f493c99454be56552"
+    pixels = frame[y-h:layout.canvas_height, x-w//4:layout.active_right]
+    blue, green, red = cv2.split(pixels if bgr else pixels[..., ::-1])
+    bright = (green >= 140) & ((red >= 125) | (blue < 95))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (w//4, h//4))
+    return not cv2.erode(bright.astype("uint8"), kernel, borderValue=0).any()
 
 
 def vehicle_art(rows, frame, *, bgr=True):

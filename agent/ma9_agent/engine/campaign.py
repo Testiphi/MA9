@@ -151,6 +151,24 @@ class Rest:
         return self.reason == fault.value and 0 <= now - self.until < HOUR
 
 
+def navigation_retry(port, ticket_refiller) -> bool | Callable[[], bool]:
+    """A detached or already-used refill grant must never fund a replay."""
+    if ticket_refiller is None:
+        return True
+    locked = False
+
+    def before_refill():
+        nonlocal locked
+        if locked or getattr(port, "ticket_refiller", None) is not ticket_refiller:
+            locked = True
+            return False
+        report = ticket_refiller.report() or {}
+        locked = any(report.get(k) for k in ("pending", "paid_used", "free_used"))
+        return not locked
+
+    return before_refill
+
+
 class Campaign:
     LONGEST_PARK = 2 * DAY
     UNREADABLE = 1800.0      # Rest when the account record is damaged or gone. It may have said so.
@@ -158,7 +176,7 @@ class Campaign:
     def __init__(self, plans: Iterable[Plan], ledger: StartLedger, clock, store: Path, *,
                  restart: Callable[[], bool] | None, stopping: Callable[[], bool] = lambda: False, preview=False,
                  recovery: Recovery | None = None, ladders=None, journal=lambda event, **fields: None,
-                 retry_navigation: bool = True, midnight_silence: bool = False):
+                 retry_navigation: bool | Callable[[], bool] = True, midnight_silence: bool = False):
         self.plans = sorted(plans, key=lambda p: p.priority)
         names = [p.job.name for p in self.plans]
         if not names or len(set(names)) != len(names):
@@ -319,8 +337,9 @@ class Campaign:
     def _once(self, plan: Plan, session: dict[str, int]) -> str | None:
         name, slot = plan.job.name, self.board[plan.job.name]
         self.journal("job", name=name)
+        retry = self.retry_navigation
         retry_from = max(self.ledger.entries, default=0) if (
-            self.restart is None and self.retry_navigation and not self.ledger.in_flight
+            self.restart is None and not self.ledger.in_flight and (retry() if callable(retry) else retry)
         ) else None
         try:
             outcome = plan.job.run()
@@ -338,7 +357,8 @@ class Campaign:
         # A server-confirmed refusal is the only delivered start that may retry.
         # Require this job's own rejection record, never infer it from a timeout.
         retry_safe = False
-        if retry_from is not None and (outcome.kind != "finished" or outcome.result == "missing"):
+        if (retry_from is not None and (outcome.kind != "finished" or outcome.result == "missing")
+                and (not callable(retry) or retry())):
             attempts = [e for eid, e in self.ledger.entries.items() if eid > retry_from and e.phase != CANCELLED]
             if outcome.fault is Fault.REFUSED:
                 retry_safe = (len(attempts) == 1 and attempts[0].job == name and attempts[0].phase == REJECTED
