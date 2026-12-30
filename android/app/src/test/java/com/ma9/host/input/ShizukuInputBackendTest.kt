@@ -7,6 +7,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShizukuInputBackendTest {
+    @Test fun unknownOrHeldEmptyFocusCannotSuspendTheGame() {
+        val target = BoundGameClient.HUAWEI_GAME
+        fun lost(window: String?, held: Boolean = false) = ShizukuInputBackend.leftTarget(target, window, held)
+        assertFalse(lost(null))
+        assertFalse(lost("", true))
+        assertFalse(lost(target))
+        assertTrue(lost(""))
+        assertTrue(lost(BoundGameClient.MAINLAND_CHANNELS.keys.first { it != target }, true))
+    }
+
     @Test fun idleTimeoutRebindsExactlyOnceAndIgnoresLateReplyForBothPrivileges() {
         for (uid in listOf(0, 2000)) {
             val jobs = mutableMapOf<Long, () -> Unit>()

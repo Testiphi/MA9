@@ -12,7 +12,9 @@ class AccessibilityMultiTouchSchedulerTest {
     private val callbacks = mutableListOf<(Boolean) -> Unit>()
     private var epoch = 7L
     private var accepted = true
+    private val rejects = GestureRejections()
     private val scheduler = AccessibilityMultiTouchScheduler(
+        observe = { at, ok, elapsed -> rejects.record(at, ok, elapsed) },
         current = { epoch == it },
         post = { delay, task -> if (delay == 0L) work.addLast(task) else timers.add(task) },
     ) { frame, cb ->
@@ -28,6 +30,31 @@ class AccessibilityMultiTouchSchedulerTest {
     private fun complete(index: Int = callbacks.lastIndex, ok: Boolean = true) {
         callbacks[index](ok)
         drain()
+    }
+
+    @Test fun onlyThreeConsecutiveFastRefusalsInOneEpochBlock() {
+        fun fast() = rejects.record(epoch, false, 14_999_999)
+        repeat(2) { assertFalse(fast()) }
+        assertFalse(rejects.record(epoch, false, 15_000_000))
+        repeat(2) { assertFalse(fast()) }
+        assertFalse(rejects.record(epoch, true, 1))
+        repeat(2) { assertFalse(fast()) }
+        epoch++
+        repeat(2) { assertFalse(fast()) }
+        assertTrue(fast())
+        assertFalse(GestureRejections().blocked)
+    }
+
+    @Test fun expiredAndCleanupCallbacksDoNotContributeToImmediateRefusals() {
+        down()
+        scheduler.releaseAll()
+        complete(0, false)
+        complete(1, false)
+        accepted = false
+        repeat(2) { assertFalse(down().join()) }
+        assertFalse(rejects.blocked)
+        assertFalse(down().join())
+        assertTrue(rejects.blocked)
     }
 
     private val brake = floatArrayOf(23f, 45f)

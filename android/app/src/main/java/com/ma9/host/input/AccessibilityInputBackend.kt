@@ -76,12 +76,13 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
             val capabilities = service.serviceInfo?.capabilities ?: 0
             if (capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES == 0) return false
             val screen = reader.readResolvedGeometry()
+            if (!screen.containsTap(x, y)) return false
+            val safeY = SwipeGeometry.tapY(screen.displayHeight, y)
             if (Build.VERSION.SDK_INT >= 26) {
-                if (!screen.containsTap(x, y)) return false
-                val done = service.performTap(x, y, ViewConfiguration.getTapTimeout().toLong(), contact, epoch)
+                val done = service.performTap(x, safeY, ViewConfiguration.getTapTimeout().toLong(), contact, epoch)
                 return finishAccessibilityGesture(done) { Ma9AccessibilityService.instance === service }
             }
-            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val path = Path().apply { moveTo(x.toFloat(), safeY.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, ViewConfiguration.getTapTimeout().toLong())
             val gesture = GestureDescription.Builder().apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDisplayId(Display.DEFAULT_DISPLAY)
@@ -89,10 +90,16 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
             confirmedTap(screen, x, y, {
                 Ma9AccessibilityService.instance === service && EmergencyStopBus.inputStillCurrent(epoch)
             }) { finish ->
+                val observe = service.gestureObserver()
+                val started = System.nanoTime()
+                fun result(ok: Boolean) {
+                    observe(epoch, ok, System.nanoTime() - started)
+                    finish(ok)
+                }
                 service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
-                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
-                }, callbacks)
+                    override fun onCompleted(gestureDescription: GestureDescription?) = result(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = result(false)
+                }, callbacks).also { if (!it) observe(epoch, false, 0L) }
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()

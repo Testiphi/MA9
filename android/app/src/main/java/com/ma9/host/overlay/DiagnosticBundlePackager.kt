@@ -215,12 +215,40 @@ internal object DiagnosticBundlePackager {
         output.toString().toByteArray(Charsets.UTF_8)
     }.getOrNull()
 
-    /** The normal export deliberately does not take a frame. */
-    fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas) =
+    internal fun verifyArchive(file: File, journal: Boolean = true, starts: Boolean = false) {
+        java.util.zip.ZipFile(file).use { zip ->
+            val names = mutableSetOf(ENTRY_SUMMARY, ENTRY_RECENT_LOGS)
+            if (journal) names.add(ENTRY_ENGINE_JOURNAL)
+            if (starts || zip.getEntry(ENTRY_STARTS) != null) names.add(ENTRY_STARTS)
+            for (name in names) {
+                val entry = checkNotNull(zip.getEntry(name))
+                val crc = CRC32()
+                val length = zip.getInputStream(entry).use { input ->
+                    java.util.zip.CheckedInputStream(input, crc).copyTo(object : java.io.OutputStream() {
+                        override fun write(b: Int) {}
+                        override fun write(b: ByteArray, off: Int, len: Int) {}
+                    })
+                }
+                check(length > 0 && length == entry.size && crc.value == entry.crc) { "诊断包损坏，请重新导出" }
+            }
+        }
+    }
+
+    internal fun timings(journal: String): String {
+        val rows = journal.lineSequence().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.toList()
+        val parts = listOf("capture_ms", "ocr_ms", "elapsed_ms").mapNotNull { key ->
+            val values = rows.mapNotNull { (it.opt(key) as? Number)?.toLong()?.takeIf { ms -> ms in 0..300000 } }
+            if (values.isEmpty()) null else "$key 平均 ${values.sum() / values.size}，最大 ${values.max()}（${values.size} 次）"
+        }
+        return if (parts.isEmpty()) "" else parts.joinToString("\n", "\n分阶段耗时（毫秒）\n")
+    }
+
+    fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas,
+                          logs: List<String> = emptyList()) =
         writeDiagnosticZip(
             outputFile = output,
             summaryText = allowedSummary(summary),
-            rawLogs = listOf("近期任务记录见 engine_journal.jsonl。已省略原始日志和截图。"),
+            rawLogs = logs,
             pngBytes = null,
             engineDataRoot = dataRoot,
             engineCanvas = canvas,
@@ -228,17 +256,18 @@ internal object DiagnosticBundlePackager {
 
     fun writeMaskedFrameZip(
         output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas,
-        frame: ScreenCaptureManager.RgbaFrame,
+        frame: ScreenCaptureManager.RgbaFrame, logs: List<String> = emptyList(),
     ): BundleResult = writeDiagnosticZip(
         outputFile = output,
         summaryText = allowedSummary(summary),
-        rawLogs = listOf("画面顶栏已遮挡。请在分享前检查聊天、通知和其他个人信息。"),
+        rawLogs = listOf("画面顶栏已遮挡。请在分享前检查聊天、通知和其他个人信息。") + logs,
         pngBytes = maskedPng(frame),
         frameWidth = frame.width,
         frameHeight = frame.height,
         engineDataRoot = dataRoot,
         engineCanvas = canvas,
         includeFirstAnomaly = true,
+        includeTimings = logs.any { it.isNotBlank() },
     ).copy(topBarMasked = true)
 
     fun writeDiagnosticZip(
@@ -252,12 +281,13 @@ internal object DiagnosticBundlePackager {
         engineDataRoot: File? = null,
         engineCanvas: DiagnosticEngineJournal.Canvas? = null,
         includeFirstAnomaly: Boolean = false,
+        includeTimings: Boolean = rawLogs.any { it.isNotBlank() },
     ): BundleResult {
         outputFile.parentFile?.mkdirs()
         val sanitizedLogs = sanitizeLogsForBundle(rawLogs)
         val logsBody = if (sanitizedLogs.isEmpty()) "暂无运行日志" else sanitizedLogs.joinToString("\n")
         val hasPng = pngBytes != null && pngBytes.isNotEmpty()
-        val starts = engineDataRoot?.let(::startLedger)
+        val starts = engineDataRoot?.let(::startLedger)?.takeIf { it.isNotEmpty() }
         val engineBody = if (engineDataRoot != null && engineCanvas != null) {
             runCatching { DiagnosticEngineJournal.collect(engineDataRoot, engineCanvas) }.getOrNull()
         } else {
@@ -280,6 +310,7 @@ internal object DiagnosticBundlePackager {
                 append("\n最近状态变化（由早到晚，最多 6 次）")
                 if (recent.isEmpty()) append("：暂无记录")
                 recent.forEachIndexed { i, row -> append("\n${i + 1}. $row") }
+                if (includeTimings) append(timings(engineBody.orEmpty()))
             }
         }
 
@@ -310,6 +341,7 @@ internal object DiagnosticBundlePackager {
             }
         }
 
+        verifyArchive(outputFile, engineCanvas != null, starts != null)
         outputFile.parentFile?.let { dir ->
             pruneOldBundles(dir, keepNewest = maxRetained, keepFile = outputFile)
         }
@@ -363,22 +395,22 @@ internal object DiagnosticBundleExporter {
         context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
-        overlayBounds: IntArray? = null,
-    ) = createBundle(context, captureManager, dataRoot, null, overlayBounds)
+        overlayBounds: IntArray? = null, logs: List<String> = emptyList(),
+    ) = createBundle(context, captureManager, dataRoot, null, overlayBounds, logs)
 
     fun createLocalBundleWithMaskedFrame(
         context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
-        overlayBounds: IntArray? = null,
+        overlayBounds: IntArray? = null, logs: List<String> = emptyList(),
     ): DiagnosticBundlePackager.BundleResult {
         val frame = checkNotNull(captureManager.latestCapturedFrameSnapshot())
         check(captureManager.isCaptureCurrent() && frame.width == captureManager.captureWidth &&
             frame.height == captureManager.captureHeight && frame.width > frame.height)
-        return createBundle(context, captureManager, dataRoot, frame, overlayBounds)
+        return createBundle(context, captureManager, dataRoot, frame, overlayBounds, logs)
     }
 
     private fun createBundle(
         context: Context, captureManager: ScreenCaptureManager, dataRoot: File,
-        frame: ScreenCaptureManager.RgbaFrame?, overlayBounds: IntArray?,
+        frame: ScreenCaptureManager.RgbaFrame?, overlayBounds: IntArray?, logs: List<String>,
     ): DiagnosticBundlePackager.BundleResult {
         val summary = OverlayDiagnosticSummary.buildForAndroidHost(context, captureManager, dataRoot, overlayBounds)
         val captureWidth = captureManager.captureWidth
@@ -399,14 +431,14 @@ internal object DiagnosticBundleExporter {
         if (frame != null) {
             val masked = File.createTempFile("${DiagnosticBundlePackager.FILE_PREFIX}$stamp-masked-", ".zip", outDir)
             return try {
-                DiagnosticBundlePackager.writeMaskedFrameZip(masked, summary, dataRoot, engineCanvas, frame)
+                DiagnosticBundlePackager.writeMaskedFrameZip(masked, summary, dataRoot, engineCanvas, frame, logs)
             } catch (e: Exception) {
                 masked.delete()
                 throw e
             }
         }
         val outFile = File(outDir, "${DiagnosticBundlePackager.FILE_PREFIX}$stamp${DiagnosticBundlePackager.FILE_SUFFIX}")
-        return DiagnosticBundlePackager.writeShareableZip(outFile, summary, dataRoot, engineCanvas)
+        return DiagnosticBundlePackager.writeShareableZip(outFile, summary, dataRoot, engineCanvas, logs)
     }
 
     fun saveToDownloads(context: Context, result: DiagnosticBundlePackager.BundleResult): Boolean {

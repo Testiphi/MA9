@@ -4,6 +4,27 @@ import com.ma9.host.capture.DisplayGeometryResolver
 import kotlin.math.max
 import kotlin.math.min
 
+internal class RunInfo(label: String = "", private var total: Int = 0,
+                       private val started: Long = android.os.SystemClock.uptimeMillis()) {
+    var mode = label.substringAfter("] ").substringBefore("（").take(7)
+        private set
+    fun task(label: String, count: Int) {
+        mode = label.substringAfter("] ").substringBefore("（").take(7)
+        total = count
+        races = 0
+    }
+    val sessions = mutableSetOf<String>()
+    var races = 0
+    var coins = 0L
+    fun round() = "第${max(1, races)}" + (if (total >= max(1, races)) "/$total" else "") + "局"
+    fun totals(paused: Long, now: Long = android.os.SystemClock.uptimeMillis()): String {
+        val elapsed = (now - started - paused).coerceAtLeast(0)
+        val rate = if (elapsed == 0L) 0L else coins * 60000L / elapsed
+        return String.format(java.util.Locale.ROOT, "%+d · %d/分 · %02d:%02d", coins, rate,
+            elapsed / 60000, elapsed / 1000 % 60)
+    }
+}
+
 /**
  * Pure JVM-testable floating overlay sizing, clamping, and orientation-aware docking geometry.
  *
@@ -143,6 +164,16 @@ internal object OverlayDisplayGeometry {
         val effectiveH = max(viewH, display.dp(34f))
         val maxY = max(pad, display.heightPx - effectiveH - pad)
         return x.coerceIn(display.horizontalRange(effectiveW, pad)) to y.coerceIn(pad, maxY)
+    }
+
+    fun telemetry(display: DisplayBounds, race: Boolean): PanelRect {
+        val w = display.widthPx
+        val h = display.heightPx
+        val x = max(display.safeLeft, kotlin.math.ceil(w * (if (race) .015 else .24)).toInt())
+        val y = kotlin.math.ceil(h * (if (race) .80 else .015)).toInt()
+        val end = min(w - display.safeRight, (w * (if (race) .32 else .49)).toInt())
+        val bottom = (h * (if (race) .96 else .08)).toInt()
+        return PanelRect(x, y, end - x, min(bottom - y, display.dp(if (race) 44f else 36f)), display.isLandscape, true)
     }
 
     fun actionBanner(display: DisplayBounds): PanelRect {

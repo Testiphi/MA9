@@ -6,14 +6,37 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.math.hypot
 
+internal class GestureRejections {
+    private var epoch = -1L
+    private var count = 0
+    @Volatile var blocked = false
+        private set
+
+    @Synchronized fun record(at: Long, completed: Boolean, elapsedNs: Long): Boolean {
+        if (blocked || at < 0) return false
+        if (epoch != at) count = 0
+        epoch = at
+        count = if (completed || elapsedNs >= 15_000_000L) 0 else count + 1
+        blocked = count >= 3
+        return blocked
+    }
+}
+
 /** One dispatch at a time. Each frame carries every still-down pointer, including stationary ones.
  * [post] queues work on the gesture callback looper, even for zero delay. Never wait on that looper.
  */
 internal class AccessibilityMultiTouchScheduler(
     private val current: (Long) -> Boolean,
     private val post: (Long, () -> Unit) -> Unit,
-    private val dispatch: (List<Stroke>, (Boolean) -> Unit) -> Boolean,
+    private val observe: (Long, Boolean, Long) -> Unit = { _, _, _ -> },
+    private val dispatch: (List<Stroke>, DispatchResult) -> Boolean,
 ) {
+    class DispatchResult(private val result: (Boolean, Long) -> Unit) : (Boolean) -> Unit {
+        private var started = System.nanoTime()
+        fun markSent() { started = System.nanoTime() }
+        override fun invoke(ok: Boolean) = result(ok, System.nanoTime() - started)
+    }
+
     enum class Op { BARRIER, UP, MOVE, DOWN, TAP, SWIPE }
     data class Stroke(
         val slot: Int, val points: FloatArray, val duration: Long,
@@ -205,8 +228,16 @@ internal class AccessibilityMultiTouchScheduler(
             }
             if (active && (contacts.values.any { it.motion != null } || pending.isNotEmpty())) schedulePump()
         }
-        val accepted = runCatching { dispatch(frame) { ok -> post(0) { finish(ok) } } }.getOrDefault(false)
-        if (!accepted) finish(false)
+        val at = epoch
+        fun result(ok: Boolean, elapsed: Long) = post(0) {
+            // Notify outside the scheduler lock, before waking the gesture worker.
+            if (!closing && synchronized(this) { ticket == generation && flight === token && current(at) })
+                observe(at, ok, elapsed)
+            finish(ok)
+        }
+        val accepted = runCatching { dispatch(frame, DispatchResult(::result)) }
+            .getOrElse { finish(false); return }
+        if (!accepted) result(false, 0L)
         else {
             retained = frame.filter { it.keep }
             post(1000L + frame.maxOf { it.startMs + it.duration }) { finish(false) }

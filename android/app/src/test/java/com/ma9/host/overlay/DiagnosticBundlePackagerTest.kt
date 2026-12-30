@@ -15,6 +15,30 @@ class DiagnosticBundlePackagerTest {
 
     private val canvas = DiagnosticEngineJournal.Canvas(1600, 720, 48, 20, "0.1.0-beta-debug", 102)
 
+    @Test fun realLogsEnableTimingsAndIncompleteArchivesFailClosed() {
+        val root = Files.createTempDirectory("ma9-times").toFile()
+        try {
+            val journal = File(root, "debug/engine/journal.jsonl")
+            checkNotNull(journal.parentFile).mkdirs()
+            journal.writeText("""{"event":"stage_result","capture_ms":20,"ocr_ms":5,"elapsed_ms":40}""" + "\n")
+            for (logs in listOf(emptyList(), listOf("近期任务 https://private.example/path"))) {
+                val file = File(root, "run.zip")
+                DiagnosticBundlePackager.writeShareableZip(file, "【MA9 诊断摘要】", root, canvas, logs)
+                ZipFile(file).use { zip ->
+                    assertEquals(4, zip.size())
+                    fun read(key: String) = zip.getInputStream(zip.getEntry(key)).bufferedReader().readText()
+                    val summary = read("summary.txt")
+                    for (key in listOf("capture_ms", "ocr_ms", "elapsed_ms"))
+                        assertEquals(logs.isNotEmpty(), key in summary)
+                    assertFalse("private.example" in read("recent_logs.txt"))
+                }
+                assertTrue(runCatching { DiagnosticBundlePackager.verifyArchive(file, starts = true) }.isFailure)
+                java.io.RandomAccessFile(file, "rw").use { it.setLength(file.length() / 2) }
+                assertTrue(runCatching { DiagnosticBundlePackager.verifyArchive(file) }.isFailure)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun shareableStartLedgerPreservesTransitionsAndDuplicatesWithoutPrivateFields() {
         val root = Files.createTempDirectory("ma9-starts").toFile()
         try {

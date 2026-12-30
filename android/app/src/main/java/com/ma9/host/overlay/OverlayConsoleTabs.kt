@@ -47,7 +47,6 @@ internal class OverlayConsoleTabs(
         fun onLoadWebhook(callback: (JSONObject?) -> Unit)
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
         fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) {}
-        fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun onOpenMainActivity()
         fun onShutdownService()
@@ -1189,6 +1188,17 @@ internal class OverlayConsoleTabs(
         permCard.addView(projRow.first, OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 6f))
 
         inner.addView(permCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+        val choices = android.widget.RadioGroup(context)
+        choices.addView(OverlayWidgets.makeSectionHeader(context, "运行信息"))
+        listOf("紧凑信息窗（默认）", "极简字幕", "关闭").forEachIndexed { index, label ->
+            choices.addView(android.widget.RadioButton(context).apply {
+                text = label
+                setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+                isChecked = prefs.infoMode == index
+                setOnClickListener { prefs.infoMode = index }
+            })
+        }
+        inner.addView(choices)
 
         // Card 2: Mobile Hangup Protection (Backlight Dim + Low Battery Stop)
         val guardCard = makeCardContainer()
@@ -1430,6 +1440,7 @@ internal class OverlayConsoleTabs(
 
     fun refreshEnvironmentValues() {
         inputSelector?.refresh()
+        toolsHelper.updateRecording()
         val mode = Ma9Application.inputRouter.mode
         val sz = Ma9Application.shizukuBackend
         val a11yOk = mode != InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()

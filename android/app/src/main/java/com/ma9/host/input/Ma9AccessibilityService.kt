@@ -66,7 +66,8 @@ class Ma9AccessibilityService : AccessibilityService() {
 
         private val connectionListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
-        fun isConnected(): Boolean = instance != null
+        fun isConnected(): Boolean = instance?.rejections?.blocked == false
+        internal fun gesturesBlocked() = instance?.rejections?.blocked == true
 
         fun addConnectionListener(listener: (Boolean) -> Unit) {
             connectionListeners.addIfAbsent(listener)
@@ -87,11 +88,21 @@ class Ma9AccessibilityService : AccessibilityService() {
         private set
     private val invalidate: () -> Unit = { releaseAllTouches() }
 
+    @Volatile private var rejections = GestureRejections()
+    internal fun gestureObserver(): (Long, Boolean, Long) -> Unit {
+        val binding = rejections
+        return { epoch, ok, elapsed ->
+            if (binding === rejections && instance === this && EmergencyStopBus.inputStillCurrent(epoch) &&
+                binding.record(epoch, ok, elapsed)) notifyConnectionChanged(false)
+        }
+    }
+
     private fun createScheduler(): AccessibilityMultiTouchScheduler {
         val handler = Handler(Looper.getMainLooper())
         var previous = mapOf<Int, GestureDescription.StrokeDescription>()
         return AccessibilityMultiTouchScheduler(
-            current = { instance === this && EmergencyStopBus.inputStillCurrent(it) },
+            current = { instance === this && isConnected() && EmergencyStopBus.inputStillCurrent(it) },
+            observe = gestureObserver(),
             post = { delay, work -> handler.postDelayed({ work() }, delay) },
         ) { frame, finish ->
             val next = mutableMapOf<Int, GestureDescription.StrokeDescription>()
@@ -108,7 +119,9 @@ class Ma9AccessibilityService : AccessibilityService() {
                 builder.addStroke(stroke)
                 if (part.keep) next[part.slot] = stroke
             }
-            val accepted = dispatchGesture(builder.build(), object : GestureResultCallback() {
+            val gesture = builder.build()
+            finish.markSent()
+            val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
                 override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
             }, handler)
@@ -131,6 +144,7 @@ class Ma9AccessibilityService : AccessibilityService() {
             }
         }
         scheduler?.close()
+        rejections = GestureRejections()
         val capabilities = serviceInfo?.capabilities ?: 0
         scheduler = if (Build.VERSION.SDK_INT >= 26 &&
             capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES != 0
@@ -232,6 +246,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         val dur = durationMs.toLong().coerceIn(80L, 2500L)
         val bounds = Point()
         getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(bounds)
+        if (SwipeGeometry.pullsShade(bounds.y, y1, y2)) return false
         val points = SwipeGeometry.points(bounds.x, bounds.y, x1, y1, x2, y2, dur)
         if (points.isEmpty()) return false
         if (Build.VERSION.SDK_INT >= 26) return scheduler?.perform(Op.SWIPE, contact, epoch, points, dur) == true
@@ -260,22 +275,29 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (instance !== this || (epoch != null && !EmergencyStopBus.inputStillCurrent(epoch))) return false
         val latch = CountDownLatch(1)
         val completed = AtomicBoolean(false)
+        val observe = gestureObserver()
+        val started = System.nanoTime()
         val accepted = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
+                    observe(epoch ?: -1, true, System.nanoTime() - started)
                     completed.set(true)
                     latch.countDown()
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
+                    observe(epoch ?: -1, false, System.nanoTime() - started)
                     completed.set(false)
                     latch.countDown()
                 }
             },
             null,
         )
-        if (!accepted) return false
+        if (!accepted) {
+            observe(epoch ?: -1, false, 0L)
+            return false
+        }
         return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && completed.get()
     }
 }

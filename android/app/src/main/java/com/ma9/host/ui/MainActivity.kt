@@ -12,6 +12,7 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -70,8 +71,17 @@ class MainActivity : AppCompatActivity() {
     companion object {
         internal const val PICK_CHANNEL = "com.ma9.host.action.PICK_CHANNEL"
         @Volatile internal var isForeground = false
-            private set
+        private set
         @Volatile private var startedActivity: WeakReference<MainActivity>? = null
+        private var pendingCapture: String? = null
+
+        internal fun reauthorize(context: Context) {
+            val ticket = java.util.UUID.randomUUID().toString()
+            pendingCapture = ticket
+            context.startActivity(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("capture_ticket", ticket))
+        }
 
         fun startExternalActivityIfForeground(intent: Intent): Boolean {
             val activity = startedActivity?.get() ?: return false
@@ -179,7 +189,10 @@ class MainActivity : AppCompatActivity() {
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null && requireTouch()) {
+        val recovering = Ma9ForegroundService.projectionLost
+        if (recovering) startService(Intent(this, Ma9ForegroundService::class.java)
+            .setAction(Ma9ForegroundService.ACTION_RESTORE_OVERLAY))
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && (recovering || requireTouch())) {
             val svc = Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_START_PROJECTION
                 putExtra(Ma9ForegroundService.EXTRA_RESULT_CODE, result.resultCode)
@@ -190,7 +203,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(svc)
             }
-            Toast.makeText(this, "悬浮台正在启动，就绪后可切回游戏点开始", Toast.LENGTH_LONG).show()
+            if (recovering) moveTaskToBack(true)
+            else Toast.makeText(this, "悬浮台正在启动，就绪后可切回游戏点开始", Toast.LENGTH_LONG).show()
         }
         refreshPermissions()
     }
@@ -299,7 +313,7 @@ class MainActivity : AppCompatActivity() {
 
         val webSlot = findViewById<LinearLayout>(R.id.webDashboardSlot)
         runCatching {
-            val wv = LocalDashboardWebView.create(this, heightDp = 420f)
+            val wv = LocalDashboardWebView.create(this)
             webSlot.addView(wv)
             dashboardWebView = wv
         }
@@ -409,7 +423,12 @@ class MainActivity : AppCompatActivity() {
         btnMpTrialLive.setOnClickListener { launchHomeTask(HomePreset.TRIAL_ONE) }
         btnMpClassicLive.setOnClickListener { launchHomeTask(HomePreset.CLASSIC_ONE) }
 
-        // Rule Pack Dual-Channel Hot-Update Controls
+        findViewById<Button>(R.id.mirrorToggle).setOnClickListener {
+            showMirror(findViewById<View>(R.id.mirrorOptions).visibility != View.VISIBLE)
+        }
+        findViewById<Button>(R.id.routeManager).setOnClickListener {
+            com.ma9.host.overlay.OverlayRouteShareUi.show(this)
+        }
         findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener { button ->
             button.isEnabled = false
             val customUrl = etRuleMirrorUrl.text.toString().trim()
@@ -687,6 +706,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        if (pendingCapture != null && pendingCapture == intent.getStringExtra("capture_ticket")) {
+            pendingCapture = null
+            intent.removeExtra("capture_ticket")
+            if (Ma9ForegroundService.projectionLost) {
+                requestScreenCapture()
+                return
+            }
+        }
         if (Ma9ForegroundService.isProjectionReady) {
             startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_RESTORE_OVERLAY
@@ -760,7 +787,7 @@ class MainActivity : AppCompatActivity() {
         }
         for (id in listOf(
             R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvEmergencyStopHint,
-            R.id.tvRulePackStatus, R.id.tvAppUpdateStatus,
+            R.id.tvRulePackStatus, R.id.tvAppUpdateStatus, R.id.ruleSourceInfo,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
         }
@@ -784,7 +811,7 @@ class MainActivity : AppCompatActivity() {
             R.id.btnToggleOverlayConsole, R.id.btnBackgroundGuide,
             R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
             R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
-            R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
+            R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental, R.id.routeManager, R.id.mirrorToggle,
         )) {
             findViewById<Button>(secId).apply {
                 backgroundTintList = idleTint
@@ -892,9 +919,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestScreenCapture() {
-        if (!requireTouch()) return
+        if (!Ma9ForegroundService.projectionLost && !requireTouch()) return
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(pm.createScreenCaptureIntent())
+        val intent = if (Build.VERSION.SDK_INT >= 34) runCatching {
+            pm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        }.getOrNull() else null
+        projectionLauncher.launch(intent ?: pm.createScreenCaptureIntent())
     }
 
     private fun requireTouch(): Boolean {
@@ -991,7 +1021,7 @@ class MainActivity : AppCompatActivity() {
         cardRunState.background = OverlayTheme.roundedBg(this, bgHex, 12f, OverlayTheme.BORDER_SUBTLE, 1f)
         tvRunStateTitle.text = title
         tvRunStateTitle.setTextColor(OverlayTheme.color(fgHex))
-        tvRunStateDetail.text = snap.detail
+        tvRunStateDetail.text = QueueRunPolicy.capturePauseHint(snap.state) ?: snap.detail
         tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
 
         btnPauseResume.isEnabled = snap.state in setOf(
@@ -1061,6 +1091,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showMirror(open: Boolean) {
+        findViewById<View>(R.id.mirrorOptions).visibility = if (open) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.mirrorToggle).text = if (open) "自定义镜像源 ▴" else "自定义镜像源 ▾"
+    }
+
     private fun renderRulePackStatus(st: JSONObject?) {
         if (st == null) return
         val lbl = st.optString("label_zh", "内置默认规则")
@@ -1074,6 +1109,7 @@ class MainActivity : AppCompatActivity() {
         tvRulePackStatus.text = "当前规则：$lbl$suffix"
         if (etRuleMirrorUrl.text.isNullOrEmpty() && mirror.isNotEmpty()) {
             etRuleMirrorUrl.setText(mirror)
+            showMirror(true)
         }
     }
 

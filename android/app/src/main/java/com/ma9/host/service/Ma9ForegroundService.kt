@@ -104,10 +104,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         private const val MAX_LOG_LINES = 150
 
         @Volatile private var activeInput: InputChannelSuspendController? = null
-        internal fun continueAvailable() = activeInput?.canContinue() == true
+        internal fun continueAvailable() = isProjectionReady && activeInput?.canContinue() == true
+        @Volatile internal var projectionLost = false
+            private set
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
 
-        internal val routeRecorder = LightweightRouteRecorder()
+        @Volatile internal var routeRecorder = LightweightRouteRecorder()
+            private set
 
         @Volatile
         private var pendingUncleanExitNotice: RunningMarker.UncleanExitNotice? = null
@@ -302,6 +305,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val syncPanel = Runnable { syncRunningQueueFromConfig() }
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val focusMonitor = Executors.newSingleThreadScheduledExecutor()
+
+    private fun checkRunningFocus() {
+        val target = recoveryTarget ?: return
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (epoch < 0 || !inputSuspendController.activeRunRequiresInput || usesAccessibility()) return
+        val shell = Ma9Application.shizukuBackend
+        if (shell.targetLost(target, epoch) &&
+            recoveryTarget == target && !usesAccessibility() && EmergencyStopBus.inputStillCurrent(epoch))
+            inputSuspendController.suspendForRecovery("game_focus_lost")
+    }
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
     private var bindingForStart: Any? = null
@@ -335,6 +349,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     // The engine worker is parked. Sample only display/focus on a separate worker, including
     // one fresh sample after a tap. A watchdog result never carries user consent.
     private fun checkRecovery(byUser: Boolean) {
+        if (projectionLost || !isProjectionReady) return
         val controller = inputSuspendController
         if (byUser && !controller.canContinue()) {
             Toast.makeText(this, controller.waitingPrompt(), Toast.LENGTH_SHORT).show()
@@ -378,7 +393,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     overlayController.prepareRun()
                     if (controller.resumeByUser()) return@post
                 }
-                val hint = if (blocked) GameRunStart.FULLSCREEN_REQUIRED else controller.waitingPrompt()
+                val hint = if (blocked && controller.isCurrentlyReady()) GameRunStart.FULLSCREEN_REQUIRED else controller.waitingPrompt()
                 if (hint != currentSnapshot.detail) publishState(HostRunState.WAITING_INPUT, hint)
             }
         }
@@ -433,7 +448,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         overlayController.setRaceInFlight(raceInFlight)
     }
 
-    private val stateBusListener: (HostRunState, String?) -> Unit = { newState, detail ->
+    private val stateBusListener: (HostRunState, String?) -> Unit = state@{ newState, detail ->
+        if (activeTaskId == "human_record" && newState in setOf(HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+            EmergencyStopBus.triggerStop("录制中断")
+            return@state
+        }
         if (newState == HostRunState.STOPPING || newState == HostRunState.STOPPED || newState == HostRunState.IDLE) {
             updateRaceInFlight(false)
         }
@@ -474,7 +493,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 captureManager.cancelPendingCapture()
-                runCatching { inputBackend.releaseAll() }
+                if (activeTaskId != "human_record") runCatching { inputBackend.releaseAll() }
                 val why = reasonLabelOf(detail)
                 val msg = "正在安全停止（$why）..."
                 publishState(HostRunState.STOPPING, msg)
@@ -509,7 +528,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             if (::overlayController.isInitialized) overlayController.restoreAfterDialog()
         }
     }
-    private val a11yConnectionListener: (Boolean) -> Unit = { channelChanged() }
+    private val a11yConnectionListener: (Boolean) -> Unit = {
+        inputSuspendController.accessibilityChanged(Ma9AccessibilityService.gesturesBlocked(),
+            it && Ma9AccessibilityService.isConnected())
+        channelChanged()
+    }
 
     private fun usesAccessibility() = with(Ma9Application.inputRouter) {
         mode == InputMode.ACCESSIBILITY || mode == InputMode.AUTO &&
@@ -556,11 +579,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     defenseConfirmation.cancel()
                 }
                 if (isProjectionReady) {
+                    projectionLost = true
+                    inputSuspendController.suspendForRecovery("projection_revoked")
+                    overlayController.restoreAfterDialog()
+                    overlayController.setCaptureStealth(false)
+                    publishState(EmergencyStopBus.currentState(), InputChannelSuspendController.PROJECTION_LOST)
                     isProjectionReady = false
-                    EmergencyStopBus.triggerStop("projection_revoked")
-                    overlayController.dismiss()
-                    publishState(HostRunState.IDLE, "系统已回收录屏权限，请重新点「启动录屏悬浮」")
-                    broadcastLog("[宿主] 系统回收了录屏权限，请重新点击启动录屏悬浮")
+                    broadcastLog("[宿主] ${InputChannelSuspendController.PROJECTION_LOST}")
                 }
             },
         )
@@ -568,6 +593,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             context = this,
             callbacks = object : FloatingOverlayController.HostCallbacks {
                 override fun onRunSingleTask(taskId: String, params: JSONObject) {
+                    if (taskId == "human_record") return startHumanRecording()
                     enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)), fromOverlay = true)
                 }
 
@@ -671,50 +697,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
 
-                override fun onImportRouteShareCode(
-                    code: String,
-                    callback: (Boolean, String, JSONObject?) -> Unit,
-                ) {
-                    configExecutor.execute {
-                        runCatching {
-                            if (!::sandbox.isInitialized) {
-                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
-                            }
-                            PythonBridge.importRouteShareCode(
-                                sandbox.bundleRoot.absolutePath,
-                                dataRootPath(),
-                                code,
-                            )
-                        }.onSuccess { res ->
-                            val ok = res.optBoolean("ok", false)
-                            val msg = userText(res.optString("message_zh", if (ok) "已导入路线" else "导入失败"))
-                            broadcastLog("[路线] $msg")
-                            callback(ok, msg, res.optJSONObject("status"))
-                        }.onFailure {
-                            val msg = "导入路线失败，请稍后重试"
-                            broadcastLog("[路线] $msg")
-                            callback(false, msg, null)
-                        }
-                    }
-                }
-
                 override fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {
-                    configExecutor.execute {
-                        runCatching {
-                            if (!::sandbox.isInitialized) {
-                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
-                            }
-                            PythonBridge.resetRouteShare(dataRootPath())
-                        }.onSuccess { res ->
-                            val ok = res.optBoolean("ok", false)
-                            val msg = userText(res.optString("message_zh", "已还原内置默认路线"))
-                            broadcastLog("[路线] $msg")
-                            callback(ok, msg, res.optJSONObject("status"))
-                        }.onFailure {
-                            val msg = "还原默认路线失败，请稍后重试"
-                            broadcastLog("[路线] $msg")
-                            callback(false, msg, null)
-                        }
+                    PythonBridge.routes(applicationContext, "reset", JSONObject(), 0) { res ->
+                        callback(res.optBoolean("ok"), res.optString("message_zh", "还原路线失败"), res.optJSONObject("status"))
                     }
                 }
 
@@ -787,8 +772,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         configExecutor.execute {
             val bundle = runCatching {
                 val data = File(dataRootPath())
-                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data, bounds)
-                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data, bounds)
+                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data, bounds, getRecentLogs())
+                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data, bounds, getRecentLogs())
             }.getOrElse {
                 val message = if (withFrame) "无法导出画面，请先在横屏游戏中运行页面自检，或改用无图导出"
                     else "生成诊断包失败，请检查可用空间"
@@ -831,24 +816,36 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
                 if (resultCode != 0 && data != null) {
-                    worker.execute {
+                    // The sole Python worker can be parked inside captureFrame's caller.
+                    val recovering = projectionLost
+                    (if (recovering) configExecutor else worker).execute {
                         runCatching {
-                            broadcastLog("[宿主] 正在初始化本地识别引擎...")
-                            sandbox = AssetBundleExtractor(this).ensurePrepared()
-                            ocrEngine?.close()
-                            ocrEngine = RapidOcrEngine(sandbox.ocrModelDir)
-                            captureManager.start(resultCode, data)
-                            isProjectionReady = true
-                            EmergencyStopBus.markIdle()
+                            if (!recovering) {
+                                broadcastLog("[宿主] 正在初始化本地识别引擎...")
+                                sandbox = AssetBundleExtractor(this).ensurePrepared()
+                                ocrEngine?.close()
+                                ocrEngine = RapidOcrEngine(sandbox.ocrModelDir)
+                            }
+                            synchronized(captureManager) {
+                                if (activeInput !== inputSuspendController || recovering && !projectionLost) return@execute
+                                captureManager.start(resultCode, data)
+                                projectionLost = false
+                                isProjectionReady = true
+                            }
+                            if (!runningFlag.get()) EmergencyStopBus.markIdle()
+                            overlayController.restoreAfterDialog()
                             overlayController.show()
                             val readyMsg = "就绪 ${captureManager.displayWidth}×${captureManager.displayHeight}→${captureManager.captureWidth}×${captureManager.captureHeight}"
-                            publishState(HostRunState.IDLE, readyMsg)
+                            publishState(EmergencyStopBus.currentState(), if (EmergencyStopBus.isWaitingForInput())
+                                inputSuspendController.waitingPrompt() else readyMsg)
                             broadcastLog("[宿主] 悬浮控制台已就绪（$readyMsg），请手动切至游戏后在悬浮窗内操作")
                         }.onFailure { err ->
+                            captureManager.stop()
                             isProjectionReady = false
+                            overlayController.restoreAfterDialog()
                             diagnostic(err.stackTraceToString())
                             val errMsg = "启动失败，请重新授权录制整个屏幕后再试"
-                            publishState(HostRunState.IDLE, errMsg)
+                            publishState(EmergencyStopBus.currentState(), errMsg)
                             broadcastLog("[宿主] $errMsg")
                         }
                     }
@@ -978,7 +975,51 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }, fromOverlay = fromOverlay, fromTaskPicker = false)
     }
 
+    private fun startHumanRecording() {
+        val channel = Ma9Application.inputRouter.humanInput()
+        if (channel == null || !windowReady() || !runningFlag.compareAndSet(false, true)) {
+            Toast.makeText(this, if (channel == null) com.ma9.host.overlay.OverlayRouteShareUi.NEED_SHELL
+                else "请先结束其他任务并开启画面采集", Toast.LENGTH_LONG).show()
+            return
+        }
+        activeTaskId = "human_record"
+        isTaskRunning = true
+        EmergencyStopBus.resetForNewRun()
+        overlayController.prepareRun()
+        overlayController.beginTelemetry("录制", 1)
+        publishState(HostRunState.RUNNING, "等待加载页，请手动开跑")
+        worker.execute {
+            val recording = LightweightRouteRecorder(android.os.SystemClock::uptimeMillis)
+            val result = runCatching {
+                EmergencyStopBus.awaitComposition()
+                val game = Ma9Application.shizukuBackend.recoveryWindow(EmergencyStopBus.captureEpoch())
+                check(game in BoundGameClient.MAINLAND_CHANNELS)
+                PythonBridge(sandbox, captureManager, ocrEngine, inputBackend, boundGame = checkNotNull(game), requiresInput = false,
+                    observing = true, overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
+                    actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
+                    raceInFlightChanged = ::updateRaceInFlight, hudProgress = overlayController::hudProgress,
+                    onRaceStart = { _, track -> overlayController.raceTrack(track) }, onLogMessage = {})
+                    .recordHuman(recording, channel)
+            }.onFailure { diagnostic(it.javaClass.simpleName) }.getOrNull()?.takeIf {
+                it.optBoolean("ok") && !EmergencyStopBus.isStopping()
+            }
+            updateRaceInFlight(false)
+            activeTaskId = null
+            if (result != null) routeRecorder = recording
+            isTaskRunning = false
+            val message = if (result != null) "本局录制完成" else "录制已结束，未取得完整路线。请在加载前开启并保持游戏在前台"
+            EmergencyStopBus.markStopped(message)
+            runningFlag.set(false)
+            mainHandler.post {
+                if (activeInput !== inputSuspendController || runningFlag.get()) return@post
+                if (result != null) com.ma9.host.overlay.OverlayRouteShareUi.show(this, result)
+                else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun currentActiveLabel(): String {
+        if (activeTaskId == "human_record") return "实操录制本局"
         val base = activeHotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(activeTaskId, activeParams) }
         if (base.isEmpty()) return ""
         return if (activeQueueTotal > 1 && activeQueueIndex > 0) {
@@ -1242,6 +1283,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
+        overlayController.beginTelemetry(startLabel, queueCopy.first().params.optInt("rounds"))
         if (inputSuspendController.evaluateNow()) {
             publishState(HostRunState.RUNNING, "运行中：$startLabel")
         }
@@ -1254,6 +1296,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
 
         worker.execute {
+            var focusCheck: java.util.concurrent.ScheduledFuture<*>? = null
             var finalDetail = "已结束"
             var huntMessage: String? = null
             val completedSummaries = mutableListOf<String>()
@@ -1333,7 +1376,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     broadcastLog("[启动] $finalDetail")
                     return@execute
                 }
-                if (needsScreen) DiagnosticEnvironmentHealth.recordStartup(null)
+                if (needsScreen) {
+                    DiagnosticEnvironmentHealth.recordStartup(null)
+                    focusCheck = focusMonitor.scheduleWithFixedDelay({
+                        runCatching { checkRunningFocus() }.onFailure { diagnostic(it.toString()) }
+                    }, 1500, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
@@ -1396,6 +1444,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     activeTaskId = item.taskId
                     activeParams = item.params
                     val startStepLabel = currentActiveLabel()
+                    overlayController.telemetryTask(startStepLabel, item.params.optInt("rounds"))
                     RunningMarker.markRunning(
                         File(dataRootPath()),
                         item.taskId,
@@ -1448,8 +1497,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             loot?.confirmed(session, rounds, coins, rate)
                         },
                         raceInFlightChanged = ::updateRaceInFlight,
-                        onRaceStart = { city, track -> routeRecorder.start(city, track) },
+                        hudProgress = overlayController::hudProgress,
+                        onRaceStart = { city, track ->
+                            routeRecorder.start(city, track)
+                            overlayController.raceTrack(track)
+                        },
                         onRaceAction = { progress, action, durationMs ->
+                            overlayController.raceAction(progress, action)
                             routeRecorder.record(progress, action, durationMs.toLong())
                         },
                         onLogMessage = { raw ->
@@ -1518,7 +1572,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         finalDetail = "已停止（$reasonZh）· 点↻可重开"
                         broadcastLog("[已停止] $stepLabel · $finalDetail")
                         val notifyReason = stopWhy?.startsWith("低电量保护(") == true ||
-                            stopWhy == InputChannelSuspendController.REASON_TIMEOUT
+                            stopWhy == InputChannelSuspendController.REASON_TIMEOUT ||
+                            stopWhy == InputChannelSuspendController.REASON_BLOCKED
                         if (item.taskId != "webhook_test" && notifyReason) {
                             runCatching {
                                 PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, reasonZh, stepLabel)
@@ -1608,7 +1663,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
                     RunningMarker.clear(File(dataRootPath()))
                 }
+                focusCheck?.cancel(false)
                 recoveryTarget = null
+                val inputBlockedAtExit = inputSuspendController.gesturesBlocked
                 inputSuspendController.endRun()
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
@@ -1628,6 +1685,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
                     }
                 }
+                if (EmergencyStopBus.lastReason == InputChannelSuspendController.REASON_BLOCKED ||
+                    inputBlockedAtExit) finalDetail = QueueRunPolicy.GESTURES_BLOCKED
                 isTaskRunning = false
                 EmergencyStopBus.markStopped(finalDetail)
                 runningFlag.set(false)
@@ -1742,7 +1801,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     private fun publishState(state: HostRunState, rawDetail: String) {
-        val detail = userText(rawDetail)
+        val detail = if (projectionLost) InputChannelSuspendController.PROJECTION_LOST else userText(rawDetail)
         val activeLbl = currentActiveLabel()
         val snap = StatusSnapshot(
             state = state,
@@ -1751,7 +1810,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             lastTaskId = lastTaskId,
             lastTaskLabel = lastTaskLabelCache,
             detail = detail,
-            projectionReady = isProjectionReady,
+            projectionReady = isProjectionReady && !projectionLost,
             queueIndex = activeQueueIndex,
             queueTotal = activeQueueTotal,
         )
@@ -1764,7 +1823,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             queueIndex = activeQueueIndex,
             queueTotal = activeQueueTotal,
         )
-        if (isProjectionReady) {
+        if (isProjectionReady || projectionLost) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             runCatching { nm.notify(NOTIFICATION_ID, buildNotification(state, detail)) }
         }
@@ -1811,6 +1870,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
             .setContentText(detailText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detailText))
             .setContentIntent(openIntent)
             .setOngoing(true)
         if (state == HostRunState.RUNNING) {
@@ -1868,10 +1928,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             EmergencyStopBus.triggerStop("service_destroyed")
         }
         isProjectionReady = false
+        projectionLost = false
         isTaskRunning = false
         overlayController.destroy()
         captureManager.stop()
         ocrEngine?.close()
+        focusMonitor.shutdownNow()
         worker.shutdownNow()
         configExecutor.shutdownNow()
         super.onDestroy()

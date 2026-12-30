@@ -67,6 +67,13 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
         private const val STELLAR_MANAGER_PACKAGE = "roro.stellar.manager"
 
+        internal fun leftTarget(target: String, window: String?, holding: Boolean): Boolean = when (window) {
+            null -> false
+            "" -> !holding // Only startupWindow distinguishes a known non-game from an unknown focus.
+            BoundGameClient.WINDOW_BLOCKED -> true
+            else -> window in BoundGameClient.MAINLAND_CHANNELS && target.isNotEmpty() && window != target
+        }
+
         internal fun allowStartup(mode: InputMode, authorized: () -> Boolean): Boolean = when (mode) {
             InputMode.ACCESSIBILITY -> false
             InputMode.SHIZUKU -> true
@@ -138,6 +145,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
     override val supportsMultitouch: Boolean = true
 
     private class Session(val remote: ITouchInjectorService, val uid: Int) {
+        val holds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
         @Volatile var probeMs: Long? = null
         @Volatile var lastUse = android.os.SystemClock.elapsedRealtime()
     }
@@ -593,6 +601,19 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     fun remoteUid(): Int = remoteUidValue
 
+    internal fun humanInput(): com.ma9.host.runtime.LightweightRouteRecorder.HumanInput? {
+        val lease = session.get()?.takeIf { enabled && privilegedUid(it.uid) } ?: return null
+        return object : com.ma9.host.runtime.LightweightRouteRecorder.HumanInput {
+            private fun current() = session.get() === lease && enabled && EmergencyStopBus.captureEpoch() >= 0
+            override fun open() = startupCall(3000) {
+                current() && privilegedUid(Shizuku.getUid()) &&
+                    Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && lease.remote.startHumanSampling()
+            } == true
+            override fun drain() = if (current()) startupCall(1200) { lease.remote.drainHumanSamples() } else null
+            override fun close() = checkNotNull(startupCall(1200) { lease.remote.stopHumanSampling() })
+        }
+    }
+
     // Don't reconcile binders, wait for a service or touch the input session just to decide a retry.
     internal fun allowStartup(mode: InputMode): Boolean = enabled && allowStartup(mode) {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&
@@ -724,15 +745,23 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
     }
 
-    // Suspension invalidates all input epochs. Only this read-only transaction is allowed here.
-    internal fun recoveryWindow(): String? {
+    // startupWindow is independent of the touch lock, unlike inspectCurrentGame.
+    internal fun targetLost(target: String, epoch: Long): Boolean {
+        val bound = session.get() ?: return false
+        val holding = bound.holds.isNotEmpty()
+        val window = recoveryWindow(epoch)
+        return session.get() === bound && leftTarget(target, window, holding || bound.holds.isNotEmpty())
+    }
+
+    internal fun recoveryWindow(epoch: Long? = null): String? {
         val bound = session.get() ?: return null
-        fun waiting() = enabled && session.get() === bound && EmergencyStopBus.isWaitingForInput()
+        fun current() = enabled && session.get() === bound &&
+            (if (epoch == null) EmergencyStopBus.isWaitingForInput() else EmergencyStopBus.inputStillCurrent(epoch))
         return startupCall(2100) {
-            if (waiting() && privilegedUid(bound.uid) && privilegedUid(Shizuku.getUid()) &&
+            if (current() && privilegedUid(bound.uid) && privilegedUid(Shizuku.getUid()) &&
                 Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bound.remote.startupWindow()
             else null
-        }?.takeIf { waiting() }
+        }?.takeIf { current() }
     }
 
     override fun inspectCurrentGame(boundGame: String): String {
@@ -751,29 +780,45 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }.getOrDefault("")
     }
 
-    private fun send(timeoutMs: Long = 450L, action: (ITouchInjectorService) -> Boolean): Boolean {
-        val epoch = EmergencyStopBus.captureEpoch()
+    private fun send(timeoutMs: Long = 450L, epoch: Long = EmergencyStopBus.captureEpoch(),
+                     action: (ITouchInjectorService) -> Boolean): Boolean {
         val bound = session.get() ?: return false
         if (!enabled || epoch < 0L) return false
         return ipc(bound, false, timeoutMs) { EmergencyStopBus.inputStillCurrent(epoch) && action(it) }
     }
 
-    override fun tap(x: Int, y: Int, contact: Int) = send { it.tap(x, y, contact) }
+    private val display = com.ma9.host.capture.PrimaryDisplayReader(appContext)
 
-    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) =
-        send(durationMs.coerceIn(30, 3000) + 550L) { it.swipe(x1, y1, x2, y2, durationMs, contact) }
+    override fun tap(x: Int, y: Int, contact: Int): Boolean {
+        val epoch = EmergencyStopBus.captureEpoch()
+        val screen = display.readResolvedGeometryOrFallback()
+        if (x !in 0 until screen.displayWidth || y !in 0 until screen.displayHeight) return false
+        val safeY = SwipeGeometry.tapY(screen.displayHeight, y)
+        return send(epoch = epoch) { it.tap(x, safeY, contact) }
+    }
 
-    override fun touchDown(x: Int, y: Int, contact: Int) = send { it.touchDown(x, y, contact) }
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int): Boolean {
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (SwipeGeometry.pullsShade(display.readResolvedGeometryOrFallback().displayHeight, y1, y2)) return false
+        return send(durationMs.coerceIn(30, 3000) + 550L, epoch) { it.swipe(x1, y1, x2, y2, durationMs, contact) }
+    }
+
+    override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
+        val bound = session.get() ?: return false
+        bound.holds.add(contact)
+        return send { it === bound.remote && it.touchDown(x, y, contact) }.also { if (!it) bound.holds.remove(contact) }
+    }
 
     override fun touchMove(x: Int, y: Int, contact: Int) = send { it.touchMove(x, y, contact) }
 
     override fun touchUp(contact: Int): Boolean {
         val bound = session.get() ?: return false
-        return ipc(bound, false) { it.touchUp(contact) }
+        return ipc(bound, false) { it.touchUp(contact) }.also { bound.holds.remove(contact) }
     }
 
     override fun releaseAll() {
         val bound = session.get() ?: return
         ipc(bound, Unit) { it.releaseAll() }
+        bound.holds.clear()
     }
 }

@@ -9,6 +9,8 @@ internal class HumanRouteGestureSampler(
     private val startedAt: Long,
     private val emit: (LightweightRouteRecorder.RecordedStep) -> Unit,
 ) {
+    data class Canvas(val width: Int, val height: Int, val activeLeft: Int, val activeRight: Int)
+
     /** Rotate raw coordinates clockwise into landscape BEFORE applying logical safe insets.
      * Android monitor events already use display coordinates, so normally use zero degrees.
      */
@@ -20,6 +22,7 @@ internal class HumanRouteGestureSampler(
         val rotation: Int = 0,
         val top: Int = 0,
         val bottom: Int = 0,
+        val canvas: Canvas? = null,
     ) {
         private val w = if (rotation % 180 == 0) width else height
         private val h = if (rotation % 180 == 0) height else width
@@ -39,6 +42,20 @@ internal class HumanRouteGestureSampler(
             }
             if (u < left || u >= w - right || v < top || v >= h - bottom) return null
             return (u - left).toDouble() / (w - left - right) to (v - top).toDouble() / (h - top - bottom)
+        }
+
+        // Invert ViewportLayout's center anchors. Insets filter touches, never scale the game.
+        fun tap(x: Double, y: Double): Pair<Int, Int>? {
+            val u = x * (w - left - right) + left
+            val v = y * (h - top - bottom) + top
+            val scale = maxOf(1280.0 / w, 720.0 / h)
+            val cx = if (canvas == null) (u - (w + left - right) / 2.0) * scale
+                else u * canvas.width / w - (canvas.activeLeft + canvas.activeRight) / 2.0
+            val cy = if (canvas == null) (v - (h + top - bottom) / 2.0) * scale
+                else v * canvas.height / h - canvas.height / 2.0
+            val tx = (640 + cx).roundToInt()
+            val ty = (360 + cy).roundToInt()
+            return if (tx in 0..1279 && ty in 0..719) tx to ty else null
         }
     }
 
@@ -118,7 +135,7 @@ internal class HumanRouteGestureSampler(
             down.y >= .55 && down.x >= .67 -> Button.NITRO
             else -> {
                 if (duration < 220 && down.x in 0.22..0.78 && down.y in 0.08..0.50) {
-                    save(down, "tap", target = (down.x * 1280).roundToInt() to (down.y * 720).roundToInt())
+                    viewport.tap(down.x, down.y)?.let { save(down, "tap", target = it) }
                 }
                 return
             }

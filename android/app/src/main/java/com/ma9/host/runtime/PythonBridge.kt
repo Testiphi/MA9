@@ -8,6 +8,7 @@ import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.DualInputRouter
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.SwipeGeometry
 import com.ma9.host.ocr.RapidOcrEngine
 import org.json.JSONObject
 
@@ -24,6 +25,24 @@ internal fun bridgeInputReady(requiresInput: Boolean, connected: () -> Boolean):
     return when (EmergencyStopBus.currentState()) {
         HostRunState.RUNNING, HostRunState.PAUSED -> !EmergencyStopBus.isStopping()
         else -> false
+    }
+}
+
+/** A single unreadable digit or a late frame must not end a human recording. */
+internal class HumanFinish {
+    var lastHud = 0L
+        private set
+    private var progress = 0
+    private var missingSince: Long? = null
+
+    fun reached(value: Int, alive: Boolean, now: Long): Boolean {
+        if (value in 0..100) {
+            progress = value
+            lastHud = now
+        }
+        missingSince = if (alive || value >= 0) null else missingSince ?: now
+        return progress == 100 || progress == 99 && now - lastHud < 6000 &&
+            missingSince?.let { now - it >= 700 } == true
     }
 }
 
@@ -61,6 +80,8 @@ class PythonBridge(
     private val raceInFlightChanged: (Boolean) -> Unit = {},
     private val onRaceStart: (String, String) -> Unit = { _, _ -> },
     private val onRaceAction: (Int, String, Int) -> Unit = { _, _, _ -> },
+    private val hudProgress: (Int) -> Unit = {},
+    private val observing: Boolean = false,
     private val onLogMessage: (String) -> Unit,
 ) {
     /**
@@ -72,6 +93,9 @@ class PythonBridge(
 
         private var captureEpoch = -1L
         private var inputGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
+        private var hud: com.chaquo.python.PyObject? = null
+        private var nextRead = 0L
+        private var racing = false
 
         fun captureFrameMeta() = takeFrame(FRAME_TIMEOUT_MS)
         fun capturePageFrameMeta() = takeFrame(PAGE_FRAME_TIMEOUT_MS)
@@ -94,6 +118,8 @@ class PythonBridge(
                 val bannerAtRequest = actionBannerBoundsProvider()
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
+                } catch (_: ScreenCaptureManager.FreshFrameTimeout) {
+                    continue // Only retry fresh frame requests. No input or cached frame is replayed.
                 } catch (err: IllegalStateException) {
                     if (!EmergencyStopBus.isStopping() && !EmergencyStopBus.inputStillCurrent(epoch)) {
                         continue
@@ -107,13 +133,22 @@ class PythonBridge(
                 )
                 val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                     captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
-                val banner = actionBannerBoundsProvider() ?: bannerAtRequest
-                val mask = banner?.let {
-                    captureManager.scaleRectToCapture(
-                        bannerDisplayRect(it), cw = frame.width, ch = frame.height,
-                    )
+                var pixels = frame.rgbaBytes
+                for (bounds in listOfNotNull(bannerAtRequest, actionBannerBoundsProvider()).distinctBy { it.toList() }) {
+                    val mask = captureManager.scaleRectToCapture(bannerDisplayRect(bounds), cw = frame.width, ch = frame.height)
+                    pixels = maskActionBanner(frame.copy(rgbaBytes = pixels), mask)
                 }
-                lastRgbaBytes = maskActionBanner(frame, mask)
+                lastRgbaBytes = pixels
+                val now = android.os.SystemClock.uptimeMillis()
+                if (racing && now >= nextRead) {
+                    nextRead = now + 150
+                    runCatching {
+                        val reader = hud ?: Python.getInstance().getModule("ma9_companion")
+                            .callAttr("Hud", sandbox.bundleRoot.absolutePath).also { hud = it }
+                        val progress = reader.callAttr("progress", pixels, meta, now).toInt()
+                        if (progress in 0..100) hudProgress(progress)
+                    }.onFailure { nextRead = now + 3000 }
+                }
                 inputGeometry = captureManager.frameGeometry
                 captureEpoch = epoch
                 return if (overlay == null) meta else meta + overlay
@@ -151,6 +186,7 @@ class PythonBridge(
         }
 
         private fun mayInput(): Boolean {
+            if (observing) return false
             if (requiresInput && waitIfPausedOrStopping()) return false
             if (requiresInput && !isRequiredInputReady()) return false
             return inputGeometry != null && inputGeometry == captureManager.frameGeometry &&
@@ -166,12 +202,18 @@ class PythonBridge(
 
         fun inspectCurrentGame(): String = gameGate.inspectCurrentGame(boundGame)
 
+        // Park if suspension raced the dispatch. Return only the original verdict, never resend.
+        private fun Boolean.afterDispatch(): Boolean {
+            if (EmergencyStopBus.isWaitingForInput() && waitIfPausedOrStopping()) return false
+            return this
+        }
+
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (inputGeometry?.containsInput(x, y) != true) return false
             val backend = frameBackend() ?: return false
             val dx = captureManager.scaleXToDisplay(x)
             val dy = captureManager.scaleYToDisplay(y)
-            return backend.tap(dx, dy, contact)
+            return backend.tap(dx, SwipeGeometry.tapY(captureManager.displayHeight, dy), contact).afterDispatch()
         }
 
         fun swipe(
@@ -184,11 +226,13 @@ class PythonBridge(
         ): Boolean {
             if (inputGeometry?.containsInput(x1, y1) != true || inputGeometry?.containsInput(x2, y2) != true) return false
             val backend = frameBackend() ?: return false
+            if (SwipeGeometry.pullsShade(captureManager.captureHeight, y1, y2)) return false
             val dx1 = captureManager.scaleXToDisplay(x1)
             val dy1 = captureManager.scaleYToDisplay(y1)
             val dx2 = captureManager.scaleXToDisplay(x2)
             val dy2 = captureManager.scaleYToDisplay(y2)
-            return backend.swipe(dx1, dy1, dx2, dy2, durationMs, contact)
+            if (SwipeGeometry.pullsShade(captureManager.displayHeight, dy1, dy2)) return false
+            return backend.swipe(dx1, dy1, dx2, dy2, durationMs, contact).afterDispatch()
         }
 
         fun touchDown(x: Int, y: Int, contact: Int): Boolean {
@@ -198,7 +242,7 @@ class PythonBridge(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
                 contact,
-            )
+            ).afterDispatch()
         }
 
         fun touchMove(x: Int, y: Int, contact: Int): Boolean {
@@ -208,10 +252,10 @@ class PythonBridge(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
                 contact,
-            )
+            ).afterDispatch()
         }
 
-        fun touchUp(contact: Int): Boolean = inputBackend.touchUp(contact)
+        fun touchUp(contact: Int): Boolean = !observing && inputBackend.touchUp(contact)
 
         fun isStopping(): Boolean = EmergencyStopBus.isStopping()
 
@@ -234,7 +278,11 @@ class PythonBridge(
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
 
-        fun onRaceInFlight(inFlight: Boolean) = raceInFlightChanged(inFlight)
+        fun onRaceInFlight(inFlight: Boolean) {
+            if (!inFlight) hud = null
+            racing = inFlight
+            raceInFlightChanged(inFlight)
+        }
 
         fun onRaceStart(city: String, track: String) {
             onRaceInFlight(true)
@@ -253,6 +301,63 @@ class PythonBridge(
         fun getSafeInsetRight(): Int = captureManager.safeInsetRight720p
 
         fun setOverlayStealth(stealth: Boolean) = overlayStealthSetter(stealth)
+    }
+
+    internal fun recordHuman(recorder: LightweightRouteRecorder, channel: LightweightRouteRecorder.HumanInput): JSONObject {
+        check(observing)
+        val callbacks = KotlinHostCallbacks()
+        val session = Python.getInstance().getModule("ma9_companion").callAttr("Companion",
+            sandbox.bundleRoot.absolutePath, sandbox.dataRoot.absolutePath, callbacks)
+        val clock = android.os.SystemClock::uptimeMillis
+        val deadline = clock() + 300_000L
+        var start = 0L
+        val finish = HumanFinish()
+        var geometry = captureManager.frameGeometry
+        try {
+            while (!EmergencyStopBus.isStopping() && clock() < deadline) {
+                val meta = callbacks.captureFrameMeta()
+                val now = clock()
+                val sample = JSONObject(session.callAttr("observe", callbacks.takeLastRgbaBytes(), meta, now).toString())
+                val p = sample.getInt("progress")
+                if (start == 0L) {
+                    if (p !in 0..10) { Thread.sleep(60); continue }
+                    val city = sample.getString("city")
+                    val track = sample.getString("track")
+                    geometry = captureManager.frameGeometry
+                    val width = captureManager.displayWidth
+                    check((inputBackend as DualInputRouter).shizuku.let {
+                        (it as? com.ma9.host.input.ShizukuInputBackend)?.recoveryWindow(EmergencyStopBus.captureEpoch()) == boundGame
+                    })
+                    // Freeze the engine's actual pillarbox span once, on the first accepted HUD frame.
+                    val frame = session.callAttr("frame", callbacks.takeLastRgbaBytes(), meta)
+                    val layout = Python.getInstance().getModule("ma9_agent.viewport").callAttr("layout_of_frame", frame)
+                    fun field(name: String) = checkNotNull(layout.get(name)).toInt()
+                    val canvas = HumanRouteGestureSampler.Canvas(field("canvas_width"), field("canvas_height"),
+                        field("active_left"), field("active_right"))
+                    val view = HumanRouteGestureSampler.Viewport(width, captureManager.displayHeight,
+                        (canvas.activeLeft + field("safe_inset_left")) * width / canvas.width,
+                        (canvas.width - canvas.activeRight + field("safe_inset_right")) * width / canvas.width,
+                        canvas = canvas)
+                    check(recorder.startHuman(city, track, view, p, channel))
+                    start = now
+                    raceInFlightChanged(true)
+                    onRaceStart(city, track)
+                }
+                check(geometry == captureManager.frameGeometry && recorder.onHudProgress(p, now))
+                if (p in 0..100) hudProgress(p)
+                if (finish.reached(p, sample.getBoolean("alive"), now)) {
+                    val (city, track) = recorder.currentTrack()
+                    val ms = finish.lastHud - start
+                    raceInFlightChanged(false)
+                    check(recorder.stop().isNotEmpty() && !EmergencyStopBus.isStopping())
+                    return encodeRecordedRouteShare(city, track, recorder.toEventsJson(), notes = "HUD 用时 ${ms}ms")
+                        .put("title", "$city · $track  ${ms / 1000.0} 秒（HUD 计时）")
+                }
+                check(now - finish.lastHud < 6000)
+                Thread.sleep(40)
+            }
+            error("未确认冲线")
+        } finally { recorder.stop() }
     }
 
     fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: com.chaquo.python.PyObject? = null): JSONObject {
@@ -300,6 +405,23 @@ class PythonBridge(
         }
 
         private fun extModule() = Python.getInstance().getModule("ma9_agent.android_host_ext")
+        internal fun routes(context: android.content.Context, op: String, row: JSONObject, delta: Int,
+                            done: (JSONObject) -> Unit) {
+            configIo.execute {
+                done(runCatching {
+                    if (op !in setOf("list_route_overrides", "export_route_override") &&
+                        com.ma9.host.service.Ma9ForegroundService.isTaskRunning)
+                        return@runCatching JSONObject().put("message_zh", "请先停止任务再修改路线")
+                    val dirs = AssetBundleExtractor(context).ensurePrepared()
+                    val bundle = dirs.bundleRoot.absolutePath
+                    val data = dirs.dataRoot.absolutePath
+                    if (op == "import") importRouteShareCode(bundle, data, row.getString("code"))
+                    else if (op == "reset") resetRouteShare(data)
+                    else JSONObject(Python.getInstance().getModule("ma9_companion").callAttr(
+                        "manage", bundle, data, op, row.toString(), delta).toString())
+                }.getOrElse { JSONObject().put("message_zh", "当前版本无法操作该路线，请刷新列表或更新应用") })
+            }
+        }
         private val configIo by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
         fun experienceMode(config: OverlayConfigStore, root: String, mode: String?, done: (String?) -> Unit) {

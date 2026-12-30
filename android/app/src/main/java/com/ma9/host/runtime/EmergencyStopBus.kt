@@ -194,11 +194,18 @@ object EmergencyStopBus {
         setState(HostRunState.STOPPED, reason)
     }
 
-    fun pause(reason: String = "user_pause"): Boolean {
+    @Volatile internal var pauseReason: String? = null
+        private set
+
+    fun pause(reason: String = "user_pause"): Boolean = pauseIfCurrent(reason, null)
+
+    internal fun pauseIfCurrent(reason: String, epoch: Long?): Boolean {
         val transitioned = synchronized(pauseLock) {
-            if (stopping.get() || stateRef.get() != HostRunState.RUNNING) {
+            if (stopping.get() || stateRef.get() != HostRunState.RUNNING ||
+                epoch != null && !inputStillCurrent(epoch)) {
                 false
             } else if (paused.compareAndSet(false, true)) {
+                pauseReason = reason
                 inputEpoch.incrementAndGet()
                 startSuspendClockLocked()
                 stateRef.set(HostRunState.PAUSED)

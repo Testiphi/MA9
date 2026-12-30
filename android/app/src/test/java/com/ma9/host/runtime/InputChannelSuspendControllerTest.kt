@@ -73,6 +73,39 @@ class InputChannelSuspendControllerTest {
         assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
     }
 
+    @Test fun blockedGesturesRequireRealRebindEvenWithOtherChannelAvailable() {
+        shizuku.ready = true
+        val epoch = EmergencyStopBus.captureEpoch()
+        controller.accessibilityChanged(true, false)
+        assertTrue(EmergencyStopBus.isWaitingForInput())
+        assertFalse(EmergencyStopBus.inputStillCurrent(epoch))
+        assertEquals(QueueRunPolicy.GESTURES_BLOCKED, controller.waitingPrompt())
+        assertFalse(controller.observeGame(controller.probeGeneration(), "game"))
+        controller.accessibilityChanged(false, true)
+        returnToStableGame()
+        assertTrue(controller.resumeByUser())
+        assertFalse(EmergencyStopBus.inputStillCurrent(epoch))
+    }
+
+    @Test fun blockedTimeoutKeepsExactStopHint() {
+        controller.accessibilityChanged(true, false)
+        nowMs += 60_000
+        controller.evaluateNow()
+        assertTrue(EmergencyStopBus.isStopping())
+        assertEquals(QueueRunPolicy.GESTURES_BLOCKED, QueueRunPolicy.stopHint(EmergencyStopBus.lastReason!!))
+    }
+
+    @Test fun losingProjectionInvalidatesEarlierFocusRecoveryConsent() {
+        controller.suspendForRecovery("game_focus_lost")
+        assertEquals(InputChannelSuspendController.GAME_LOST, controller.waitingPrompt())
+        assertTrue(a11y.releases.isNotEmpty())
+        returnToStableGame()
+        controller.suspendForRecovery("projection_revoked")
+        assertFalse(controller.resumeByUser())
+        returnToStableGame()
+        assertTrue(controller.resumeByUser())
+    }
+
     private fun returnToStableGame() {
         assertFalse(controller.resumeByUser())
         assertFalse(controller.observeGame(controller.probeGeneration(), "game"))

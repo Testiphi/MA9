@@ -15,6 +15,12 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
         private val processWindow = ConflictWindow()
         private val skipJoin = Regex("。+\\s*，跳过")
         const val CAPTURE_STALE = "屏幕画面暂停后未及时刷新，请直接点击重新开始继续运行"
+        const val HIDDEN = "已暂停，投屏应用不可见。请切回游戏后点继续，或停止后重新授权整个屏幕"
+        const val BLACK = "已暂停，录屏一直是黑屏。请检查系统录屏限制，停止后重新授权整个屏幕"
+
+        fun capturePauseHint(state: HostRunState): String? =
+            EmergencyStopBus.pauseReason?.takeIf { state == HostRunState.PAUSED &&
+                EmergencyStopBus.isPaused() && (it == HIDDEN || it == BLACK) }
         private val technical = Regex(
             """(?i)traceback|exception|stacktrace|error\b|caused by:|unknown source|native method|\.(?:py|java|kt)\b|""" +
                 """\bat\s+[\w.$]+[.(]|\b(?:raise|return|throw|import|File)\s+|[\r\n]|\b[a-z]+_[a-z_]+"""
@@ -29,6 +35,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             else -> raw.replace(skipJoin, "，跳过")
         }
 
+        const val GESTURES_BLOCKED = "系统无障碍手势被系统拦截（常见于后台被省电清理后），请前往系统无障碍设置将 MA9 关闭再重新开启一次"
         const val MULTIPLE_CHANNELS = "检测到多个渠道服，请先点击选择要运行的游戏版本"
         const val LANDSCAPE = "未识别到横屏游戏，请手动打开所选游戏，等大厅横屏后从悬浮窗重新开始"
         const val ACCESSIBILITY_LOST = "请重新开启「MA9 无障碍触控服务」，并将后台省电策略设为「无限制」"
@@ -42,6 +49,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             return when {
                 reason in setOf("multiple_channels", "channel_not_selected", "ambiguous_channel") -> MULTIPLE_CHANNELS
                 reason in setOf("not_landscape", "landscape_required", "game_not_ready", "portrait", "geometry_changed") -> LANDSCAPE
+                reason == InputChannelSuspendController.REASON_BLOCKED -> GESTURES_BLOCKED
                 reason in setOf("accessibility_interrupted", "accessibility_disconnected") -> ACCESSIBILITY_LOST
                 reason in setOf("input_channel_disconnected", "input_channel_timeout", "shizuku_required") ->
                     if (accessibility) ACCESSIBILITY_LOST else "触控连接已断开，请回到 MA9 检查所选触控服务，并将电池策略设为无限制后再试"

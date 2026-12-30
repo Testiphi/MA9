@@ -466,8 +466,16 @@
                     android:paddingHorizontal="4dp"
                     android:textSize="12sp" />
             </LinearLayout>
-
-            <LinearLayout
+            <TextView android:id="@+id/ruleSourceInfo" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textSize="12sp"
+                android:text="已内置官方主备规则源，无需配置即可一键更新" />
+            <Button android:id="@+id/routeManager" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="36dp" android:textSize="12sp"
+                android:text="粘贴路线码 / 已覆盖地图" />
+            <Button android:id="@+id/mirrorToggle" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="36dp" android:textSize="12sp"
+                android:text="自定义镜像源 ▾" />
+            <LinearLayout android:id="@+id/mirrorOptions" android:visibility="gone"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
