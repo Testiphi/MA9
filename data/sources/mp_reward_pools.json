@@ -9,15 +9,51 @@
       "title": "青铜（600多通x5 / 1000一般x2）",
       "note": "9选1 · 按点选先后排优先级，未命中取最左非红币",
       "candidates": [
-        { "id": "car_a6143c5995d3b2e0", "grade": "D", "label": "5N · Hyundai IONIQ 5 N" },
-        { "id": "car_24a32788f68aa71c", "grade": "C", "label": "大众电R · Volkswagen Electric R" },
-        { "id": "car_dbe1a32232c5662e", "grade": "D", "label": "Porsche 911 Carrera RS 3.8" },
-        { "id": "car_ccf866ad3aa40ce0", "grade": "D", "label": "Alfa Romeo Giulia GTAm" },
-        { "id": "car_5531a43a5f8c457d", "grade": "D", "label": "Ginetta G60" },
-        { "id": "car_a48957c910f5fc20", "grade": "D", "label": "老康 · Countach 25th Anniversary" },
-        { "id": "car_dcbbdc3cb2879753", "grade": "D", "label": "Lotus Emeya" },
-        { "id": "car_a760f869f6647a05", "grade": "D", "label": "BMW i8 Roadster" },
-        { "id": "car_bf0b9d4a4fcaaaa0", "grade": "D", "label": "Praga R1" }
+        {
+          "id": "car_a6143c5995d3b2e0",
+          "grade": "D",
+          "label": "5N · Hyundai IONIQ 5 N"
+        },
+        {
+          "id": "car_24a32788f68aa71c",
+          "grade": "C",
+          "label": "大众电R · Volkswagen Electric R"
+        },
+        {
+          "id": "car_dbe1a32232c5662e",
+          "grade": "D",
+          "label": "Porsche 911 Carrera RS 3.8"
+        },
+        {
+          "id": "car_ccf866ad3aa40ce0",
+          "grade": "D",
+          "label": "Alfa Romeo Giulia GTAm"
+        },
+        {
+          "id": "car_5531a43a5f8c457d",
+          "grade": "D",
+          "label": "Ginetta G60"
+        },
+        {
+          "id": "car_a48957c910f5fc20",
+          "grade": "D",
+          "label": "老康 · Countach 25th Anniversary"
+        },
+        {
+          "id": "car_dcbbdc3cb2879753",
+          "grade": "D",
+          "label": "Lotus Emeya"
+        },
+        {
+          "id": "car_a760f869f6647a05",
+          "grade": "D",
+          "label": "BMW i8 Roadster"
+        },
+        {
+          "id": "car_bf0b9d4a4fcaaaa0",
+          "grade": "D",
+          "label": "Praga R1"
+        }
       ]
     },
     {
@@ -26,15 +62,51 @@
       "title": "白银（3000多通x5 / 3400一般x2）",
       "note": "9选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_b84f67304ca6f417", "grade": "C", "label": "TVR Sagaris" },
-        { "id": "car_a7d384252b459c0b", "grade": "C", "label": "阿拉什 · Arash AF10" },
-        { "id": "car_ccd993e27ee1a552", "grade": "C", "label": "MK500 · Bolwell MK X Nagari 500" },
-        { "id": "car_d34446b5976d56ac", "grade": "C", "label": "370霓虹 · 370Z Nismo Neon Edition" },
-        { "id": "car_43d90ca64817fea4", "grade": "C", "label": "Ferrari Monza SP1" },
-        { "id": "car_96256205c3b3ceb2", "grade": "B", "label": "Bentley Mulliner Bacalar" },
-        { "id": "car_c39dcfe35e357633", "grade": "C", "label": "911 50周年 · 911 50 Years Design" },
-        { "id": "car_9a2a3be9e7c943c0", "grade": "C", "label": "赛麟S1 · Saleen S1" },
-        { "id": "car_97c8145ad087e21a", "grade": "C", "label": "拖拉机 · Donkervoort D8 GTO" }
+        {
+          "id": "car_b84f67304ca6f417",
+          "grade": "C",
+          "label": "TVR Sagaris"
+        },
+        {
+          "id": "car_a7d384252b459c0b",
+          "grade": "C",
+          "label": "阿拉什 · Arash AF10"
+        },
+        {
+          "id": "car_ccd993e27ee1a552",
+          "grade": "C",
+          "label": "MK500 · Bolwell MK X Nagari 500"
+        },
+        {
+          "id": "car_d34446b5976d56ac",
+          "grade": "C",
+          "label": "370霓虹 · 370Z Nismo Neon Edition"
+        },
+        {
+          "id": "car_43d90ca64817fea4",
+          "grade": "C",
+          "label": "Ferrari Monza SP1"
+        },
+        {
+          "id": "car_96256205c3b3ceb2",
+          "grade": "B",
+          "label": "Bentley Mulliner Bacalar"
+        },
+        {
+          "id": "car_c39dcfe35e357633",
+          "grade": "C",
+          "label": "911 50周年 · 911 50 Years Design"
+        },
+        {
+          "id": "car_9a2a3be9e7c943c0",
+          "grade": "C",
+          "label": "赛麟S1 · Saleen S1"
+        },
+        {
+          "id": "car_97c8145ad087e21a",
+          "grade": "C",
+          "label": "拖拉机 · Donkervoort D8 GTO"
+        }
       ]
     },
     {
@@ -43,15 +115,51 @@
       "title": "黄金（5700多通x5 / 6100一般x2）",
       "note": "9选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_3ac6edf946988969", "grade": "C", "label": "DSP · DS E-Tense Performance" },
-        { "id": "car_c988205036ccc194", "grade": "C", "label": "Mercedes-Benz CLK-GTR" },
-        { "id": "car_e1b70e78547eac9c", "grade": "C", "label": "Maserati MC12" },
-        { "id": "car_74f3f22ec1316ed4", "grade": "C", "label": "Toyota GR Supra 2023" },
-        { "id": "car_09d38baa2cf18a02", "grade": "C", "label": "薄荷马 · Praga Bohema" },
-        { "id": "car_372f52f3adcedcc3", "grade": "B", "label": "Acura NSX GT3 EVO" },
-        { "id": "car_20330b61a38c076d", "grade": "C", "label": "Porsche 911 GT3 R Rennsport" },
-        { "id": "car_a578bd2790839920", "grade": "C", "label": "地狱猫 · Charger SRT Hellcat Redeye" },
-        { "id": "car_d711970ead8502df", "grade": "B", "label": "迈凯伦GT · McLaren GT" }
+        {
+          "id": "car_3ac6edf946988969",
+          "grade": "C",
+          "label": "DSP · DS E-Tense Performance"
+        },
+        {
+          "id": "car_c988205036ccc194",
+          "grade": "C",
+          "label": "Mercedes-Benz CLK-GTR"
+        },
+        {
+          "id": "car_e1b70e78547eac9c",
+          "grade": "C",
+          "label": "Maserati MC12"
+        },
+        {
+          "id": "car_74f3f22ec1316ed4",
+          "grade": "C",
+          "label": "Toyota GR Supra 2023"
+        },
+        {
+          "id": "car_09d38baa2cf18a02",
+          "grade": "C",
+          "label": "薄荷马 · Praga Bohema"
+        },
+        {
+          "id": "car_372f52f3adcedcc3",
+          "grade": "B",
+          "label": "Acura NSX GT3 EVO"
+        },
+        {
+          "id": "car_20330b61a38c076d",
+          "grade": "C",
+          "label": "Porsche 911 GT3 R Rennsport"
+        },
+        {
+          "id": "car_a578bd2790839920",
+          "grade": "C",
+          "label": "地狱猫 · Charger SRT Hellcat Redeye"
+        },
+        {
+          "id": "car_d711970ead8502df",
+          "grade": "B",
+          "label": "迈凯伦GT · McLaren GT"
+        }
       ]
     },
     {
@@ -60,15 +168,51 @@
       "title": "白金（8200多通x5 / 8700一般x2）",
       "note": "9选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_88e9c3510dce44f2", "grade": "B", "label": "无敌牛 · Lamborghini Invencible" },
-        { "id": "car_b71cb9e56fecf867", "grade": "B", "label": "Aston Martin DBS Superleggera" },
-        { "id": "car_7191f6ac69057f7b", "grade": "A", "label": "恩佐 · Ferrari Enzo Ferrari" },
-        { "id": "car_e068f26ec8fe04f2", "grade": "B", "label": "BMW M4 GT3" },
-        { "id": "car_c4e4f1b6bcf364a9", "grade": "B", "label": "McLaren 750S Coupe" },
-        { "id": "car_41dd3635c44ba9a3", "grade": "B", "label": "FE Gen2 · Formula E Gen 2" },
-        { "id": "car_a0857066300dfdb4", "grade": "A", "label": "卡雷拉 · Porsche Carrera GT" },
-        { "id": "car_a1fd73b9152ce743", "grade": "B", "label": "McLaren 765LT" },
-        { "id": "car_d93ff8b578890057", "grade": "B", "label": "雷文顿 · Lamborghini Reventon" }
+        {
+          "id": "car_88e9c3510dce44f2",
+          "grade": "B",
+          "label": "无敌牛 · Lamborghini Invencible"
+        },
+        {
+          "id": "car_b71cb9e56fecf867",
+          "grade": "B",
+          "label": "Aston Martin DBS Superleggera"
+        },
+        {
+          "id": "car_7191f6ac69057f7b",
+          "grade": "A",
+          "label": "恩佐 · Ferrari Enzo Ferrari"
+        },
+        {
+          "id": "car_e068f26ec8fe04f2",
+          "grade": "B",
+          "label": "BMW M4 GT3"
+        },
+        {
+          "id": "car_c4e4f1b6bcf364a9",
+          "grade": "B",
+          "label": "McLaren 750S Coupe"
+        },
+        {
+          "id": "car_41dd3635c44ba9a3",
+          "grade": "B",
+          "label": "FE Gen2 · Formula E Gen 2"
+        },
+        {
+          "id": "car_a0857066300dfdb4",
+          "grade": "A",
+          "label": "卡雷拉 · Porsche Carrera GT"
+        },
+        {
+          "id": "car_a1fd73b9152ce743",
+          "grade": "B",
+          "label": "McLaren 765LT"
+        },
+        {
+          "id": "car_d93ff8b578890057",
+          "grade": "B",
+          "label": "雷文顿 · Lamborghini Reventon"
+        }
       ]
     },
     {
@@ -77,13 +221,41 @@
       "title": "翡翠（11000多通x4 / 11500一般x1）",
       "note": "7选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_58aeacdaa5d23e1c", "grade": "B", "label": "r牛 · Lamborghini Revuelto" },
-        { "id": "car_ce2ea65889e867bc", "grade": "A", "label": "Lamborghini Aventador SVJ Roadster" },
-        { "id": "car_5de158f4a1ce8f68", "grade": "B", "label": "菠萝EVO · Apollo EVO" },
-        { "id": "car_b58e9ec6f5c043ee", "grade": "B", "label": "辣条 · McLaren 600LT Spider" },
-        { "id": "car_7bd3991c75f92a35", "grade": "A", "label": "塞纳GTR · McLaren Senna GTR" },
-        { "id": "car_074ac4fc61a292c8", "grade": "B", "label": "SGT · McLaren Solus GT" },
-        { "id": "car_21776566af640c4b", "grade": "A", "label": "Pagani Huayra R" }
+        {
+          "id": "car_58aeacdaa5d23e1c",
+          "grade": "B",
+          "label": "r牛 · Lamborghini Revuelto"
+        },
+        {
+          "id": "car_ce2ea65889e867bc",
+          "grade": "A",
+          "label": "Lamborghini Aventador SVJ Roadster"
+        },
+        {
+          "id": "car_5de158f4a1ce8f68",
+          "grade": "B",
+          "label": "菠萝EVO · Apollo EVO"
+        },
+        {
+          "id": "car_b58e9ec6f5c043ee",
+          "grade": "B",
+          "label": "辣条 · McLaren 600LT Spider"
+        },
+        {
+          "id": "car_7bd3991c75f92a35",
+          "grade": "A",
+          "label": "塞纳GTR · McLaren Senna GTR"
+        },
+        {
+          "id": "car_074ac4fc61a292c8",
+          "grade": "B",
+          "label": "SGT · McLaren Solus GT"
+        },
+        {
+          "id": "car_21776566af640c4b",
+          "grade": "A",
+          "label": "Pagani Huayra R"
+        }
       ]
     },
     {
@@ -92,13 +264,41 @@
       "title": "钻石（14800多通x4 / 15800一般x1）",
       "note": "7选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_9aafc88500697523", "grade": "A", "label": "t牛 · Lamborghini Temerario" },
-        { "id": "car_3e780fbcb818eaa2", "grade": "A", "label": "9X8 · Peugeot 9X8" },
-        { "id": "car_829cec65229a2380", "grade": "A", "label": "Ferrari SF90 XX Stradale" },
-        { "id": "car_c6d1d48cfc0b052a", "grade": "A", "label": "雷克萨斯 · Lexus Electrified Sport" },
-        { "id": "car_f177611972a2d6ef", "grade": "A", "label": "Aston Martin DBS GT Zagato" },
-        { "id": "car_40d323b554a1db89", "grade": "A", "label": "霓虹GTR · Nissan GT-R Neon" },
-        { "id": "car_00bbb8ac1279e6f9", "grade": "A", "label": "FE3 · Formula E Gen 3 EVO" }
+        {
+          "id": "car_9aafc88500697523",
+          "grade": "A",
+          "label": "t牛 · Lamborghini Temerario"
+        },
+        {
+          "id": "car_3e780fbcb818eaa2",
+          "grade": "A",
+          "label": "9X8 · Peugeot 9X8"
+        },
+        {
+          "id": "car_829cec65229a2380",
+          "grade": "A",
+          "label": "Ferrari SF90 XX Stradale"
+        },
+        {
+          "id": "car_c6d1d48cfc0b052a",
+          "grade": "A",
+          "label": "雷克萨斯 · Lexus Electrified Sport"
+        },
+        {
+          "id": "car_f177611972a2d6ef",
+          "grade": "A",
+          "label": "Aston Martin DBS GT Zagato"
+        },
+        {
+          "id": "car_40d323b554a1db89",
+          "grade": "A",
+          "label": "霓虹GTR · Nissan GT-R Neon"
+        },
+        {
+          "id": "car_00bbb8ac1279e6f9",
+          "grade": "A",
+          "label": "FE3 · Formula E Gen 3 EVO"
+        }
       ]
     },
     {
@@ -107,13 +307,41 @@
       "title": "精英（20100多通x3 / 21100一般x1）",
       "note": "7选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_bd541d9c84d7e8f7", "grade": "S", "label": "萨林S7 · Saleen S7 Twin Turbo" },
-        { "id": "car_3b75318a98b3b995", "grade": "S", "label": "女武神 · Aston Martin Valkyrie" },
-        { "id": "car_1905c4e39790cf72", "grade": "S", "label": "Nio EP9" },
-        { "id": "car_11472e1b5db2fc8d", "grade": "S", "label": "自燃 · Zenvo TS1 GT Anniversary" },
-        { "id": "car_fbb98b4b8174c394", "grade": "S", "label": "塞纳 · McLaren Senna" },
-        { "id": "car_55ab94f7ae4479db", "grade": "S", "label": "康塔什 · Countach LPI 800-4" },
-        { "id": "car_70f43e28c4fa312c", "grade": "S", "label": "秋王 · Pininfarina Battista" }
+        {
+          "id": "car_bd541d9c84d7e8f7",
+          "grade": "S",
+          "label": "萨林S7 · Saleen S7 Twin Turbo"
+        },
+        {
+          "id": "car_3b75318a98b3b995",
+          "grade": "S",
+          "label": "女武神 · Aston Martin Valkyrie"
+        },
+        {
+          "id": "car_1905c4e39790cf72",
+          "grade": "S",
+          "label": "Nio EP9"
+        },
+        {
+          "id": "car_11472e1b5db2fc8d",
+          "grade": "S",
+          "label": "自燃 · Zenvo TS1 GT Anniversary"
+        },
+        {
+          "id": "car_fbb98b4b8174c394",
+          "grade": "S",
+          "label": "塞纳 · McLaren Senna"
+        },
+        {
+          "id": "car_55ab94f7ae4479db",
+          "grade": "S",
+          "label": "康塔什 · Countach LPI 800-4"
+        },
+        {
+          "id": "car_70f43e28c4fa312c",
+          "grade": "S",
+          "label": "秋王 · Pininfarina Battista"
+        }
       ]
     },
     {
@@ -122,12 +350,36 @@
       "title": "宗师（25400多通x2 / 26400一般x1）",
       "note": "6选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_068474e594e61e0f", "grade": "S", "label": "冬王 · Deus Vayanne" },
-        { "id": "car_628c16fe747a6d90", "grade": "S", "label": "统治 · Koenigsegg Regera" },
-        { "id": "car_122f3a92144abe39", "grade": "S", "label": "鞋拔子 · BXR Bailey Blade GT1" },
-        { "id": "car_35db1d5afe1a9a93", "grade": "S", "label": "猫头鹰 · Aspark Owl" },
-        { "id": "car_ec36cac9bb5262e4", "grade": "S", "label": "老蜥蜴 · SSC Ultimate Aero TT" },
-        { "id": "car_274a1696929910e2", "grade": "S", "label": "杰弟 · Koenigsegg Gemera" }
+        {
+          "id": "car_068474e594e61e0f",
+          "grade": "S",
+          "label": "冬王 · Deus Vayanne"
+        },
+        {
+          "id": "car_628c16fe747a6d90",
+          "grade": "S",
+          "label": "统治 · Koenigsegg Regera"
+        },
+        {
+          "id": "car_122f3a92144abe39",
+          "grade": "S",
+          "label": "鞋拔子 · BXR Bailey Blade GT1"
+        },
+        {
+          "id": "car_35db1d5afe1a9a93",
+          "grade": "S",
+          "label": "猫头鹰 · Aspark Owl"
+        },
+        {
+          "id": "car_ec36cac9bb5262e4",
+          "grade": "S",
+          "label": "老蜥蜴 · SSC Ultimate Aero TT"
+        },
+        {
+          "id": "car_274a1696929910e2",
+          "grade": "S",
+          "label": "杰弟 · Koenigsegg Gemera"
+        }
       ]
     },
     {
@@ -136,12 +388,36 @@
       "title": "传奇（30700多通x2 / 31700一般x1）",
       "note": "6选1 · 按点选先后排优先级",
       "candidates": [
-        { "id": "car_322998669997b09d", "grade": "S", "label": "21C · Czinger 21C" },
-        { "id": "car_2d01b07aa756240e", "grade": "S", "label": "极光 · Zenvo Aurora Tur" },
-        { "id": "car_0cc6e978d0dff6d0", "grade": "S", "label": "大蜥蜴 · SSC Tuatara" },
-        { "id": "car_f821b6ff3c1e14ff", "grade": "S", "label": "大超 · Raesr Tartarus" },
-        { "id": "car_64f7bfa3b924ffa8", "grade": "S", "label": "冰山 · Icona Vulcano Spyder" },
-        { "id": "car_19838220895c9666", "grade": "S", "label": "ARS · Koenigsegg Agera RS" }
+        {
+          "id": "car_322998669997b09d",
+          "grade": "S",
+          "label": "21C · Czinger 21C"
+        },
+        {
+          "id": "car_2d01b07aa756240e",
+          "grade": "S",
+          "label": "极光 · Zenvo Aurora Tur"
+        },
+        {
+          "id": "car_0cc6e978d0dff6d0",
+          "grade": "S",
+          "label": "大蜥蜴 · SSC Tuatara"
+        },
+        {
+          "id": "car_f821b6ff3c1e14ff",
+          "grade": "S",
+          "label": "大超 · Raesr Tartarus"
+        },
+        {
+          "id": "car_64f7bfa3b924ffa8",
+          "grade": "S",
+          "label": "冰山 · Icona Vulcano Spyder"
+        },
+        {
+          "id": "car_19838220895c9666",
+          "grade": "S",
+          "label": "ARS · Koenigsegg Agera RS"
+        }
       ]
     },
     {
@@ -150,16 +426,56 @@
       "title": "34,000 多通车贴自选（10选1）",
       "note": "仅 34,000 分多通档为玩家自选（22,100 车贴礼包为随机开包无需自选）",
       "candidates": [
-        { "id": "car_b4dee8fac1ff50af", "grade": "A", "label": "腾风 · Techrules AT96（动画车贴）" },
-        { "id": "car_55b5313f37e42e85", "grade": "A", "label": "超光速 · Raesr Tachyon Speed（动画车贴）" },
-        { "id": "car_7cd3ff2de04b650e", "grade": "A", "label": "英灵殿 · Aston Martin Valhalla Concept Car" },
-        { "id": "car_41dd3635c44ba9a3", "grade": "B", "label": "FE Gen2 · Formula E Gen 2 Asphalt Edition（动画车贴）" },
-        { "id": "car_e1c0f0455a16f168", "grade": "B", "label": "飓风STO · Lamborghini Huracán STO" },
-        { "id": "car_ee54778ad1bdb594", "grade": "C", "label": "Renault TREZOR（动画车贴）" },
-        { "id": "car_0cc8beed8f36ae89", "grade": "C", "label": "梅奔BS · Mercedes-AMG GT Black Series" },
-        { "id": "car_0cc6e978d0dff6d0", "grade": "S", "label": "大蜥蜴 · SSC Tuatara（动画车贴）" },
-        { "id": "car_97d064e66754b5d3", "grade": "S", "label": "Rimac Concept_One（动画车贴）" },
-        { "id": "car_ad3713da36d5a513", "grade": "S", "label": "狼崽 · W Motors Lykan Hypersport" }
+        {
+          "id": "car_baf60c33b3c3e4cc",
+          "grade": "S",
+          "label": "狼王 · W Motors Fenyr Supersport"
+        },
+        {
+          "id": "car_1447205262e65129",
+          "grade": "S",
+          "label": "电牛 · Lamborghini Terzo Millennio"
+        },
+        {
+          "id": "car_0cc6e978d0dff6d0",
+          "grade": "S",
+          "label": "大蜥蜴 · SSC Tuatara（动画车贴）"
+        },
+        {
+          "id": "car_b862fc6f029a1944",
+          "grade": "S",
+          "label": "白龙 · Bugatti Centodieci（动画车贴）"
+        },
+        {
+          "id": "car_3e780fbcb818eaa2",
+          "grade": "A",
+          "label": "9X8 · Peugeot 9X8（动画车贴）"
+        },
+        {
+          "id": "car_845959b93be124bd",
+          "grade": "B",
+          "label": "Maserati MC20"
+        },
+        {
+          "id": "car_068474e594e61e0f",
+          "grade": "S",
+          "label": "冬王 · Deus Vayanne"
+        },
+        {
+          "id": "car_047377f164ce4a20",
+          "grade": "S",
+          "label": "西安 · Lamborghini Sián FKP 37（炫动）"
+        },
+        {
+          "id": "car_2d01b07aa756240e",
+          "grade": "S",
+          "label": "极光 · Zenvo Aurora Tur（炫动）"
+        },
+        {
+          "id": "car_b4dee8fac1ff50af",
+          "grade": "A",
+          "label": "腾风 · Techrules AT96"
+        }
       ]
     }
   ]

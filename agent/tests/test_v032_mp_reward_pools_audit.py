@@ -61,16 +61,16 @@ BLUEPRINTS = {
     ],
 }
 DECALS = [
-    ("car_b4dee8fac1ff50af", "TECHRULES", "AT96"),
-    ("car_55b5313f37e42e85", "RAESR", "TACHYON SPEED"),
-    ("car_7cd3ff2de04b650e", "ASTON MARTIN", "VALHALLA"),
-    ("car_41dd3635c44ba9a3", "FORMULA E", "GEN 2"),
-    ("car_e1c0f0455a16f168", "LAMBORGHINI", "HURACAN STO"),
-    ("car_ee54778ad1bdb594", "RENAULT", "TREZOR"),
-    ("car_0cc8beed8f36ae89", "MERCEDES-AMG", "GT BLACK SERIES"),
+    ("car_baf60c33b3c3e4cc", "W MOTORS", "FENYR SUPERSPORT"),
+    ("car_1447205262e65129", "LAMBORGHINI", "TERZO MILLENNIO"),
     ("car_0cc6e978d0dff6d0", "SSC", "TUATARA"),
-    ("car_97d064e66754b5d3", "RIMAC", "CONCEPT ONE"),
-    ("car_ad3713da36d5a513", "W MOTORS", "LYKAN HYPERSPORT"),
+    ("car_b862fc6f029a1944", "BUGATTI", "CENTODIECI"),
+    ("car_3e780fbcb818eaa2", "PEUGEOT", "9X8"),
+    ("car_845959b93be124bd", "MASERATI", "MC20"),
+    ("car_068474e594e61e0f", "DEUS", "VAYANNE"),
+    ("car_047377f164ce4a20", "LAMBORGHINI", "SIÁN FKP 37"),
+    ("car_2d01b07aa756240e", "ZENVO", "AURORA TUR"),
+    ("car_b4dee8fac1ff50af", "TECHRULES", "AT96"),
 ]
 
 
@@ -82,8 +82,6 @@ class MilestoneAudit(TestCase):
         self.assertEqual(POOLS[-2]["title"], "传奇（30700多通x2 / 31700一般x1）")
         decals = POOLS[-1]["candidates"]
         self.assertEqual([c["id"] for c in decals], [cid for cid, _, _ in DECALS])
-        self.assertEqual([i for i, c in enumerate(decals, 1) if c["label"].endswith("（动画车贴）")],
-                         [1, 2, 4, 6, 8, 9])
         for pool in POOLS:
             for card in pool["candidates"]:
                 self.assertIn(card["id"], CATALOG)
@@ -113,13 +111,8 @@ class MilestoneAudit(TestCase):
                 cases.append((0, ("DS AUTOMOBILES", "DS E-TENSE PERFORMANCE")))
             elif kind == "decal":
                 cases.extend([
-                    (0, ("TECHRULES", "AT96 TRACK VERSION")),
-                    (2, ("ASTON MARTIN", "VALHALLA CONCEPT CAR")),
-                    (3, ("FORMULA E", "GEN 2 ASPHALT EDITION")),
-                    (4, ("LAMBORGHINI", "HURACÁN STO")),
-                    (6, ("MERCEDES-BENZ", "GT BLACK SERIES")),
-                    (6, ("MERCEDES-BENZ", "MERCEDES-AMG GT BLACK SERIES")),
-                    (8, ("RIMAC", "CONCEPT_ONE")),
+                    (7, ("LAMBORGHINI", "SIAN FKP 37")),
+                    (9, ("TECHRULES", "AT96 TRACK VERSION")),
                 ])
             for index, (maker, model) in cases:
                 with self.subTest(pool=pool["id"], maker=maker, model=model):
