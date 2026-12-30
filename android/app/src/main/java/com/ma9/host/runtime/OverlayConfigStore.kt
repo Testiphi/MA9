@@ -125,7 +125,8 @@ class OverlayConfigStore internal constructor(
         const val MAX_REWARD_CHOICES = 96
 
         val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
-        internal val weekendLabels = setOf("周末联赛", "周末对决", "多人下", "多人右")
+        internal const val WEEKEND_TITLE = "周末对决"
+        internal val weekendLabels = setOf(WEEKEND_TITLE, "周末联赛", "多人下", "多人右")
         val manualIds = setOf("daily_hunt", "daily_condition", "season_special")
 
         // Keep v0.3.2 preference and clipboard keys while exposing distinct panel slots.
@@ -223,7 +224,7 @@ class OverlayConfigStore internal constructor(
             "season_events" to RaceOptions("season_event", SEASON_EVENTS),
             "gauntlet" to RaceOptions("duel_event", linkedMapOf("ranked" to "已进组进攻")),
             "multiplayer" to RaceOptions("mp_event", linkedMapOf(
-                "classic" to "多人上", "trial" to "多人中", "weekend" to "周末联赛")),
+                "classic" to "多人上", "trial" to "多人中", "weekend" to WEEKEND_TITLE)),
         ) + DAILY_TASK_IDS.associateWith { id ->
             RaceOptions(id, DAILY_EVENTS.filterKeys { dailyCard(it) == id })
         }
@@ -273,7 +274,7 @@ class OverlayConfigStore internal constructor(
             TaskSlot("season_events", "赛季特赛", "每日", unlocked = true),
             TaskSlot("mp_classic", "多人上", "多人", unlocked = true),
             TaskSlot("mp_trial", "多人中", "多人", unlocked = true),
-            TaskSlot("mp_weekend", "周末联赛", "多人", true, subtitle = "每周周末轮换，非开放日自动跳过"),
+            TaskSlot("mp_weekend", WEEKEND_TITLE, "多人", true, subtitle = "每周周末轮换，非开放日自动跳过"),
             TaskSlot("season_rampage", "周末爆冲", "每周", true, subtitle = "周末开放，非开放日自动跳过"),
             TaskSlot("gauntlet", "擂台", "多人", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
@@ -330,7 +331,7 @@ class OverlayConfigStore internal constructor(
                     migratedWeekend = -1
                 }
                 val normalizedId = if (lower) "multiplayer:weekend" else id
-                val title = if (normalizedId == "multiplayer:weekend" && name in weekendLabels) "周末联赛" else name
+                val title = if (normalizedId == "multiplayer:weekend" && name in weekendLabels) WEEKEND_TITLE else name
                 out.add(QueuedTask(tid, params, normalizedId, title))
             }
             return out

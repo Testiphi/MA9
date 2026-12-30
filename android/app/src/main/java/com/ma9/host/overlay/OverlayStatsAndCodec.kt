@@ -705,14 +705,14 @@ internal object OverlayConfigCodec {
                             }
                         }
                         "mp_weekend" -> {
-                            applyBool(diffs, "周末联赛·刷满即停", config.mpWeekendStopAtMilestone, mp, "stop_at_milestone") {
+                            applyBool(diffs, "$label·刷满即停", config.mpWeekendStopAtMilestone, mp, "stop_at_milestone") {
                                 config.mpWeekendStopAtMilestone = it
                             }
                             if (mp.has("car_slot_spec")) {
                                 val spec = mp.optString("car_slot_spec", "").trim().take(160)
                                 if (spec != config.mpWeekendCarSlotSpec) {
                                     config.mpWeekendCarSlotSpec = spec
-                                    diffs.add("周末联赛顺位：${spec.ifEmpty { "自动" }}")
+                                    diffs.add("${label}顺位：${spec.ifEmpty { "自动" }}")
                                 }
                             }
                         }

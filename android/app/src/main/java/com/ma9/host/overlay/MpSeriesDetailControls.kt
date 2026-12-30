@@ -16,7 +16,7 @@ import org.json.JSONObject
  * Extracted MFA-style independent detail controls for the 3 first-class multiplayer tasks:
  * - `mp_classic` (多人上)
  * - `mp_trial`   (多人中)
- * - `mp_weekend` (周末联赛)
+ * - `mp_weekend` (周末对决)
  *
  * Keeps `OverlayConsoleTabs.kt` compact while giving each multiplayer series its own
  * independent round limit (including custom 1~999), stop target, and car selection options.
