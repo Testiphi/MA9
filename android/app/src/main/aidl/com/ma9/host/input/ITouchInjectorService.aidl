@@ -15,5 +15,9 @@ interface ITouchInjectorService {
     boolean reopenSameGame() = 11;
     boolean launchGame(String pkg) = 12;
     @nullable String startupWindow() = 13;
+    // Explicit game-only lease. Each row is uptime ms, masked action, pointer id, display x, display y.
+    boolean startHumanSampling() = 14;
+    @nullable long[] drainHumanSamples() = 15;
+    long[] stopHumanSampling() = 16;
     void destroy() = 16777114;
 }

@@ -2,14 +2,19 @@ package com.ma9.host.input
 
 import android.content.Context
 import android.os.Binder
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.Choreographer
 import android.view.InputEvent
 import android.view.MotionEvent
 import androidx.annotation.Keep
 import com.ma9.host.BuildConfig
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -46,7 +51,9 @@ internal object StartupShell {
 class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
 
     @Keep
-    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
+    constructor(context: Context) : this() { serviceContext = context }
+
+    private var serviceContext: Context? = null
 
     private data class PointerState(
         val pointerId: Int,
@@ -260,6 +267,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     }
 
     override fun destroy() {
+        sampling?.close()
         runCatching { releaseAll() }
         exitProcess(0)
     }
@@ -335,5 +343,171 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
                 Int::class.javaPrimitiveType,
             )
         }.getOrNull()
+    }
+
+    @Volatile private var sampling: GestureLease? = null
+
+    // Never run package checks, shell queries or Binder transactions in the input callback.
+    private fun foregroundGame() = StartupShell.window { localQuery(it, 500) }
+        ?.takeIf { it in BoundGameClient.MAINLAND_CHANNELS }
+
+    @Synchronized
+    override fun startHumanSampling(): Boolean = runCatching {
+        checkStartupCaller()
+        val game = foregroundGame() ?: return false
+        val manager = injectorInstance?.takeIf { instance ->
+            instance.javaClass.methods.any { it.name == "monitorGestureInput" && it.parameterCount == 2 }
+        } ?: serviceContext?.getSystemService(Context.INPUT_SERVICE) ?: return false
+        sampling?.close()
+        val lease = GestureLease(Binder.getCallingUid(), game)
+        sampling = lease
+        if (lease.open(manager)) true else {
+            lease.close()
+            sampling = null
+            false
+        }
+    }.getOrDefault(false)
+
+    override fun drainHumanSamples() = readSamples(false)
+    override fun stopHumanSampling() = readSamples(true) ?: longArrayOf()
+
+    @Synchronized
+    private fun readSamples(stop: Boolean): LongArray? {
+        val lease = sampling ?: return null
+        if (!privilegedUid(Process.myUid()) || Binder.getCallingUid() != lease.owner) return null
+        val rows = lease.drain()
+        val valid = rows != null && lease.inGame(rows.isNotEmpty(), ::foregroundGame)
+        if (stop || !valid) {
+            sampling = null
+            lease.close()
+        }
+        return if (valid) rows else null
+    }
+}
+
+/** All monitor state lives on its own looper. A dead or idle client loses its lease. */
+private class GestureLease(val owner: Int, val game: String) {
+    private val thread = HandlerThread("ma9-race-samples").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val rows = GestureBuffer()
+    private var monitor: Any? = null
+    private var receiver: Any? = null
+    private val expire = Runnable { dispose() }
+    private var checkedAt = SystemClock.uptimeMillis()
+
+    fun inGame(hasData: Boolean, current: () -> String?): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (!hasData && now - checkedAt < 500) return true
+        checkedAt = now
+        return runCatching { current() == game }.getOrDefault(false)
+    }
+
+    private fun <T> onLooper(block: () -> T): T? = runCatching {
+        val task = FutureTask { block() }
+        if (!handler.post(task)) return null
+        task.get(800, TimeUnit.MILLISECONDS)
+    }.getOrNull()
+
+    fun open(manager: Any) = onLooper {
+        val method = manager.javaClass.getMethod("monitorGestureInput", String::class.java, Integer.TYPE)
+        val input = method.invoke(manager, "MA9 race", 0) ?: error("no monitor")
+        monitor = input
+        val channel = input.javaClass.getMethod("getInputChannel").invoke(input)
+        val cls = Class.forName("android.view.BatchedInputEventReceiver\$SimpleBatchedInputEventReceiver")
+        check(Class.forName("android.view.InputEventReceiver").isAssignableFrom(cls))
+        val ctor = cls.constructors.single { it.parameterCount == 4 && it.parameterTypes.last().isInterface }
+        val listener = ctor.parameterTypes.last()
+        check(listener.getMethod("onInputEvent", InputEvent::class.java).returnType == Boolean::class.javaPrimitiveType)
+        // SimpleBatchedInputEventReceiver always finishes the event with this boolean in finally.
+        val callback = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(listener)) { proxy, call, args ->
+            when (call.name) {
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "MA9 non-consuming listener"
+                else -> {
+                    val event = args?.firstOrNull()
+                    if (call.name == "onInputEvent" && event is MotionEvent) runCatching { sample(event) }
+                    false
+                }
+            }
+        }
+        receiver = ctor.newInstance(channel, Looper.myLooper(), Choreographer.getInstance(), callback)
+        handler.postDelayed(expire, 2500)
+    } == true
+
+    private fun sample(event: MotionEvent) {
+        if (receiver == null || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) || event.deviceId <= 0) return
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL) {
+            rows.push(event.eventTime, action, 0, 0, 0)
+            return
+        }
+        if (action !in MotionEvent.ACTION_DOWN..MotionEvent.ACTION_MOVE &&
+            action != MotionEvent.ACTION_POINTER_DOWN && action != MotionEvent.ACTION_POINTER_UP) return
+        val indices = if (action == MotionEvent.ACTION_MOVE) 0 until event.pointerCount
+            else event.actionIndex..event.actionIndex
+        for (i in indices) {
+            if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) continue
+            rows.push(event.eventTime, action, event.getPointerId(i), event.getX(i).toLong(), event.getY(i).toLong())
+        }
+    }
+
+    fun drain(): LongArray? = onLooper {
+        check(receiver != null)
+        handler.removeCallbacks(expire)
+        handler.postDelayed(expire, 2500)
+        rows.drain()
+    }
+
+    fun close() { handler.post { dispose() } }
+
+    private fun dispose() {
+        handler.removeCallbacks(expire)
+        val current = receiver
+        receiver = null
+        for (resource in listOfNotNull(current, monitor)) {
+            runCatching { resource.javaClass.getMethod("dispose").invoke(resource) }
+        }
+        monitor = null
+        rows.clear()
+        thread.quitSafely()
+    }
+}
+
+/** Looper-confined ring. A lost prefix must invalidate every contact held by the reader. */
+internal class GestureBuffer {
+    private val data = LongArray(512 * 5)
+    private var next = 0
+    private var size = 0
+    private var lost = false
+
+    fun push(time: Long, action: Int, id: Int, x: Long, y: Long) {
+        data[next] = time
+        data[next + 1] = action.toLong()
+        data[next + 2] = id.toLong()
+        data[next + 3] = x
+        data[next + 4] = y
+        next = (next + 5) % data.size
+        if (size < data.size) size += 5 else lost = true
+    }
+
+    fun drain(): LongArray {
+        if (!lost) return data.copyOf(size).also { clear() }
+        val out = LongArray(size)
+        val start = (next + 5) % size
+        out[0] = data[next]
+        out[1] = MotionEvent.ACTION_CANCEL.toLong()
+        val tail = minOf(size - start, size - 5)
+        data.copyInto(out, 5, start, start + tail)
+        data.copyInto(out, 5 + tail, 0, size - 5 - tail)
+        clear()
+        return out
+    }
+
+    fun clear() {
+        data.fill(0, 0, size)
+        size = 0
+        next = 0
+        lost = false
     }
 }
