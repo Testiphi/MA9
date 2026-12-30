@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "pack_version": "2026.12.30-v033",
+  "pack_filename": "ma9-rules-2026.12.30-v033.ma9p",
+  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.30-v033.ma9p",
+  "pack_sha256": "b0771faec79a399253f668e66cf88b173f577f3e3d7d5c6150af6002609445df",
+  "pack_size": 510190,
+  "min_app_version": "0.3.3",
+  "min_engine_version": "1",
+  "created_at": "2026-12-30T12:22:03+00:00",
+  "file_count": 22,
+  "files": {
+    "data/generated/all_261_strategies_v2.json": {
+      "sha256": "b2c323abf4a302e04520d636c7660a31e53da61371faef7680e8e17c9e3c4cad",
+      "size": 2050811
+    },
+    "data/generated/champion_rotation.json": {
+      "sha256": "10248283a5e681159cfaf5c071bc7f6c49d6c5d3b5522b636cfec1ab5d199231",
+      "size": 13720
+    },
+    "data/generated/duel_auto_candidates.json": {
+      "sha256": "f84dcd8d1adcf7615cda6b7d8f2e0f99608ddd39da41fa29b00cdb020c16069e",
+      "size": 34222
+    },
+    "data/generated/duel_mea_strategy.json": {
+      "sha256": "3a6368f78d7fbe6d93a596ea41b9baa8f77ef16447ae1f704e4f967b5bc429d5",
+      "size": 1079930
+    },
+    "data/generated/gauntlet_strategies_v2.json": {
+      "sha256": "402151974bca275fc3f636fc0dcea0e7700269931bbebb60e59abbfb3f32a962",
+      "size": 452368
+    },
+    "data/generated/multiplayer_strategies_v2.json": {
+      "sha256": "864ce947b9d2fd6bcf9f3ed32e59a80fb0cbe12284c1aaba5e953fb9692fd5dd",
+      "size": 1599138
+    },
+    "data/generated/vehicle_catalog.json": {
+      "sha256": "6e09d719a2a6b327f132bcf56c7d2a0da4356f897863860a8c120b20807bf878",
+      "size": 47298
+    },
+    "data/sources/apk_legacy_track_aliases.json": {
+      "sha256": "5e5ff5c2a5515c2c833eff654145659767e571373e6a9a4b623dc2652383bc48",
+      "size": 21213
+    },
+    "data/sources/champion_overrides.json": {
+      "sha256": "511d1ed0dd7361618a61a93db0092d7ce7358a1aff48503440acee2ed0e6975b",
+      "size": 248
+    },
+    "data/sources/daily_loot_rules.json": {
+      "sha256": "04e8b5e5b2729cb157944e57ee4696d2aa23fbaaad000a4c085d137a61e3aa35",
+      "size": 16796
+    },
+    "data/sources/event_playbooks.json": {
+      "sha256": "822d0b22db54042d6a27ffaedce5529dcc581ecfce58aee5d7d5eab4d3052cd2",
+      "size": 3231
+    },
+    "data/sources/event_semantics.json": {
+      "sha256": "1c528e229447fd25f46848f0e1042be566033d7cbb8251a63509ad0be2fa7cdb",
+      "size": 3730
+    },
+    "data/sources/live_events.json": {
+      "sha256": "81b6abe42266dc4eaf866acb7dd7b8567b7e0e9323acc720f7911fbce8cf3fa7",
+      "size": 2742
+    },
+    "data/sources/mp_car_selection_strategy.json": {
+      "sha256": "fdb0e41acea84ad019d66bfefaca03d6318e9b32a6e738af9526cbbfb0d2e13f",
+      "size": 2261
+    },
+    "data/sources/mp_reward_pools.json": {
+      "sha256": "3bfe928ecb45ddf5c1b0423cd7b4652789741bb9222a459f60e4ed39d9a1f353",
+      "size": 13323
+    },
+    "data/sources/mp_track_alias_evidence.json": {
+      "sha256": "51632989b4283c6ce91ce23d92a9ec6982657aff4723d4e176f161ce007a549a",
+      "size": 57033
+    },
+    "data/sources/multiplayer_loop_model.json": {
+      "sha256": "4934a67dbd2b8c90f3ba00c5fc8b9679b30423cb77feb205ba022c9c90ad119d",
+      "size": 4203
+    },
+    "data/sources/multiplayer_tracks.json": {
+      "sha256": "43fc42f25b6d94756fc8e05cae47e145b61260c44846200a5935748d3bed384b",
+      "size": 862
+    },
+    "data/sources/planner_names.json": {
+      "sha256": "ba4893a339fd0a24f7518dfc81c2245014d8ec203284f5638cc2528730bd9924",
+      "size": 9343
+    },
+    "data/sources/vehicle_league_overrides.json": {
+      "sha256": "5e45ce4acebdadb626e50bc8f8c88849a54881afe106a4b8f3fab482d9f2ab3c",
+      "size": 208
+    },
+    "data/sources/vehicle_name_aliases.json": {
+      "sha256": "4b11dc6354191154ffb8d3c6720369821c46690d6148e3b0306d26c6ad9473b0",
+      "size": 651
+    },
+    "data/sources/vehicle_recognition.json": {
+      "sha256": "32abd1d3247c7600037d4bd6cde59008146ab23d0dc7fe26b3e2f00295424a20",
+      "size": 9349
+    }
+  }
+}
