@@ -14,7 +14,8 @@ class MpSeriesSplitTest {
     fun threeMultiplayerSeriesAreIndependentSlotsEmittingNativeMultiplayerProtocol() {
         val store = OverlayConfigStore(InMemorySharedPreferences())
         assertEquals(
-            listOf("free_rewards", "daily_loot", "daily_hunt", "daily_condition", "daily_cups", "daily_credits", "season_events", "mp_classic", "mp_trial", "mp_weekend", "gauntlet"),
+            listOf("free_rewards", "daily_loot", "daily_hunt", "daily_condition", "daily_cups", "daily_credits",
+                "season_special", "mp_upper", "mp_middle", "mp_weekend", "season_rampage", "gauntlet"),
             store.defaultBusinessTaskOrder(),
         )
         store.applyPreset("clear")
@@ -60,6 +61,39 @@ class MpSeriesSplitTest {
         assertEquals(-1, weekendP.getInt("rounds"))
         assertEquals("1-5,8", weekendP.getString("car_slot_spec"))
         assertEquals(6, weekendP.getJSONArray("car_order").length())
+    }
+
+    @Test fun legacyLowerMigratesOnceAndPresetKeepsOneWeekendSlot() {
+        val prefs = InMemorySharedPreferences(mapOf(
+            "queue_mp_lower" to true, "queue_mp_weekend" to false,
+            "named_preset.1" to """{"name":"旧方案","order":["mp_lower","mp_trial","mp_weekend"],
+                "checked":["mp_lower","mp_middle","mp_weekend"]}""",
+        ))
+        val store = OverlayConfigStore(prefs)
+        assertFalse(prefs.contains("queue_mp_lower"))
+        assertTrue(store.isTaskChecked("mp_weekend"))
+        store.setTaskChecked("mp_weekend", false)
+        val restored = OverlayConfigStore(prefs)
+        assertFalse(restored.isTaskChecked("mp_weekend"))
+        val expected = listOf("mp_weekend", "mp_middle")
+        assertEquals(expected, restored.namedPreset(1)!!.order)
+        assertEquals(expected.toSet(), restored.namedPreset(1)!!.checked)
+        val shadow = restored.shadowQueue(1)
+        assertEquals(listOf("multiplayer:weekend", "multiplayer:trial"), shadow.map { it.taskInstanceId })
+        assertEquals(listOf("weekend", "trial"), shadow.map { it.params.getString("event") })
+        assertFalse(restored.isTaskChecked("mp_weekend"))
+        restored.applyNamedPreset(1)
+        assertEquals(shadow.map { it.taskInstanceId }, restored.buildBusinessQueue().map { it.taskInstanceId })
+        val saved = OverlayConfigStore.deserializeQueue("""[{"task_id":"multiplayer",
+            "task_instance_id":"multiplayer:lower","display_name":"多人下","params":{"event":"trial","rounds":5}}]""").single()
+        assertEquals("multiplayer:weekend", saved.taskInstanceId)
+        assertEquals("weekend", saved.params.getString("event"))
+        assertEquals(5, saved.params.getInt("rounds"))
+        assertEquals("周末联赛", saved.displayName)
+        val both = OverlayConfigStore.deserializeQueue("""[
+            {"task_id":"multiplayer","task_instance_id":"multiplayer:lower","params":{"event":"trial"}},
+            {"task_id":"multiplayer","params":{"event":"weekend","rounds":1}}]""")
+        assertEquals(1, both.single().params.getInt("rounds"))
     }
 
     @Test

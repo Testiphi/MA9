@@ -264,6 +264,9 @@ internal object OverlayDiagnosticSummary {
             .map { sanitizeDiagnosticText(it.trim()) }
     }
 
+    private fun channelLabel(pkg: String) = if (pkg == BoundGameClient.MANUAL) "框架分身 / 手动前台"
+        else BoundGameClient.MAINLAND_CHANNELS[pkg]?.labelZh
+
     fun readSelectedGameChannel(dataRoot: File): Pair<String, String> {
         val file = File(dataRoot, "config/game_channel.json")
         if (!file.isFile) return "" to ""
@@ -272,7 +275,7 @@ internal object OverlayDiagnosticSummary {
         val selectedPkg = JSON_SELECTED_PKG_RE.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val selectedCh = JSON_SELECTED_CH_RE.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (selectedPkg.isNotEmpty()) {
-            val label = BoundGameClient.MAINLAND_CHANNELS[selectedPkg]?.labelZh ?: selectedCh
+            val label = channelLabel(selectedPkg) ?: selectedCh
             return selectedPkg to label
         }
         val installedPkgs = JSON_FIRST_PKG_RE.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
@@ -402,7 +405,7 @@ internal object OverlayDiagnosticSummary {
             accessibilityReady = router.mode != com.ma9.host.input.InputMode.SHIZUKU && Ma9AccessibilityService.isConnected(),
             degradedToAccessibility = router.isDegradedToAccessibility,
         )
-        val channel = BoundGameClient.MAINLAND_CHANNELS[readSelectedGameChannel(dataRoot).first]?.labelZh
+        val channel = channelLabel(readSelectedGameChannel(dataRoot).first)
         val (width, height) = normalizedCanvasSize(capW, capH)
         // Both clipboard and file export omit device names, free-form logs, OCR, and account data.
         return buildString {

@@ -54,6 +54,46 @@ internal fun accessibilityWindowIdentity(
     return BoundGameClient.windowIdentity(eventPackage, eventClass)
 }
 
+// Process-local only. A system overlay invalidates live focus, not the last candidate.
+// Only an explicit landscape start may reuse the candidate after projection approval.
+internal class ManualSessionWindow {
+    private var candidate = ""
+    private var blocked = false
+    private var tokenOwner: String? = null
+    @Volatile var focus = ""
+        private set
+
+    @Synchronized fun observe(pkg: String, host: String, home: String?, user: Int) {
+        if (pkg == "com.android.systemui") return obscure()
+        val launcher = pkg == home || pkg.contains(".launcher") || pkg.endsWith(".home")
+        if (launcher || pkg == host) candidate = ""
+        val allowed = BoundGameClient.manualCandidate(pkg, host, home)
+        blocked = !allowed && pkg != host
+        focus = if (allowed) BoundGameClient.SessionTarget(user, pkg).key else ""
+        if (allowed) {
+            candidate = focus
+            // Pin an initially anonymous run to its first actual window event.
+            if (tokenOwner == "") tokenOwner = focus
+        } else if (tokenOwner == "") tokenOwner = null
+    }
+
+    @Synchronized fun obscure() {
+        focus = ""
+    }
+
+    @Synchronized fun start(): String? {
+        if (blocked) return null
+        focus = candidate.ifEmpty { BoundGameClient.MANUAL }
+        tokenOwner = if (candidate.isEmpty()) "" else null
+        return focus
+    }
+
+    @Synchronized fun current(target: String): String =
+        if (target == BoundGameClient.MANUAL && tokenOwner != null && focus.isNotEmpty() &&
+            (focus == BoundGameClient.MANUAL || focus == tokenOwner)) target
+        else focus
+}
+
 /** Gesture injection and hardware emergency stop. No window content access. */
 class Ma9AccessibilityService : AccessibilityService() {
 
@@ -135,7 +175,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         startupObservation = StartupObservation()
         foregroundWindow = ""
-        sessionWindow = ""
+        manualWindow = ManualSessionWindow()
         homePackage = runCatching {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 .resolveActivity(packageManager)?.packageName?.takeUnless { it == "android" }
@@ -157,11 +197,11 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     private var homePackage: String? = null
-    @Volatile internal var sessionWindow = ""
+    @Volatile internal var manualWindow = ManualSessionWindow()
         private set
 
     internal fun windowFor(target: String?) =
-        if (BoundGameClient.session(target) != null) sessionWindow else foregroundWindow
+        if (target != null && BoundGameClient.scoped(target)) manualWindow.current(target) else foregroundWindow
 
     @Volatile internal var foregroundWindow = ""
         private set
@@ -172,7 +212,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < 31 || instance !== this) return false
         // Require a fresh focus event. A cached game window predating the shade is not evidence.
         foregroundWindow = ""
-        sessionWindow = ""
+        manualWindow.obscure()
         return runCatching { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }.getOrDefault(false)
     }
 
@@ -183,7 +223,7 @@ class Ma9AccessibilityService : AccessibilityService() {
             val name = event.className?.toString().orEmpty()
             if (!name.contains("VolumeDialog") && !name.contains("Toast")) {
                 foregroundWindow = ""
-                sessionWindow = ""
+                manualWindow.observe(pkg, packageName, homePackage, 0)
                 startupObservation = StartupObservation("<other>")
                 windowListener?.invoke(true)
             }
@@ -192,7 +232,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (pkg != null && pkg == homePackage) {
             startupObservation = StartupObservation("<other>")
             foregroundWindow = ""
-            sessionWindow = ""
+            manualWindow.observe(pkg, packageName, homePackage, android.os.Process.myUid() / 100000)
             windowListener?.invoke(false)
             return
         }
@@ -202,8 +242,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         val excluded = pkg == "com.tencent.mobileqq" || pkg == "com.android.settings" || pkg == packageName
         if (!overlay && pkg != null && (excluded || !BoundGameClient.transientWindow(pkg, cls))) {
             // Accessibility window events have no public owner UID. Scope to the service profile.
-            sessionWindow = if (BoundGameClient.manualCandidate(pkg, packageName, homePackage))
-                BoundGameClient.SessionTarget(android.os.Process.myUid() / 100000, pkg).key else ""
+            manualWindow.observe(pkg, packageName, homePackage, android.os.Process.myUid() / 100000)
         }
         startupObservation = startupObservation.next(packageName, MainActivity.isForeground, pkg, cls)
         foregroundWindow = accessibilityWindowIdentity(
@@ -231,7 +270,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     private fun disconnect() {
         startupObservation = StartupObservation()
         foregroundWindow = ""
-        sessionWindow = ""
+        manualWindow = ManualSessionWindow()
         EmergencyStopBus.removeInvalidationListener(invalidate)
         scheduler?.close()
         scheduler = null

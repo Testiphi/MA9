@@ -404,7 +404,7 @@ internal class OverlayStatsTracker(
         val csv = prefs.getString(KEY_DONE_TASKS_CSV, "") ?: ""
         for (item in csv.split(",")) {
             val clean = item.trim()
-            if (clean.isNotEmpty()) doneToday.add(clean)
+            if (clean.isNotEmpty()) doneToday.add(OverlayConfigStore.storageId(clean))
         }
     }
 
@@ -416,8 +416,7 @@ internal class OverlayStatsTracker(
             s.contains("擂台日常") -> "gauntlet"
             s.contains("多人上") -> "mp_classic"
             s.contains("多人中") -> "mp_trial"
-            s.contains("多人下") -> "mp_lower"
-            s.contains("周末对决") || s.contains("多人右") -> "mp_weekend"
+            OverlayConfigStore.weekendLabels.any { s.contains(it) } -> "mp_weekend"
             s.contains("周末爆冲") -> "season_rampage"
             s.contains("多人游戏") -> "mp_classic"
             s.contains("赛季特赛") -> "season_events"
@@ -438,8 +437,7 @@ internal class OverlayStatsTracker(
         line.contains("[擂台日常]") -> "gauntlet"
         line.contains("[多人上]") -> "mp_classic"
         line.contains("[多人中]") -> "mp_trial"
-        line.contains("[多人下]") -> "mp_lower"
-        line.contains("[周末对决]") || line.contains("[多人右]") -> "mp_weekend"
+        OverlayConfigStore.weekendLabels.any { line.contains("[$it]") } -> "mp_weekend"
         line.contains("[周末爆冲]") -> "season_rampage"
         line.contains("[多人游戏]") -> "mp_classic"
         line.contains("[赛季特赛]") -> "season_events"
@@ -595,6 +593,8 @@ internal object OverlayConfigCodec {
 
         val diffs = mutableListOf<String>()
         val queue = obj.optJSONObject("queue")
+        if (queue?.opt("mp_lower") == true) queue.put("mp_weekend", true)
+        if (!obj.has("mp_weekend")) obj.optJSONObject("mp_lower")?.let { obj.put("mp_weekend", it) }
         val legacy = obj.optJSONObject("daily_events")
         if (legacy != null && OverlayConfigStore.DAILY_TASK_IDS.none { obj.has(it) || queue?.has(it) == true }) {
             OverlayConfigStore.dailyCard(legacy.optString("event"))?.let { card ->
@@ -626,7 +626,9 @@ internal object OverlayConfigCodec {
         }
         if (obj.has("hidden_tasks")) {
             val arr = obj.optJSONArray("hidden_tasks")
-            val incomingHidden = if (arr == null) emptySet() else (0 until arr.length()).map { arr.optString(it, "").trim() }.toSet()
+            val incomingHidden = if (arr == null) emptySet() else (0 until arr.length()).map {
+                OverlayConfigStore.storageId(arr.optString(it, "").trim())
+            }.toSet()
             val beforeHidden = config.hiddenTaskIds()
             for (id in config.defaultBusinessTaskOrder()) {
                 config.setTaskHidden(id, id in incomingHidden || OverlayConfigStore.storageId(id) in incomingHidden)
@@ -703,14 +705,14 @@ internal object OverlayConfigCodec {
                             }
                         }
                         "mp_weekend" -> {
-                            applyBool(diffs, "多人下·刷满即停", config.mpWeekendStopAtMilestone, mp, "stop_at_milestone") {
+                            applyBool(diffs, "周末联赛·刷满即停", config.mpWeekendStopAtMilestone, mp, "stop_at_milestone") {
                                 config.mpWeekendStopAtMilestone = it
                             }
                             if (mp.has("car_slot_spec")) {
                                 val spec = mp.optString("car_slot_spec", "").trim().take(160)
                                 if (spec != config.mpWeekendCarSlotSpec) {
                                     config.mpWeekendCarSlotSpec = spec
-                                    diffs.add("多人下顺位：${spec.ifEmpty { "自动" }}")
+                                    diffs.add("周末联赛顺位：${spec.ifEmpty { "自动" }}")
                                 }
                             }
                         }
