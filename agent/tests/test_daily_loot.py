@@ -2122,7 +2122,7 @@ class DailyLootTests(unittest.TestCase):
             self.assertIsNone(daily_replay(other,car,"loading_ocr"))
         replay.gestures[0]["xy"][0] = 0
         self.assertNotEqual(daily_replay(plan,car,"loading_ocr_weekly").gestures,replay.gestures)
-        self.assertEqual(len(plan["actions"]),8)
+        self.assertEqual(len(plan["actions"]),10)
 
     def test_paris_drift_swipe_overlap_and_all_gestures(self):
         from ma9_agent.loot_replay import LootReplay
@@ -2145,12 +2145,80 @@ class DailyLootTests(unittest.TestCase):
                 ms += tick
             self.assertEqual(choices,[("swipe_right",True),("swipe_left",False),("swipe_left",False)])
             self.assertFalse(act.drift_held)
-            self.assertEqual(replay.fired,34)
+            self.assertEqual(replay.fired,37)
         replay = LootReplay(50)
         replay.step(2000,2,True,act)
         self.assertEqual(replay.step(2400,15,True,act).nitro_cmd,"none")
         self.assertEqual(replay.fired,0)
         self.assertEqual(replay.step(2800,15,False,act).drift_cmd,"release")
+
+    def test_paris_air_cut_and_landing_blue(self):
+        import json
+        from ma9_agent.loot_replay import LootReplay, PARIS_ROUTE, paris_gestures
+
+        rules = json.loads((ROOT / "data/sources/daily_loot_rules.json").read_text(encoding="utf-8"))
+        self.assertEqual(rules["routes"]["50"]["route_id"], PARIS_ROUTE)
+        replay = LootReplay(50, rules=rules)
+        actions = replay.gestures
+        self.assertEqual(actions, paris_gestures())
+        self.assertEqual(actions[28:31], [
+            dict(op="tap_cut", progress=60, ms=21650, xy=[219, 540], duration_ms=90, anchor_ms=21550),
+            dict(op="nitro", progress=63, ms=22350, xy=[1070, 539], anchor_ms=22300),
+            dict(op="nitro", progress=64, ms=22800, xy=[1070, 539]),
+        ])
+        outside = actions[:28] + actions[31:]
+        self.assertEqual([(g["op"], g["progress"], g["ms"]) for g in outside], [
+            ("nitro", 2, 2191), ("nitro", 2, 2391), ("hold", 15, 6891), ("swipe_right", 27, 11291),
+            ("nitro", 29, 12241), ("nitro", 30, 12391), ("nitro", 30, 12592), ("hold", 33, 13499),
+            ("nitro", 33, 13603), ("swipe_left", 35, 14249), ("nitro", 36, 14399), ("hold", 39, 15349),
+            ("nitro", 39, 15399), ("nitro", 39, 15549), ("nitro", 40, 15699), ("nitro", 40, 15799),
+            ("nitro", 41, 15949), ("hold", 45, 16949), ("nitro", 45, 17149), ("hold", 47, 17549),
+            ("nitro", 47, 17649), ("hold", 48, 17949), ("nitro", 49, 18049), ("nitro", 51, 18799),
+            ("hold", 56, 20549), ("nitro", 57, 20699), ("nitro", 57, 20799), ("swipe_left", 58, 20949),
+            ("hold", 72, 24999), ("nitro", 79, 27599), ("nitro", 80, 27799), ("hold", 85, 29449),
+            ("nitro", 86, 29599), ("nitro", 89, 30499),
+        ])
+        self.assertEqual([(g["ms"], g["anchor_ms"]) for g in outside if "anchor_ms" in g], [
+            (2191, 1941), (6891, 6741), (11291, 11091), (13499, 13399), (14249, 14049),
+            (15349, 15299), (16949, 16949), (20549, 20249), (24999, 24849), (29449, 29249),
+        ])
+        self.assertEqual([g["duration_ms"] for g in outside if "duration_ms" in g],
+                         [5217, 105, 117, 100, 83, 167, 100, 83, 183, 110, 2400, 183])
+
+        # Vary arrival offsets independently at 60%, 63% and 72%.
+        replay.index = 28
+        act = SimpleNamespace(drift_held=False, coords={})
+        def step(ms, p):
+            return replay.step(ms, p, True, act)
+
+        step(21700, 60)
+        self.assertEqual(step(21799, 60).drift_cmd, "release")
+        self.assertEqual(step(21800, 60).drift_cmd, "tap_cut")
+        self.assertEqual(act.nitro_cut_hold_s, 0.09)
+        step(22600, 63)
+        self.assertEqual(step(22649, 63).nitro_cmd, "none")
+        self.assertEqual(step(22650, 63).nitro_cmd, "tap_1")
+        self.assertEqual(step(23099, 64).nitro_cmd, "none")
+        self.assertEqual(step(23100, 64).nitro_cmd, "tap_1")
+        step(24900, 72)
+        self.assertEqual(step(25049, 72).drift_cmd, "release")
+        self.assertEqual(step(25050, 72).drift_cmd, "hold")
+
+    def test_paris_v2_air_cut_and_landing_blue(self):
+        import json
+        for name in ("all_261", "gauntlet"):
+            path = ROOT / "data/generated" / f"{name}_strategies_v2.json"
+            route = json.loads(path.read_text(encoding="utf-8"))["tracks"]["明珠港口"]["东方巴黎"]
+            actions = route["actions"]
+            self.assertEqual(actions[5]["id"], "mid_flat_ramp_air_orange")
+            self.assertEqual(actions[6:8], [
+                dict(id="mid_flat_ramp_air_cut", progress_gte=60, not_after=62, action="nitro_cut"),
+                dict(id="mid_flat_ramp_land_blue", progress_gte=63, not_after=68,
+                     action="nitro_blue", blue_fallback_ms=450),
+            ])
+            self.assertEqual(actions[8]["id"], "final_bend_drift_sw")
+            for key in ("sw_suppress_ranges", "blue_suppress_ranges"):
+                self.assertIn([60, 62], route["nitro_policy"][key])
 
     def test_leap_1738_dispatch_and_plan(self):
         import hashlib, json

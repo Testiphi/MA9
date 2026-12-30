@@ -209,10 +209,37 @@ def _clear_lane(seen, left, right, y, pad):
     return cv2.countNonZero(bright) <= bright.size*.04 and not cv2.erode(bright, kernel).any()
 
 
+def _wide_lane(seen, cards, l, r, direction):
+    anchor = next((c for c in cards[::-direction] if not c.locked and c.kind != "unknown"), None)
+    if anchor is None:
+        return None
+    ax, _, aw, _ = anchor.box
+    room = (ax-l if direction == 1 else r-ax-aw) - .09*aw
+    for a, b in zip(cards, cards[1:]):
+        if a.locked or b.locked:
+            continue
+        x, y, w, h = a.box
+        bx, by, bw, bh = b.box
+        pad = max(5, round(min(h, bh)*.018))
+        span = int(min(room, 1.60*min(w, bw)))
+        lo = round((a.cx+b.cx-span)/2)
+        hi = lo + span
+        if (span <= .78*max(w, bw) or lo-pad < l or hi+pad >= r
+                or not x+.11*w <= lo <= x+.89*w or not bx+.11*bw <= hi <= bx+.89*bw):
+            continue
+        for fraction in (.955, .79):
+            cy = y+round(h*fraction)
+            if abs(cy-(by+round(bh*fraction))) <= pad//2 and _clear_lane(seen, lo, hi, cy, pad):
+                pair = ((hi, cy), (lo, cy))
+                return pair if direction == 1 else pair[::-1]
+
+
 def _plan(seen, view, layout, direction):
-    """Short, slow drag below the caption, or in the gap just above it. Avoid reward art and info buttons."""
+    """Prefer adjacent dark strips, falling back to a single unobstructed card."""
     l = max(layout.active_left, layout.safe_inset_left)
     r = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    if pair := _wide_lane(seen, view.cards, l, r, direction):
+        return pair
     cards = sorted(view.cards, key=lambda c: (c.met is True, abs(c.cx - (l+r)/2)))
     for card in cards:
         if card.locked:
@@ -288,11 +315,11 @@ class _Sweep:
             raise _Incomplete("stale_input")
         self.drags += 1
         try:
-            if not self.port._swipe_canvas(start, end, 580):
+            if not self.port._swipe_canvas(start, end, 380):
                 raise _Incomplete("swipe_unconfirmed")
         finally:
             host.gateway.foreign_input()
-        host.clock.sleep(.55)
+        host.clock.sleep(.30)
         return self.settled()
 
     def traverse(self, seen, view, direction):

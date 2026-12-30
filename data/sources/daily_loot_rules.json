@@ -776,6 +776,36 @@
           "duration_ms": 110
         },
         {
+          "op": "tap_cut",
+          "progress": 60,
+          "ms": 21650,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 90,
+          "anchor_ms": 21550
+        },
+        {
+          "op": "nitro",
+          "progress": 63,
+          "ms": 22350,
+          "xy": [
+            1070,
+            539
+          ],
+          "anchor_ms": 22300
+        },
+        {
+          "op": "nitro",
+          "progress": 64,
+          "ms": 22800,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
           "op": "hold",
           "progress": 72,
           "ms": 24999,
