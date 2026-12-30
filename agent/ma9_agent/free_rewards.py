@@ -421,19 +421,21 @@ class FreeRewardsSession:
             self.explorer.navigate_to("home.*")
             return
         pt1 = obs.discovered.get("claim_all_point")
-        if pt1:
-            if not self.claiming:
-                self.report.inspected_available["legend_pass_claim_all"] = True
-            else:
-                first = milestone(*self.explorer.observe(reuse_if_unchanged=True))
-                if first is not None and first.page == "pass.rewards":
-                    self.explorer.sleep(.38)
-                    second = milestone(*self.explorer.observe())
-                    if second is not None and second.stable_with(first):
-                        self.explorer.tap_canvas(*second.point)
-                        self._settle_pack_opening("pass.rewards", source="传奇通行证免费奖励")
-                        self.report.legend_pass_claimed = True
-                        record_session_event(self.explorer.root, "legend_pass", "领取通行证免费奖励")
+        if pt1 is None:
+            self.report.inspected_available["legend_pass_claim_all"] = False
+            self.explorer.emit_log("传奇通行证 · 奖励已领完，返回主页")
+        elif not self.claiming:
+            self.report.inspected_available["legend_pass_claim_all"] = True
+        else:
+            first = milestone(*self.explorer.observe(reuse_if_unchanged=True))
+            if first is not None and first.page == "pass.rewards":
+                self.explorer.sleep(.38)
+                second = milestone(*self.explorer.observe())
+                if second is not None and second.stable_with(first):
+                    self.explorer.tap_canvas(*second.point)
+                    self._settle_pack_opening("pass.rewards", source="传奇通行证免费奖励")
+                    self.report.legend_pass_claimed = True
+                    record_session_event(self.explorer.root, "legend_pass", "领取通行证免费奖励")
         self.explorer.navigate_to("home.*")
 
     def _should_abort_session(self) -> bool:

@@ -9,7 +9,7 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import center, compact
-from ..viewport import capture_overlay, layout_of_frame
+from ..viewport import action_layout, capture_overlay, layout_of_frame
 from .evidence import Control, Observation
 
 _TRADE_CAPTION_RE = re.compile(r"^交易价格[:：]?$")
@@ -107,11 +107,43 @@ def recover_receipt_continue(obs, read_line):
     return replace(obs, rows=(*kept, dict(rows[0], box=(x+a, y+b, iw, ih))))
 
 
+def _pack_exit_clear(obs, point, box):
+    """Separate only aligned actions lying wholly to the left of the guarded exit."""
+    from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text
+    from .menu_evidence import positive_spend_modal
+
+    frame = obs.frame
+    h, w = frame.shape[:2]
+    left, top, width, height = box
+    body = []
+    for row in obs.rows:
+        pt = center(row.get("box"), max_width=w, max_height=h)
+        if not pt:
+            return False
+        a, b, rw, rh = row["box"]
+        if a+rw < left and b >= top and b+rh <= top+height and abs(pt[1]-point[1]) <= .055*h:
+            continue
+        if a+rw >= left and b+rh >= top and compact(row.get("text")) != "继续":
+            return False
+        body.append(row)
+    receipt = replace(obs, rows=tuple(body))
+    button = Control("继续", point, (width, height))
+    pairs = (*passive_trade_pairs(receipt, is_passive=True, button=button), *reveal_trade_pairs(receipt))
+    if any(p["box"][1]+p["box"][3] >= top or has_blue_token_pixels(frame, p["box"], step_x=1, step_y=1)[0]
+           for p in pairs):
+        return False
+    clean = replace(receipt, rows=tuple(r for r in body if not any(r is p for p in pairs)))
+    cues = clean.text + "|" + spend_text(clean.rows, frame=frame)
+    return not (SPEND.search(cues) or PRICE_OR_CONFIRMATION.search(cues)
+                or re.search("元|円|再抽|续购|抽取|付费|现金|USD|CNY|EUR", cues)
+                or clean.once(positive_spend_modal))
+
+
 def card_pack_continue(obs: Observation) -> tuple[int, int] | None:
     """Verify only the isolated white exit. Adjacent repurchase buttons are never candidates."""
     from ..popup_vision import modal_close_evidence
     from ..screen_risk import CRITICAL, spend_text, store_grid
-    from .menu_evidence import button_risk, positive_spend_modal
+    from .menu_evidence import _two_buttons, button_risk
 
     frame = obs.frame
     if (frame is None or not obs.has("获得了以下卡牌") or not obs.complete
@@ -123,17 +155,16 @@ def card_pack_continue(obs: Observation) -> tuple[int, int] | None:
         return None
     x, y = labels[0].point
     cues = obs.text + "|" + spend_text(obs.rows, frame=frame)
-    if (x < .76*w or y < .82*h or CRITICAL.search(cues)
-            or re.search(r"[¥￥$€£]|元|円|充值|支付|付款|确认|确定|取消|是否|广告|收银台|不足|CONFIRM|CANCEL", cues)
-            or obs.once(positive_spend_modal) or store_grid(obs.rows, frame=frame)
+    layout = action_layout(frame)
+    if (not layout or x < layout.x_to_canvas(970, "center") or y < .82*h or CRITICAL.search(cues)
+            or re.search(r"充值|支付|付款|确认|确定|取消|是否|收银台|不足|CONFIRM|CANCEL", cues)
+            or _two_buttons(frame, layout) or store_grid(obs.rows, frame=frame)
             or modal_close_evidence(frame).candidate):
         return None
-    # Only the left and middle footer can have separate repeat-purchase actions.
-    if any("购买" in word.text and (word.x >= .76*w or word.y < .82*h) for word in obs.evidence.words):
-        return None
 
-    top = round(.72*h)
-    strip = frame[top:]
+    top = max(round(.72*h), y-round(.12*h))
+    start = max(0, x-round(.32*h))
+    strip = receipt_pixels(frame, frame[top:, start:])
     white = cv2.inRange(strip, (205,)*3, (255,)*3)
     # Join white regions separated by the ink, then measure the entire face, including both ends.
     kernel = np.ones((round(.014*h) | 1, round(.065*w) | 1), np.uint8)
@@ -141,29 +172,28 @@ def card_pack_continue(obs: Observation) -> tuple[int, int] | None:
     parts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for part in parts:
         l, t, bw, bh = cv2.boundingRect(part)
+        l += start
         t += top
-        if not (.095*w <= bw <= .30*w and .048*h <= bh <= .18*h
+        if not (.16*h <= bw <= .55*h and .048*h <= bh <= .18*h
                 and abs(x-l-bw/2) < .17*bw and abs(y-t-bh/2) < .22*bh):
             continue
-        face = frame[t:t+bh, l:l+bw]
+        face = strip[t-top:t-top+bh, l-start:l-start+bw]
         ink = cv2.inRange(face, (0,)*3, (115,)*3)
         if (np.mean(face.min(axis=2) >= 205) < .64
                 or np.mean(ink[bh//4:3*bh//4, bw//3:2*bw//3] > 0) < .025):
             return None
         dx, dy = round(.016*w), round(.018*h)
         box = (l-dx, t-dy, bw+2*dx, bh+2*dy)
-        if (button_risk(obs, (x, y), button_rect=box)
-                or has_blue_token_pixels(frame, box, step_x=1, step_y=1)[0]):
+        # Check the entire right-hand lane, even when a neighbouring price lost its OCR.
+        lane = strip[t-top:t-top+bh, max(0, l-start-dx):]
+        blue, green, red = np.moveaxis(lane.astype(np.int16), 2, 0)
+        colour = (green > 145) & ((green-red > 25) | ((red-blue > 65) & (red > 165)))
+        right = white[t-top:t-top+bh, l-start+bw+dx:]
+        if (l-start < dx or colour.any() or button_risk(obs, (x, y), button_rect=box)
+                or has_blue_token_pixels(frame, (l-dx, t-dy, w-l+dx, bh+2*dy), step_x=1, step_y=1, min_hits=1)[0]
+                or right.size and cv2.erode(right, np.ones((15, 32), np.uint8)).any()):
             return None
-        for row in obs.rows:
-            rect = row.get("box")
-            if not center(rect, max_width=w, max_height=h):
-                return None
-            a, b, rw, rh = rect
-            if (a < l+bw+dx and a+rw > l-dx and b < t+bh+dy and b+rh > t-dy
-                    and compact(row.get("text")) != "继续"):
-                return None
-        return x, y
+        return (x, y) if _pack_exit_clear(obs, (x, y), box) else None
     return None
 
 

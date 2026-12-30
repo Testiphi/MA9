@@ -188,7 +188,7 @@ class NavGraph:
         Enforces two structural invariants so missing live controls fail/wait cleanly
         instead of planning subpage-bounce or sibling-tab detours:
         1. ``BACK_STACK`` / ``HOME_ICON`` edges never follow a ``DIRECT`` edge.
-        2. At most one ``DIRECT`` hop into a Home bottom-bar tab is taken per route.
+        2. Only an already selected, inert MP tab may require a sibling hop to reopen its hub.
         """
         goals = self.expand_targets(target)
         if src not in self.nodes or not goals:
@@ -196,6 +196,8 @@ class NavGraph:
         if src in goals:
             return ()
         live_controls = frozenset(available_controls) if available_controls is not None else None
+        reopen_mp = (src == "home.multiplayer" and live_controls is not None and "多人" not in live_controls
+                     and any(goal.startswith("mp.") for goal in goals))
         heap: list[tuple[float, int, str, bool, bool, tuple[NavEdge, ...]]] = [(0.0, 0, src, False, False, ())]
         best: dict[tuple[str, bool, bool], float] = {(src, False, False): 0.0}
         tie = 0
@@ -213,7 +215,8 @@ class NavGraph:
                 if opened and edge.kind in (EdgeKind.HOME_ICON, EdgeKind.BACK_STACK):
                     continue
                 dst_is_home_tab = self.nodes[edge.dst].is_home_tab
-                if switched_tab and edge.kind is EdgeKind.DIRECT and dst_is_home_tab:
+                if (switched_tab and edge.kind is EdgeKind.DIRECT and dst_is_home_tab
+                        and not (reopen_mp and len(path) == 1 and cur in HOME_NODE_IDS and edge.dst == "mp.hub")):
                     continue
                 nxt_opened = opened or (edge.kind is EdgeKind.DIRECT)
                 nxt_switched = switched_tab or (edge.kind is EdgeKind.DIRECT and dst_is_home_tab)

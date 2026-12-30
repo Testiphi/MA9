@@ -187,17 +187,17 @@ def _daily_explore_control(obs: Observation, root: Path | None, active: str | No
 
 
 def home(obs: Observation, root: Path | None = None, *, read_line=None):
-    mp_tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), anchor="center", v_anchor="bottom")
-    if not mp_tab or obs.once(_tabs) < 3:
+    if obs.once(_tabs) < 3:
         return None
     controls = _home_tab_controls(obs)
     active = _active_home_tab(obs.frame)
     center_band = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((60, 380, 1240, 500), "stretch", v_anchor="center")
     world_cards = any(w.text == "世界系列赛" for w in obs.evidence.region(center_band, .85))
-    if active is None and world_cards:
-        active = "home.multiplayer"
     mp_cards_open = world_cards and active in (None, "home.multiplayer")
+    if "多人" not in controls and not mp_cards_open:
+        return None
     if mp_cards_open:
+        active = "home.multiplayer"
         controls.pop("多人", None)
     controls.update(_daily_explore_control(obs, root, active))
     ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
@@ -588,7 +588,7 @@ def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack
         if (read_line is not None and spec.name == "rewards")
         else PageSpec("offer", partial(offer, read_line=read_line), covers=frozenset({"solo_result"}), rotating=True)
         if (read_line is not None and spec.name == "offer")
-        else spec
+        else replace(spec, read=partial(purchase, root=root)) if spec.name == "purchase" and root else spec
         for spec in COMMON_BASE_PAGES
     )
     pages = base + (

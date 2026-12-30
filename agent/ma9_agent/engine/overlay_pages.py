@@ -322,7 +322,37 @@ def _ticket_prompt(obs):
     return PageRead(("event_tickets_empty",), {"reason": "event_tickets_empty"}, {"X": _icon("X", cross)})
 
 
-def purchase(obs: Observation):
+def _poster_host(obs, layout, root):
+    """Only page ownership changes. Preserve the full offer for the contact check."""
+    import cv2
+    from ..popup_recognition import PopupObservation
+    from ..popup_vision import modal_close_evidence
+    from ..viewport import REF_HEIGHT, REF_WIDTH
+    from .common_pages import _back, _home, _home_tab_controls
+    from .menu_evidence import _CHECKOUT, _DECISION, _foreground, _two_buttons
+
+    frame = obs.frame
+    cues = obs.text + "|" + spend_text(obs.rows, frame=frame)
+    if (PopupObservation(frame, obs.rows).dimmed or modal_close_evidence(frame).candidate
+            or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search("确认|确定|取消|是否|CONFIRM|CANCEL", cues)
+            or store_grid(obs.rows, frame=frame) or obs.once(_foreground) or _two_buttons(frame, layout)):
+        return False
+    header = (0, 0, REF_WIDTH, REF_HEIGHT // 5)
+    if not (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
+            or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch")):
+        return False
+    # Even an unlabelled, outlined dialog can leave the host bar visible.
+    mid = layout.x_to_canvas(640, "center")
+    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 45, 110)
+    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if (430 <= w <= 1160 and 180 <= h <= 610 and abs(x+w/2-mid) < 55
+                and abs(y+h/2-layout.canvas_height/2) < 90 and cv2.contourArea(contour) > .88*w*h):
+            return False
+    return True
+
+
+def purchase(obs: Observation, *, root=None):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
     if obs.once(conflict) or obs.once(channel.channel_login):
         return None
@@ -344,15 +374,24 @@ def purchase(obs: Observation):
 
         if not obs.once(positive_spend_modal):
             return None
-    # Wallet labels on a verified reward card are adjudicated by the reward reader.
-    if popup.reason in _ONLY_WORDS and popup.reason != "forbidden_purchase_no_safe_dismiss":
-        if not re.search("购买|充值|支付|付费|特惠|售价|价格|[¥￥$€£]", obs.text):
-            return None
-    if not channel.fresh(obs) or channel.spend_veto(obs) or purchase_visual(obs.frame):
+    layout = channel.fresh(obs)
+    if not layout or purchase_visual(obs.frame):
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     white_x = _modal_white_close_x(obs)
-    if popup.reason in _ONLY_WORDS and white_x is None:
-        return None
+    if popup.reason in _ONLY_WORDS:
+        if white_x is None and _poster_host(obs, layout, root):
+            return None
+        # A proved wallet award is not an offer. A receipt title alone cannot clear it.
+        if white_x is None and popup.reason != "forbidden_purchase_no_safe_dismiss" and "蓝币" in obs.text:
+            from .common_pages import receipt, rewards
+            from .evidence import Risk, assess_risk
+
+            earned = obs.once(rewards) or obs.once(receipt)
+            if (earned and "继续" in earned.controls and earned.explained
+                    and assess_risk(obs.rows, obs.frame, explained=earned.explained).level == Risk.CLEAR):
+                return None
+    if channel.spend_veto(obs):
+        return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     close = channel.title_cross(obs)
     point = close.point if close else white_x
     if not _safe_close_point(obs.frame, point):

@@ -9,9 +9,9 @@ from dataclasses import dataclass
 import re
 
 from .currency_guard import has_blue_token_pixels, is_safe_settlement_button, is_strictly_safe_free_label
-from .nav_index import control_allowed, is_gold_yellow_button
+from .nav_index import PACK_FREE_BOUNDS, control_allowed, is_gold_yellow_button
 from .popup_vision import star_notice_later
-from .screen_evidence import Evidence, compact, only
+from .screen_evidence import Evidence, center, compact, merged, only
 from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
 from .viewport import ViewportLayout, action_layout
 
@@ -108,6 +108,40 @@ def _label(frame, rows, rect, *, min_hits=2):
     return "".join(w.text for w in Evidence.for_frame(rows, frame).region(rect, 0.))
 
 
+def _free_preview(frame, rows, layout, point):
+    """Ignore only the shelf heading wholly outside the centred preview."""
+    import numpy as np
+
+    x, y = point
+    l, t, right, bottom = layout.bounds_ltrb_to_canvas(PACK_FREE_BOUNDS, "center")
+    bottom += layout.extra_height
+    free = only(Evidence.for_frame(rows, frame).region((l, t, right, bottom), 0.))
+    if (not free or free.text != "免费" or free.score < .90 or free.point != (x, y)
+            or not is_strictly_safe_free_label(free.text)):
+        return False
+    face = frame[y-20:y+20, x-70:x+70]
+    if not face.size:
+        return False
+    b, g, r = np.moveaxis(face.astype(np.int16), 2, 0)
+    gold = (r >= 140) & (g >= 110) & (r-g >= 5) & (r-b >= 75)
+    if (gold.mean() < .55 or ((g > 145) & (g-r > 20)).any()
+            or not is_gold_yellow_button(frame, (x-70, y-20, x+70, y+20))
+            or has_blue_token_pixels(frame, (l, t, right-l, bottom-t), step_x=1, step_y=1, min_hits=1)[0]):
+        return False
+    left, right = layout.x_to_canvas(40, "center"), layout.x_to_canvas(1240, "center")
+    panel = []
+    for row in rows:
+        if not center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height):
+            return False
+        a, _, width, _ = row["box"]
+        if compact(row.get("text")) == "购买商品包" and (a+width <= left or a >= right):
+            continue
+        panel.append(row)
+    cues = merged(panel) + "|" + spend_text(panel, frame=frame)
+    return not (SPEND.search(cues) or PRICE_OR_CONFIRMATION.search(cues)
+                or re.search("付费|消费|收银台|订阅|续购|现金|钻石|CNY|USD", cues))
+
+
 def reward_control(frame, rows, obs, *, allow_pack=False):
     """Recognize the white star notice, free pack preview and verified reward screens."""
     layout = action_layout(frame)
@@ -116,13 +150,9 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
     if obs.node_id == "shop.pack_detail":
         if not allow_pack:
             return None
-        # The centred card and the full button move together, including the price/icon veto.
-        rect = layout.bounds_ltrb_to_canvas((465, 590, 785, 690 + layout.extra_height), "center")
         point = obs.discovered.get("modal_free_point")
         title = obs.discovered.get("pack_title")
-        label = _label(frame, rows, rect, min_hits=3)
-        if (point and label == "免费" and is_strictly_safe_free_label(label)
-                and not any("购买商品包" in compact(r.get("text")) for r in rows)):
+        if point and _free_preview(frame, rows, layout, point):
             return checked(frame, rows, obs, "pack", point, title, radius=(160, 50))
         # No guessed X. A cooldown or priced preview may only be dismissed at a visible X.
         return checked(frame, rows, obs, "close", obs.modal_close_x, title, close_modal=True)

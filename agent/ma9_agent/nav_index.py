@@ -27,7 +27,10 @@ from .screen_evidence import Evidence, back_arrow_point, center, compact, confid
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
 from .season_entry import is_mp_weekend_showdown, match_catalog_car
 from .td_hud_reader import is_race_hud_alive
-from .viewport import ViewportLayout, action_layout, bind_capture, capture_overlay, layout_of_frame, to_height_720p
+from .viewport import (REF_HEIGHT, REF_WIDTH, ViewportLayout, action_layout, bind_capture, capture_overlay,
+                       layout_of_frame, to_height_720p)
+
+PACK_FREE_BOUNDS = (round(.36*REF_WIDTH), round(.82*REF_HEIGHT), round(.62*REF_WIDTH), round(.96*REF_HEIGHT))
 
 
 @dataclass(frozen=True, slots=True)
@@ -969,21 +972,11 @@ def identify_screen(
     # 2a. Shop / Mission Card Pack Preview Modal ("此包内可能包含的物品" + "掉落几率")
     #     Checked BEFORE Missions modal so pack previews opened from Daily Goals aren't misread via dimmed background tabs.
     if "此包内可能包含的物品" in text and "掉落几率" in text:
-        modal_btn_txt = compact(daily_screen.text_in(rows, bounds((465, 595, 785, 685 + eh_cur), "center"), 0.72))
-        modal_free_pt = None
-        if modal_btn_txt == "免费":
-            for r in rows:
-                if confidence(r) >= 0.90 and compact(r.get("text", "")) == "免费":
-                    pt = _box_center(r.get("box"), canvas)
-                    if pt and dx+470 <= pt[0] <= dx+780 and 595 <= pt[1] <= 685 + eh_cur:
-                        modal_free_pt = [int(round(pt[0])), int(round(pt[1]))]
-                        break
+        l, t, r, b = bounds(PACK_FREE_BOUNDS, "center")
+        free = only(Evidence.for_frame(rows, canvas).region((l, t, r, b+eh_cur), 0.))
+        modal_free_pt = list(free.point) if free and free.text == "免费" and free.score >= .90 else None
         return ScreenObservation(
-            "shop.pack_detail",
-            confidence=0.96,
-            modal_close_x=modal_cross,
-            balances=balances,
-            badges=badges,
+            "shop.pack_detail", confidence=0.96, modal_close_x=modal_cross, balances=balances, badges=badges,
             discovered={
                 "pack_title": daily_screen.text_in(rows, bounds((40, 75, 420, 142 + eh_cur), "center"), 0.80),
                 "modal_free_point": modal_free_pt,
@@ -1063,10 +1056,17 @@ def identify_screen(
         )
 
     # 5. Legend Pass inner rewards track
-    if (has_back or has_home) and (
+    if (has_back or has_home) and len(tab_hits) < 3 and (
         "使用传奇通行证解锁专属奖励" in text
         or ("传奇点数" in text and ("全部领取" in text or "购买级别" in text))
+        or ("距赛季结束剩余" in text and re.search("通行证|传奇点数|等级奖励|级别奖励", text))
     ):
+        from .engine.evidence import Observation
+        from .engine.menu_evidence import _two_buttons, positive_spend_modal
+        if (raw_cross or is_forbidden_purchase_visual(canvas) or _two_buttons(canvas, layout)
+                or positive_spend_modal(Observation(0, 0., canvas, tuple(rows)))
+                or re.search("确认|确定|取消|是否|支付|付款|购买(?!级别)|充值|开通通行证", text)):
+            return ScreenObservation("unknown")
         claim_all_pt = None
         for r in rows:
             if confidence(r) >= 0.85 and compact(r.get("text", "")) == "全部领取":
@@ -1572,7 +1572,8 @@ class NavGraph:
         has_back_btn = (
             obs.has_back_arrow
             if is_initial
-            else state_id in ("car.list", "car.detail", "duel.lobby", "mp.classic_lobby", "mp.trial_lobby", "mp.weekend_lobby", "daily.event_hub", "season.weekend_rampage", "season.syndicate")
+            else state_id in ("pass.rewards", "shop.packs", "car.list", "car.detail", "duel.lobby", "mp.classic_lobby",
+                              "mp.trial_lobby", "mp.weekend_lobby", "daily.event_hub", "season.weekend_rampage", "season.syndicate")
         )
 
         out: list[NavEdge] = []
