@@ -15,32 +15,51 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.ma9.host.runtime.OverlayConfigStore
-import kotlin.math.abs
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
+import kotlin.math.roundToInt
 
 /**
  * Pure-JVM drag swap threshold math for [ReorderableTaskList].
  * Computes target index using cached row centers and current dragged translation without relayout.
  */
 internal object TaskOrderPhysics {
-    fun targetIndexForTranslation(
-        fromIndex: Int,
-        translationY: Float,
-        rowCenters: FloatArray,
-    ): Int {
-        if (rowCenters.isEmpty() || fromIndex !in rowCenters.indices) return fromIndex
-        val visualCenter = rowCenters[fromIndex] + translationY
-        var target = fromIndex
-        if (translationY > 0f) {
-            while (target < rowCenters.lastIndex && visualCenter > rowCenters[target + 1]) {
-                target += 1
-            }
-        } else if (translationY < 0f) {
-            while (target > 0 && visualCenter < rowCenters[target - 1]) {
-                target -= 1
-            }
-        }
-        return target
+    data class Row(val top: Int, val bottom: Int, val stride: Int) {
+        val center = (top + bottom) / 2f
     }
+
+    fun clampedDy(origin: Row, height: Int, fingerDelta: Float, scrollDelta: Int): Float =
+        (fingerDelta + scrollDelta).coerceIn(-origin.top.toFloat(), (height - origin.bottom).toFloat())
+
+    fun neighbourShift(i: Int, from: Int, target: Int, stride: Int) = when {
+        i > from && i <= target -> -stride
+        i < from && i >= target -> stride
+        else -> 0
+    }
+
+    // Each boundary keeps the same reference edge on reversal, so crossing it back
+    // requires travelling the entire dead band, even while neighbours are animating.
+    fun target(rows: List<Row>, from: Int, current: Int, dy: Float, deadBand: Float): Int {
+        val bottom = rows[from].bottom + dy
+        val top = rows[from].top + dy
+        var k = current
+        while (k < rows.lastIndex) {
+            val crossed = if (k < from) top > rows[k].center + deadBand
+                else bottom > rows[k + 1].center + deadBand
+            if (!crossed) break
+            k++
+        }
+        while (k > 0) {
+            val crossed = if (k > from) bottom < rows[k].center - deadBand
+                else top < rows[k - 1].center - deadBand
+            if (!crossed) break
+            k--
+        }
+        return k
+    }
+
+    fun settleDy(rows: List<Row>, from: Int, target: Int): Float =
+        if (target > from) (from + 1..target).sumOf { rows[it].stride }.toFloat()
+        else -(target until from).sumOf { rows[it].stride }.toFloat()
 
     fun <T> moveItem(items: List<T>, fromIndex: Int, toIndex: Int): List<T> {
         if (fromIndex == toIndex || fromIndex !in items.indices || toIndex !in items.indices) {
@@ -69,18 +88,25 @@ internal class ReorderableTaskList(
     private val onSelectionOrListChanged: () -> Unit,
     private val onSummaryViewBound: (taskId: String, summaryView: TextView) -> Unit,
 ) {
+    var dragActive = false
+        private set
+    private val sequenceBadges = mutableMapOf<String, TextView>()
+    private var manualExpanded = false
     private var drawerExpanded = false
     private var editingTaskId: String? = null
     private var rendering = false
 
     fun render(listHost: LinearLayout) {
+        sequenceBadges.clear()
         rendering = true
         try {
             listHost.safeRemoveAllViews()
         } finally {
             rendering = false
         }
-        val visibleIds = config.visibleOrderedBusinessTaskIds()
+        val (manual, visibleIds) = config.visibleOrderedBusinessTaskIds().partition {
+            it in OverlayConfigStore.manualIds && !config.isTaskChecked(it) && it != config.selectedTaskId
+        }
         val hiddenIds = config.hiddenOrderedBusinessTaskIds()
         val selectedId = config.selectedTaskId
 
@@ -95,6 +121,8 @@ internal class ReorderableTaskList(
         }
 
         val rowsHolder = LinearLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
             orientation = LinearLayout.VERTICAL
         }
         val rowViews = mutableListOf<View>()
@@ -115,13 +143,33 @@ internal class ReorderableTaskList(
         }
         listHost.addView(rowsHolder)
 
-        if (visibleIds.isEmpty()) {
+        if (visibleIds.isEmpty() && manual.isEmpty()) {
             listHost.addView(
                 OverlayWidgets.makeNote(context, "所有任务均已隐藏，点击下方「+ 添加任务」即可恢复。"),
                 OverlayWidgets.vMargin(context, topDp = 4f, bottomDp = 6f),
             )
         }
 
+        if (manual.isNotEmpty()) {
+            listHost.addView(OverlayWidgets.makeButton(
+                context, if (manualExpanded) "收起自定义活动 ▴" else "更多 / 自定义非常驻活动 ▾",
+                OverlayTheme.BG_WELL, OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY,
+            ) {
+                manualExpanded = !manualExpanded
+                onSelectionOrListChanged()
+            }, OverlayWidgets.vMargin(context, topDp = 4f, bottomDp = 4f))
+            if (manualExpanded) for (id in manual) {
+                listHost.addView(OverlayWidgets.makeButton(
+                    context, "+ " + config.displayTitleFor(id), OverlayTheme.BG_CARD,
+                    OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.TEXT_PRIMARY,
+                ) {
+                    config.selectedTaskId = id
+                    config.setTaskChecked(id, true)
+                    onSelectionOrListChanged()
+                    actions.onConfigMutated()
+                }, OverlayWidgets.vMargin(context, bottomDp = 4f))
+            }
+        }
         appendManageDrawer(listHost, hiddenIds)
     }
 
@@ -135,7 +183,7 @@ internal class ReorderableTaskList(
         rowViews: MutableList<View>,
         activeOrder: MutableList<String>,
     ): LinearLayout {
-        val badge = stats.taskBadgeFor(taskId)
+        val badge = stats.taskBadgeFor(OverlayConfigStore.storageId(taskId))
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -207,6 +255,7 @@ internal class ReorderableTaskList(
         if (seqNum != null) {
             topLine.addView(
                 TextView(context).apply {
+                    sequenceBadges[taskId] = this
                     text = seqNum.toString()
                     textSize = 9.5f
                     setTypeface(null, Typeface.BOLD)
@@ -380,81 +429,114 @@ internal class ReorderableTaskList(
         activeOrder: MutableList<String>,
     ) {
         var startRawY = 0f
-        var startIdx = -1
+        var latestRawY = 0f
+        var startScrollY = 0
+        var from = -1
         var currentTargetIdx = -1
-        var centers = FloatArray(0)
-        var heights = FloatArray(0)
-        var dragging = false
-        val gapPx = OverlayTheme.dp(context, 6f).toFloat()
+        var rows = emptyList<TaskOrderPhysics.Row>()
+        var tracking = false
+        val location = IntArray(2)
+        val band = OverlayTheme.dp(context, 4f).toFloat()
+        val edge = OverlayTheme.dp(context, 36f).toFloat()
+        val speed = OverlayTheme.dp(context, 10f)
+        val easing = FastOutSlowInInterpolator()
+        val previousBackground = row.background
+
+        fun move() {
+            val origin = rows[from]
+            val dy = TaskOrderPhysics.clampedDy(origin, rowsHolder.height, latestRawY - startRawY,
+                parentScroll.scrollY - startScrollY)
+            row.translationY = dy
+            val next = TaskOrderPhysics.target(rows, from, currentTargetIdx, dy, band)
+            if (next == currentTargetIdx) return
+            fun shift(i: Int, target: Int) = TaskOrderPhysics.neighbourShift(i, from, target, origin.stride)
+            for (i in rowViews.indices) {
+                val offset = shift(i, next)
+                if (offset == shift(i, currentTargetIdx)) continue
+                rowViews[i].animate().translationY(offset.toFloat()).setDuration(140L).setInterpolator(easing).start()
+            }
+            currentTargetIdx = next
+            var number = 0
+            for (id in TaskOrderPhysics.moveItem(activeOrder, from, next)) {
+                sequenceBadges[id]?.let { badge ->
+                    val label = (++number).toString()
+                    if (badge.text != label) badge.text = label
+                }
+            }
+        }
+
+        val frame = object : Runnable {
+            override fun run() {
+                if (!tracking || !row.isAttachedToWindow) return
+                parentScroll.getLocationOnScreen(location)
+                val y = latestRawY - location[1]
+                val zone = minOf(edge, parentScroll.height / 2f).coerceAtLeast(1f)
+                val distance = when {
+                    y < zone -> y - zone
+                    y > parentScroll.height - zone -> y - parentScroll.height + zone
+                    else -> 0f
+                }
+                if (distance != 0f) {
+                    val step = (speed * (distance / zone).coerceIn(-1f, 1f)).roundToInt()
+                    parentScroll.scrollBy(0, if (step != 0) step else if (distance < 0) -1 else 1)
+                }
+                move()
+                parentScroll.postOnAnimation(this)
+            }
+        }
 
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startIdx = activeOrder.indexOf(taskId)
-                    if (startIdx < 0 || rowViews.size <= 1) return@setOnTouchListener false
-                    dragging = true
-                    currentTargetIdx = startIdx
+                    if (dragActive || rowViews.size <= 1) return@setOnTouchListener false
+                    from = activeOrder.indexOf(taskId)
+                    currentTargetIdx = from
                     startRawY = event.rawY
-                    centers = FloatArray(rowViews.size) { i ->
-                        rowViews[i].top + rowViews[i].height / 2f
-                    }
-                    heights = FloatArray(rowViews.size) { i ->
-                        rowViews[i].height + gapPx
-                    }
-                    parentScroll.requestDisallowInterceptTouchEvent(true)
-                    row.elevation = OverlayTheme.dp(context, 8f).toFloat()
-                    row.alpha = 0.94f
-                    row.bringToFront()
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    if (!dragging) return@setOnTouchListener false
-                    val dy = event.rawY - startRawY
-                    row.translationY = dy
-                    val nextTarget = TaskOrderPhysics.targetIndexForTranslation(startIdx, dy, centers)
-                    if (nextTarget != currentTargetIdx) {
-                        currentTargetIdx = nextTarget
-                        val shift = heights[startIdx]
-                        for (i in rowViews.indices) {
-                            if (i == startIdx) continue
-                            val offset = when {
-                                currentTargetIdx > startIdx && i in (startIdx + 1)..currentTargetIdx -> -shift
-                                currentTargetIdx < startIdx && i in currentTargetIdx until startIdx -> shift
-                                else -> 0f
-                            }
-                            if (abs(rowViews[i].translationY - offset) > 0.5f) {
-                                rowViews[i].animate().translationY(offset).setDuration(110L).start()
-                            }
-                        }
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!dragging) return@setOnTouchListener false
-                    dragging = false
-                    parentScroll.requestDisallowInterceptTouchEvent(false)
-                    for (v in rowViews) {
+                    latestRawY = startRawY
+                    startScrollY = parentScroll.scrollY
+                    rows = rowViews.mapIndexed { i, v ->
                         v.animate().cancel()
                         v.translationY = 0f
-                        v.elevation = 0f
-                        v.alpha = 1f
+                        val margins = v.layoutParams as LinearLayout.LayoutParams
+                        val stride = rowViews.getOrNull(i + 1)?.let { it.top - v.top }
+                            ?: (v.height + margins.topMargin + margins.bottomMargin)
+                        TaskOrderPhysics.Row(v.top, v.bottom, stride)
                     }
-                    if (currentTargetIdx != startIdx && currentTargetIdx in activeOrder.indices) {
-                        val movedVisible = TaskOrderPhysics.moveItem(activeOrder, startIdx, currentTargetIdx)
-                        val hiddenSuffix = config.hiddenOrderedBusinessTaskIds()
-                        config.setBusinessTaskOrder(movedVisible + hiddenSuffix)
-                        onSelectionOrListChanged()
-                        actions.onConfigMutated()
-                    } else {
-                        // Restore z-order cleanly without full relayout when order unchanged
-                        rowsHolder.invalidate()
-                    }
+                    dragActive = true
+                    tracking = true
+                    parentScroll.requestDisallowInterceptTouchEvent(true)
+                    row.translationZ = OverlayTheme.dp(context, 8f).toFloat()
+                    row.background = OverlayTheme.roundedBg(context, OverlayTheme.BG_CARD_SELECTED,
+                        10f, OverlayTheme.ACCENT_SKY, 1.5f)
+                    parentScroll.postOnAnimation(frame)
                     true
                 }
-
-                else -> false
+                MotionEvent.ACTION_MOVE -> {
+                    latestRawY = event.rawY
+                    tracking
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!tracking) return@setOnTouchListener false
+                    tracking = false
+                    parentScroll.removeCallbacks(frame)
+                    parentScroll.requestDisallowInterceptTouchEvent(false)
+                    if (event.actionMasked == MotionEvent.ACTION_UP) latestRawY = event.rawY
+                    move()
+                    val settleDy = TaskOrderPhysics.settleDy(rows, from, currentTargetIdx)
+                    row.animate().translationY(settleDy).translationZ(0f).setDuration(130L)
+                        .setInterpolator(easing).withEndAction {
+                            dragActive = false
+                            row.background = previousBackground
+                            if (currentTargetIdx != from && rowsHolder.isAttachedToWindow) {
+                                val moved = TaskOrderPhysics.moveItem(activeOrder, from, currentTargetIdx)
+                                config.setBusinessTaskOrder(moved + config.hiddenOrderedBusinessTaskIds())
+                                onSelectionOrListChanged()
+                                actions.onConfigMutated()
+                            }
+                        }.start()
+                    true
+                }
+                else -> tracking
             }
         }
     }

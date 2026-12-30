@@ -17,7 +17,7 @@ internal fun LinearLayout.inlineRow() = LinearLayout(context).also {
 internal fun LinearLayout.field(
     label: String, initial: String, actions: OverlayConsoleTabs.TabActions,
     max: Int? = Int.MAX_VALUE, update: (String) -> Unit,
-) {
+): EditText {
     val box = EditText(context).apply {
         isSingleLine = true
         isSaveEnabled = false
@@ -45,6 +45,7 @@ internal fun LinearLayout.field(
         }
     }
     addView(box, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    return box
 }
 
 internal fun LinearLayout.slider(range: IntRange, value: Int, unit: String, change: (Int) -> Unit) {
@@ -92,24 +93,31 @@ internal fun addRaceTargetControls(
             actions.onConfigMutated()
         }
     }
-    if (taskId == "season_events" && selected == "special") {
-        val position = config.specialStage
+    if (config.card(taskId) != null && selected == "condition") {
+        host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛关键词"))
+        host.inlineRow().field("赛事名关键词", config.option(taskId, "condition_keyword"), actions, null) {
+            config.option(taskId, "condition_keyword", it)
+            actions.onConfigMutated()
+        }
+    }
+    if (selected == "special") {
+        val position = config.stageFor(taskId)
         host.addView(OverlayWidgets.makeFieldLabel(context, "目标阶段 · 1～${OverlayConfigStore.MAX_SPECIAL_STAGE}，留空按断点"))
         host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
-            "resume" to "按断点", "prev" to "−", "pin" to (if (position > 0) config.stageLabel() else "指定 1"),
+            "resume" to "按断点", "prev" to "−", "pin" to (if (position > 0) config.stageLabel(taskId) else "指定 1"),
             "next" to "＋",
         ), if (position > 0) "pin" else "resume") { key ->
-            val current = config.specialStage
-            config.specialStage = when (key) {
+            val current = config.stageFor(taskId)
+            config.setStageFor(taskId, when (key) {
                 "resume" -> 0
                 "prev" -> (current - 1).coerceAtLeast(0)
                 "next" -> (current + 1).coerceAtMost(OverlayConfigStore.MAX_SPECIAL_STAGE)
                 else -> current.coerceAtLeast(1)
-            }
+            })
             changed()
         })
         host.inlineRow().field("直达阶段", if (position > 0) "$position" else "", actions, OverlayConfigStore.MAX_SPECIAL_STAGE) {
-            config.specialStage = it.toIntOrNull() ?: 0
+            config.setStageFor(taskId, it.toIntOrNull() ?: 0)
             actions.onConfigMutated()
         }
     }

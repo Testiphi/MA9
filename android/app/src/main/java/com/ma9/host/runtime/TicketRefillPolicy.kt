@@ -4,10 +4,11 @@ import org.json.JSONObject
 
 /** An event preference is not a blanket permission for another task, queue or launch. */
 internal object TicketRefillPolicy {
-    data class Request(val task: String, val event: String, val limit: Int) {
+    data class Request(val task: String, val event: String, val limit: Int, val slot: String = task) {
         val paid: Boolean get() = limit != 0
         val display: String get() {
-            val name = OverlayConfigStore.RACE_OPTIONS.getValue(task).events.getValue(event)
+            val name = OverlayConfigStore.RACE_OPTIONS.getValue(task).events.getValue(event) +
+                if (slot.startsWith("live:")) " · ${slot.removePrefix("live:")}" else ""
             return when (limit) {
                 0 -> "$name · 仅免费补满"
                 -1 -> "$name · 蓝币补满不限次，不设总额上限"
@@ -26,7 +27,9 @@ internal object TicketRefillPolicy {
             grant.length() == 3 && grant.opt("event") == event && !params.has("refill") &&
             (params.opt("rounds") as? Int) in setOf(-1, 1, 5) && limit in -1..99 &&
             grant.opt("mode") == if (limit == 0) "free" else "blue") { "补票设置与本次赛事不符" }
-        return Request(task, event, limit)
+        val slot = (params.opt("live_card_id") as? String)?.let { "live:$it" }
+            ?: if (task == "season_events" && event == "rampage") "season_rampage" else task
+        return Request(task, event, limit, slot)
     }
 
     fun requests(
@@ -41,13 +44,14 @@ internal object TicketRefillPolicy {
         replay: Boolean,
         selected: (String, String) -> Int?,
     ): List<Request> {
-        require(items.count { it.params.opt("event") == "hunt_rank" } <= 1) { "寻车排名不能重复入队" }
+        val ranks = items.filter { it.params.opt("event") == "hunt_rank" }
+        require(ranks.distinctBy { it.params.optString("live_card_id") }.size == ranks.size) { "寻车排名不能重复入队" }
         val values = items.mapNotNull { request(it.taskId, it.params) }
         require(values.isEmpty() || if (replay) values.none { it.paid } else fromTaskPicker) {
             "请在悬浮窗的对应赛事中设置补票"
         }
-        require(values.map { it.task to it.event }.distinct().size == values.size) { "同一赛事不能重复授权" }
-        require(values.all { selected(it.task, it.event) == it.limit }) { "赛事或额度已变化，请重新选择" }
+        require(values.map { it.slot to it.event }.distinct().size == values.size) { "同一赛事不能重复授权" }
+        require(values.all { selected(it.slot, it.event) == it.limit }) { "赛事或额度已变化，请重新选择" }
         return values
     }
 

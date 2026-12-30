@@ -3,6 +3,8 @@ package com.ma9.host.runtime
 import android.content.Context
 import android.content.SharedPreferences
 import com.ma9.host.Ma9Application
+import com.ma9.host.overlay.LiveEventsRegistry
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,9 +14,11 @@ import org.json.JSONObject
  */
 class OverlayConfigStore internal constructor(
     private val prefs: SharedPreferences,
+    private val catalog: () -> List<LiveEventsRegistry.Card> = { emptyList() },
 ) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE),
+        { LiveEventsRegistry.load(context.applicationContext) },
     )
 
     data class QueuedTask(
@@ -65,6 +69,8 @@ class OverlayConfigStore internal constructor(
         val category: String,
         val unlocked: Boolean,
         val lockedHint: String = "",
+        val subtitle: String = "",
+        val runtimeTaskId: String = runtimeTaskId(taskId),
     )
 
     data class RaceOptions(val key: String, val events: Map<String, String>)
@@ -114,10 +120,28 @@ class OverlayConfigStore internal constructor(
         private const val KEY_MP_REWARD_POOL_CHOICES = "mp_reward_pool_choices_v1"
         const val MAX_REWARD_CHOICES = 96
 
-        val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_weekend")
+        val MP_SERIES_TASK_IDS = listOf("mp_classic", "mp_trial", "mp_lower", "mp_weekend")
+        val manualIds = setOf("daily_hunt", "daily_condition", "season_special")
+
+        // Keep v0.3.2 preference and clipboard keys while exposing distinct panel slots.
+        fun storageId(id: String) = when (id) {
+            "mp_upper" -> "mp_classic"
+            "mp_middle" -> "mp_trial"
+            "season_special" -> "season_events"
+            else -> id
+        }
+
+        private fun panelId(id: String) = when (id) {
+            "mp_classic" -> "mp_upper"
+            "mp_trial" -> "mp_middle"
+            "season_events" -> "season_special"
+            else -> id
+        }
         val MP_TASK_TO_EVENT = linkedMapOf(
             "mp_classic" to "classic",
             "mp_trial" to "trial",
+            // The built-in event catalog lists 多人下 as a second trial series alias.
+            "mp_lower" to "trial",
             "mp_weekend" to "weekend",
         )
         val MP_EVENT_TO_TASK = mapOf(
@@ -160,7 +184,8 @@ class OverlayConfigStore internal constructor(
             else -> null
         }
 
-        fun runtimeTaskId(id: String) = when (id) {
+        fun runtimeTaskId(id: String) = when (storageId(id)) {
+            "season_rampage", "season_events" -> "season_events"
             in DAILY_TASK_IDS -> "daily_events"
             in MP_TASK_TO_EVENT -> "multiplayer"
             else -> id
@@ -179,6 +204,7 @@ class OverlayConfigStore internal constructor(
             "daily_events" -> event in DAILY_EVENTS && event !in setOf("credits", "cups_all")
             in DAILY_TASK_IDS -> dailyCard(event) == taskId && supportsTicketRefill("daily_events", event)
             "season_events" -> event in SEASON_EVENTS
+            "season_rampage" -> event == "rampage"
             else -> false
         }
 
@@ -188,10 +214,11 @@ class OverlayConfigStore internal constructor(
         // One descriptor supplies the UI, persisted choices, queue and clipboard.
         val RACE_OPTIONS = mapOf(
             "daily_events" to RaceOptions("daily_event", DAILY_EVENTS),
+            "season_rampage" to RaceOptions("season_rampage", mapOf("rampage" to "周末爆冲")),
             "season_events" to RaceOptions("season_event", SEASON_EVENTS),
             "gauntlet" to RaceOptions("duel_event", linkedMapOf("ranked" to "已进组进攻")),
             "multiplayer" to RaceOptions("mp_event", linkedMapOf(
-                "classic" to "多人上", "trial" to "多人中", "weekend" to "多人右")),
+                "classic" to "多人上", "trial" to "多人中", "weekend" to "周末对决")),
         ) + DAILY_TASK_IDS.associateWith { id ->
             RaceOptions(id, DAILY_EVENTS.filterKeys { dailyCard(it) == id })
         }
@@ -229,11 +256,11 @@ class OverlayConfigStore internal constructor(
         }
 
         val BUSINESS_TASK_IDS = setOf("free_rewards", "daily_loot") + DAILY_TASK_IDS +
-            "season_events" + MP_SERIES_TASK_IDS + "gauntlet"
+            "season_events" + "season_rampage" + MP_SERIES_TASK_IDS + "gauntlet"
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
-            TaskSlot("free_rewards", "免费领取", "福利", unlocked = true),
-            TaskSlot("daily_loot", "车辆战利品", "战利品", unlocked = true),
+            TaskSlot("free_rewards", "免费福利", "福利", unlocked = true),
+            TaskSlot("daily_loot", "每日车辆战利品", "战利品", unlocked = true),
             TaskSlot("daily_hunt", "寻车赛事", "每日", unlocked = true),
             TaskSlot("daily_condition", "每日条件赛事", "每日", unlocked = true),
             TaskSlot("daily_cups", "杯赛蓝币（D~S杯）", "每日", unlocked = true),
@@ -241,14 +268,22 @@ class OverlayConfigStore internal constructor(
             TaskSlot("season_events", "赛季特赛", "每日", unlocked = true),
             TaskSlot("mp_classic", "多人上", "多人", unlocked = true),
             TaskSlot("mp_trial", "多人中", "多人", unlocked = true),
-            TaskSlot("mp_weekend", "多人下·周末", "多人", unlocked = true),
+            TaskSlot("mp_lower", "多人下", "多人", true, subtitle = "当前与多人中共用试驾赛事入口，局数与选车偏好独立保存"),
+            TaskSlot("mp_weekend", "周末对决", "每周", true, subtitle = "每周周末轮换，非开放日自动跳过"),
+            TaskSlot("season_rampage", "周末爆冲", "每周", true, subtitle = "周末开放，非开放日自动跳过"),
             TaskSlot("gauntlet", "擂台", "多人", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
         )
 
+        internal fun closedOnWeekday(item: QueuedTask, now: Instant): Boolean =
+            ((item.taskId == "multiplayer" && item.params.opt("event") == "weekend") ||
+                (item.taskId == "season_events" && item.params.opt("event") == "rampage")) &&
+                now.atOffset(GauntletDefensePolicy.beijing).dayOfWeek.value < 6
+
         private fun slotId(taskId: String, params: JSONObject) =
-            when (taskId) {
+            (params.opt("live_card_id") as? String)?.let { "live:$it" } ?: when (taskId) {
+                "season_events" -> if (params.opt("event") == "rampage") "season_rampage" else taskId
                 "multiplayer" -> "multiplayer:${params.optString("event")}"
                 "daily_events" -> dailyCard(params.optString("event"))?.let { "daily_events:$it" } ?: taskId
                 else -> taskId
@@ -286,6 +321,43 @@ class OverlayConfigStore internal constructor(
         }
     }
 
+    var gauntletLeadSeconds: Int
+        get() = (prefs.all["gauntlet_lead_seconds"] as? Int)?.takeIf { it in GauntletDefensePolicy.validLeads }
+            ?: GauntletDefensePolicy.DEFAULT_LEAD
+        set(value) {
+            require(value in GauntletDefensePolicy.validLeads)
+            prefs.edit().putInt("gauntlet_lead_seconds", value).apply()
+        }
+
+    internal fun card(id: String) = if (id.startsWith("live:")) catalog().firstOrNull { it.slotId == id } else null
+    internal fun isClosed(item: QueuedTask, now: Instant): Boolean {
+        val liveId = item.params.opt("live_card_id") as? String
+        return if (liveId == null) closedOnWeekday(item, now) else card("live:$liveId")?.open(now) != true
+    }
+
+    internal fun runtimeId(id: String) = card(id)?.runtimeTaskId ?: runtimeTaskId(id)
+
+    internal fun taskSlots(now: Instant = Instant.now()): List<TaskSlot> {
+        val slots = ALL_TASK_SLOTS.filter { it.taskId in BUSINESS_TASK_IDS }
+            .map { it.copy(taskId = panelId(it.taskId)) }
+        val live = catalog().filter { it.active(now) }.map {
+            TaskSlot(it.slotId, it.title, it.category, true, subtitle = it.subtitle, runtimeTaskId = it.runtimeTaskId)
+        }
+        // Daily presets run before multiplayer. Collapsing manual entries is presentation only.
+        val firstSeries = slots.indexOfFirst { it.runtimeTaskId == "multiplayer" }
+        return slots.take(firstSeries) + live + slots.drop(firstSeries)
+    }
+
+    internal fun raceOptions(id: String): RaceOptions? {
+        val live = card(id) ?: return RACE_OPTIONS[storageId(id)]
+        return RaceOptions(id, mapOf(live.eventKey to live.title))
+    }
+
+    internal fun canRefill(id: String, event: String): Boolean {
+        val live = card(id) ?: return supportsTicketRefill(storageId(id), event)
+        return live.eventKey == event && supportsTicketRefill(live.runtimeTaskId, event)
+    }
+
     init {
         // A retired selection must not activate a hidden round limit or a saved refill.
         val saved = prefs.all
@@ -305,6 +377,28 @@ class OverlayConfigStore internal constructor(
         }
         editor?.remove("dryRun")?.apply()
         migrateDaily()
+        migrateRampage()
+    }
+
+    private fun migrateRampage() {
+        if (prefs.all["season_event"] != "rampage" || prefs.contains("queue_season_rampage") ||
+            !isTaskChecked("season_events")) return
+        val edit = prefs.edit().putBoolean("queue_season_rampage", isTaskChecked("season_events"))
+            .putBoolean("queue_season_events", false).putString("season_event", "special")
+            .putString("season_rampage", "rampage").putString("season_rampage_mode", "race")
+            .putInt("season_rampage_rounds", raceRounds("season_events"))
+            .putString("car_slots_season_rampage", seasonEventCarSlotSpec)
+        refillChoice("season_events", "rampage")?.let {
+            val key = refillLimitKey("season_rampage", "rampage")
+            edit.putInt(key, it).putString("$key.budget", blueBudget("season_events", "rampage"))
+                .putString(refillSelectionKey("season_rampage"), "rampage")
+        }
+        if (prefs.all[KEY_SELECTED_TASK] == "season_events") edit.putString(KEY_SELECTED_TASK, "season_rampage")
+        for (key in listOf("budget_minutes", "car_keyword", "min_rank")) {
+            val value = option("season_events", key)
+            if (value.isNotEmpty()) edit.putString("choice.season_rampage.$key", value)
+        }
+        edit.remove(refillSelectionKey("season_events")).apply()
     }
 
     private fun migrateDaily() {
@@ -353,13 +447,14 @@ class OverlayConfigStore internal constructor(
     }
 
     fun isTaskChecked(taskId: String): Boolean = when (taskId) {
+        "mp_upper", "mp_middle", "season_special" -> isTaskChecked(storageId(taskId))
         "free_rewards" -> prefs.getBoolean(KEY_FREE_ENABLED, true)
         "treasure_hunt" -> false
         in MP_TASK_TO_EVENT -> {
             val key = "queue_$taskId"
             if (prefs.contains(key)) {
                 prefs.getBoolean(key, false)
-            } else if (prefs.getBoolean("queue_multiplayer", false)) {
+            } else if (taskId != "mp_lower" && prefs.getBoolean("queue_multiplayer", false)) {
                 multiplayerAllSeries || MP_TASK_TO_EVENT[taskId] == raceEvent("multiplayer")
             } else {
                 false
@@ -371,10 +466,11 @@ class OverlayConfigStore internal constructor(
         "daily_loot" -> prefs.getBoolean(KEY_LOOT_ENABLED, false)
         "latency_probe" -> prefs.getBoolean(KEY_LATENCY_ENABLED, false)
         "screen_probe" -> prefs.getBoolean(KEY_PROBE_ENABLED, false)
-        else -> false
+        else -> card(taskId) != null && prefs.getBoolean("queue_$taskId", false)
     }
 
     fun setTaskChecked(taskId: String, checked: Boolean) {
+        if (taskId != storageId(taskId)) return setTaskChecked(storageId(taskId), checked)
         if (taskId == "daily_events") {
             val id = legacyCard()
             for (card in DAILY_TASK_IDS) setTaskChecked(card, checked && card == id)
@@ -403,7 +499,7 @@ class OverlayConfigStore internal constructor(
             "daily_loot" -> KEY_LOOT_ENABLED
             "latency_probe" -> KEY_LATENCY_ENABLED
             "screen_probe" -> KEY_PROBE_ENABLED
-            else -> return
+            else -> if (card(taskId) != null) "queue_$taskId" else return
         }
         prefs.edit().putBoolean(key, checked).apply()
     }
@@ -449,14 +545,19 @@ class OverlayConfigStore internal constructor(
         get() = carSlotSpecFor(legacyCard())
         set(value) = setCarSlotSpecFor(legacyCard(), value)
 
-    fun option(id: String, key: String) = prefs.getString("choice.${group(id)}.$key", "").orEmpty()
+    fun option(id: String, key: String) = prefs.getString("choice.${group(id)}.$key", null)
+        ?: when (key) {
+            "car_keyword" -> card(id)?.priorityCars?.firstOrNull().orEmpty()
+            "condition_keyword" -> card(id)?.keyword.orEmpty()
+            else -> ""
+        }
     fun option(id: String, key: String, value: String) {
         prefs.edit().putString("choice.${group(id)}.$key", value.trim().take(60)).apply()
     }
     private fun JSONObject.addChoices(id: String) {
         option(id, "car_keyword").takeIf { it.isNotBlank() }?.let { put("car_keyword", it) }
         option(id, "min_rank").toIntOrNull()?.takeIf { it > 0 }?.let { put("min_rank", it) }
-        if (id == "daily_hunt" && opt("event") == "hunt")
+        if ((id == "daily_hunt" || card(id) != null) && opt("event") == "hunt")
             option(id, "hunt_strategy").takeIf { it in setOf("finite", "repeat") }?.let { put("hunt_strategy", it) }
         if (opt("mode") == "race") option(id, "budget_minutes").toIntOrNull()?.takeIf { it > 0 }
             ?.let { put("budget_minutes", it) }
@@ -474,7 +575,7 @@ class OverlayConfigStore internal constructor(
         "daily_events" -> dailyEventCarSlotSpec
         "season_events" -> seasonEventCarSlotSpec
         "mp_weekend" -> mpWeekendCarSlotSpec
-        else -> ""
+        else -> prefs.getString("car_slots_$taskId", "").orEmpty()
     }
 
     fun setCarSlotSpecFor(taskId: String, spec: String) {
@@ -484,6 +585,8 @@ class OverlayConfigStore internal constructor(
             "daily_events" -> dailyEventCarSlotSpec = spec
             "season_events" -> seasonEventCarSlotSpec = spec
             "mp_weekend" -> mpWeekendCarSlotSpec = spec
+            else -> if (taskId == "season_rampage" || card(taskId) != null)
+                prefs.edit().putString("car_slots_$taskId", spec.trim().take(160)).apply()
         }
     }
 
@@ -575,13 +678,22 @@ class OverlayConfigStore internal constructor(
             prefs.edit().putString("condition_target", value.trim().take(60)).apply()
         }
 
+    fun stageFor(id: String) = card(id)?.let {
+        prefs.getInt("stage.$id", it.stage).takeIf { n -> n in 0..MAX_SPECIAL_STAGE } ?: 0
+    } ?: specialStage
+
+    fun setStageFor(id: String, value: Int) {
+        require(value in 0..MAX_SPECIAL_STAGE)
+        if (card(id) == null) specialStage = value else prefs.edit().putInt("stage.$id", value).apply()
+    }
+
     fun raceEvent(taskId: String): String {
-        val choice = RACE_OPTIONS.getValue(taskId)
+        val choice = requireNotNull(raceOptions(taskId))
         return prefs.getString(choice.key, null)?.takeIf { it in choice.events } ?: choice.events.keys.first()
     }
 
     fun selectRaceEvent(taskId: String, value: String) {
-        val choice = RACE_OPTIONS.getValue(taskId)
+        val choice = requireNotNull(raceOptions(taskId))
         require(value in choice.events)
         val update = prefs.edit().putString(choice.key, value)
         if (taskId == "daily_events") {
@@ -611,7 +723,7 @@ class OverlayConfigStore internal constructor(
     }
 
     fun raceMode(taskId: String): String {
-        require(taskId in RACE_OPTIONS)
+        require(raceOptions(taskId) != null)
         return "race"
     }
 
@@ -619,7 +731,7 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean(KEY_MP_ALL_SERIES, false)
 
     internal fun roundOptions(taskId: String): Map<String, String> = when {
-        taskId == "daily_hunt" && raceEvent(taskId) == "hunt_rank" -> HUNT_RANK_OPTIONS
+        (taskId == "daily_hunt" || card(taskId) != null) && raceEvent(taskId) == "hunt_rank" -> HUNT_RANK_OPTIONS
         taskId == "daily_credits" -> mapOf("1" to "每日 1 局")
         taskId == "gauntlet" -> GAUNTLET_OPTIONS
         else -> ROUND_OPTIONS
@@ -627,21 +739,21 @@ class OverlayConfigStore internal constructor(
 
     fun raceRounds(taskId: String): Int {
         if (taskId == "daily_events") return raceRounds(legacyCard())
-        val key = RACE_OPTIONS.getValue(taskId).key + "_rounds"
-        if (taskId == "daily_credits" || taskId == "daily_hunt" && raceEvent(taskId) == "hunt_rank") return 1
+        val key = requireNotNull(raceOptions(taskId)).key + "_rounds"
+        if (taskId == "daily_credits" || (taskId == "daily_hunt" || card(taskId) != null) && raceEvent(taskId) == "hunt_rank") return 1
         return (prefs.all[key] as? Int)?.takeIf { validRounds(it) && (taskId != "gauntlet" || it > 0) }
-            ?: if (taskId in DAILY_TASK_IDS) -1 else 1
+            ?: card(taskId)?.rounds ?: if (taskId in DAILY_TASK_IDS) -1 else 1
     }
 
     fun selectRaceRounds(taskId: String, rounds: Int) {
         if (taskId == "daily_events") return selectRaceRounds(legacyCard(), rounds)
         require(validRounds(rounds) && (taskId != "gauntlet" || rounds > 0))
         if (taskId == "daily_credits") require(rounds == 1)
-        if (taskId == "daily_hunt" && raceEvent(taskId) == "hunt_rank") {
+        if ((taskId == "daily_hunt" || card(taskId) != null) && raceEvent(taskId) == "hunt_rank") {
             require(rounds == 1)
             return
         }
-        val edit = prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds)
+        val edit = prefs.edit().putInt(requireNotNull(raceOptions(taskId)).key + "_rounds", rounds)
         if (taskId == "multiplayer") {
             val targetTask = MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic"
             if (rounds.toString() in MP_ROUND_MODES) edit.putString("${targetTask}_rounds_mode", rounds.toString())
@@ -652,7 +764,7 @@ class OverlayConfigStore internal constructor(
 
     fun selectRaceMode(taskId: String, mode: String, fromTaskPicker: Boolean = false) {
         if (taskId == "daily_events") return selectRaceMode(legacyCard(), mode, fromTaskPicker)
-        val key = RACE_OPTIONS.getValue(taskId).key
+        val key = requireNotNull(raceOptions(taskId)).key
         val event = raceEvent(taskId)
         val update = prefs.edit().putString(key, event)
             .putString(key + "_mode", "race")
@@ -660,7 +772,7 @@ class OverlayConfigStore internal constructor(
             val targetTask = MP_EVENT_TO_TASK[event] ?: "mp_classic"
             update.putString("${targetTask}_mode", "race")
         }
-        if (supportsTicketRefill(taskId, event)) {
+        if (canRefill(taskId, event)) {
             // Presets and clipboard imports select race mode too. They must not activate a saved preference.
             if (fromTaskPicker && mode == "race") update.putString(refillSelectionKey(taskId), event)
             else update.remove(refillSelectionKey(taskId))
@@ -687,8 +799,8 @@ class OverlayConfigStore internal constructor(
     }
 
     internal fun refillChoice(taskId: String, event: String): Int? {
-        if (!supportsTicketRefill(taskId, event)) return null
-        val key = RACE_OPTIONS.getValue(taskId).key
+        if (!canRefill(taskId, event)) return null
+        val key = requireNotNull(raceOptions(taskId)).key
         val saved = prefs.all
         if (saved[key] != event || saved[key + "_mode"] != "race" ||
             saved[refillSelectionKey(taskId)] != event) return null
@@ -698,13 +810,13 @@ class OverlayConfigStore internal constructor(
     /** null disables, 0 is free only, 1..99 caps paid refills, -1 requires the explicit unlimited control. */
     internal fun selectTicketRefill(taskId: String, event: String, limit: Int?) {
         if (taskId == "daily_events") return selectTicketRefill(legacyCard(), event, limit)
-        if (!supportsTicketRefill(taskId, event) || raceEvent(taskId) != event) return
+        if (!canRefill(taskId, event) || raceEvent(taskId) != event) return
         val update = prefs.edit()
         val key = refillLimitKey(taskId, event)
         if (limit == null || limit !in -1..99) {
             update.remove(key).remove(refillSelectionKey(taskId))
         } else {
-            val eventKey = RACE_OPTIONS.getValue(taskId).key
+            val eventKey = requireNotNull(raceOptions(taskId)).key
             update.putString(eventKey, event).putString(eventKey + "_mode", "race")
                 .putInt(key, limit).putString(refillSelectionKey(taskId), event)
         }
@@ -733,7 +845,7 @@ class OverlayConfigStore internal constructor(
             prefs.edit().putInt("season_special_stage", value).apply()
         }
 
-    fun stageLabel() = if (specialStage == 0) "按断点" else "第 $specialStage 阶段"
+    fun stageLabel(id: String = "season_events") = stageFor(id).let { if (it == 0) "按断点" else "第 $it 阶段" }
 
     var dailyLootMode: String
         get() = if (prefs.all[KEY_LOOT_MODE] == "inspect") "inspect" else "race"
@@ -784,7 +896,7 @@ class OverlayConfigStore internal constructor(
         get() {
             val raw = prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards"
             val mapped = if (raw == "multiplayer") (MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic") else raw
-            return mapped.takeIf { !isTaskRetired(it) } ?: "free_rewards"
+            return panelId(mapped.takeIf { !isTaskRetired(it) } ?: "free_rewards")
         }
         set(value) {
             val mapped = if (value == "multiplayer") (MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic") else value
@@ -797,7 +909,7 @@ class OverlayConfigStore internal constructor(
     // ---- UX-1 & F4: flat task ordering, on-demand hiding, and inline custom titles ----
 
     fun defaultBusinessTaskOrder(): List<String> =
-        ALL_TASK_SLOTS.filter { it.unlocked && it.taskId in BUSINESS_TASK_IDS }.map { it.taskId }
+        taskSlots().map { it.taskId }
 
     fun orderedBusinessTaskIds(): List<String> {
         val canonical = defaultBusinessTaskOrder()
@@ -807,7 +919,7 @@ class OverlayConfigStore internal constructor(
         if (!raw.isNullOrBlank()) {
             runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
                 for (i in 0 until arr.length()) {
-                    val id = arr.optString(i, "").trim()
+                    val id = panelId(arr.optString(i, "").trim())
                     if (id in allowed) out.add(id)
                 }
             }
@@ -821,9 +933,14 @@ class OverlayConfigStore internal constructor(
         val normalized = LinkedHashSet<String>()
         for (id in ids) {
             if (id == "daily_events") normalized.add(legacyCard())
-            else if (id in allowed) normalized.add(id)
+            else if (panelId(id) in allowed) normalized.add(panelId(id))
         }
-        for (id in defaultBusinessTaskOrder()) normalized.add(id)
+        for (id in allowed) normalized.add(id)
+        val previous = runCatching { JSONArray(prefs.getString(KEY_TASK_ORDER, "[]")) }.getOrNull()
+        if (previous != null) for (i in 0 until previous.length()) {
+            val id = previous.optString(i)
+            if (id.startsWith("live:")) normalized.add(id)
+        }
         prefs.edit().putString(KEY_TASK_ORDER, JSONArray(normalized.toList()).toString()).apply()
     }
 
@@ -837,16 +954,17 @@ class OverlayConfigStore internal constructor(
         val out = LinkedHashSet<String>()
         runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
             for (i in 0 until arr.length()) {
-                val id = arr.optString(i, "").trim()
-                if (id in allowed) out.add(id)
+                val id = panelId(arr.optString(i, "").trim())
+                if (id in allowed || id.startsWith("live:")) out.add(id)
             }
         }
         return out
     }
 
-    fun isTaskHidden(taskId: String): Boolean = taskId in hiddenTaskIds()
+    fun isTaskHidden(taskId: String): Boolean = panelId(taskId) in hiddenTaskIds()
 
     fun setTaskHidden(taskId: String, hidden: Boolean) {
+        if (taskId != panelId(taskId)) return setTaskHidden(panelId(taskId), hidden)
         val allowed = defaultBusinessTaskOrder().toSet()
         if (taskId !in allowed) return
         val next = hiddenTaskIds().toMutableSet()
@@ -884,23 +1002,25 @@ class OverlayConfigStore internal constructor(
         val out = LinkedHashMap<String, String>()
         val keys = obj.keys()
         while (keys.hasNext()) {
-            val k = keys.next()
-            if (k !in allowed) continue
-            val v = obj.optString(k, "").trim().take(MAX_CUSTOM_TITLE_LEN)
+            val key = keys.next()
+            val k = panelId(key)
+            if (k !in allowed && !k.startsWith("live:")) continue
+            val v = obj.optString(key, "").trim().take(MAX_CUSTOM_TITLE_LEN)
             if (v.isNotEmpty()) out[k] = v
         }
         return out
     }
 
-    fun customTitleFor(taskId: String): String = customTitlesMap()[taskId].orEmpty()
+    fun customTitleFor(taskId: String): String = customTitlesMap()[panelId(taskId)].orEmpty()
 
     fun defaultTitleFor(taskId: String): String =
-        ALL_TASK_SLOTS.firstOrNull { it.taskId == taskId }?.title ?: taskId
+        card(taskId)?.title ?: ALL_TASK_SLOTS.firstOrNull { it.taskId == storageId(taskId) }?.title ?: taskId
 
     fun displayTitleFor(taskId: String): String =
         customTitleFor(taskId).ifEmpty { defaultTitleFor(taskId) }
 
     fun setCustomTitle(taskId: String, rawTitle: String) {
+        if (taskId != panelId(taskId)) return setCustomTitle(panelId(taskId), rawTitle)
         if (taskId !in defaultBusinessTaskOrder().toSet()) return
         val clean = rawTitle.replace('\n', ' ').replace('\r', ' ').trim().take(MAX_CUSTOM_TITLE_LEN)
         val map = customTitlesMap().toMutableMap()
@@ -1090,11 +1210,20 @@ class OverlayConfigStore internal constructor(
     fun applyPreset(preset: String) {
         if (preset in setOf("daily", "daily_multiplayer", "harvest", "all_unlocked", "clear")) {
             val edit = prefs.edit()
-            for (id in DAILY_TASK_IDS + "season_events") edit.remove(refillSelectionKey(id))
+            for (id in DAILY_TASK_IDS + "season_events" + "season_rampage") edit.remove(refillSelectionKey(id))
+            for (card in catalog()) {
+                edit.remove(refillSelectionKey(card.slotId))
+                edit.putBoolean("queue_${card.slotId}", false)
+            }
             edit.apply()
         }
         if (preset in setOf("daily", "daily_multiplayer")) {
-            val enabled = presetCheckedTaskIds(preset)
+            val enabled = presetCheckedTaskIds(preset).toMutableSet()
+            catalog().firstOrNull { it.active(Instant.now()) && it.eventKey == "hunt" }?.let {
+                enabled.remove("daily_hunt")
+                setTaskHidden(it.slotId, false)
+                setTaskChecked(it.slotId, true)
+            }
             for (slot in ALL_TASK_SLOTS) {
                 val on = slot.taskId in enabled
                 if (on) setTaskHidden(slot.taskId, false)
@@ -1154,6 +1283,7 @@ class OverlayConfigStore internal constructor(
     }
 
     fun buildParamsFor(taskId: String): JSONObject = when (taskId) {
+        "mp_upper", "mp_middle", "season_special" -> buildParamsFor(storageId(taskId))
         "free_rewards" -> {
             val targets = JSONArray()
             for (target in resolveFreeRewardTargets(
@@ -1177,10 +1307,41 @@ class OverlayConfigStore internal constructor(
         in MP_TASK_TO_EVENT -> buildMpSeriesParams(taskId)
         "multiplayer" -> buildMpSeriesParams(MP_EVENT_TO_TASK[raceEvent("multiplayer")] ?: "mp_classic")
         "daily_events" -> buildParamsFor(legacyCard())
-        in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
+        in RACE_OPTIONS, card(taskId)?.slotId -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
             .put("rounds", raceRounds(taskId))
             .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
+                val live = card(taskId)
+                if (live != null) {
+                    put("live_card_id", live.id)
+                    if (live.runtimeTaskId == "daily_events") put("daily_event", live.eventKey)
+                    when (live.category) {
+                        "treasure" -> {
+                            put("mode", "run")
+                            remove("event")
+                        }
+                        "hunt", "hunt_rank" -> {
+                            put("stop_on_finite_done", when (option(taskId, "hunt_strategy")) {
+                                "finite" -> true
+                                "repeat" -> false
+                                else -> live.stopOnFiniteDone
+                            })
+                            put("hunt_stop_on_finite_done", getBoolean("stop_on_finite_done"))
+                            val keyword = option(taskId, "car_keyword")
+                            val priorities = if (keyword == live.priorityCars.firstOrNull()) live.priorityCars
+                                else listOf(keyword).filter { it.isNotBlank() }
+                            if (priorities.isNotEmpty()) {
+                                put("priority_cars", JSONArray(priorities))
+                                put("preferred_car_keywords", JSONArray(priorities))
+                            }
+                        }
+                        "condition" -> {
+                            val keyword = option(taskId, "condition_keyword")
+                            put("condition_keyword", keyword)
+                            if (keyword.isNotBlank()) put("event_keyword", keyword)
+                        }
+                    }
+                }
                 if (taskId == "daily_credits") return@apply
                 addChoices(taskId)
                 if (taskId == "daily_condition" && opt("event") == "condition" && conditionTarget.isNotEmpty()) {
@@ -1193,20 +1354,21 @@ class OverlayConfigStore internal constructor(
                     put("custom_rounds", getInt("rounds"))
                     put("rounds", -1)
                 }
-                if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
-                    put("stage", specialStage)
+                if (raceEvent(taskId) == "special" && stageFor(taskId) > 0) {
+                    put("stage", stageFor(taskId))
                 }
-                if ((taskId in DAILY_TASK_IDS || taskId == "season_events") && opt("event") != "rank_rewards") {
-                    val maxS = if (taskId == "season_events") 200 else CarSlotRangeParser.DEFAULT_MAX_TOTAL
+                if ((taskId in DAILY_TASK_IDS || runtimeId(taskId) == "season_events" || live != null) && opt("event") != "rank_rewards") {
+                    val maxS = if (runtimeId(taskId) == "season_events") 200 else CarSlotRangeParser.DEFAULT_MAX_TOTAL
                     val parsed = CarSlotRangeParser.parse(carSlotSpecFor(taskId), maxSlot = maxS)
                     if (parsed.slots.isNotEmpty()) {
                         put("car_slot_spec", CarSlotRangeParser.formatCompactSpec(parsed.slots))
                         put("car_order", JSONArray(parsed.slots))
                     }
                 }
-                if (taskId in DAILY_TASK_IDS && allowFreeFuelFastForward) {
+                if (runtimeId(taskId) == "daily_events" && allowFreeFuelFastForward) {
                     put("allow_free_fuel_fast_forward", true)
                 }
+                if (live?.category == "treasure") return@apply
                 val event = getString("event")
                 ticketRefillLimit(taskId, event)?.let { limit ->
                     put("ticket_refill", JSONObject().put("event", event)
@@ -1292,7 +1454,8 @@ class OverlayConfigStore internal constructor(
 
     // Daily and multiplayer cards share runtime task ids after queue conversion.
     fun buildBusinessQueue(): List<QueuedTask> =
-        buildCheckedQueue().filter { it.taskId in BUSINESS_TASK_IDS || it.taskId in setOf("multiplayer", "daily_events") }
+        buildCheckedQueue().filter { it.taskId in BUSINESS_TASK_IDS || it.taskId in setOf("multiplayer", "daily_events") ||
+            it.taskId == "treasure_hunt" && it.params.has("live_card_id") }
 
     fun buildCheckedQueue(): List<QueuedTask> {
         val out = mutableListOf<QueuedTask>()
@@ -1303,12 +1466,18 @@ class OverlayConfigStore internal constructor(
             .map { it.taskId }
         for (taskId in businessOrder + extraUnlocked) {
             if (!isTaskChecked(taskId)) continue
-            out.add(QueuedTask(runtimeTaskId(taskId), buildParamsFor(taskId), displayName = titles[taskId].orEmpty()))
+            val live = card(taskId)
+            if (taskId.startsWith("live:") && live == null) continue
+            val item = QueuedTask(runtimeId(taskId), buildParamsFor(taskId),
+                displayName = titles[taskId] ?: live?.title.orEmpty())
+            out.add(if (taskId == "mp_lower") item.copy(taskInstanceId = "multiplayer:lower",
+                displayName = displayTitleFor(taskId)) else item)
         }
         return out
     }
 
     fun badgeSummaryFor(taskId: String): String = when (taskId) {
+        "mp_upper", "mp_middle", "season_special" -> badgeSummaryFor(storageId(taskId))
         "free_rewards" -> {
             val modeText = if (freeRewardsMode == "inspect") "巡检" else "领取"
             val parts = mutableListOf<String>()
@@ -1341,12 +1510,13 @@ class OverlayConfigStore internal constructor(
             }
             "实车 · $rLabel$extra"
         }
-        in RACE_OPTIONS -> (if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
-            else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
+        in RACE_OPTIONS, card(taskId)?.slotId -> (card(taskId)?.subtitle?.ifBlank { "赛季活动" }
+            ?: if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
+            else requireNotNull(raceOptions(taskId)).events.getValue(raceEvent(taskId))) +
             ticketBadge(taskId) +
             (if (taskId == "daily_condition")
                 " · " + (CONDITION_TARGETS[conditionTarget] ?: conditionTarget) else "") +
-            (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
+            (if (raceEvent(taskId) == "special") " · " + stageLabel(taskId) else "") +
             run {
                 val options = roundOptions(taskId)
                 val n = raceRounds(taskId)

@@ -25,7 +25,7 @@ import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
 
 /**
- * Modular 5-tab workspace builder for the MA9 expanded floating console:
+ * Modular 6-tab workspace builder for the MA9 expanded floating console:
  *   1. TASKS    — Clean ordered checkable business queue + collapsible roadmap + Switch/Segmented params
  *   2. STATS    — Live detected nav node, viewport, battery, latency & today's counters + midnight reset
  *   3. LOGS     — Semantic color-coded log viewer with ALL / KEY / ALERT filter pills + 1-tap copy
@@ -68,6 +68,7 @@ internal class OverlayConsoleTabs(
 
     enum class ConsoleTab(val shortLabel: String, val icon: OverlayIcon) {
         TASKS("任务", OverlayIcon.TASKS),
+        ROUTES("路线", OverlayIcon.IMPORT),
         STATS("战绩", OverlayIcon.STATS),
         LOGS("日志", OverlayIcon.LOGS),
         TOOLS("工具", OverlayIcon.TOOLS),
@@ -75,8 +76,6 @@ internal class OverlayConsoleTabs(
     }
 
     companion object {
-        private val QUEUE_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
-
         fun rankRewardsParams() = JSONObject().put("event", "rank_rewards").put("mode", "claim").put("rounds", 0)
     }
 
@@ -85,6 +84,7 @@ internal class OverlayConsoleTabs(
     private var taskListScroll: ScrollView? = null
     private var reorderableTaskList: ReorderableTaskList? = null
     private var taskDetailContainer: LinearLayout? = null
+    private var lastDetailId: String? = null
     private var selectedSummary: TextView? = null
 
     // Tab 2 refs
@@ -180,6 +180,11 @@ internal class OverlayConsoleTabs(
         )
         content.addView(android.widget.HorizontalScrollView(context).apply { addView(presetBar) })
 
+        val sync = OverlayWidgets.makeButton(context, "↻ 同步赛季规则", OverlayTheme.ACCENT_SKY_SOFT,
+            OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY, heightDp = 32f) {
+            toolsHelper.syncSeasonRules()
+        }
+        content.addView(sync, OverlayWidgets.vMargin(context, bottomDp = 6f))
         val listScroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             isVerticalScrollBarEnabled = true
@@ -187,6 +192,8 @@ internal class OverlayConsoleTabs(
             setPadding(0, 0, 0, OverlayTheme.dp(context, 16f))
         }
         val listHost = LinearLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, OverlayTheme.dp(context, 4f), OverlayTheme.dp(context, 4f))
         }
@@ -277,7 +284,14 @@ internal class OverlayConsoleTabs(
         }
     }
 
+    fun refreshSeasonCards() {
+        if (reorderableTaskList?.dragActive == true) {
+            taskListContainer?.postDelayed({ refreshSeasonCards() }, 150L)
+        } else refreshTasksUi()
+    }
+
     fun refreshTasksUi() {
+        if (reorderableTaskList?.dragActive == true) return
         val listHost = taskListContainer ?: return
         ensureValidSelectedTask()
         selectedSummary = null
@@ -289,9 +303,15 @@ internal class OverlayConsoleTabs(
         val host = taskDetailContainer ?: return
         host.safeRemoveAllViews()
 
-        val slot = OverlayConfigStore.ALL_TASK_SLOTS.firstOrNull { it.taskId == config.selectedTaskId }
+        val panel = config.taskSlots().firstOrNull { it.taskId == config.selectedTaskId }
             ?: OverlayConfigStore.ALL_TASK_SLOTS.first()
-        val id = slot.taskId
+        val id = OverlayConfigStore.storageId(panel.taskId)
+        val slot = panel.copy(taskId = id)
+        val live = config.card(id)
+        if (lastDetailId != id) {
+            (host.parent as? ScrollView)?.scrollTo(0, 0)
+            lastDetailId = id
+        }
         fun updated() {
             selectedSummary?.text = config.badgeSummaryFor(id)
             actions.onConfigMutated()
@@ -325,7 +345,7 @@ internal class OverlayConsoleTabs(
                 updated()
             }
         }
-        val subtitle = when (slot.taskId) {
+        val subtitle = slot.subtitle.takeIf { it.isNotBlank() } ?: when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
             "daily_credits" -> "每日 1 次自动选最高分有油车刷金币争夺战"
@@ -355,7 +375,8 @@ internal class OverlayConsoleTabs(
             })
         }
         host.addView(OverlayWidgets.makeDivider(context, horizontal = true))
-        if (slot.taskId == "season_events" || slot.taskId == "gauntlet") {
+        if (id == "gauntlet") addGauntletDefenseControls(host, config, actions)
+        if (slot.runtimeTaskId == "season_events" || id == "gauntlet") {
             host.addView(
                 OverlayWidgets.makeNote(
                     context,
@@ -479,10 +500,12 @@ internal class OverlayConsoleTabs(
             }
 
             "daily_credits" -> host.addView(makeSecondarySingleRunRow("仅跑每日金币赛", id))
-            in OverlayConfigStore.RACE_OPTIONS -> {
-                val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
+            in OverlayConfigStore.RACE_OPTIONS, live?.slotId -> {
                 val selected = config.raceEvent(slot.taskId)
-                if (id != "daily_condition") host.addView(OverlayWidgets.makeFieldLabel(context,
+                val events = requireNotNull(config.raceOptions(id)).events.filterKeys {
+                    id != "season_events" || it == "special" || it == selected
+                }
+                if (events.size > 1 || id == "gauntlet") host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
                         else -> "选择赛事"
@@ -506,7 +529,7 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 }
-                if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
+                if (id in OverlayConfigStore.DAILY_TASK_IDS || slot.runtimeTaskId == "season_events" || live != null) {
                     addCarSlotSpecInput(
                         host = host,
                         label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",
@@ -516,7 +539,7 @@ internal class OverlayConsoleTabs(
                             config.setCarSlotSpecFor(slot.taskId, spec)
                             actions.onConfigMutated()
                         },
-                        maxSlot = if (slot.taskId == "season_events") 200 else 500,
+                        maxSlot = if (slot.runtimeTaskId == "season_events") 200 else 500,
                     )
                     carFilters()
                     if (selected == "hunt") {
@@ -565,7 +588,6 @@ internal class OverlayConsoleTabs(
                         onClick = { actions.onRunSingleTask("daily_events", rankRewardsParams()) },
                     ).apply { filterTouchesWhenObscured = true }, OverlayWidgets.vMargin(context, topDp = 4f))
                 }
-                if (slot.taskId == "gauntlet") addGauntletDefenseControls(host, actions)
             }
             "daily_loot" -> {
                 host.addView(OverlayWidgets.makeFieldLabel(context, "优先满星且性能分超过上限 90% 的车，按 KTM → LEAF RC → DS → ZL1 选车。没有时，可用其他有油车辆。"))
@@ -672,7 +694,7 @@ internal class OverlayConsoleTabs(
             bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 32f, hPadDp = 12f,
             strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f, textSizeSp = 11.5f,
-            onClick = { actions.onRunSingleTask(OverlayConfigStore.runtimeTaskId(taskId), config.buildParamsFor(taskId)) },
+            onClick = { actions.onRunSingleTask(config.runtimeId(taskId), config.buildParamsFor(taskId)) },
         ))
     }
 
@@ -1146,6 +1168,20 @@ internal class OverlayConsoleTabs(
     // =========================================================================
     // Tab 4: TOOLS (Delegated to OverlayToolsHelper)
     // =========================================================================
+    private var routesHost: LinearLayout? = null
+    fun buildRoutesTab(): ScrollView = ScrollView(context).apply {
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            routesHost = this
+        })
+    }
+
+    fun refreshRoutesUi() {
+        val host = routesHost ?: return
+        host.safeRemoveAllViews()
+        host.addView(OverlayRouteShareUi.workspace(context, actions))
+    }
+
     fun buildToolsTab(): LinearLayout = toolsHelper.build()
 
     fun ensureWebhookLoaded() = toolsHelper.ensureWebhookLoaded()
@@ -1441,7 +1477,6 @@ internal class OverlayConsoleTabs(
 
     fun refreshEnvironmentValues() {
         inputSelector?.refresh()
-        toolsHelper.updateRecording()
         val mode = Ma9Application.inputRouter.mode
         val sz = Ma9Application.shizukuBackend
         val a11yOk = mode != InputMode.SHIZUKU && Ma9AccessibilityService.isConnected()

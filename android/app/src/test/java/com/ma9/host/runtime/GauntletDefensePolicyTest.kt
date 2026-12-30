@@ -88,22 +88,22 @@ class GauntletDefensePolicyTest {
         assertEquals(setOf("ranked"), OverlayConfigStore.RACE_OPTIONS.getValue("gauntlet").events.keys)
     }
 
-    @Test fun allOneHundredTwentySecondsAreExplicitAndTheDefaultIsNotAnApproval() {
-        val options = (0..119).map(Policy::clockAt)
-        assertEquals(120, options.distinct().size)
-        assertEquals("23:43:00", options.first())
-        assertEquals("23:44:00", options[Policy.DEFAULT_SECOND])
-        assertEquals("23:44:59", options.last())
+    @Test fun allLeadSecondsAreExplicitAndTheDefaultIsNotAnApproval() {
+        val options = (600 downTo 5).map(Policy::clockForLead)
+        assertEquals(596, options.distinct().size)
+        assertEquals("23:35:00", options.first())
+        assertEquals("23:43:45", Policy.clockForLead(Policy.DEFAULT_LEAD))
+        assertEquals("23:44:55", options.last())
         for (time in options) {
             val req = Request(Policy.HOLD, time)
             assertFalse(req.params().has("hold_confirmed"))
             assertTrue(accepted(req, report(req)))
         }
-        for (time in listOf("", "23:42:59", "23:45:00", "23:44", "23:43:60", "23:44:0", " 23:44:00",
+        for (time in listOf("", "23:34:59", "23:44:56", "23:44:59", "23:45:00", "23:44", "23:43:60", "23:44:0", " 23:44:00",
             "23:44:01.250", "23:44:00+08:00", "23:44:00\n", "２３:４４:００")) {
             refused(QueuedTask("gauntlet", hold.params().put("hold_clock", time)))
         }
-        for (bad in listOf(-1, 120)) assertTrue(runCatching { Policy.clockAt(bad) }.isFailure)
+        for (bad in listOf(-1, 0, 4, 601)) assertTrue(runCatching { Policy.clockForLead(bad) }.isFailure)
     }
 
     @Test fun weekendUsesBeijingDateAndNeverMovesAnExpiredChoiceIntoTheNextWeek() {
@@ -195,7 +195,7 @@ class GauntletDefensePolicyTest {
     }
 
     @Test fun countdownPresetsUseGameTimeEvenWhenTheDeviceClockIsSlow() {
-        assertEquals(listOf("23:43:30", "23:43:45", "23:44:00"), Policy.leadSeconds.map(Policy::clockForLead))
+        assertEquals(listOf("23:44:00", "23:43:45", "23:43:30"), Policy.leadSeconds.map(Policy::clockForLead))
         for (lead in Policy.leadSeconds) {
             val req = Request(Policy.HOLD, Policy.clockForLead(lead))
             assertEquals(lead, req.lead)
@@ -248,8 +248,8 @@ class GauntletDefensePolicyTest {
             "2026-12-28T23:44:00.123456+08:00" to .123456,
             "not-a-time" to 0,
         )) assertFalse(timestamp, accepted(hold, report(hold).put("attempted_at", timestamp).put("delay_seconds", delay)))
-        val edge = Request(Policy.HOLD, "23:44:59")
-        assertFalse(accepted(edge, report(edge).put("attempted_at", "2026-12-27T23:45:00+08:00").put("delay_seconds", 1)))
+        val edge = Request(Policy.HOLD, "23:44:55")
+        assertFalse(accepted(edge, report(edge).put("attempted_at", "2026-12-27T23:45:00+08:00").put("delay_seconds", 5)))
         assertFalse(Policy.resultMatches(params(hold), report(hold), "completed", before))
         assertFalse(Policy.resultMatches(params(hold), report(hold), "completed", after.plusSeconds(7*86_400L)))
         assertFalse(accepted(hold, report(hold).put("hold_due", "2026-12-27T23:44:01+08:00")))
