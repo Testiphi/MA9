@@ -53,7 +53,7 @@ _DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflic
 
 def _loot_visible(seen) -> bool:
     """Stop moving on a candidate. Only the chart may confirm and press it."""
-    return seen.page == "daily_gallery" and bool(seen.facts.get("loot_selected") or
+    return seen.page == "daily_gallery" and bool(
         {"战利品卡片", "战利品入口", "关闭引导"}.intersection(seen.read.controls))
 
 
@@ -131,36 +131,17 @@ class LootHost:
     def searching_art(self) -> bool:
         return self._sweep.edges == 0
 
-    def recenter_gallery(self):
-        from .gallery_navigation import can_scroll_gallery
-        from .canvas_gestures import horizontal_drag
-        from .menu_evidence import navigation_blocked
-        from ..viewport import layout_of_frame
-        seen = self.host.gateway.look(force_full=True)
-        if not can_scroll_gallery(seen) or navigation_blocked(seen):
-            return False
-        if "战利品入口" in seen.read.controls:
-            return True
-        if not seen.facts.get("loot_selected"):
-            return False
-        self.host.gateway.purse.read(seen.facts)
-        layout = layout_of_frame(seen.obs.frame)
-        points = [layout.point_to_canvas((x, 575), "center", v_anchor="bottom") for x in (730, 550)]
-        drag = horizontal_drag(seen.obs.frame, *points, 350, gallery=True)
-        if not drag:
-            return False
-        try:
-            return self._swipe_canvas(*drag)
-        finally:
-            self.host.gateway.foreign_input()
-            self.host.clock.sleep(.65)
-
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
         previous, self.last_error_facts = self.last_error_facts, {}
         seen = self.host.gateway.look(force_ocr=True, force_full=True)
         if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
             self.host.gateway.purse.read(seen.facts)
+        if seen.page == "daily_gallery":
+            from .menu_evidence import navigation_blocked
+            if navigation_blocked(seen):
+                self.last_error_facts = dict(phase="gallery_risk")
+                return False
         moved = self._sweep.scroll(self.host, seen, 480, stop_at=_loot_visible)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)

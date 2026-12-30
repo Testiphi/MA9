@@ -193,6 +193,45 @@ def unlabelled_carousel(obs, slots, images):
     return any(.22*h < b-a < .31*h and abs(c-b-(b-a)) < .04*h for a, b, c in zip(xs, xs[1:], xs[2:]))
 
 
+def poster_rows(obs, slots):
+    """Explain only the noninteractive hero heading and its aligned rule paragraph."""
+    from .daily_condition_parser import read_header_text
+    from .menu_evidence import _button_face, navigation_modal
+
+    if ("充值" not in obs.text or len(slots) < 2 or not obs.complete or obs.ocr_reused
+            or not gallery_context(obs, False, slots) or obs.once(navigation_modal)):
+        return ()
+    layout = action_layout(obs.frame)
+    if not layout:
+        return ()
+    h, left = layout.canvas_height, layout.active_left
+    rows = []
+    for row in obs.rows:
+        if confidence(row) < .85 or len(row.get("box") or ()) != 4:
+            continue
+        x, y, w, height = row["box"]
+        if left <= x < x+w < left+.52*layout.active_width and .24*h < y < y+height < .57*h:
+            rows.append((row, x, y, height))
+    title = only(item for item in rows if compact(item[0]["text"]) == "限时充值奖励"
+                 and item[1]-left < .26*h and item[3] > .05*h)
+    if not title:
+        return ()
+    row, x, y, size = title
+    rules = [part for part in rows if y+.75*size < part[2] < y+2.6*size
+             and part[1] >= x-.5*size and .24*size < part[3] < .8*size]
+    if not rules or abs(min(part[1] for part in rules)-x) > size:
+        return ()
+    text = read_header_text([part[0] for part in rules], (left, y, left+layout.active_width, .57*h))
+    if not re.fullmatch(r"充值赛事:?(?:赛事|活动)?期间进行购买,?[可令]?领取稀有奖励[。.]?", text):
+        return ()
+    parts = (row, *(part[0] for part in rules))
+    for part in parts:
+        x, y, w, h = part["box"]
+        if _button_face(obs.frame, x+w//2, y+h//2) or compact(part["text"]) in {"购买", "充值"}:
+            return ()
+    return parts
+
+
 def passive_reward_row(obs, slots, read_line=None):
     """A reward noun in the rule paragraph cannot price a separate carousel card."""
     from .menu_evidence import navigation_modal

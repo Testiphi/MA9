@@ -26,7 +26,6 @@ class LootPort(Protocol):
     """Host activities for ``LOOT_CHART``. None of these may press Start."""
 
     def seek_gallery(self) -> bool: ...
-    def recenter_gallery(self) -> bool: ...
     def choose(self, run: Run) -> PickerResult: ...
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
     def on_settled(self, facts: Mapping[str, Any]) -> None: ...
@@ -53,8 +52,6 @@ class LootRound:
     gallery_sweeps: int = 0
     leaving_club: bool = False
     solo_at: float | None = None
-    recenter: bool = False
-    recentered: bool = False
     gallery_since: float | None = None
     preview_requested: bool = False
     preview_target: Control | None = None
@@ -112,8 +109,9 @@ def at_daily_gallery(run: Run, now) -> Any:
     if isinstance(memo, LootRound):
         memo.leaving_club = False
         memo.solo_at = None
-        if "战利品入口" in controls or (expired and (not card or card != memo.preview_target)):
-            memo.preview_requested = memo.preview_uncertain = memo.recenter = False
+        if ("战利品入口" in controls or now.facts.get("loot_selected")
+                or (expired and (not card or card != memo.preview_target))):
+            memo.preview_requested = memo.preview_uncertain = False
             memo.preview_target = memo.preview_uncertain_at = None
             memo.preview_retries = 0
     if expired and not card:
@@ -123,11 +121,6 @@ def at_daily_gallery(run: Run, now) -> Any:
     if now.facts.get("loot_selected"):
         if run.streak < 2:
             return Wait("waiting_for_loot_title")
-        if getattr(run.memo, "recentered", False):
-            return Fail(Fault.HOST, "loot_selection_unconfirmed")
-        run.memo.recenter = True
-        run.log("gallery_blocked", reason="gallery_uncertain",
-                entry_state=now.facts.get("entry_state", "title_without_action"))
         return Go("gallery_seek")
     if getattr(run.memo, "preview_uncertain", False):
         at = run.clock.monotonic()
@@ -167,9 +160,6 @@ def at_daily_gallery(run: Run, now) -> Any:
 
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
-    if memo.recenter:
-        memo.recenter, memo.recentered = False, True
-        return Go("approach") if memo.port.recenter_gallery() else Fail(Fault.HOST, "loot_selection_unconfirmed")
     sweep = getattr(memo.port, "_sweep", None)
     if not memo.gallery_sweeps and sweep is not None and not sweep.edges:
         sweep.direction = 1  # Search right first. Only the sweep can reverse at a measured edge.

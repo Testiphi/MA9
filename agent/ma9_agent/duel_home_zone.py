@@ -66,7 +66,7 @@ def _join_zone(rows, layout):
             continue
         text = _text(row.get("text"))
         score = row.get("confidence")
-        if type(score) not in (float, int) or not .90 <= score <= 1:
+        if type(score) not in (float, int) or not (.75 if text in roman else .90) <= score <= 1:
             continue
         box = _box(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if box and text == "赛区":
@@ -113,14 +113,15 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     white_fraction, neighbor = selected_tab_fractions(canvas)
     evidence: dict[str, Any] = {"selected_tab_white_fraction": round(white_fraction, 4),
                                 "neighbor_white_fraction": round(neighbor, 4), "rows": []}
-    if white_fraction < .65 or neighbor > .35:
+    if white_fraction < .65 or neighbor > .55 or white_fraction-neighbor < .30:
         return _result("rejected", "multiplayer_tab_not_selected", None, evidence)
     from .screen_evidence import Evidence, only
 
-    rows = _join_zone(rows, layout)
+    original = rows
+    rows = _join_zone(original, layout)
     panel = Evidence.for_frame(rows, canvas)
     hub = read_hub(panel, canvas)
-    if white_fraction < .80:
+    if white_fraction < .80 or neighbor > .35:
         # A passing sheen can obscure part of the selected tab. Require its
         # full caption and the complete multiplayer hub in that case.
         center, height = layout.canvas_width / 2, layout.canvas_height
@@ -134,7 +135,8 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
         zones = {w for w in panel.words if w.text.startswith("赛区") or
                  (w.text in {"V", "IV", "VI", "V1"} and abs(w.x-hub.arena.x) <= _DUEL_ZONE_MAX_DX)}
         zone = only(zones)
-        if (not world or not zone or zone.text not in ZONE_LABELS or min(world.score, zone.score) < .9
+        threshold = .75 if rows is not original else .90
+        if (not world or not zone or zone.text not in ZONE_LABELS or world.score < .9 or zone.score < threshold
                 or abs(zone.x-hub.arena.x) > 24 or not 21 <= zone.y-hub.arena.y <= 55):
             return _result("rejected", "zone_missing_or_conflicting", None, evidence)
         evidence.update(left_anchor=True, right_anchor=True, layout_mode=f"{len(hub.centers)+1}_card",

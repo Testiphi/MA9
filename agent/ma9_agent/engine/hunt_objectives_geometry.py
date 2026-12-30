@@ -74,6 +74,29 @@ def _side(frame, card: Panel, left: bool) -> bool:
     return bool(line.mean() >= .75)
 
 
+def _restore_tops(tops, bottoms, height, gutter):
+    """An equal-pitch row of bases can bridge gaps in a shared horizontal border."""
+    bases = sorted((x, y, r) for x, y, r in bottoms if r-x >= .235*height)
+    for first, middle, last in zip(bases, bases[1:], bases[2:]):
+        width = first[2]-first[0]
+        pitch = middle[0]-first[0]
+        row = (first, middle, last)
+        if (not 1.012*width <= pitch <= 1.45*width or abs(last[0]-middle[0]-pitch) > gutter
+                or any(abs(y-first[1]) > gutter or abs(r-x-width) > gutter for x, y, r in row)):
+            continue
+        for left, bottom, right in row:
+            parts = [(x, y, r) for x, y, r in tops if x >= left-gutter and r <= right+gutter
+                     and 1.03*width <= bottom-y <= 1.33*width]
+            for x, y, r in parts:
+                if abs(x-left) > gutter or abs(r-right) <= gutter:
+                    continue
+                line = [(a, b) for a, t, b in parts if abs(t-y) <= gutter and a >= x]
+                if (any(abs(b-right) <= gutter for _, b in line)
+                        and sum(b-a for a, b in line) >= .55*width):
+                    yield left, y, right
+                    break
+
+
 def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
     """Find entire cards and exposed gutters. A visible sliver vetoes the respective endpoint."""
     tops, bottoms = tuple(_edges(frame, True)), tuple(_edges(frame, False))
@@ -81,7 +104,7 @@ def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
     gutter = max(4, round(height * .007))
     outer_l, outer_r = layout.active_left, layout.active_right
     panels = []
-    for left, top, right in tops:
+    for left, top, right in dict.fromkeys((*tops, *_restore_tops(tops, bottoms, height, gutter))):
         width = right - left
         if (width < .235 * height or left < outer_l + gutter or right > outer_r - gutter):
             continue
@@ -104,20 +127,24 @@ def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
             return (), False, False
     # The margin by itself cannot prove an endpoint. During a swipe the previous
     # card may still occupy the first few percent of the viewport.
-    # A thin remnant must show both borders at the same horizontal position.
-    # Isolated short strokes at the height of a border also occur in the HUD.
-    upper = [(x, r) for x, y, r in tops if abs(y - first.top) <= gutter]
-    lower = [(x, r) for x, y, r in bottoms if abs(y - first.bottom) <= gutter]
-    aligned = [(x, r) for x, r in upper + lower if r-x >= .12*first.width]
-    aligned.extend((x, r) for x, r in upper if any(
-        abs(a-x) <= gutter and abs(b-r) <= gutter for a, b in lower))
+    # Require the inward vertical edge too. An info icon can mimic a top stroke.
+    def remnant(left):
+        boundary = first.left if left else last.right
+        for edges, level in ((tops, first.top), (bottoms, first.bottom)):
+            for x, y, r in edges:
+                if abs(y-level) > gutter or (r >= boundary if left else x <= boundary):
+                    continue
+                start = r-first.width if left else x
+                if _side(frame, Panel(start, first.top, start+first.width, first.bottom), not left):
+                    return True
+        return False
     # The card strip can be inset with the controls or span the active artwork.
     anchors_l = outer_l, max(outer_l, layout.safe_inset_left)
     anchors_r = outer_r, min(outer_r, layout.canvas_width - layout.safe_inset_right)
     left_end = (any(.16 * first.width < first.left - a < .47 * first.width for a in anchors_l)
-                and not any(r < first.left for _, r in aligned))
+                and not remnant(True))
     right_end = (any(.16 * last.width < a - last.right < .47 * last.width for a in anchors_r)
-                 and not any(x > last.right for x, _ in aligned))
+                 and not remnant(False))
     return tuple(panels), left_end, right_end
 
 

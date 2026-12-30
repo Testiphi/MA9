@@ -294,11 +294,34 @@ def _counter(frame, rows, panel, tone, read_line, read_part):
     return pair if pair and 0 <= pair[0] <= pair[1] <= 50 and (pair[0] == pair[1]) == (tone == "complete") else None
 
 
+def _completed_print(frame, rows, panel, tone):
+    """A quantity over the vehicle art and a checked full counter survive the title flare."""
+    evidence = Evidence.for_frame(rows, frame)
+    if any(SPEND.search(w.text.upper()) or PRICE_OR_CONFIRMATION.search(w.text)
+           for w in evidence.region(panel.rect(.15, .016, .89, .235), 0)):
+        return None
+    quantities = evidence.region(panel.rect(.52, .06, .87, .19), .85)
+    if not any(re.fullmatch(r"[xX×][1-9]\d?", w.text) for w in quantities):
+        return None
+    counts = tuple(evidence.region(panel.rect(.34, .617, .66, .757), 0))
+    if len(counts) != 1 or counts[0].score < .80:
+        return None
+    match = re.fullmatch(r"([√✓✔Vv]?)([1-9]\d?)/\2", counts[0].text)
+    if not match or int(match[2]) > 50 or (tone == "green" and not match[1]):
+        return None
+    return int(match[2])
+
+
 def _objective(frame, rows, vehicles, panel: Panel, read_line, read_part):
     condition = _description(frame, rows, panel, vehicles, read_part)
     tone = progress_tone(frame, panel)
     reward = _reward(frame, rows, panel, read_part)
     done = total = met = None
+    if (tone in ("complete", "green") and reward in ("unknown", "blueprint")
+            and condition.kind not in ("unknown", "other")
+            and (count := _completed_print(frame, rows, panel, tone))):
+        return replace(condition, reward="blueprint", done=count, total=count, met=True, cx=panel.cx,
+                       locked=False, box=(panel.left, panel.top, panel.width, panel.height))
     if reward == "pack":
         if tone in ("green", "blue") and condition.kind not in ("unknown", "other"):
             met = tone == "green"
