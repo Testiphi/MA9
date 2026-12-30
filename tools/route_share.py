@@ -189,6 +189,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--target", choices=("auto", "all", "gauntlet", "multiplayer"), default="auto")
     p_imp.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
 
+    for command in ("list", "remove"):
+        route = sub.add_parser(command, help=f"{command} local route overrides")
+        route.add_argument("--data-root", type=Path, default=REPO_ROOT)
+        route.add_argument("--json", action="store_true", dest="as_json")
+        if command == "remove":
+            route.add_argument("--bundle-root", type=Path, default=REPO_ROOT)
+            route.add_argument("--track-key", required=True, help="city/track")
+
     p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/route_overrides/ and restore rule-pack or builtin defaults")
     p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing route_overrides/")
     p_rst.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
@@ -305,6 +313,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command in ("list", "remove"):
+            result = (dict(ok=True, routes=rs.list_route_overrides(args.data_root)) if args.command == "list"
+                      else rs.remove_route_override(args.bundle_root, args.data_root, args.track_key))
+            _print_summary(result, as_json=args.as_json, title=args.command)
+            return 0
         handlers = {
             "extract": _cmd_extract,
             "encode": _cmd_encode,

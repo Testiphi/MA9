@@ -20,6 +20,7 @@ from .engine.resource_updater import (
     rule_pack_panel_status,
     save_rule_update_url,
 )
+from .engine import route_share as routes
 from .engine.route_share import (
     KIND_DAILY_LOOT,
     KIND_STRATEGY_V2,
@@ -339,6 +340,40 @@ def export_current_route_share_json(bundle_root: str | Path, data_root: str | Pa
         return json.dumps(dict(ok=False, message_zh="暂无可复制的路线，请先导入有效路线码"), ensure_ascii=False)
 
 
+def _route_json(fn, *args):
+    try:
+        result = fn(*args)
+        if isinstance(result, list):
+            result = dict(ok=True, routes=result, count=len(result))
+        elif isinstance(result, str):
+            result = dict(ok=True, code=result, share_code=result)
+        return json.dumps(result, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps(dict(ok=False, message_zh=_friendly_route_error_zh(exc)), ensure_ascii=False)
+
+
+def list_route_overrides_json(data_root):
+    return _route_json(routes.list_route_overrides, data_root)
+
+
+def export_route_override_json(data_root, track_key):
+    return _route_json(routes.export_route_override, data_root, track_key)
+
+
+def remove_route_override_json(bundle_root, data_root, track_key):
+    return _route_json(routes.remove_route_override, bundle_root, data_root, track_key)
+
+
+def nudge_route_override_progress_json(bundle_root, data_root, track_key, delta):
+    return _route_json(routes.nudge_route_override_progress, bundle_root, data_root, track_key, delta)
+
+
+def start_human_route_companion(bundle_root, data_root, city="", track="", on_progress=None, read_lines=None):
+    from .engine.human_route_companion import HumanRouteCompanion
+    return HumanRouteCompanion(bundle_root, data_root, city=city, track=track,
+                               on_progress=on_progress, read_lines=read_lines)
+
+
 def encode_recorded_route_share_json(
     city: str,
     track: str,
@@ -347,6 +382,8 @@ def encode_recorded_route_share_json(
     event_id: int = 0,
     title: str = "",
     notes: str = "",
+    car_tag: str = "", lap_time_ms: int = 0, display_name: str = "",
+    bundle_root=None, data_root=None, apply_override: bool = False,
 ) -> str:
     """Convert lightweight in-app recorded action events JSON into a verified ``MA9R1:`` share code."""
     from .engine.route_recorder import record_to_daily_loot_share, record_to_strategy_v2_share
@@ -355,11 +392,19 @@ def encode_recorded_route_share_json(
         events = json.loads(str(events_json or "[]"))
         if not isinstance(events, list):
             raise ValueError("events_json must be a JSON array")
+        meta = dict(title=title, car_tag=car_tag, lap_time_ms=lap_time_ms, display_name=display_name)
         if kind == KIND_DAILY_LOOT:
-            res = record_to_daily_loot_share(city, track, int(event_id), events, title=title)
+            res = record_to_daily_loot_share(city, track, int(event_id), events, **meta)
+        elif kind == KIND_STRATEGY_V2:
+            res = record_to_strategy_v2_share(city, track, events, notes=notes, **meta)
         else:
-            res = record_to_strategy_v2_share(city, track, events, title=title, notes=notes)
+            raise ValueError("unknown route kind")
         res["message_zh"] = f"已生成路线码（{res['action_count']} 步），可复制或导入使用"
+        if apply_override is True:
+            if not bundle_root or not data_root:
+                raise ValueError("missing resource roots")
+            res["applied"] = import_route_share(res["code"], bundle_root, data_root)["ok"]
+            res["message_zh"] = "已生成路线码并应用到本地"
         return json.dumps(res, ensure_ascii=False)
     except Exception as exc:
         return json.dumps(

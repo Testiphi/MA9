@@ -50,7 +50,8 @@ VALID_STATUSES: frozenset[str] = frozenset({"draft_3d_prior", "scouted", "verifi
 VALID_BUCKETS: frozenset[str] = frozenset({"30s", "60s", "cyclic_or_long", "unknown"})
 
 _ENVELOPE_KEYS = frozenset({"format", "version", "kind", "city", "track", "event_id", "meta", "strategy", "loot"})
-_META_KEYS = frozenset({"title", "author", "summary", "created_at"})
+_META_KEYS = frozenset({"title", "author", "summary", "created_at", "version", "track_key",
+                        "display_name", "car_tag", "lap_time_ms"})
 _STRATEGY_KEYS = frozenset({
     "nitro_policy", "actions", "aliases", "en_route_name", "city_asset",
     "duration_bucket", "race_length_m", "status", "has_special_route", "special_route_note", "notes",
@@ -111,6 +112,8 @@ class DecodedRouteShare:
             "wire_bytes": self.wire_bytes,
             "raw_bytes": self.raw_bytes,
         }
+        if "meta" in self.payload:
+            out["meta"] = self.payload["meta"]
         if self.route_id is not None:
             out["route_id"] = self.route_id
         if self.variant_key is not None:
@@ -385,6 +388,10 @@ def _validate_loot_body(raw: Any) -> dict[str, Any]:
     return out
 
 
+def route_key(city: str, track: str) -> str:
+    return f"{city.strip()}/{track.strip()}"
+
+
 def validate_route_share_payload(doc: Any) -> dict[str, Any]:
     """Validate and return a clean canonical copy of a route share payload dict."""
     scan_safe_tree(doc)
@@ -409,11 +416,17 @@ def validate_route_share_payload(doc: Any) -> dict[str, Any]:
         raise ValueError("daily_loot route share requires positive integer event_id")
     if "meta" in env:
         meta = _check_keys(env["meta"], _META_KEYS, "meta")
-        limits = {"title": MAX_NAME_LEN, "author": MAX_ID_LEN, "summary": 256, "created_at": MAX_ID_LEN}
-        clean_meta = {
-            mk: _check_str(mv, f"meta.{mk}", limits[mk], multiline=(mk == "summary"))
-            for mk, mv in meta.items()
-        }
+        limits = {"title": MAX_NAME_LEN, "author": MAX_ID_LEN, "summary": 256, "created_at": MAX_ID_LEN,
+                  "display_name": MAX_NAME_LEN, "track_key": 2 * MAX_NAME_LEN + 1,
+                  "car_tag": MAX_NAME_LEN, "version": MAX_ID_LEN}
+        clean_meta = {}
+        for mk, mv in meta.items():
+            if mk == "lap_time_ms" or (mk == "version" and isinstance(mv, int)):
+                clean_meta[mk] = _check_int(mv, 0 if mk == "lap_time_ms" else 1, 86_400_000, f"meta.{mk}")
+            else:
+                clean_meta[mk] = _check_str(mv, f"meta.{mk}", limits[mk], multiline=(mk == "summary"))
+        if "track_key" in meta and meta["track_key"] != route_key(out["city"], out["track"]):
+            raise ValueError("meta.track_key must match city/track")
         if clean_meta:
             out["meta"] = clean_meta
     if kind == KIND_STRATEGY_V2:

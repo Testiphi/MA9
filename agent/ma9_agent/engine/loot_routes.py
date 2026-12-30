@@ -18,6 +18,10 @@ class LootRoute:
                     actions=len(gestures), track=self.doc["track"], status=self.doc["status"])
 
 
+class _LocalStrategy(dict):
+    """Preserve provenance without adding fields to the closed strategy schema."""
+
+
 def weekly_routes(catalog, rules) -> dict[tuple[str, str], Mapping[str, Any]]:
     """The calendar specifies the permitted set, never a fallback when the map is unreadable."""
     week = rules.get("week")
@@ -37,12 +41,17 @@ def weekly_routes(catalog, rules) -> dict[tuple[str, str], Mapping[str, Any]]:
                 or doc.get("event_id") != event_id or doc.get("status") not in ("verified_live", "scouted")
                 or not doc.get("actions")):
             return {}
+        key = f"{city}/{track}"
+        if key in getattr(catalog, "bundle", {}).get("local_route_keys", ()):
+            doc = _LocalStrategy(doc)
         routes[city, track] = doc
         ids.add(event_id)
     return routes
 
 
 def route_for_car(doc, selection, source, rules) -> LootRoute:
+    if isinstance(doc, _LocalStrategy) and f"{doc['city']}/{doc['track']}" not in rules.get("local_route_keys", ()):
+        return LootRoute(doc)
     car = {
         "vehicle_title": str(selection.get("vehicle_title") or "").upper().replace("-", " "),
         "grade": "D",
