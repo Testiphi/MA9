@@ -170,14 +170,14 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
 /** Only advance after the service has accepted the previous session's complete receipt. */
 internal class RaceBatches(
-    private val item: OverlayConfigStore.QueuedTask, rest: Int,
+    private val item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val p = item.params
     private val task = item.taskId
     private val ranked = task == "gauntlet" && p.opt("event") == "ranked"
     private val timed = p.optInt("budget_minutes", 0)
-    private val deadline = if (timed > 0) now() + timed * 60_000L else Long.MAX_VALUE
+    val deadline = priorDeadline ?: if (timed > 0) now() + timed * 60_000L else Long.MAX_VALUE
     private val live = p.opt("mode") == "race" && (ranked || task in
         setOf("daily_loot", "daily_events", "season_events", "multiplayer"))
     private val chunk = when {
@@ -187,12 +187,14 @@ internal class RaceBatches(
         task == "daily_loot" -> 20
         else -> Int.MAX_VALUE
     }
-    private val requested = p.optInt("custom_rounds", p.optInt("rounds", 1))
-    private val split = live && (requested > chunk || requested == -1 && chunk == 1)
+    private val requested = p.optInt("custom_rounds", p.optInt("rounds", if (ranked) p.optInt("run_limit", 1) else 1))
+    val split = live && (requested > chunk || requested == -1 && chunk == 1)
     private var left = requested
-    private var paid = p.optJSONObject("ticket_refill")?.getInt("limit")
+    private var passPaidUsed = 0L
+    private var fuelReport: JSONObject? = null
     private val sessions = mutableSetOf<String>()
-    val completed get() = if (requested == -1) sessions.size else requested - left
+    var completed = 0
+        private set
     fun expired() = now() >= deadline
     init {
         if (live) {
@@ -203,35 +205,59 @@ internal class RaceBatches(
         }
     }
     fun next(): OverlayConfigStore.QueuedTask {
-        if (!split) return item
+        if (!split && (!ranked || p.has("rounds"))) return item
         val n = if (left == -1) 1 else minOf(left, chunk)
         return item.snapshot().also {
             it.params.remove("custom_rounds")
             it.params.put("rounds", n)
             if (ranked) it.params.put("run_limit", n.toString())
-            if (paid == 0) it.params.optJSONObject("ticket_refill")?.put("limit", 0)?.put("mode", "free")
-            else if (paid != null) it.params.getJSONObject("ticket_refill").put("limit", paid)
+            TicketRefillPolicy.applyRemaining(it.params, passPaidUsed)
         }
     }
 
     fun more(report: JSONObject?): Boolean {
-        if (!split || report == null) return false
-        val count = report.opt(if (ranked) "completed_challenges" else "rounds_settled") as? Int ?: return false
-        val expected = if (left == -1) 1 else minOf(left, chunk)
-        if (count !in 1..expected) return false
+        if (!live || report == null) return false
+        val count = if (ranked) report.opt("completed_challenges") as? Int else QueueResultProof.settled(report)
+        val expected = if (left == -1) chunk else minOf(left, chunk)
+        require(count != null && count in 0..expected)
         val session = report.getString("session")
         check(session.isNotBlank() && sessions.add(session)) { "重复结算，已停止后续比赛" }
+        completed += count
         if (left > 0) left -= count
-        if (count != expected || left == 0 || expired()) return false
+        if (p.has("ticket_refill")) passPaidUsed += report.getJSONObject("ticket_refill").getInt("paid_used")
+        fuelReport = report.takeIf { it.opt("fuel_exhausted") == true }
+        if (fuelReport != null || !split || count != expected || left == 0 || expired()) return false
         if (ranked) return report.opt("phase") == "stop_daily_done"
-        if (report.opt("starts_sent") != count || report.opt("race_in_flight") != false ||
-            task != "season_events" && report.opt("terminal") != "round_limit") return false
-        paid?.takeIf { it >= 0 }?.let {
-            val used = report.getJSONObject("ticket_refill").getInt("paid_used")
-            require(used in 0..it)
-            paid = it - used
+        return report.opt("starts_sent") == count && report.opt("race_in_flight") == false &&
+            (task == "season_events" || report.opt("terminal") == "round_limit")
+    }
+
+    data class Retry(val item: OverlayConfigStore.QueuedTask, val nextFuelReadyAtMs: Long,
+                     val emptyStreak: Int, val deadline: Long)
+
+    fun retry(previousEmpty: Int, nowMs: Long): Retry? {
+        val report = fuelReport ?: return null
+        if (left == 0 || expired()) return null
+        val streak = if (completed == 0) previousEmpty + 1 else 0
+        val seconds = when (val value = report.opt("next_fuel_ready_at")) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> 0L
         }
-        return true
+        val eta = seconds.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
+        val backoff = minOf(300_000L shl (streak - 1).coerceIn(0, 3), 1_800_000L)
+        val ready = if (eta <= nowMs + 60_000L) nowMs + backoff else minOf(eta, nowMs + 7_200_000L)
+        val next = item.snapshot()
+        with(next.params) {
+            remove("custom_rounds")
+            when {
+                ranked -> put("rounds", left).put("run_limit", left.toString())
+                task == "daily_loot" || left in setOf(-1, 1, 5) -> put("rounds", left)
+                else -> put("rounds", -1).put("custom_rounds", left)
+            }
+            TicketRefillPolicy.applyRemaining(this, passPaidUsed)
+        }
+        return Retry(next, ready, streak, deadline)
     }
 }
 
@@ -253,7 +279,7 @@ internal class LootRunLedger(
             report.opt("suspected_start") == true) return false
         val id = report.opt("session") as? String ?: return false
         val sessions = report.optJSONArray("sessions") ?: return false
-        val count = report.opt("rounds_settled") as? Int ?: return false
+        val count = QueueResultProof.settled(report) ?: return false
         if (id.isBlank() || sessions.length() != 1 || sessions.opt(0) != id ||
             session != null && session != id || count < 0 || requested != -1 && count > requested) return false
         if (count > rounds) observe(id, count, report.opt("coins_earned"), report.opt("coins_per_hour"))

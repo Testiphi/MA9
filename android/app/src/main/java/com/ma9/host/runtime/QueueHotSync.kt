@@ -23,17 +23,25 @@ internal class QueueHotSync(
         val titlesChanged: Boolean = false,
     )
 
-    private val lock = Any()
-    private val completedKeys = LinkedHashSet<String>()
-    private val pending = ArrayDeque<OverlayConfigStore.QueuedTask>()
-    private var active: OverlayConfigStore.QueuedTask? = null
-    private var activeIndex: Int = 0
-
-    init {
-        for (item in initialItems) {
-            pending.addLast(item.snapshot())
-        }
+    // Keep the admitted payload separate from its declining rounds and refill allowance.
+    private data class Slot(val source: OverlayConfigStore.QueuedTask, val retry: RaceBatches.Retry? = null) {
+        val key get() = taskKey(source)
+        val item get() = (retry?.item ?: source).copy(displayName = source.displayName)
+        fun rename(title: String) = copy(source = source.copy(displayName = title))
     }
+
+    sealed interface Step {
+        data class Run(val index: Int, val task: OverlayConfigStore.QueuedTask, val priorDeadline: Long?) : Step
+        data class Wait(val task: OverlayConfigStore.QueuedTask, val readyAtMs: Long, val count: Int) : Step
+    }
+
+    private val lock = Object()
+    private val completedKeys = LinkedHashSet<String>()
+    private var order = initialItems.map(::taskKey)
+    private val pending = ArrayDeque(initialItems.map { Slot(it.snapshot()) })
+    private val deferredFuel = linkedMapOf<String, Slot>()
+    private var active: Slot? = null
+    private var started = false
 
     companion object {
         fun taskKey(item: OverlayConfigStore.QueuedTask): String = item.taskInstanceId
@@ -74,77 +82,116 @@ internal class QueueHotSync(
         )
     }
 
-    fun takeNext(): Pair<Int, OverlayConfigStore.QueuedTask>? = synchronized(lock) {
-        active?.let { completedKeys.add(taskKey(it)) }
-        val next = if (pending.isEmpty()) null else pending.removeFirst()
-        active = next
-        if (next == null) {
-            null
-        } else {
-            activeIndex += 1
-            activeIndex to next.snapshot()
-        }
+    fun deferFuel(batches: RaceBatches, nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val slot = checkNotNull(active)
+        val retry = batches.retry(slot.retry?.emptyStreak ?: 0, nowMs) ?: return false
+        check(taskKey(retry.item) == slot.key)
+        deferredFuel[slot.key] = slot.copy(retry = retry)
+        active = null
+        true
     }
 
+    fun poll(nowMs: Long = System.currentTimeMillis(), uptime: Long = System.nanoTime() / 1_000_000L): Step? =
+        synchronized(lock) {
+            active?.let { completedKeys.add(it.key) }
+            active = null
+            started = true
+            if (pending.isEmpty()) {
+                // Take a single snapshot of due slots. A second dry pass goes behind all of them.
+                for (key in order) {
+                    val slot = deferredFuel[key] ?: continue
+                    val retry = checkNotNull(slot.retry)
+                    if (uptime >= retry.deadline) completedKeys.add(key)
+                    else if (nowMs >= retry.nextFuelReadyAtMs) pending.addLast(slot)
+                    else continue
+                    deferredFuel.remove(key)
+                }
+            }
+            val next = pending.removeFirstOrNull()
+            if (next == null) {
+                val first = deferredFuel.values.minByOrNull { it.retry!!.nextFuelReadyAtMs } ?: return null
+                return Step.Wait(first.item.snapshot(), first.retry!!.nextFuelReadyAtMs, deferredFuel.size)
+            }
+            active = next
+            val index = completedKeys.size + 1 + order.takeWhile { it != next.key }.count { it in deferredFuel }
+            Step.Run(index, next.item.snapshot(), next.retry?.deadline)
+        }
+
+    fun takeNext(): Pair<Int, OverlayConfigStore.QueuedTask>? =
+        (poll() as? Step.Run)?.let { it.index to it.task }
+
+    fun wake() = synchronized(lock) { lock.notifyAll() }
+
+    fun awaitFuel(readyAtMs: Long) = synchronized(lock) {
+        val remaining = readyAtMs - System.currentTimeMillis()
+        if (remaining > 0 && pending.isEmpty() && deferredFuel.isNotEmpty() &&
+            EmergencyStopBus.currentState() == HostRunState.RUNNING) lock.wait(minOf(remaining, 1000L))
+    }
+
+    fun completedCount(): Int = synchronized(lock) { completedKeys.size }
+
     fun totalCount(): Int = synchronized(lock) {
-        completedKeys.size + (if (active != null) 1 else 0) + pending.size
+        completedKeys.size + (if (active != null) 1 else 0) + pending.size + deferredFuel.size
     }
 
     fun snapshotForReplay(): List<OverlayConfigStore.QueuedTask> = synchronized(lock) {
-        val out = mutableListOf<OverlayConfigStore.QueuedTask>()
-        active?.let { out.add(it.snapshot()) }
-        for (item in pending) out.add(item.snapshot())
-        out
+        (listOfNotNull(active) + pending + deferredFuel.values).map { it.item.snapshot() }
     }
 
     fun currentDisplayName(): String = synchronized(lock) {
-        (active ?: pending.firstOrNull())?.displayName.orEmpty()
+        (active ?: pending.firstOrNull() ?: deferredFuel.values.minByOrNull { it.retry!!.nextFuelReadyAtMs })
+            ?.source?.displayName.orEmpty()
     }
 
     fun syncFromCheckedQueue(checked: List<OverlayConfigStore.QueuedTask>): SyncResult = synchronized(lock) {
-        if (!hotSyncEnabled) {
-            return SyncResult(stopCurrent = false, changed = false, remainingCount = pending.size)
+        if (!hotSyncEnabled) return SyncResult(false, false, pending.size + deferredFuel.size)
+        // Only reserve the first slot during startup. Nothing is running during a fuel wait.
+        val current = active ?: pending.firstOrNull()?.takeUnless { started }
+        val filtered = mutableListOf<Slot>()
+        val waiting = linkedMapOf<String, Slot>()
+        val seen = HashSet(completedKeys)
+        var titlesChanged = false
+        if (current != null) {
+            val match = checked.firstOrNull { taskKey(it) == current.key }
+            if (match == null) {
+                pending.clear()
+                deferredFuel.clear()
+                return SyncResult(true, true, 0)
+            }
+            seen.add(current.key)
+            titlesChanged = current.source.displayName != match.displayName
+            val renamed = current.rename(match.displayName)
+            if (active == null) filtered.add(renamed) else active = renamed
         }
-        // First slot is reserved while the worker prepares capture, before takeNext().
-        val current = active ?: pending.firstOrNull() ?: return SyncResult(false, false, 0)
-        val currentKey = taskKey(current)
-        val match = checked.firstOrNull { taskKey(it) == currentKey }
-        if (match == null) {
-            pending.clear()
-            return SyncResult(stopCurrent = true, changed = true, remainingCount = 0)
-        }
-        val renamed = if (current.displayName == match.displayName) current else current.copy(displayName = match.displayName)
-        val filtered = mutableListOf<OverlayConfigStore.QueuedTask>()
-        if (active == null) filtered.add(renamed) else active = renamed
-        val seen = HashSet<String>(completedKeys).apply { add(currentKey) }
-        val existing = pending.associateBy(::taskKey)
+        val existing = pending.associateBy { it.key } + deferredFuel
         var skippedPaid = 0
         for (candidate in checked) {
             val key = taskKey(candidate)
             if (key in seen) continue
-            if (!isHotInsertAllowed(candidate)) {
-                // Reordering or renaming an already admitted restricted item must neither
-                // drop it nor confer its approval on a changed payload.
-                val prior = existing[key]
-                if (prior != null && signature(prior) == signature(candidate)) {
-                    seen.add(key)
-                    filtered.add(prior.copy(displayName = candidate.displayName))
-                    continue
-                }
-                skippedPaid += 1
+            val prior = existing[key]
+            if (prior != null && signature(prior.source) == signature(candidate)) {
+                if (prior.source.displayName != candidate.displayName) titlesChanged = true
+                val kept = prior.rename(candidate.displayName)
+                if (key in deferredFuel) waiting[key] = kept else filtered.add(kept)
+            } else if (isHotInsertAllowed(candidate)) {
+                filtered.add(Slot(candidate.snapshot()))
+            } else {
+                skippedPaid++
                 continue
             }
             seen.add(key)
-            filtered.add(candidate.snapshot())
         }
-        val changed = filtered.map(::signature) != pending.map(::signature)
-        val titlesChanged = renamed !== current || pending.zip(filtered).any { (old, new) ->
-            old.taskInstanceId == new.taskInstanceId && old.displayName != new.displayName
-        }
+        val changed = filtered.map { signature(it.item) } != pending.map { signature(it.item) } ||
+            waiting.keys.toList() != deferredFuel.keys.toList()
+        order = checked.map(::taskKey).distinct().filter { it in seen }
         if (changed || titlesChanged) {
             pending.clear()
-            for (item in filtered) pending.addLast(item)
+            pending.addAll(filtered)
+            deferredFuel.clear()
+            deferredFuel.putAll(waiting)
+            lock.notifyAll()
         }
-        SyncResult(false, changed, pending.size - (if (active == null) 1 else 0), skippedPaid, titlesChanged)
+        SyncResult(false, changed, pending.size + deferredFuel.size - (if (!started && current != null) 1 else 0),
+            skippedPaid, titlesChanged)
     }
 }

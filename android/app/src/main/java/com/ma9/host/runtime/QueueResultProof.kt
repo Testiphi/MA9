@@ -11,6 +11,13 @@ internal object QueueResultProof {
         task == "daily_events" && params.length() == 3 && params.opt("event") == "rank_rewards" &&
             params.opt("mode") == "claim" && params.opt("rounds") == 0
 
+    // A conflicting alias cannot be used to claim a shorter pass and schedule extra races.
+    fun settled(report: JSONObject): Int? {
+        val key = if (report.has("rounds_settled")) "rounds_settled" else "completed_runs"
+        val count = report.opt(key) as? Int ?: return null
+        return count.takeIf { !report.has("completed_runs") || report.opt("completed_runs") == it }
+    }
+
     fun matches(task: String, params: JSONObject, report: JSONObject?, status: String): Boolean {
         if (!OverlayConfigStore.validHuntRank(task, params)) return false
         if (report == null || (report.opt("session") as? String).isNullOrBlank() ||
@@ -23,7 +30,7 @@ internal object QueueResultProof {
         if (report.opt("race_in_flight") != false) return false
         val mode = params.opt("mode")
         val starts = report.opt("starts_sent") as? Int ?: return false
-        val settled = report.opt("rounds_settled") as? Int ?: return false
+        val settled = settled(report) ?: return false
         if (starts < 0 || settled < 0 || report.opt("suspected_start") == true) return false
         if (params.opt("event") == "credits") {
             if (task != "daily_events" || mode != "race" || params.opt("rounds") != 1 ||
@@ -107,6 +114,7 @@ internal object QueueResultProof {
         }
         if (params.opt("event") != "ranked" || report.opt("pending_challenge") != false) return false
         val completed = report.opt("completed_challenges") as? Int ?: return false
+        if ((report.has("rounds_settled") || report.has("completed_runs")) && settled(report) != completed) return false
         if (params.opt("mode") == "preview") {
             return completed == 0 && report.opt("phase") in rankedStops + "stop_dry_run_ready"
         }

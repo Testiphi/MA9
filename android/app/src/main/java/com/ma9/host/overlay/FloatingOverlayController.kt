@@ -40,6 +40,17 @@ import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 import kotlin.math.abs
 
+internal data class FuelCooldown(val hud: String, val detail: String) {
+    companion object {
+        fun at(name: String, count: Int, remainingMs: Long): FuelCooldown? {
+            if (remainingMs <= 0 || count <= 0) return null
+            val seconds = (remainingMs + 999L) / 1000L
+            val clock = String.format(java.util.Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+            return FuelCooldown("等回油 $clock", "等待自然回油后自动续刷：$name（$clock 后唤醒，待续刷 $count 项）")
+        }
+    }
+}
+
 internal fun overlayFontScale(scale: Float) = scale.coerceIn(0.85f, 1.15f)
 
 // Android 12+ checks the window's opacity even when every child is transparent.
@@ -159,6 +170,7 @@ class FloatingOverlayController(
     private var dockBall: DockBallView? = null
     private var recoveryHint: String? = null
     private var recoveryView: TextView? = null
+    private var fuelHud: String? = null
     private val banner = ActionBanner()
     private var bannerView: LinearLayout? = null
     private var info = RunInfo()
@@ -401,7 +413,7 @@ class FloatingOverlayController(
 
     fun showActionBanner(message: String) {
         mainHandler.post {
-            if (!banner.accept(message, currentState, isExpanded)) return@post
+            if (fuelHud != null || !banner.accept(message, currentState, isExpanded)) return@post
             stage = RunInfo.stage(message)
             renderInfo()
             if (prefs.infoMode == 1) {
@@ -439,10 +451,10 @@ class FloatingOverlayController(
             }, LinearLayout.LayoutParams(-1, dp(2f)))
             addView(line(), LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        val race = OverlayDisplayGeometry.driving(raceInFlight, percent)
+        val race = fuelHud == null && OverlayDisplayGeometry.driving(raceInFlight, percent)
         val paused = EmergencyStopBus.totalSuspendedMillis()
         val round = info.round()
-        (view.getChildAt(0) as TextView).text = if (!compact) stage.ifBlank { round } else if (race) "$track  $percent%"
+        (view.getChildAt(0) as TextView).text = fuelHud ?: if (!compact) stage.ifBlank { round } else if (race) "$track  $percent%"
             else listOf(round, stage.ifBlank { info.mode }, info.hourly(paused)).joinToString(" · ")
         view.getChildAt(1).apply {
             visibility = if (compact && race) View.VISIBLE else View.GONE
@@ -549,7 +561,7 @@ class FloatingOverlayController(
         captureStealth = stealth
         bannerView?.alpha = if (stealth) 0f else 1f
         if (!stealth) rootFrame?.alpha = 1f
-        if (stealth) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
+        if (stealth) hideActionBanner() else if (prefs.infoMode == 0 || fuelHud != null) renderInfo()
         if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
         syncWindowInput()
     }
@@ -716,6 +728,7 @@ class FloatingOverlayController(
         canRestart: Boolean,
         queueIndex: Int = 0,
         queueTotal: Int = 0,
+        cooldownHud: String? = null,
     ) {
         startGuard.onStateChanged(state)
         mainHandler.post {
@@ -735,6 +748,12 @@ class FloatingOverlayController(
             }
             val prevState = currentState
             currentState = state
+            if (fuelHud != null && cooldownHud == null) {
+                stage = "准备中"
+                hideActionBanner()
+            }
+            fuelHud = cooldownHud
+            if (fuelHud != null) mainHandler.removeCallbacks(bannerTimeout)
             (captureHint ?: detail)?.let {
                 currentDetail = it
                 updateFooterTicker(it)
@@ -768,7 +787,7 @@ class FloatingOverlayController(
                     collapse()
                 }
             }
-            if (state != HostRunState.RUNNING) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
+            if (state != HostRunState.RUNNING) hideActionBanner() else if (prefs.infoMode == 0 || fuelHud != null) renderInfo()
             applyWindowBrightness()
             renderAllStates()
         }
@@ -834,7 +853,7 @@ class FloatingOverlayController(
                 displayLogs.removeFirst()
             }
             stats.onLogLine(line)
-            updateFooterTicker(line)
+            if (fuelHud == null) updateFooterTicker(line)
             if (isExpanded) {
                 when (activeTab) {
                     OverlayConsoleTabs.ConsoleTab.LOGS -> consoleTabs?.renderLogText()
@@ -1093,6 +1112,7 @@ class FloatingOverlayController(
                 activeExpanded.visibility = View.GONE
                 ball.root.visibility = View.VISIBLE
                 applyBallLayout(lp, ball, display)
+                if (fuelHud != null) renderInfo()
             }
         }
 
