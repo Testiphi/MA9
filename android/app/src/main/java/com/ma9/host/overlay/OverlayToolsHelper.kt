@@ -58,8 +58,7 @@ internal class OverlayToolsHelper(
         // Card 1: Read-only probes
         val diagCard = makeCard()
         diagCard.addView(OverlayWidgets.makeSectionHeader(context, "画面自检与延迟测速"))
-        val diagBtns = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val diagBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 4f, bottomDp = 8f)
         }
         diagBtns.addView(
@@ -69,7 +68,7 @@ internal class OverlayToolsHelper(
                 fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.CAMERA, heightDp = 34f,
                 strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
                 onClick = { actions.onRunSingleTask("screen_probe", JSONObject()) },
-            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 34f), 1f) },
+            ),
         )
         diagBtns.addView(
             OverlayWidgets.makeButton(
@@ -78,11 +77,7 @@ internal class OverlayToolsHelper(
                 fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.TIMER, heightDp = 34f,
                 strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
                 onClick = { actions.onRunSingleTask("latency_probe", JSONObject().put("samples", config.latencySamples)) },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 34f), 1f).apply {
-                    marginStart = OverlayTheme.dp(context, 8f)
-                }
-            },
+            ),
         )
         diagCard.addView(diagBtns)
         diagCard.addView(
@@ -133,8 +128,7 @@ internal class OverlayToolsHelper(
         sampleRow.addView(sHolder)
         diagCard.addView(sampleRow)
 
-        val bundleBtns = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val bundleBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 8f)
         }
         bundleBtns.addView(
@@ -149,7 +143,7 @@ internal class OverlayToolsHelper(
                     cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
                     Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
                 },
-            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+            ),
         )
         bundleBtns.addView(
             OverlayWidgets.makeButton(
@@ -163,11 +157,7 @@ internal class OverlayToolsHelper(
                         Toast.makeText(rawContext, msg, Toast.LENGTH_LONG).show()
                     }
                 },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1.15f).apply {
-                    marginStart = OverlayTheme.dp(context, 8f)
-                }
-            },
+            ),
         )
         diagCard.addView(bundleBtns)
         diagCard.addView(
@@ -226,8 +216,7 @@ internal class OverlayToolsHelper(
         val etUrl = makeEdit("HTTPS 推送地址（企微 / 飞书 / 钉钉 / Bark 等）", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val etSec = makeEdit("可选加签密钥", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val tvFb = OverlayWidgets.makeNote(context, "保存或切页后自动归还游戏焦点")
-        val pushBtns = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val pushBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
         }
         pushBtns.addView(
@@ -245,7 +234,7 @@ internal class OverlayToolsHelper(
                         }
                     }
                 },
-            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+            ),
         )
         pushBtns.addView(
             OverlayWidgets.makeButton(
@@ -257,11 +246,7 @@ internal class OverlayToolsHelper(
                     actions.onSetImeFocusable(false)
                     actions.onRunSingleTask("webhook_test", JSONObject().put("dry_run", false))
                 },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
-                    marginStart = OverlayTheme.dp(context, 6f)
-                }
-            },
+            ),
         )
         if (BuildConfig.DEBUG) {
             pushBtns.addView(
@@ -274,11 +259,7 @@ internal class OverlayToolsHelper(
                         actions.onSetImeFocusable(false)
                         actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true))
                     },
-                ).apply {
-                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, OverlayTheme.dp(context, 32f)).apply {
-                        marginStart = OverlayTheme.dp(context, 6f)
-                    }
-                },
+                ),
             )
         }
         pushCard.addView(etUrl, OverlayWidgets.vMargin(context, topDp = 4f))
@@ -366,8 +347,7 @@ internal class OverlayToolsHelper(
             gravity = Gravity.TOP or Gravity.START
         }
         val tvImpFb = OverlayWidgets.makeNote(context, "自动剔除推送地址与密钥")
-        val codecBtns = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val codecBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
         }
         codecBtns.addView(
@@ -385,7 +365,7 @@ internal class OverlayToolsHelper(
                     tvImpFb.setTextColor(OverlayTheme.color(OverlayTheme.STATE_RUNNING_TEXT))
                     Toast.makeText(rawContext, "配置已复制", Toast.LENGTH_SHORT).show()
                 },
-            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+            ),
         )
         codecBtns.addView(
             OverlayWidgets.makeButton(
@@ -419,11 +399,7 @@ internal class OverlayToolsHelper(
                         }, 140L)
                     }
                 },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
-                    marginStart = OverlayTheme.dp(context, 8f)
-                }
-            },
+            ),
         )
         codecCard.addView(etImp, OverlayWidgets.vMargin(context, topDp = 4f))
         codecCard.addView(tvImpFb, OverlayWidgets.vMargin(context, topDp = 4f))

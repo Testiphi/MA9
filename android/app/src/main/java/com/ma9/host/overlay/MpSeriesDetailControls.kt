@@ -341,9 +341,10 @@ internal object MpSeriesDetailControls {
             val hp = OverlayTheme.dp(context, 8f)
             val vp = OverlayTheme.dp(context, 4f)
             setPadding(hp, vp, hp, vp)
+            minHeight = OverlayTheme.dp(context, 32f)
             layoutParams = LinearLayout.LayoutParams(
                 OverlayTheme.dp(context, 78f),
-                OverlayTheme.dp(context, 32f),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { marginStart = OverlayTheme.dp(context, 6f) }
             setOnFocusChangeListener { v, hasFocus ->
                 if (hasFocus) actions.onSetImeFocusable(true, v) else actions.onSetImeFocusable(false, null)

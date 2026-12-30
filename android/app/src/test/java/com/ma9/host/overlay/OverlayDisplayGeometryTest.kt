@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayDisplayGeometryTest {
+    @Test fun overlayFontScalePreservesNormalTextAndCapsAccessibilityExtremes() {
+        for (value in listOf(.85f, .95f, 1f, 1.1f, 1.15f)) assertEquals(value, overlayFontScale(value), 0f)
+        for (large in listOf(1.25f, 1.5f, 2f)) assertEquals(1.15f, overlayFontScale(large), 0f)
+        assertEquals(.85f, overlayFontScale(.7f), 0f)
+    }
+
+    @Test fun toolsStackWhenCappedLabelsStillExceedTheRow() {
+        val labels = listOf(70, 98).map { (it * overlayFontScale(1.5f)).toInt() + 34 }
+        assertTrue(OverlayDisplayGeometry.stackButtons(260, labels, 6))
+        assertFalse(OverlayDisplayGeometry.stackButtons(300, labels, 6))
+    }
+
     @Test fun telemetryFitsBothSafeZonesAtEveryDensity() {
         for ((w, h) in listOf(1280 to 802, 1920 to 1080, 3040 to 1904, 2800 to 1260)) {
             for (dpi in listOf(160, 320, 560)) {

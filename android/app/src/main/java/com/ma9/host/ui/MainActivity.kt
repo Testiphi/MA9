@@ -12,6 +12,7 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -920,7 +921,10 @@ class MainActivity : AppCompatActivity() {
     private fun requestScreenCapture() {
         if (!Ma9ForegroundService.projectionLost && !requireTouch()) return
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(pm.createScreenCaptureIntent())
+        val intent = if (Build.VERSION.SDK_INT >= 34) runCatching {
+            pm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        }.getOrNull() else null
+        projectionLauncher.launch(intent ?: pm.createScreenCaptureIntent())
     }
 
     private fun requireTouch(): Boolean {
@@ -1017,7 +1021,7 @@ class MainActivity : AppCompatActivity() {
         cardRunState.background = OverlayTheme.roundedBg(this, bgHex, 12f, OverlayTheme.BORDER_SUBTLE, 1f)
         tvRunStateTitle.text = title
         tvRunStateTitle.setTextColor(OverlayTheme.color(fgHex))
-        tvRunStateDetail.text = snap.detail
+        tvRunStateDetail.text = QueueRunPolicy.capturePauseHint(snap.state) ?: snap.detail
         tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
 
         btnPauseResume.isEnabled = snap.state in setOf(

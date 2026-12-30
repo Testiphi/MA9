@@ -40,6 +40,8 @@ import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 import kotlin.math.abs
 
+internal fun overlayFontScale(scale: Float) = scale.coerceIn(0.85f, 1.15f)
+
 /**
  * MA9 Floating Console:
  *   1. Edge-snapping 40dp Dock Ball (unobtrusive translucent orb with semantic status ring)
@@ -97,7 +99,9 @@ class FloatingOverlayController(
     }
 
     private val themedContext = ContextThemeWrapper(
-        context,
+        context.createConfigurationContext(Configuration().apply {
+            fontScale = overlayFontScale(context.resources.configuration.fontScale)
+        }),
         androidx.appcompat.R.style.Theme_AppCompat_NoActionBar,
     )
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -293,7 +297,10 @@ class FloatingOverlayController(
         }
     }
 
-    internal fun captureGeometryChanged() = compose { syncDisplayGeometryIfChanged() }
+    internal fun captureGeometryChanged() = compose {
+        primaryDisplayReader.resetCachedWindowManager()
+        syncDisplayGeometryIfChanged()
+    }
 
     internal fun allowLaunch(): Boolean {
         if (startGuard.allowLaunch()) return true
@@ -666,11 +673,13 @@ class FloatingOverlayController(
         startGuard.onStateChanged(state)
         mainHandler.post {
             // Ignore queued run updates overtaken by a pause or stop on another thread.
-            if ((state == HostRunState.RUNNING || state == HostRunState.WAITING_INPUT) &&
+            if ((state == HostRunState.RUNNING || state == HostRunState.WAITING_INPUT || state == HostRunState.PAUSED) &&
                 EmergencyStopBus.currentState() != state) return@post
             if (state == HostRunState.WAITING_INPUT && mode == OverlayMode.RACE_PEEK) setMode(OverlayMode.BALL)
             val previousHint = recoveryHint
-            recoveryHint = detail?.takeIf { it == InputChannelSuspendController.PROJECTION_LOST ||
+            val captureHint = QueueRunPolicy.capturePauseHint(state)
+            if (captureHint != null && captureStealth) setCaptureStealth(false)
+            recoveryHint = captureHint ?: detail?.takeIf { it == InputChannelSuspendController.PROJECTION_LOST ||
                 it == QueueRunPolicy.GESTURES_BLOCKED || it == InputChannelSuspendController.GAME_LOST }
             if (recoveryHint != null && previousHint != recoveryHint) {
                 clearInspection()
@@ -678,9 +687,9 @@ class FloatingOverlayController(
             }
             val prevState = currentState
             currentState = state
-            if (detail != null) {
-                currentDetail = detail
-                updateFooterTicker(detail)
+            (captureHint ?: detail)?.let {
+                currentDetail = it
+                updateFooterTicker(it)
             }
             this.canRestart = canRestart
             this.queueIndex = queueIndex

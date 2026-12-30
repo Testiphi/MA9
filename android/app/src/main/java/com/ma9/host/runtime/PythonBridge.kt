@@ -328,8 +328,16 @@ class PythonBridge(
                     check((inputBackend as DualInputRouter).shizuku.let {
                         (it as? com.ma9.host.input.ShizukuInputBackend)?.recoveryWindow(EmergencyStopBus.captureEpoch()) == boundGame
                     })
+                    // Freeze the engine's actual pillarbox span once, on the first accepted HUD frame.
+                    val frame = session.callAttr("frame", callbacks.takeLastRgbaBytes(), meta)
+                    val layout = Python.getInstance().getModule("ma9_agent.viewport").callAttr("layout_of_frame", frame)
+                    fun field(name: String) = checkNotNull(layout.get(name)).toInt()
+                    val canvas = HumanRouteGestureSampler.Canvas(field("canvas_width"), field("canvas_height"),
+                        field("active_left"), field("active_right"))
                     val view = HumanRouteGestureSampler.Viewport(width, captureManager.displayHeight,
-                        meta[3] * width / meta[0], meta[4] * width / meta[0])
+                        (canvas.activeLeft + field("safe_inset_left")) * width / canvas.width,
+                        (canvas.width - canvas.activeRight + field("safe_inset_right")) * width / canvas.width,
+                        canvas = canvas)
                     check(recorder.startHuman(city, track, view, p, channel))
                     start = now
                     raceInFlightChanged(true)

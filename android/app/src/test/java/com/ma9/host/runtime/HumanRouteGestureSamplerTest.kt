@@ -76,10 +76,33 @@ class HumanRouteGestureSamplerTest {
                     sample(850, w - right, h * 3 / 4))
                 val steps = recorder.stop()
                 assertEquals(listOf("tap", "hold_drift", "nitro_yellow"), steps.map { it.action })
-                assertEquals(640 to 180, steps.first().target)
+                assertEquals(640 to (if (h == 800) 160 else 180), steps.first().target)
                 assertTrue(steps.all { it.source == "human_sampled" && it.progress == 5 })
             }
         }
+    }
+
+    @Test fun expandTapsReturnTheSameOffCenterReferenceAcrossDisplays() {
+        fun checkTap(view: Viewport, x: Int, y: Int) {
+            start(view)
+            poll(80, 6, touch(10, x, y))
+            assertEquals(480 to 160, recorder.stop().single().target)
+        }
+        checkTap(standard, 480, 160)
+        checkTap(Viewport(1920, 1080), 720, 240)
+        checkTap(Viewport(1280, 802), 480, 201)
+        checkTap(Viewport(1280, 960), 480, 280)
+        checkTap(Viewport(2400, 1080), 960, 240)
+        checkTap(Viewport(1680, 720, 80, 20), 710, 160)
+        checkTap(Viewport(1680, 720, 100, 20,
+            canvas = HumanRouteGestureSampler.Canvas(1680, 720, 80, 1660)), 710, 160)
+        checkTap(Viewport(3040, 1904, canvas = HumanRouteGestureSampler.Canvas(1280, 802, 0, 1280)), 1140, 477)
+    }
+
+    @Test fun expandedMarginCannotBecomeAnEdgeTap() {
+        start(Viewport(1280, 960))
+        poll(80, 6, touch(10, 640, 90))
+        assertTrue(recorder.stop().isEmpty())
     }
 
     @Test fun exactThresholdsAndLateSingles() {

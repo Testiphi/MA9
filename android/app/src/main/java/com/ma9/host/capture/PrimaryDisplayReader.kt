@@ -21,17 +21,18 @@ internal class PrimaryDisplayReader(private val context: Context) {
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    @Volatile
     private var defaultDisplayWindowManager: WindowManager? = null
 
     fun resolvePrimaryDisplay(): Display? =
         displayManager.getDisplay(Display.DEFAULT_DISPLAY)
             ?: @Suppress("DEPRECATION") runCatching { windowManager.defaultDisplay }.getOrNull()
 
+    @Synchronized
     fun resetCachedWindowManager() {
         defaultDisplayWindowManager = null
     }
 
+    @Synchronized
     private fun resolveWindowManagerForDisplay(display: Display?): WindowManager {
         defaultDisplayWindowManager?.let { return it }
         val resolved = if (display != null) {

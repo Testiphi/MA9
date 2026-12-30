@@ -177,9 +177,10 @@ internal class ReorderableTaskList(
         // 1. Checkbox touch area
         val checkWrap = LinearLayout(context).apply {
             gravity = Gravity.CENTER
+            minimumHeight = OverlayTheme.dp(context, 34f)
             layoutParams = LinearLayout.LayoutParams(
                 OverlayTheme.dp(context, 28f),
-                OverlayTheme.dp(context, 34f),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             )
             setOnClickListener {
                 config.setTaskChecked(taskId, !checked)
@@ -273,9 +274,10 @@ internal class ReorderableTaskList(
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
             gravity = Gravity.CENTER
             contentDescription = "隐藏任务"
+            minHeight = OverlayTheme.dp(context, 30f)
             layoutParams = LinearLayout.LayoutParams(
                 OverlayTheme.dp(context, 22f),
-                OverlayTheme.dp(context, 30f),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 marginStart = OverlayTheme.dp(context, 3f)
             }
@@ -300,9 +302,10 @@ internal class ReorderableTaskList(
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
             gravity = Gravity.CENTER
             contentDescription = "拖动调整顺序"
+            minHeight = OverlayTheme.dp(context, 34f)
             layoutParams = LinearLayout.LayoutParams(
                 OverlayTheme.dp(context, 24f),
-                OverlayTheme.dp(context, 34f),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             )
         }
         attachDragHandle(handle, row, taskId, rowsHolder, rowViews, activeOrder)

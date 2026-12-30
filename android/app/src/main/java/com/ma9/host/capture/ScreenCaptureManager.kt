@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.QueueRunPolicy
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -82,6 +83,64 @@ class ScreenCaptureManager(
     }
     private val misses = TimeoutStreak()
 
+    internal class CaptureGuard(private var size: Pair<Int, Int>? = null) {
+        private var visible = true
+        private var epoch = -1L
+        private var firstMs = 0L
+        private var count = 0
+
+        fun resetFrames() { count = 0 }
+
+        fun resize(width: Int, height: Int): Boolean {
+            val next = width to height
+            if (width <= 0 || height <= 0 || size == next) return false
+            size = next
+            return true
+        }
+
+        fun visibility(value: Boolean) {
+            visible = value
+            if (!value) {
+                resetFrames()
+                EmergencyStopBus.pause(QueueRunPolicy.HIDDEN)
+            }
+        }
+
+        fun requireVisible() {
+            if (!visible) {
+                EmergencyStopBus.pause(QueueRunPolicy.HIDDEN)
+                error(QueueRunPolicy.HIDDEN)
+            }
+        }
+
+        fun observe(frame: RgbaFrame, at: Long, nowMs: Long, alphaFirst: Boolean) {
+            if (epoch != at) count = 0
+            epoch = at
+            if (!EmergencyStopBus.inputStillCurrent(at) || !frame.black(alphaFirst)) {
+                count = 0
+                return
+            }
+            if (count++ == 0) firstMs = nowMs
+            if (count >= 5 && nowMs - firstMs >= 1800L &&
+                EmergencyStopBus.pauseIfCurrent(QueueRunPolicy.BLACK, at)) error(QueueRunPolicy.BLACK)
+        }
+
+        // The reader validates plane bounds. Ignore alpha and row padding, exit on the first lit pixel.
+        private fun RgbaFrame.black(alphaFirst: Boolean): Boolean {
+            for (y in 0 until height) {
+                var i = y * rowStride + if (alphaFirst) 1 else 0
+                val end = i + width * 4
+                while (i < end) {
+                    if ((rgbaBytes[i].toInt() or rgbaBytes[i + 1].toInt() or rgbaBytes[i + 2].toInt()) !in 0..7)
+                        return false
+                    i += 4
+                }
+            }
+            return true
+        }
+    }
+    private var guard = CaptureGuard()
+
     private fun revoke() {
         stop()
         runCatching { onProjectionRevoked?.invoke() }
@@ -130,7 +189,7 @@ class ScreenCaptureManager(
     // Startup polls before the first frame. Use the same lifecycle lock as captureFrame and stop.
     @Synchronized
     fun refreshGeometryAndCheckLandscape(): Boolean =
-        readResolvedGeometry().refreshLandscape(isActive(), frameGeometry, ::reconfigureVirtualDisplay)
+        readResolvedGeometry().refreshLandscape(isActive(), frameGeometry) { reconfigureVirtualDisplay() }
 
     fun scaleXToDisplay(canvasX: Int): Int =
         CaptureGeometry.toDisplay(canvasX, captureWidth, displayWidth)
@@ -166,6 +225,7 @@ class ScreenCaptureManager(
     fun start(resultCode: Int, data: Intent) {
         stop()
         val geometry = readResolvedGeometry()
+        guard = CaptureGuard(geometry.displayWidth to geometry.displayHeight)
         val (cw, ch) = computeIsotropicCaptureSize(geometry.displayWidth, geometry.displayHeight)
         applyGeometry(geometry, cw, ch)
 
@@ -175,12 +235,16 @@ class ScreenCaptureManager(
         handler = bgHandler
 
         val mediaProjection = projectionManager.getMediaProjection(resultCode, data)
+        fun current(action: () -> Unit) = synchronized(this@ScreenCaptureManager) {
+            if (projection === mediaProjection) action()
+        }
         mediaProjection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                synchronized(this@ScreenCaptureManager) {
-                    if (projection !== mediaProjection) return
-                    revoke()
-                }
+            override fun onStop() = current { revoke() }
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) = current {
+                guard.visibility(isVisible)
+            }
+            override fun onCapturedContentResize(width: Int, height: Int) = current {
+                if (guard.resize(width, height)) reconfigureVirtualDisplay(force = true)
             }
         }, bgHandler)
         projection = mediaProjection
@@ -199,7 +263,9 @@ class ScreenCaptureManager(
             scaledDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.surface,
-            null,
+            object : VirtualDisplay.Callback() {
+                override fun onStopped() = current { revoke() }
+            },
             bgHandler,
         )
     }
@@ -258,10 +324,9 @@ class ScreenCaptureManager(
         val first: FrameGate.Request<RgbaFrame>
         val epoch = EmergencyStopBus.captureEpoch()
         synchronized(this) {
-            geometry = readResolvedGeometry()
-            if (frameGeometry != geometry && projection != null) {
-                reconfigureVirtualDisplay(geometry)
-            }
+            guard.requireVisible()
+            if (frameGeometry != readResolvedGeometry()) reconfigureVirtualDisplay()
+            geometry = frameGeometry ?: error("录屏未就绪")
             reader = imageReader ?: error("录屏未就绪")
             check(!stopping()) { "录屏等待已停止" }
             first = frames.request(reader)
@@ -304,7 +369,7 @@ class ScreenCaptureManager(
             if (reader === imageReader) misses.record(epoch, false)
             val live = readResolvedGeometry()
             if (reader === imageReader && geometry != live) {
-                reconfigureVirtualDisplay(live)
+                reconfigureVirtualDisplay()
             }
             check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
                 geometry == frameGeometry && !stopping() && EmergencyStopBus.acceptsFrame(frame.timestampNs)) {
@@ -312,6 +377,7 @@ class ScreenCaptureManager(
             }
             lastCapturedFrame = frame
             channelTracker.observe(frame.rgbaBytes, frame.width, frame.height, frame.rowStride)
+            guard.observe(frame, epoch, android.os.SystemClock.elapsedRealtime(), channelTracker.alphaFirstConfirmed)
         }
         return frame
     }
@@ -341,9 +407,17 @@ class ScreenCaptureManager(
         primaryDisplayReader.readResolvedGeometryOrFallback()
 
     @Synchronized
-    private fun reconfigureVirtualDisplay(geometry: DisplayGeometryResolver.ResolvedDisplayGeometry) {
-        val mp = projection ?: return
+    private fun reconfigureVirtualDisplay(force: Boolean = false) {
+        val existing = virtualDisplay ?: return
         val bg = handler ?: return
+        // Callback dimensions may describe one app. Physical input always uses the fresh primary display.
+        primaryDisplayReader.resetCachedWindowManager()
+        val geometry = try {
+            readResolvedGeometry()
+        } catch (_: RuntimeException) {
+            return revoke()
+        }
+        if (!force && frameGeometry == geometry) return
         frames.cancel()
         val oldReader = imageReader
         misses.record(-1, false)
@@ -355,28 +429,17 @@ class ScreenCaptureManager(
             120,
             (geometry.displayDpi * (newCapW.toDouble() / max(1, geometry.displayWidth).toDouble())).roundToInt(),
         )
-        val reader = createOnDemandReader(newCapW, newCapH, bg)
-        imageReader = reader
-
-        val existing = virtualDisplay
-        if (existing != null) {
-            // Reuse VirtualDisplay on rotation (required by Android 14+ single-use MediaProjection)
+        try {
+            val reader = createOnDemandReader(newCapW, newCapH, bg)
+            imageReader = reader
             existing.surface = reader.surface
             existing.resize(newCapW, newCapH, scaledDpi)
-        } else {
-            virtualDisplay = mp.createVirtualDisplay(
-                "MA9Capture",
-                newCapW,
-                newCapH,
-                scaledDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.surface,
-                null,
-                bg,
-            )
+            onGeometryChanged()
+        } catch (_: RuntimeException) {
+            revoke()
+        } finally {
+            runCatching { oldReader?.close() }
         }
-        runCatching { oldReader?.close() }
-        onGeometryChanged()
     }
 
     private fun applyGeometry(
@@ -386,6 +449,7 @@ class ScreenCaptureManager(
     ) {
         lastCapturedFrame = null
         lastUpdateMs = 0L
+        guard.resetFrames()
         channelTracker.reset()
         displayWidth = geometry.displayWidth
         displayHeight = geometry.displayHeight

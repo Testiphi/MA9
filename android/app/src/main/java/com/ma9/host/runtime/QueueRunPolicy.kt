@@ -15,6 +15,12 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
         private val processWindow = ConflictWindow()
         private val skipJoin = Regex("。+\\s*，跳过")
         const val CAPTURE_STALE = "屏幕画面暂停后未及时刷新，请直接点击重新开始继续运行"
+        const val HIDDEN = "已暂停，投屏应用不可见。请切回游戏后点继续，或停止后重新授权整个屏幕"
+        const val BLACK = "已暂停，录屏一直是黑屏。请检查系统录屏限制，停止后重新授权整个屏幕"
+
+        fun capturePauseHint(state: HostRunState): String? =
+            EmergencyStopBus.pauseReason?.takeIf { state == HostRunState.PAUSED &&
+                EmergencyStopBus.isPaused() && (it == HIDDEN || it == BLACK) }
         private val technical = Regex(
             """(?i)traceback|exception|stacktrace|error\b|caused by:|unknown source|native method|\.(?:py|java|kt)\b|""" +
                 """\bat\s+[\w.$]+[.(]|\b(?:raise|return|throw|import|File)\s+|[\r\n]|\b[a-z]+_[a-z_]+"""
