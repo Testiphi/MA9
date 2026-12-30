@@ -466,6 +466,11 @@ internal object DiagnosticBundleExporter {
         }
     }
 
+    fun requestDocument(context: Context, result: DiagnosticBundlePackager.BundleResult): Boolean {
+        if (result.hasScreenshot && !result.topBarMasked) return false
+        return com.ma9.host.ui.MainActivity.requestZipSave(context, result)
+    }
+
     fun launchShareChooser(
         context: Context,
         result: DiagnosticBundlePackager.BundleResult,

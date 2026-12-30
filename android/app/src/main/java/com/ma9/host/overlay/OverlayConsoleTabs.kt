@@ -58,6 +58,8 @@ internal class OverlayConsoleTabs(
         fun onAlphaChanged(alpha: Float)
         fun onResetDockPositions()
         fun onThemeChanged() {}
+        fun onPanelScaleChanged() {}
+        fun onUnread(count: Int) {}
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
         fun getLogsSnapshot(): List<String>
@@ -178,6 +180,61 @@ internal class OverlayConsoleTabs(
             },
             OverlayWidgets.hMargin(context, startDp = 5f),
         )
+        val schedule = com.ma9.host.service.ScheduledWindowScheduler(rawContext)
+        presetBar.addView(makePresetChip("定时运行") {
+            val whenSet = schedule.scheduledAt
+            fun configure() {
+                rawContext.sendBroadcast(Intent(rawContext, com.ma9.host.service.ScheduledWindowAlarmReceiver::class.java)
+                    .setAction(com.ma9.host.service.ScheduledWindowAlarmReceiver.CONFIGURE))
+            }
+            if (whenSet == 0L) configure() else {
+                val time = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(whenSet))
+                val dialog = android.app.AlertDialog.Builder(context).setTitle("下次定时 · $time")
+                    .setMessage("取消后将同时停止后续重复提醒。")
+                    .setNegativeButton("保留", null).setPositiveButton("取消定时") { _, _ ->
+                        if (schedule.scheduledAt == whenSet) configure()
+                    }.create()
+                dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                dialog.show()
+            }
+        }, OverlayWidgets.hMargin(context, startDp = 5f))
+        val slots = LinearLayout(context)
+        fun renderSlots() {
+            slots.removeAllViews()
+            for (slot in 1..4) {
+                val preset = config.namedPreset(slot)
+                fun save() {
+                    val name = android.widget.EditText(context).apply {
+                        hint = "如平日收菜、周末冲分"
+                        setSingleLine()
+                        setText(preset?.name)
+                        filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+                    }
+                    val dialog = android.app.AlertDialog.Builder(context)
+                        .setTitle("保存当前勾选与排序 · 槽位 $slot")
+                        .setView(name).setNegativeButton("取消", null)
+                        .setPositiveButton(if (preset == null) "保存" else "覆盖") { _, _ ->
+                            if (name.text.isNotBlank()) {
+                                config.savePreset(slot, name.text.toString())
+                                renderSlots()
+                            }
+                        }.create()
+                    dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                    dialog.show()
+                }
+                slots.addView(makePresetChip(preset?.name ?: "＋预设 $slot") {
+                    if (preset == null) save() else {
+                        config.applyNamedPreset(slot)
+                        ensureValidSelectedTask()
+                        refreshTasksUi()
+                        actions.onConfigMutated()
+                    }
+                }.apply { setOnLongClickListener { save(); true } }, OverlayWidgets.hMargin(context, startDp = 5f))
+            }
+        }
+        renderSlots()
+        presetBar.addView(slots)
+        presetBar.addView(OverlayWidgets.makeNote(context, "  长按槽位覆盖"))
         content.addView(android.widget.HorizontalScrollView(context).apply { addView(presetBar) })
 
         val sync = OverlayWidgets.makeButton(context, "↻ 同步赛季规则", OverlayTheme.ACCENT_SKY_SOFT,
@@ -725,11 +782,48 @@ internal class OverlayConsoleTabs(
         return wrap
     }
 
+    private var historyCard: LinearLayout? = null
+    private var historyPending = false
+    private var lastHistory = 0L
+
+    private fun history(snap: OverlayStatsTracker.DailyStatsSnapshot): LinearLayout {
+        val card = historyCard ?: makeCardContainer().also { historyCard = it }
+        (card.parent as? android.view.ViewGroup)?.removeView(card)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (historyPending || lastHistory > 0 && now - lastHistory < 3000) return card
+        historyPending = true
+        lastHistory = now
+        com.ma9.host.runtime.PythonBridge.statsHistory(java.io.File(context.filesDir, "ma9_data").absolutePath) { data ->
+            historyPending = false
+            card.removeAllViews()
+            card.addView(OverlayWidgets.makeSectionHeader(context, "跨天战绩 · 北京时间"))
+            val rows = runCatching {
+                listOf("today", "week", "total").map { RaceTotals.read(requireNotNull(data).getJSONObject(it)) }
+            }.getOrNull()
+            if (rows == null) {
+                val races = snap.mpRaces + snap.dailyRaces + snap.seasonRaces + snap.lootRaces + snap.duelRaces
+                val coins = snap.mpCoins + snap.dailyCoins + snap.seasonCoins + snap.lootCoins
+                card.addView(OverlayWidgets.makeNote(context, "本机今日 $races 局 · $coins 金币，跨天账本暂不可用"))
+            } else {
+                listOf("今日", "本周", "累计").zip(rows).forEach { (label, totals) ->
+                    card.addView(OverlayWidgets.makeNote(context, "$label    ${totals.line}", OverlayTheme.TEXT_PRIMARY))
+                }
+                card.addView(OverlayWidgets.makeNote(context, "≈ 含固定奖励估算，仅用于展示。缺失收益不计入金币。"))
+                card.addView(OverlayWidgets.makeButton(context, "生成脱敏战绩分享卡",
+                    OverlayTheme.ACCENT_PRIMARY, OverlayTheme.ACCENT_PRIMARY_PRESSED, "#FFFFFFFF") {
+                    StatsShareCard.preview(context, rows.last())
+                })
+            }
+        }
+        return card
+    }
+
     fun refreshStatsUi() {
         val body = statsBodyContainer ?: return
         body.safeRemoveAllViews()
 
         val snap = stats.snapshot()
+        body.addView(history(snap), OverlayWidgets.vMargin(context, bottomDp = 10f))
         val bat = hangupGuard.readBatteryStatus()
         val batText = if (bat.levelPct >= 0) {
             "${bat.levelPct}%${if (bat.isCharging) " · 充电中" else " · 放电"}"
@@ -1184,7 +1278,11 @@ internal class OverlayConsoleTabs(
 
     fun buildToolsTab(): LinearLayout = toolsHelper.build()
 
-    fun ensureWebhookLoaded() = toolsHelper.ensureWebhookLoaded()
+    fun refreshHealth() = toolsHelper.refreshHealth()
+    fun ensureWebhookLoaded() {
+        refreshHealth()
+        toolsHelper.ensureWebhookLoaded()
+    }
 
     // =========================================================================
     // Tab 5: SETTINGS (Permissions + Hangup Protection + Overlay Ergonomics)
@@ -1232,7 +1330,12 @@ internal class OverlayConsoleTabs(
                 runCatching { rawContext.startActivity(intent) }
             },
         )
-        tvA11yStatus = a11yRow.second
+        tvA11yStatus = a11yRow.second.apply {
+            setOnClickListener {
+                runCatching { rawContext.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
         permCard.addView(a11yRow.first, OverlayWidgets.vMargin(context, bottomDp = 6f))
 
         val szRow = makeStatusActionRow(
@@ -1319,6 +1422,15 @@ internal class OverlayConsoleTabs(
         guardCard.addView(battery)
         guardCard.addView(OverlayWidgets.makeFieldLabel(context, "任务切换 / 单局间休息（0 秒连续运行）"))
         guardCard.slider(0..300, prefs.restSeconds, " 秒") { prefs.restSeconds = it }
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "23:58 ~ 00:05 跨日零点静默",
+            subtitle = "北京时间，当前单局结束后等待刷新", checked = prefs.quietMidnight) { prefs.quietMidnight = it })
+        guardCard.addView(OverlayWidgets.makeFieldLabel(context, "整轮队列循环休息分钟数"))
+        guardCard.slider(0..120, prefs.lapRestMinutes, " 分") { prefs.lapRestMinutes = it }
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "云机兼容：选车改用详情页右箭头单点翻车",
+            checked = config.detailArrow) {
+            config.detailArrow = it
+            actions.onConfigMutated()
+        })
 
         guardCard.addView(
             TextView(context).apply {
@@ -1356,6 +1468,8 @@ internal class OverlayConsoleTabs(
         val uiCard = makeCardContainer()
         uiCard.addView(OverlayWidgets.makeSectionHeader(context, "浮窗外观"))
 
+        uiCard.addView(OverlayWidgets.makeFieldLabel(context, "主控面板缩放 · 不影响局内显示"))
+        uiCard.slider(80..135, prefs.panelScale, "%", onRelease = { actions.onPanelScaleChanged() }) { prefs.panelScale = it }
         uiCard.addView(OverlayWidgets.makeFieldLabel(context, "界面主题"))
         val tHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         themeSegmentHolder = tHolder
@@ -1491,7 +1605,9 @@ internal class OverlayConsoleTabs(
             tvShizukuStatus?.text = sz.statusLabel()
             tvShizukuStatus?.setTextColor(OverlayTheme.color(if (sz.isReady()) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
         }
-        tvA11yStatus?.text = if (mode == InputMode.SHIZUKU) "已选 Shizuku 模式" else if (a11yOk) "已就绪" else "未开启"
+        tvA11yStatus?.text = if (mode == InputMode.SHIZUKU) "已选 Shizuku 模式" else if (a11yOk) "已就绪"
+            else if (OnboardingGuideHelper.frozen(rawContext)) OnboardingGuideHelper.FROZEN
+            else if (Ma9AccessibilityService.gesturesBlocked()) "手势被拦截，请重新开启" else "未开启"
         tvA11yStatus?.setTextColor(OverlayTheme.color(if (a11yOk) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.TEXT_MUTED))
 
         val bat = hangupGuard.readBatteryStatus()

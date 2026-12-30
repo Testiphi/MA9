@@ -100,11 +100,15 @@ class FloatingOverlayController(
             }
         }
 
-        internal fun recordFromActivity(): Boolean {
+        internal fun recordFromActivity(): Boolean = runRouteFromActivity(null)
+
+        internal fun runRouteFromActivity(options: JSONObject?): Boolean {
             val controller = activeInstance ?: return false
             if (!controller.callbacks.isProjectionReady() || !controller.allowLaunch()) return false
             controller.mainHandler.post {
-                if (activeInstance === controller) controller.callbacks.onRunSingleTask("human_record", JSONObject())
+                if (activeInstance !== controller) return@post
+                if (options == null) controller.callbacks.onRunSingleTask("human_record", JSONObject())
+                else controller.callbacks.onRunSingleTask("route_test", options)
             }
             return true
         }
@@ -586,7 +590,7 @@ class FloatingOverlayController(
             val display = readDisplayBounds()
             lastDisplay = display
 
-            val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
+            val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display, prefs.panelScale)
             builtForLandscape = expandedRect.isLandscape
             builtForCompactChrome = expandedRect.compactChrome
             lastExpandedWidth = expandedRect.width
@@ -632,7 +636,7 @@ class FloatingOverlayController(
                             temporarilyHideForDialog()
                             runCatching { MainActivity.reauthorize(context) }.onFailure { restoreAfterDialog() }
                         }
-                        QueueRunPolicy.GESTURES_BLOCKED -> runCatching {
+                        com.ma9.host.ui.OnboardingGuideHelper.FROZEN, QueueRunPolicy.GESTURES_BLOCKED -> runCatching {
                             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }
                         else -> openConsole()
@@ -723,7 +727,8 @@ class FloatingOverlayController(
             val captureHint = QueueRunPolicy.capturePauseHint(state)
             if (captureHint != null && captureStealth) setCaptureStealth(false)
             recoveryHint = captureHint ?: detail?.takeIf { it == InputChannelSuspendController.PROJECTION_LOST ||
-                it == QueueRunPolicy.GESTURES_BLOCKED || it == InputChannelSuspendController.GAME_LOST }
+                it == QueueRunPolicy.GESTURES_BLOCKED || it == com.ma9.host.ui.OnboardingGuideHelper.FROZEN ||
+                it == InputChannelSuspendController.GAME_LOST }
             if (recoveryHint != null && previousHint != recoveryHint) {
                 clearInspection()
                 setMode(OverlayMode.BALL)
@@ -977,7 +982,7 @@ class FloatingOverlayController(
 
             OverlayMode.EXPANDED -> {
                 setImeFocusable(false)
-                val rect = OverlayDisplayGeometry.computeExpandedRect(display)
+                val rect = OverlayDisplayGeometry.computeExpandedRect(display, prefs.panelScale)
                 panelX = rect.x
                 panelY = rect.y
                 val needsRebuild = rect.isLandscape != builtForLandscape ||
@@ -1014,7 +1019,7 @@ class FloatingOverlayController(
         val display = readDisplayBounds()
         lastDisplay = display
 
-        val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
+        val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display, prefs.panelScale)
         if (nextMode == OverlayMode.EXPANDED && (
                 expandedRect.isLandscape != builtForLandscape ||
                     expandedRect.compactChrome != builtForCompactChrome ||
@@ -1179,8 +1184,15 @@ class FloatingOverlayController(
     // -------------------------------------------------------------------------
     // Expanded Console Chrome (Header + Responsive 5-Tab Rail + Unified Footer)
     // -------------------------------------------------------------------------
+    private fun scaledPanelContext() = ContextThemeWrapper(
+        themedContext.createConfigurationContext(Configuration().apply {
+            fontScale = themedContext.resources.configuration.fontScale * prefs.panelScale / 100f
+        }), androidx.appcompat.R.style.Theme_AppCompat_NoActionBar,
+    )
+
+    private lateinit var panelContext: Context
     private fun createTabsController(): OverlayConsoleTabs = OverlayConsoleTabs(
-        context = themedContext,
+        context = scaledPanelContext().also { panelContext = it },
         rawContext = context,
         config = config,
         prefs = prefs,
@@ -1244,6 +1256,20 @@ class FloatingOverlayController(
                 prefs.resetDockPositions()
             }
 
+            override fun onUnread(count: Int) {
+                unread = count
+                updateUnread()
+            }
+
+            override fun onPanelScaleChanged() {
+                mainHandler.post {
+                    if (rootFrame == null) return@post
+                    consoleTabs = createTabsController()
+                    lastExpandedWidth = -1
+                    if (isExpanded) setMode(OverlayMode.EXPANDED)
+                }
+            }
+
             override fun onThemeChanged() {
                 refreshTheme()
             }
@@ -1292,7 +1318,7 @@ class FloatingOverlayController(
             setOnTouchListener(createPanelDragListener())
         }
 
-        val brandMark = TextView(themedContext).apply {
+        val brandMark = TextView(panelContext).apply {
             text = "MA9"
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
@@ -1441,7 +1467,7 @@ class FloatingOverlayController(
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6f)
             },
         )
-        val tickerTv = TextView(themedContext).apply {
+        val tickerTv = TextView(panelContext).apply {
             text = currentDetail
             textSize = 10.5f
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
@@ -1554,7 +1580,7 @@ class FloatingOverlayController(
                 sizeDp = iconSizeDp,
                 strokeDp = 1.7f,
             )
-            val labelView = TextView(themedContext).apply {
+            val labelView = TextView(panelContext).apply {
                 text = tab.shortLabel
                 textSize = 10f
                 setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
@@ -1595,6 +1621,18 @@ class FloatingOverlayController(
         return bar
     }
 
+    private var unread = 0
+    internal fun refreshAlbum() { mainHandler.post { consoleTabs?.refreshHealth() } }
+
+    private fun updateUnread() {
+        val tab = OverlayConsoleTabs.ConsoleTab.TOOLS
+        navTabViews[tab]?.labelView?.apply {
+            text = if (unread > 0) "工具 ●$unread" else tab.shortLabel
+            if (unread > 0) setTextColor(OverlayTheme.color(OverlayTheme.STATE_STOPPED_TEXT))
+            else setTextColor(OverlayTheme.color(if (activeTab == tab) OverlayTheme.TEXT_PRIMARY else OverlayTheme.TEXT_MUTED))
+        }
+    }
+
     private fun selectTab(tab: OverlayConsoleTabs.ConsoleTab) {
         setImeFocusable(false)
         activeTab = tab
@@ -1621,6 +1659,7 @@ class FloatingOverlayController(
             holder.labelView.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
         }
 
+        updateUnread()
         for ((t, root) in tabRoots) {
             root.visibility = if (t == tab) View.VISIBLE else View.GONE
         }

@@ -102,6 +102,7 @@ internal class FirstAnomalyFreezer {
                 .put("app_version", canvas.versionName.take(32))
                 .put("revision", canvas.revision.take(16))
             File(outDir, FILE_META).writeText(meta.toString(2) + "\n", Charsets.UTF_8)
+            runCatching { AnomalyAlbum.record(dataRoot, meta, journal, maskedPng) }
             true
         }.getOrElse {
             frozenForRun.set(false)

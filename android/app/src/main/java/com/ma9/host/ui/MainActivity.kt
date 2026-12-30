@@ -58,6 +58,8 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.concurrent.Executors
+import com.ma9.host.overlay.DiagnosticBundlePackager
+import com.ma9.host.overlay.DiagnosticBundleExporter
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -75,6 +77,22 @@ class MainActivity : AppCompatActivity() {
         private set
         @Volatile private var startedActivity: WeakReference<MainActivity>? = null
         private var pendingCapture: String? = null
+        // The exported activity accepts only a one-use ticket issued by the local exporter.
+        private var pendingZip: Pair<String, DiagnosticBundlePackager.BundleResult>? = null
+        private var savingZip: DiagnosticBundlePackager.BundleResult? = null
+
+        internal fun requestZipSave(context: Context, bundle: DiagnosticBundlePackager.BundleResult): Boolean {
+            if (pendingZip != null || savingZip != null || !bundle.file.isFile ||
+                bundle.hasScreenshot && !bundle.topBarMasked) return false
+            val ticket = java.util.UUID.randomUUID().toString()
+            pendingZip = ticket to bundle
+            return runCatching {
+                context.startActivity(Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("save_zip_ticket", ticket))
+                true
+            }.getOrElse { pendingZip = null; false }
+        }
 
         internal fun reauthorize(context: Context) {
             val ticket = java.util.UUID.randomUUID().toString()
@@ -176,6 +194,23 @@ class MainActivity : AppCompatActivity() {
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private val appUpdates by lazy { AppUpdateClient(this) }
     private var appRelease: AppUpdateClient.Release? = null
+
+    private val saveZip = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val bundle = savingZip ?: return@registerForActivityResult
+        savingZip = null
+        val uri = result.data?.data?.takeIf { result.resultCode == RESULT_OK && it.scheme == "content" }
+            ?: return@registerForActivityResult
+        ioExecutor.execute {
+            val saved = runCatching {
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { output ->
+                    bundle.file.inputStream().use { check(it.copyTo(output) == bundle.sizeBytes) }
+                }
+            }.isSuccess
+            runOnUiThread {
+                Toast.makeText(this, if (saved) "诊断包已保存" else "无法写入该位置，请重新导出", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private val appInstallPermission = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -714,6 +749,19 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        pendingZip?.takeIf { it.first == intent.getStringExtra("save_zip_ticket") }?.let { (_, bundle) ->
+            pendingZip = null
+            intent.removeExtra("save_zip_ticket")
+            savingZip = bundle
+            runCatching {
+                saveZip.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip").putExtra(Intent.EXTRA_TITLE, bundle.file.name))
+            }.onFailure {
+                savingZip = null
+                if (!DiagnosticBundleExporter.launchShareChooser(this, bundle))
+                    Toast.makeText(this, "系统未提供文件保存或分享方式", Toast.LENGTH_LONG).show()
+            }
+        }
         if (pendingCapture != null && pendingCapture == intent.getStringExtra("capture_ticket")) {
             pendingCapture = null
             intent.removeExtra("capture_ticket")
@@ -1078,8 +1126,14 @@ class MainActivity : AppCompatActivity() {
             a11yOk -> "无障碍已就绪"
             else -> "待连接"
         }
-        findViewById<TextView>(R.id.tvQuickSteps).text =
-            OnboardingGuideHelper.nextStep(a11yOk || shizukuOk, overlayOk, projOk, Build.VERSION.SDK_INT)
+        val frozen = mode != InputMode.SHIZUKU && !a11yOk && OnboardingGuideHelper.frozen(this)
+        findViewById<TextView>(R.id.tvQuickSteps).apply {
+            text = if (frozen) OnboardingGuideHelper.FROZEN else
+                OnboardingGuideHelper.nextStep(a11yOk || shizukuOk, overlayOk, projOk, Build.VERSION.SDK_INT)
+            setOnClickListener(if (frozen) View.OnClickListener {
+                openPermissionSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "无障碍设置")
+            } else null)
+        }
         tvPermissionSummary.text =
             "触控：$inputDetail\n悬浮窗：${if (overlayOk) "已授权" else "待授权"}" +
                 " · 屏幕捕获：${if (projOk) "运行中" else "待授权"}"

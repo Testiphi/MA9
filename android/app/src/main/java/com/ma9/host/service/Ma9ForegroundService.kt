@@ -162,6 +162,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         private val recentLogs = ArrayDeque<String>()
         private val logLock = Any()
 
+        internal fun validDirectTest(params: JSONObject) = params.length() == 1 &&
+            ((params.opt("track_key") as? String)?.isNotBlank() == true ||
+                (params.opt("route_code") as? String)?.let { it.length <= 24576 && it.matches(Regex("MA9R1:[A-Za-z0-9_-]+")) } == true)
+
         fun taskLabelOf(taskId: String?, params: JSONObject? = null): String {
             val mode = params?.optString("mode", "") ?: ""
             val suffix = if (mode == "inspect") "（只读巡检）" else ""
@@ -224,6 +228,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 "free_rewards" -> "免费福利$suffix"
                 "treasure_hunt" -> "狂飙寻宝$suffix"
                 "webhook_test" -> if (params?.optBoolean("local_simulation") == true) "微信本地模拟" else "推送测试"
+                "route_test" -> "局内直测"
                 "queue" -> "任务队列"
                 null, "" -> ""
                 else -> taskId
@@ -315,6 +320,39 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val focusMonitor = Executors.newSingleThreadScheduledExecutor()
 
+    private val windowListener: (Boolean) -> Unit = listener@{ shade ->
+        val target = recoveryTarget ?: return@listener
+        if (shade) {
+            if (EmergencyStopBus.isWaitingForInput() && !inputSuspendController.shadeActive)
+                inputSuspendController.noteDeparture()
+            else recoverShade()
+        }
+        else if (EmergencyStopBus.isWaitingForInput()) {
+            val game = Ma9AccessibilityService.instance?.windowFor(target)
+            val matches = if (target.isEmpty()) BoundGameClient.known(game) else game == target
+            if (!matches) inputSuspendController.noteDeparture()
+        }
+    }
+
+    private fun recoverShade() {
+        if (recoveryTarget == null || activeInput !== inputSuspendController || !inputSuspendController.beginShade()) return
+        val ticket = inputSuspendController.probeGeneration()
+        mainHandler.post { dismissShade(ticket, 1) }
+    }
+
+    private fun dismissShade(ticket: Long, attempt: Int) {
+        val controller = inputSuspendController
+        if (!controller.shadeActive || controller.probeGeneration() != ticket || !EmergencyStopBus.isWaitingForInput()) return
+        fun current() = controller.shadeActive && controller.probeGeneration() == ticket &&
+            EmergencyStopBus.isWaitingForInput() && activeInput === controller
+        fun verifyLater() = mainHandler.postDelayed({ if (current()) checkRecovery(false, attempt) }, 600L)
+        if (Ma9AccessibilityService.instance?.dismissShade() == true) verifyLater()
+        else configExecutor.execute {
+            Ma9Application.shizukuBackend.collapseShade(::current)
+            verifyLater()
+        }
+    }
+
     private fun checkRunningFocus() {
         val target = recoveryTarget ?: return
         val epoch = EmergencyStopBus.captureEpoch()
@@ -323,7 +361,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         val lost = if (accessibility) {
             val session = BoundGameClient.session(target) ?: return
             MainActivity.isForeground || Ma9AccessibilityService.instance?.sessionWindow != session.key
-        } else Ma9Application.shizukuBackend.targetLost(target, epoch)
+        } else Ma9Application.shizukuBackend.targetLost(target, epoch, ::recoverShade)
         if (lost && recoveryTarget == target && accessibility == usesAccessibility() &&
             EmergencyStopBus.inputStillCurrent(epoch))
             inputSuspendController.suspendForRecovery("game_focus_lost")
@@ -359,15 +397,16 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     // The engine worker is parked. Sample only display/focus on a separate worker, including
-    // one fresh sample after a tap. A watchdog result never carries user consent.
-    private fun checkRecovery(byUser: Boolean) {
+    // a fresh sample for manual resume and the bounded automatic recovery paths.
+    private fun checkRecovery(byUser: Boolean, shadeAttempt: Int = 0) {
         if (projectionLost || !isProjectionReady) return
         val controller = inputSuspendController
+        if (controller.shadeActive != (shadeAttempt > 0)) return
         if (byUser && !controller.canContinue()) {
             Toast.makeText(this, controller.waitingPrompt(), Toast.LENGTH_SHORT).show()
             return
         }
-        if (!byUser && probing) return
+        if (!byUser && probing && shadeAttempt == 0) return
         if (!byUser) probing = true
         val ticket = controller.probeGeneration()
         val requestedAt = android.os.SystemClock.elapsedRealtime()
@@ -390,17 +429,30 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     ticket != controller.probeGeneration()) return@post
                 val blocked = windowBlocked(game)
                 val geometry = runCatching { captureManager.readLiveDisplayGeometry() }.getOrNull()
+                val interactive = !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked &&
+                    getSystemService(android.os.PowerManager::class.java).isInteractive
+                if (shadeAttempt == 0 && (MainActivity.isForeground || blocked || !interactive ||
+                        geometry == null || geometry.displayWidth <= geometry.displayHeight)) {
+                    controller.noteDeparture()
+                    return@post
+                }
                 val verified = geometry != null && target == recoveryTarget && router.mode == mode &&
                     GameRunStart.recoveryAllowed(target, game, overlayController.hostDisplayId, blocked,
                         geometry.displayWidth, geometry.displayHeight) &&
                     !MainActivity.isForeground && isProjectionReady && captureManager.isActive() &&
-                    !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked &&
-                    getSystemService(android.os.PowerManager::class.java).isInteractive &&
-                    android.os.SystemClock.elapsedRealtime() - requestedAt < 3000L &&
+                    interactive && android.os.SystemClock.elapsedRealtime() - requestedAt < 3000L &&
                     (if (accessibility) Ma9AccessibilityService.instance?.windowFor(target) == game
                     else shell.remoteUid() >= 0 && !router.isDegradedToAccessibility)
                 DiagnosticEnvironmentHealth.recordWindow(blocked, verified && !accessibility)
+                if (shadeAttempt > 0) {
+                    if (!verified && shadeAttempt < 2) dismissShade(ticket, shadeAttempt + 1)
+                    else if (!controller.finishShade(ticket, verified) && EmergencyStopBus.isWaitingForInput()) {
+                        publishState(HostRunState.WAITING_INPUT, "通知栏未确认收起，已安全暂停，请手动收起后继续")
+                    }
+                    return@post
+                }
                 val stable = controller.observeGame(ticket, if (verified) Triple(game, geometry, accessibility) else null)
+                if (!byUser && stable && (controller.autoResume() || EmergencyStopBus.isStopping())) return@post
                 if (byUser && stable) {
                     overlayController.prepareRun()
                     if (controller.resumeByUser()) return@post
@@ -572,6 +624,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
             usesAccessibility = ::usesAccessibility,
+            frozen = { OnboardingGuideHelper.frozen(this) },
             isInputReady = Ma9Application.inputRouter::isReady,
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
@@ -758,6 +811,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.addDiagListener(shizukuDiagListener)
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
+        Ma9AccessibilityService.windowListener = windowListener
         Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
         RunningMarker.consumeUncleanExit(
@@ -796,15 +850,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             val label = if (bundle.hasScreenshot) "已遮挡顶栏" else "不含截图"
             broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，$label）")
             mainHandler.post {
-                val chooser = !saved && runCatching {
+                val document = !saved && DiagnosticBundleExporter.requestDocument(this, bundle)
+                val chooser = !saved && !document && runCatching {
                     DiagnosticBundleExporter.launchShareChooser(this, bundle)
                 }.getOrDefault(false)
                 val status = when {
                     saved -> "已保存到 下载/MA9/${bundle.file.name}"
+                    document -> "请选择诊断包保存位置"
                     chooser -> "已生成诊断包（$label），请选择保存方式"
                     else -> "系统未找到保存或分享诊断包的应用"
                 }
-                callback(saved || chooser, status + if ((saved || chooser) && withFrame) "，发送前请检查画面" else "")
+                callback(saved || document || chooser, status + if ((saved || document || chooser) && withFrame) "，发送前请检查画面" else "")
             }
         }
     }
@@ -941,14 +997,27 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     internal fun configureWindow() = scheduled.configure(::windowReady, ::windowStatus)
 
-    internal fun openWindow(plan: String, open: Boolean) {
+    internal fun openWindow(trigger: ScheduledWindowScheduler.Trigger, open: Boolean) {
         if (!open) return windowStatus("已错过定时窗口，本次未运行")
         if (!windowReady()) return windowStatus("当前正在运行或未就绪，请检查录屏授权后手动开始")
         if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
             !getSystemService(android.os.PowerManager::class.java).isInteractive
         ) return windowStatus("屏幕已锁定或熄灭，请解锁后手动开始")
-        val items = OverlayConfigStore(this).buildBusinessQueue()
-        if (plan != ScheduledWindowScheduler.plan(items)) return windowStatus("定时队列已更改，请核对后手动开始")
+        if (trigger.slot == ScheduledWindowScheduler.DEFENSE && trigger.plan == "prepare") {
+            val request = GauntletDefensePolicy.Request(GauntletDefensePolicy.PREPARE)
+            if (Instant.now().atOffset(GauntletDefensePolicy.beijing).dayOfWeek != java.time.DayOfWeek.SUNDAY ||
+                request.issue(Instant.now()) != null) return windowStatus("已错过本周资格赛准备时间")
+            enqueueQueue(listOf(OverlayConfigStore.QueuedTask("gauntlet", request.params())),
+                fromOverlay = true, click = null, scheduledStart = true)
+            return
+        }
+        val store = OverlayConfigStore(this)
+        val items = when (trigger.slot) {
+            0 -> store.buildBusinessQueue()
+            in 1..4 -> store.shadowQueue(trigger.slot)
+            else -> return
+        }
+        if (trigger.plan != ScheduledWindowScheduler.plan(items)) return windowStatus("定时队列已更改，请核对后手动开始")
         windowStatus("定时窗口已到，正在核对启动条件")
         enqueueQueue(items, fromTaskPicker = true, click = null, scheduledStart = true)
     }
@@ -1101,6 +1170,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             broadcastLog("[擂台] 请在北京时间周末从悬浮窗单独启动防守，卡擂台需重新确认")
             return
         }
+        val directTest = requested.any { it.taskId == "route_test" }
+        if (directTest && (!fromOverlay || requested.size != 1 || scheduledStart || replay ||
+                !validDirectTest(requested.single().params))) return
         val cycleRequest = requested.firstOrNull { it.taskId == "basic_cycle" }?.params
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
@@ -1204,7 +1276,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             startActivity(Intent(this, MainActivity::class.java).setAction(MainActivity.PICK_CHANNEL)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                         }
-                    } else enqueueQueue(snapshot, fromOverlay, fromTaskPicker, confirmed, confirmedDue, bindingAttempted, packages, click, replay)
+                    } else enqueueQueue(snapshot, fromOverlay, fromTaskPicker, confirmed, confirmedDue, bindingAttempted, packages, click, replay, scheduledStart)
                 }
             }
             return
@@ -1236,12 +1308,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             bindingForStart = null
                             if (mode == Ma9Application.inputRouter.mode && !worker.isShutdown && !userShutdownRequested && !runningFlag.get() &&
                                 state == EmergencyStopBus.currentState() && stopping == EmergencyStopBus.isStopping())
-                                enqueueQueue(items, fromOverlay, fromTaskPicker, confirmed, confirmedDue, true, click = click, replay = replay)
+                                enqueueQueue(items, fromOverlay, fromTaskPicker, confirmed, confirmedDue, true, click = click, replay = replay, scheduledStart = scheduledStart)
                         }
                     }
                     return
                 }
-                val hint = OnboardingGuideHelper.missingInput(mode)
+                val hint = if (mode != InputMode.SHIZUKU && OnboardingGuideHelper.frozen(this))
+                    OnboardingGuideHelper.FROZEN else OnboardingGuideHelper.missingInput(mode)
                 DiagnosticEnvironmentHealth.recordStartup(StartBlock.INPUT)
                 broadcastLog("[宿主] 无法启动「$lbl」，$hint")
                 Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
@@ -1270,7 +1343,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 if (!defenseConfirmation.ask(defense) { due ->
                         enqueueQueue(listOf(OverlayConfigStore.QueuedTask("gauntlet", defense.params())),
-                            fromOverlay = true, confirmedDue = due, click = click)
+                            fromOverlay = true, confirmedDue = due, checkedPackages = checkedPackages, click = click)
                     }) broadcastLog("[擂台] 无法在前台确认进组，任务未启动")
                 return
             }
@@ -1301,12 +1374,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
 
         val queueCopy = items.map { it.snapshot() }
-        val hotSyncEligible = fromTaskPicker && !fromOverlay && defense == null && cycleRequest == null &&
+        val hotSyncEligible = !scheduledStart && fromTaskPicker && !fromOverlay && defense == null && cycleRequest == null &&
             !qualifier && !rankClaim && !recoverInterrupted
         val hotQueue = if (cycleRequest == null) QueueHotSync(queueCopy, hotSyncEligible) else null
         activeHotQueue = hotQueue
         isTaskRunning = true
-        lastQueue = if (!recoverInterrupted && QueueRunPolicy.canReuseRequests(grants, defense)) queueCopy else emptyList()
+        lastQueue = if (!scheduledStart && !directTest && !recoverInterrupted && QueueRunPolicy.canReuseRequests(grants, defense)) queueCopy else emptyList()
         // Overlay-only requests must still pass the overlay launch guards on replay.
         lastTaskId = when {
             lastQueue.isEmpty() || defense != null || cycleRequest != null || qualifier || rankClaim -> null
@@ -1344,6 +1417,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             var focusCheck: java.util.concurrent.ScheduledFuture<*>? = null
             var finalDetail = "已结束"
             var huntMessage: String? = null
+            var offerHold = false
             val completedSummaries = mutableListOf<String>()
             val policy = QueueRunPolicy()
             var rotation: com.chaquo.python.PyObject? = null
@@ -1399,14 +1473,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     },
                     accessibilityOnly = channels.accessibilityOnly,
                     autoAccessibility = channels.autoAccessibility,
-                    targetInstalled = selectedGame in installed,
+                    targetInstalled = !directTest && selectedGame in installed,
                     fromOverlay = fromOverlay || fromTaskPicker,
                     windowBlocked = { windowBlocked(shellFocus).also { blocked = it } },
-                    launch = { launchGame(it, fromOverlay || fromTaskPicker) },
+                    launch = { !directTest && launchGame(it, fromOverlay || fromTaskPicker) },
                     fallback = retry@{
-                        if (!shell.allowStartup(mode)) return@retry false
+                        if (directTest || !shell.allowStartup(mode)) return@retry false
                         val sent = shell.launchGame(it, mode)
-                        if (!shell.allowStartup(mode)) return@retry false
+                        if (directTest || !shell.allowStartup(mode)) return@retry false
                         android.util.Log.i("MA9-Start", "target=$it shizukuRequested=$sent")
                         broadcastLog("[启动] Shizuku 补拉${if (sent) "已请求，等待前台" else "未确认，请检查授权或手动打开游戏"}")
                         sent
@@ -1444,7 +1518,25 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
-                val rest = OverlayPrefs(this).restSeconds
+                val rhythm = OverlayPrefs(this)
+                val rest = rhythm.restSeconds
+                val quiet = rhythm.quietMidnight && !directTest && defense == null
+                fun waitForBoundary(minutes: Int = 0, expired: () -> Boolean = { false }) {
+                    val until = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+                    var previous = ""
+                    while (!EmergencyStopBus.waitIfPausedOrStopping() && !expired()) {
+                        val label = when {
+                            quiet && QueueRunPolicy.quietAt(java.time.LocalTime.now(GauntletDefensePolicy.beijing)) ->
+                                "跨日静默中，等待北京时间 00:05 刷新"
+                            android.os.SystemClock.elapsedRealtime() < until && finishSignal?.get() != true ->
+                                "本轮完成，休息 $minutes 分钟"
+                            else -> break
+                        }
+                        if (label != previous) overlayController.updateStatusLine(label)
+                        previous = label
+                        Thread.sleep(250L)
+                    }
+                }
                 fun restBetween(expired: () -> Boolean = { false }) {
                     if (rest == 0 || EmergencyStopBus.isStopping()) return
                     overlayController.updateStatusLine("休息 $rest 秒，可随时停止")
@@ -1477,6 +1569,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     if (minutes > 0 && cycleRequest.opt("kind") == "regular")
                         cycle.callAttr("__setattr__", "duration", minutes * 60L)
                     sequence {
+                        var lastLap = 0
                         var pendingRest = false
                         while (true) {
                             if (EmergencyStopBus.waitIfPausedOrStopping()) {
@@ -1488,6 +1581,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             }
                             if (pendingRest) restBetween { cycle.callAttr("expired").toBoolean() }
                             pendingRest = false
+                            val lap = checkNotNull(cycle.get("laps")).toInt() + 1
+                            val cooldown = if (lastLap > 0 && lap > lastLap) rhythm.lapRestMinutes else 0
+                            waitForBoundary(cooldown) { cycle.callAttr("expired").toBoolean() }
+                            lastLap = lap
+                            if (EmergencyStopBus.isStopping()) continue
                             val next = JSONObject(cycle.callAttr("take_json").toString())
                             if (next.optBoolean("done")) {
                                 finalDetail = userText(next.getString("summary"))
@@ -1500,6 +1598,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                 continue
                             }
                             val task = OverlayConfigStore.QueuedTask(next.getString("task_id"), next.getJSONObject("params"))
+                            if (store.detailArrow) task.params.put("car_browse_mode", "detail_arrow")
+                            if (task.taskId == "multiplayer") {
+                                val series = OverlayConfigStore.MP_EVENT_TO_TASK[task.params.optString("event")]
+                                if (series != null) task.params.put("favorite_group", store.favoriteGroup(series))
+                            }
                             broadcastLog("[轮转] 第${next.getInt("lap")}轮 · ${taskLabelOf(task.taskId, task.params)}")
                             yield(task)
                             pendingRest = true
@@ -1513,6 +1616,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             yield(index to original)
                             continue
                         }
+                        if (index > 0) restBetween()
+                        waitForBoundary()
                         if (store.isClosed(original, Instant.now())) {
                             val name = original.displayName.ifBlank { taskLabelOf(original.taskId, original.params) }
                             finalDetail = "$name 当前非开放日，已自动跳过"
@@ -1520,13 +1625,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             completedSummaries.add(finalDetail)
                             continue
                         }
-                        if (index > 0) restBetween()
-                        val batches = RaceBatches(original, rest)
+                        val batches = RaceBatches(original, if (quiet) maxOf(1, rest) else rest)
                         do {
                             verified = null
                             yield(index to batches.next())
                             if (!batches.more(verified)) break
                             restBetween(batches::expired)
+                            waitForBoundary(expired = batches::expired)
+                            if (store.isClosed(original, Instant.now())) break
                         } while (!batches.expired() && !EmergencyStopBus.isStopping())
                         if (batches.completed > 0 && !EmergencyStopBus.isStopping()) {
                             finalDetail = "本项累计完成 ${batches.completed} 局"
@@ -1601,7 +1707,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
                             if (loot?.confirmed(session, rounds, coins, rate) == true && rotation != null &&
-                                rounds < params.optInt("rounds")) restBetween { rotation.callAttr("expired").toBoolean() }
+                                rounds < params.optInt("rounds")) {
+                                restBetween { rotation.callAttr("expired").toBoolean() }
+                                waitForBoundary { rotation.callAttr("expired").toBoolean() }
+                            }
                         },
                         raceInFlightChanged = ::updateRaceInFlight,
                         hudProgress = overlayController::hudProgress,
@@ -1614,6 +1723,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             routeRecorder.record(progress, action, durationMs.toLong())
                         },
                         onLogMessage = { raw ->
+                            if (raw.contains("system_shade_overlay") || raw.contains("通知栏或控制中心遮罩")) {
+                                recoverShade()
+                                inputSuspendController.waitIfSuspendedOrStopping()
+                            }
                             val line = userText(raw)
                             if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
                                 overlayController.updateStatusLine(line)
@@ -1704,6 +1817,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         }
                         break
                     }
+                    offerHold = scheduledStart && defense?.event == GauntletDefensePolicy.PREPARE &&
+                        status == "completed" && report?.opt("hold_screen") == true
                     verified = report.takeIf { status == "completed" }
                     if (status == "completed" && loot != null) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
@@ -1789,7 +1904,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!policy.canReplay || lastQueue.isEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
-                    if (finalDetail !in listOf(QueueRunPolicy.LANDSCAPE, QueueRunPolicy.ACCESSIBILITY_LOST, GameRunStart.FULLSCREEN_REQUIRED)) {
+                    if (offerHold) finalDetail = "防守成绩已就绪，请确认本次卡点进组"
+                    else if (!directTest && finalDetail !in listOf(QueueRunPolicy.LANDSCAPE, QueueRunPolicy.ACCESSIBILITY_LOST, GameRunStart.FULLSCREEN_REQUIRED)) {
                         finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
                     }
                 }
@@ -1798,6 +1914,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 isTaskRunning = false
                 EmergencyStopBus.markStopped(finalDetail)
                 runningFlag.set(false)
+                // Respect the stop-to-start accidental tap guard before offering the one-time grant.
+                if (offerHold && !rotationEmergency && !EmergencyStopBus.isStopping()) mainHandler.postDelayed({
+                    val hold = GauntletDefensePolicy.Request(GauntletDefensePolicy.HOLD,
+                        GauntletDefensePolicy.clockForLead(store.gauntletLeadSeconds))
+                    if (activeInput === inputSuspendController && windowReady() && !EmergencyStopBus.isStopping() && hold.issue(Instant.now()) == null)
+                        enqueueQueue(listOf(OverlayConfigStore.QueuedTask("gauntlet", hold.params())), fromOverlay = true)
+                }, 1600L)
                 huntMessage?.let { message ->
                     mainHandler.post {
                         if (!runningFlag.get() && !refillConfirmation.showing && !defenseConfirmation.showing) huntAdvice.show(message)
@@ -1838,6 +1961,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             rgbaFrame = captureManager.latestCapturedFrameSnapshot(),
         )
         if (frozen) {
+            overlayController.refreshAlbum()
             broadcastLog("[诊断] 已冻结首次异常脱敏证据（导出带图诊断包时将一并附带）")
         }
     }
@@ -2025,6 +2149,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         Ma9Application.shizukuBackend.removeStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.removeDiagListener(shizukuDiagListener)
         Ma9Application.inputRouter.removeDiagListener(shizukuDiagListener)
+        if (Ma9AccessibilityService.windowListener === windowListener) Ma9AccessibilityService.windowListener = null
         Ma9AccessibilityService.removeConnectionListener(a11yConnectionListener)
         removeLogListener(overlayLogListener)
         if (userShutdownRequested) {

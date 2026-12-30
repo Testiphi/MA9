@@ -39,7 +39,7 @@ internal class QueueHotSync(
         fun taskKey(item: OverlayConfigStore.QueuedTask): String = item.taskInstanceId
 
         fun isHotInsertAllowed(item: OverlayConfigStore.QueuedTask): Boolean {
-            if (item.taskId in setOf("gauntlet", "clear_interrupted", "engine_preview", "webhook_test")) {
+            if (item.taskId in setOf("gauntlet", "route_test", "clear_interrupted", "engine_preview", "webhook_test")) {
                 return false
             }
             if (item.params.opt("event") == "rank_rewards" || item.params.opt("mode") == "settle") {

@@ -36,6 +36,14 @@ internal object MpSeriesDetailControls {
         onRefresh: () -> Unit,
         onSummaryRefresh: () -> Unit,
     ) {
+        host.addView(OverlayWidgets.makeFieldLabel(context, "游戏爱心车组过滤"))
+        host.addView(OverlayWidgets.makeSegmentedControl(context,
+            (0..7).map { it.toString() to if (it == 0) "不切(全部)" else "❤$it" },
+            config.favoriteGroup(taskId).toString()) {
+            config.setFavoriteGroup(taskId, it.toInt())
+            actions.onConfigMutated()
+            onRefresh()
+        })
         val roundsMode = config.mpRoundsMode(taskId)
 
         host.addView(OverlayWidgets.makeFieldLabel(context, "局数设置"))

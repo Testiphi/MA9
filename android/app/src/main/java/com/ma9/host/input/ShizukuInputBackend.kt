@@ -113,6 +113,8 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
             } catch (_: Exception) { legacy() }
         }
 
+        internal const val SHADE_WINDOW = "<system-shade>"
+        private val shadeName = Regex("NotificationShade|NotificationPanel|ControlCenter|QuickSettings|StatusBar", RegexOption.IGNORE_CASE)
         private val focusFields = """\S+\s+u(\d+)\s+([\w.]+)/([\w.$]+)[\s}]"""
         private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{""" + focusFields)
         private val currentWindow = Regex("""^\s*mCurrentFocus=Window\{""" + focusFields)
@@ -121,6 +123,9 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         internal fun focusedGame(lines: Sequence<String>, session: Boolean = false): String? {
             val snapshot = lines.toList()
             val fields = snapshot.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }
+            // SystemUI's panel often has no package/activity pair. Never accept the game behind it.
+            if (fields.any { it.trimStart().startsWith("mCurrentFocus=Window{") &&
+                    (shadeName.containsMatchIn(it) || "com.android.systemui/" in it) }) return SHADE_WINDOW
             val pattern = if (fields.any { "mFocusedApp=" in it }) focusedApp else currentWindow
             val records = fields.filter(pattern::containsMatchIn)
             for (line in records) {
@@ -751,11 +756,33 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         }
 
     // startupWindow is independent of the touch lock, unlike inspectCurrentGame.
-    internal fun targetLost(target: String, epoch: Long): Boolean {
+    internal fun targetLost(target: String, epoch: Long, onShade: () -> Unit): Boolean {
         val bound = session.get() ?: return false
         val holding = bound.holds.isNotEmpty()
         val window = recoveryWindow(epoch, target)
+        if (window == SHADE_WINDOW && session.get() === bound && EmergencyStopBus.inputStillCurrent(epoch)) {
+            onShade()
+            return false
+        }
         return session.get() === bound && leftTarget(target, window, holding || bound.holds.isNotEmpty())
+    }
+
+    /** Fixed non-touch fallback for a live authorized shell. Never bind or request permission here. */
+    internal fun collapseShade(current: () -> Boolean): Boolean {
+        val bound = session.get() ?: return false
+        return startupCall(1000) {
+            val server = IShizukuService.Stub.asInterface(Shizuku.getBinder()) ?: return@startupCall false
+            if (!enabled || !privilegedUid(bound.uid) || !privilegedUid(server.uid) || !server.checkSelfPermission() ||
+                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED || session.get() !== bound ||
+                !EmergencyStopBus.isWaitingForInput() || !current()) return@startupCall false
+            val process = server.newProcess(arrayOf("/system/bin/cmd", "statusbar", "collapse"), null, null)
+                ?: return@startupCall false
+            try {
+                process.waitForTimeout(600L, "MILLISECONDS") && process.exitValue() == 0
+            } finally {
+                runCatching { process.destroy() }
+            }
+        } == true
     }
 
     internal fun recoveryWindow(epoch: Long? = null, target: String? = null): String? {

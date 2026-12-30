@@ -1,5 +1,6 @@
 package com.ma9.host.runtime
 
+import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.ma9.host.BuildConfig
 import com.ma9.host.capture.FRAME_TIMEOUT_MS
@@ -360,11 +361,48 @@ class PythonBridge(
         } finally { recorder.stop() }
     }
 
-    fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: com.chaquo.python.PyObject? = null): JSONObject {
+    /**
+     * v0.3.4 tools returns (ok, summary), while AndroidHostSession immediately reads
+     * AndroidTaskResult fields. Its lazy import gives this serial worker a single handoff
+     * point. Restore the module binding before driving, even if the run is cancelled.
+     */
+    @androidx.annotation.Keep
+    class DirectRouteResult(private val module: PyObject, private val host: PyObject) {
+        private val name = "run_in_race_route_test"
+        private val original = checkNotNull(module.get(name))
+        private var adapterId = 0L
+
+        private fun restore() {
+            if (module.get(name)?.id() == adapterId) module.put(name, original)
+        }
+
+        fun runOnce(run: () -> JSONObject): JSONObject {
+            val adapter = checkNotNull(PyObject.fromJava(this).get("dispatch"))
+            adapterId = adapter.id()
+            module.put(name, adapter)
+            return try { run() } finally { restore() }
+        }
+
+        fun dispatch(context: PyObject, bundle: PyObject, data: PyObject, logs: PyObject, options: PyObject): PyObject {
+            restore()
+            val started = System.nanoTime()
+            val result = original.call(context, bundle, data, logs, options)
+            val builtins = Python.getInstance().getBuiltins()
+            if (result.type() != builtins.get("tuple")) return result
+            val parts = result.asList()
+            require(parts.size == 2 && parts[0].type() == builtins.get("bool") && parts[1].type() == builtins.get("str"))
+            val ok = parts[0].toBoolean()
+            val status = directStatus(ok, EmergencyStopBus.isStopping())
+            return host.callAttr("AndroidTaskResult", status == "completed", "route_test", status, parts[1],
+                if (status == "completed") null else parts[1], (System.nanoTime() - started) / 1e9)
+        }
+    }
+
+    fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: PyObject? = null): JSONObject {
         val py = Python.getInstance()
         val credits = taskId == "daily_events" && params.opt("event") == "credits"
         val mod = py.getModule(if (credits) "ma9_credits" else "ma9_agent.android_host")
-        val rawJson = mod.callAttr(
+        fun dispatch() = JSONObject(mod.callAttr(
             "run_chaquopy_task",
             sandbox.bundleRoot.absolutePath,
             sandbox.dataRoot.absolutePath,
@@ -372,8 +410,11 @@ class PythonBridge(
             params.toString(),
             KotlinHostCallbacks(),
             cycle,
-        ).toString()
-        return JSONObject(rawJson)
+        ).toString())
+        if (taskId != "route_test") return dispatch()
+        require(cycle == null)
+        val routes = py.getModule("ma9_agent.route_direct_test")
+        return DirectRouteResult(routes, mod).runOnce(::dispatch)
     }
 
     companion object {
@@ -417,7 +458,22 @@ class PythonBridge(
             return masked
         }
 
+        internal fun directStatus(ok: Boolean, stopping: Boolean) = when {
+            stopping -> "stopped"
+            ok -> "completed"
+            else -> "safety_stopped"
+        }
+
         private fun extModule() = Python.getInstance().getModule("ma9_agent.android_host_ext")
+        internal fun statsHistory(dataRoot: String, done: (JSONObject?) -> Unit) {
+            configIo.execute {
+                val history = runCatching {
+                    JSONObject(extModule().callAttr("get_stats_history_json", dataRoot).toString())
+                }.getOrNull()
+                android.os.Handler(android.os.Looper.getMainLooper()).post { done(history) }
+            }
+        }
+
         internal fun routes(context: android.content.Context, op: String, row: JSONObject, delta: Int,
                             done: (JSONObject) -> Unit) {
             configIo.execute {
