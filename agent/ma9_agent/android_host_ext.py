@@ -592,3 +592,8 @@ def bind_bridge_runtime_hooks(
         ctx.race_recorder_action = record_action
     if task_id in pilot_task_ids and callable(getattr(bridge_obj, "inspectCurrentGame", None)):
         ctx.daily_game_port = SimpleNamespace(inspect=lambda: str(bridge_obj.inspectCurrentGame()))
+
+
+def get_stats_history_json(data_root: str | Path) -> str:
+    from .stats_history import get_stats_summary_json
+    return get_stats_summary_json(data_root)

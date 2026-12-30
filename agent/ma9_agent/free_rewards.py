@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 import re
 import time
 from typing import Any
@@ -33,30 +34,27 @@ class FreeRewardsReport:
     inspected_available: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "mode": self.mode,
-            "status": self.status,
-            "start_balances": list(self.start_balances) if self.start_balances else None,
-            "end_balances": list(self.end_balances) if self.end_balances else None,
-            "blue_delta": (
-                self.end_balances[0] - self.start_balances[0]
-                if (self.start_balances and self.end_balances)
-                else 0
-            ),
-            "coin_delta": (
-                self.end_balances[1] - self.start_balances[1]
-                if (self.start_balances and self.end_balances)
-                else 0
-            ),
-            "shop_free_claimed": self.shop_free_claimed,
-            "daily_goals_claimed": self.daily_goals_claimed,
-            "club_milestones_claimed": self.club_milestones_claimed,
-            "club_joined": self.club_joined,
-            "legend_pass_claimed": self.legend_pass_claimed,
-            "skipped_targets": self.skipped_targets,
-            "archived_screenshots": self.archived_screenshots,
-            "inspected_available": self.inspected_available,
-        }
+        start, end = self.start_balances, self.end_balances
+        return dict(vars(self), start_balances=list(start) if start else None, end_balances=list(end) if end else None,
+                    blue_delta=end[0]-start[0] if start and end else 0, coin_delta=end[1]-start[1] if start and end else 0)
+
+
+def save_pack_snapshot(data_root, frame):
+    """Only the masked copy may reach the encoder. Rotate our files before writing."""
+    if not isinstance(data_root, (str, Path)):
+        return
+    try:
+        folder = Path(data_root) / "pack_snapshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        masked = frame.copy()
+        masked[:round(len(frame)*.14)] = 0
+        ok, data = cv2.imencode(".jpg", masked, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if ok:
+            for old in sorted(folder.glob("pack-*.jpg"))[:-29]:
+                old.unlink()
+            (folder / f"pack-{time.time_ns():020d}.jpg").write_bytes(data.tobytes())
+    except (OSError, cv2.error):
+        pass  # Optional snapshots must not interrupt reward settlement.
 
 
 class _RewardStalled(RuntimeError):
@@ -64,11 +62,11 @@ class _RewardStalled(RuntimeError):
 
 
 def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow_pack=False,
-                   require_transition=True, prev_random_coins=None, handoff=False):
+                   require_transition=True, prev_random_coins=None, handoff=False, snapshot_root=None):
     """Shared, bounded reward loop. A blank, blocked or unrelated frame breaks a pair."""
     stealth = getattr(explorer.port, "set_overlay_stealth", None)
     hidden = bool(callable(stealth) and stealth(True))
-    previous = None
+    previous = thumb = None
     left_origin = not require_transition
     try:
         for step in range(28 if treasure else 32):
@@ -78,7 +76,7 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
             frame, rows, obs = explorer.observe()
             if frame.mean() <= 12:
                 left_origin = True
-                previous = None
+                previous = thumb = None
                 continue
             if archive is not None:
                 archive(frame, rows, source=source)
@@ -106,14 +104,19 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
                 left_origin = True
 
             current = None if fading else reward_control(frame, rows, obs, allow_pack=allow_pack)
+            reveal = snapshot_root is not None and obs.node_id == "reward.reveal" and not fading
+            sample = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA) if reveal else None
+            if current is not None and current.stable_with(previous):
+                explorer.tap_canvas(*current.point)
+                previous = None
+            else:
+                previous = current
+            if reveal and thumb is not None and cv2.absdiff(sample, thumb).mean() < 2:
+                save_pack_snapshot(snapshot_root, frame)
+                snapshot_root = None
+            thumb = sample
             if current is not None:
-                if current.stable_with(previous):
-                    explorer.tap_canvas(*current.point)
-                    previous = None
-                else:
-                    previous = current
                 continue
-            previous = None
             if handoff and obs.node_id not in ("reward.reveal", "unknown"):
                 return obs
             if on_target and not busy and not banner:
@@ -172,11 +175,12 @@ class FreeRewardsSession:
         *,
         mode: str = "inspect",
         targets: tuple[str, ...] = ("shop", "daily_goals", "club", "pass"),
-        shop_tabs: tuple[str, ...] | None = None,
+        shop_tabs: tuple[str, ...] | None = None, save_pack_snapshots: bool = True,
     ) -> None:
         if mode not in ("inspect", "claim"):
             raise ValueError("免费福利模式无效")
         self.explorer = explorer
+        self.save_pack_snapshots = save_pack_snapshots
         self.mode = mode
         self.claiming = mode == "claim"
         self.targets = tuple(targets)
@@ -205,8 +209,9 @@ class FreeRewardsSession:
             self.report.archived_screenshots.append(rel)
 
     def _settle_pack_opening(self, expected_return_prefix: str, *, source: str) -> ScreenObservation:
+        pack = self.claiming and expected_return_prefix == "shop.packs"
         obs = settle_rewards(self.explorer, expected_return_prefix, source=source, archive=self._check_archive,
-                             allow_pack=self.claiming and expected_return_prefix == "shop.packs")
+                             allow_pack=pack, snapshot_root=self.explorer.root if pack and self.save_pack_snapshots else None)
         if not obs.node_id.startswith(expected_return_prefix):
             self.report.status = "nav_stalled"
             raise _RewardStalled(f"{source} · 未确认奖励结算完成，已停止领取")
@@ -548,9 +553,10 @@ def free_rewards_options(_context, raw, *, entry=None):
         raise ValueError("免费福利选项无效")
     params = action_object(raw, error="免费福利选项无效")
     mode = params.get("mode", "claim")
-    if set(params) - {"mode"} or mode not in ("claim", "inspect"):
+    save = params.get("save_pack_snapshots", True)
+    if set(params) - {"mode", "save_pack_snapshots"} or mode not in ("claim", "inspect") or type(save) is not bool:
         raise ValueError("免费福利选项无效")
-    return SimpleNamespace(mode=mode, targets=("shop", "daily_goals", "club", "pass"))
+    return SimpleNamespace(mode=mode, save_pack_snapshots=save, targets=("shop", "daily_goals", "club", "pass"))
 
 
 def run_free_rewards_task(context, root, log, args) -> bool:
@@ -563,7 +569,8 @@ def run_free_rewards_task(context, root, log, args) -> bool:
     port = as_device_port(context)
     storage = getattr(context, "storage", None)
     explorer = NavExplorer(port, root, storage=storage)
-    session = FreeRewardsSession(explorer, mode=args.mode, targets=args.targets)
+    session = FreeRewardsSession(explorer, mode=args.mode, targets=args.targets,
+                                 save_pack_snapshots=getattr(args, "save_pack_snapshots", True))
     if reset_portal(Host(context, root)):
         rep = session.run_verified(max_hops=6)
     else:

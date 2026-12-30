@@ -31,12 +31,15 @@ from .cups_rotation import ALL_CUP_GRADES, CupsRotation, cup_preview
 from .live_events import BEIJING, load_live_events, skip_closed
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
-from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
+from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms, browse_details
 from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
 from .evidence import Control
-from .menu_evidence import button_risk
+from .menu_evidence import button_risk, navigation_blocked
+from ..screen_probe import complete_card, fresh_read
+from .car_picker.scroll_driver import main_card_point, carousel_distance
+from .car_picker import PickerStatus, ScanSummary
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
 from .mp_flow import Drive
@@ -48,7 +51,6 @@ if TYPE_CHECKING:
 _DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflict"})
 _CUP_GRADES = frozenset(screen.GRADES)
 _EVENT_GARAGE_PAGES = frozenset({"daily_event_garage", "loot_garage"})
-
 
 @dataclass(frozen=True)
 class TicketReconciliation:
@@ -70,26 +72,18 @@ class TicketReconciliation:
     cup_win: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return dict(
-            mode=self.mode, ok=self.ok, reason=self.reason, tickets_before=self.tickets_before,
-            tickets_after=self.tickets_after, ticket_cost=self.ticket_cost,
-            tickets_spent_net=self.tickets_spent_net, blue_delta=self.blue_delta,
-            coins_delta=self.coins_delta, cup_win=self.cup_win,
-        )
-
+        return {k: getattr(self, k) for k in ("mode", "ok", "reason", "tickets_before", "tickets_after",
+                                              "ticket_cost", "tickets_spent_net", "blue_delta", "coins_delta", "cup_win")}
 
 def _wallet_pair(raw: Any) -> tuple[int, int] | None:
     if isinstance(raw, (tuple, list)) and len(raw) == 2:
         return tuple(v if type(v) is int and v >= 0 else None for v in raw)
     return None
 
-
 def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketReconciliation:
     """Keep optional meter deltas for statistics. Only the start button establishes the cost."""
-    before = _wallet_pair(out_facts.get("before"))
-    after = _wallet_pair(out_facts.get("after"))
-    b0, c0 = before if before is not None else (None, None)
-    b1, c1 = after if after is not None else (None, None)
+    b0, c0 = _wallet_pair(out_facts.get("before")) or (None, None)
+    b1, c1 = _wallet_pair(out_facts.get("after")) or (None, None)
     b_delta = (b1 - b0) if (b0 is not None and b1 is not None) else None
     c_delta = (c1 - c0) if (c0 is not None and c1 is not None) else None
 
@@ -113,13 +107,7 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     elif ok and None in (b0, c0, b1, c1):
         reason = "wallet_unobserved"
 
-    return TicketReconciliation(
-        mode=mode, ok=ok, reason=reason,
-        tickets_before=t0, tickets_after=t1, ticket_cost=cost, tickets_spent_net=net,
-        blue_before=b0, blue_after=b1, blue_delta=b_delta,
-        coins_before=c0, coins_after=c1, coins_delta=c_delta, cup_win=cup_win,
-    )
-
+    return TicketReconciliation(mode, ok, reason, t0, t1, cost, net, b0, b1, b_delta, c0, c1, c_delta, cup_win)
 
 def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, rating: int | None) -> Any:
     """Compatibility adapter for callers requesting only the matching action timings."""
@@ -128,7 +116,6 @@ def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, ra
         return doc
     actions = {a["id"]: a for a in variant["actions"]}
     return dict(doc, actions=[actions.get(a.get("id"), a) for a in doc["actions"]])
-
 
 def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tuple[str, str, str]:
     """Normalize a desktop/Android daily event selector into ``(mode_key, label, ev_arg)``."""
@@ -144,7 +131,6 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
     if up in _CUP_GRADES:
         return "daily.cups", f"{up}级杯", up
     raise ValueError(f"unsupported daily event route: family={family!r}, event={event!r}")
-
 
 @dataclass
 class DailyEventHost:
@@ -298,9 +284,7 @@ class DailyEventHost:
             kind = "condition" if self.mode_key == "daily.condition" else "hunt"
             choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
                                                  allow_slots=allow, rows=rows), None)
-        if choice is None:
-            return False
-        return self._sweep.preview(self, seen, choice)
+        return choice is not None and self._sweep.preview(self, seen, choice)
 
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
@@ -344,17 +328,14 @@ class DailyEventHost:
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
             has_general = bool(getattr(plan, "general_pending", False) or getattr(plan, "stunt_targets", ()))
-            policy = DailyEventCarPolicy(priority_cars=priority, slot_order=slots, drained_ids=drained,
-                                         allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
+            policy = DailyEventCarPolicy(priority, slots, drained, allow_any_fallback=has_general)
             return policy, CardReader(self._catalog_root, event_grid=True)
         if self.hunt_session and self.hunt_session.plan:
             hp = hunt_policy(self.hunt_session.plan, drained)
             return (replace(hp, slot_order=slots) if slots else hp), CardReader(self._catalog_root)
         pref_raw = self.options.get("cars")
         pref = tuple(str(c) for c in pref_raw) if isinstance(pref_raw, (list, tuple)) else ()
-        policy = DailyEventCarPolicy(priority_cars=pref, slot_order=slots, drained_ids=drained,
-                                     allow_any_fallback=True, prefer_highest_score=True, strict_priority_order=True)
-        return policy, CardReader(self._catalog_root)
+        return DailyEventCarPolicy(pref, slots, drained), CardReader(self._catalog_root)
 
     def _event_memory_key(self, run: Run) -> str:
         memo = getattr(run, "memo", None)
@@ -374,17 +355,13 @@ class DailyEventHost:
         self._drained.difference_update(self._column_memory.tracked_keys(key, getattr(self.host, "ledger", None)))
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         policy = events.apply_policy(policy, events.daily(self), self.host)
-        scroller = GarageScrollDriver(
-            self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES,
-        )
+        scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas,
+                                      garage_pages=_EVENT_GARAGE_PAGES)
         picker = CarPicker(
             self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
             fuel_popup=lambda car, seen: handle_fuel_fast_forward(
-                self.host, run, car, seen,
-                allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,
-                refill_counts=self._free_fuel_counts,
-                exhausted_cars=self._free_fuel_exhausted,
-            ),
+                self.host, run, car, seen, allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,
+                refill_counts=self._free_fuel_counts, exhausted_cars=self._free_fuel_exhausted),
             fuel_skipped=self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
@@ -392,11 +369,40 @@ class DailyEventHost:
             column_memory=self._column_memory, event_key=key,
         )
         self.host.observer.invalidate_cache()
-        picked = picker.pick(run)
+        mode = self.options.get("car_browse_mode", "swipe")
+        picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
         return picked
+
+    def _arrow_pick(self, picker):
+        self._arrow_catalog = picker.reader.catalog
+        policy = picker.policy
+        if policy.slot_order or getattr(getattr(policy, "plan", None), "stop", False):
+            return PickerResult(PickerStatus.UNSURE, "arrow_target_unconfirmed")
+        # Local slots are not absolute garage positions. Only a verified name may carry to detail.
+        previous = None
+        for _ in range(2):
+            seen = picker.scroller.wait_settled_garage()
+            if navigation_blocked(seen) or not fresh_read(seen) or seen.facts.get("price"):
+                return PickerResult(PickerStatus.UNSURE, "garage_unconfirmed")
+            cards = [c for c in picker._visible(seen) if complete_card(seen.obs.frame, c)]
+            if not cards:
+                return PickerResult(PickerStatus.UNSURE, "garage_cards_unreadable")
+            general = not policy.priority_cars
+            _, target, _ = policy.decide(cards, ScanSummary(0, True, general, general, 0))
+            card = target or cards[0]
+            point = main_card_point(seen.obs.frame, card, grid=sum(c.box == card.box for c in cards) > 1)
+            if not point or button_risk(seen.obs, point, size=(90, 56), artwork=True):
+                return PickerResult(PickerStatus.UNSURE, "garage_card_blocked")
+            if previous and (previous[:2] != (card, point) or seen.obs.seq <= previous[2].seq
+                             or carousel_distance(previous[2].frame, seen.obs.frame) >= 3):
+                return PickerResult(PickerStatus.UNSURE, "garage_card_changed")
+            previous = card, point, seen.obs
+        ok = self.host.tap(*point)
+        picker.gateway.foreign_input()
+        return browse_details(picker, card) if ok else PickerResult(PickerStatus.UNSURE, "card_tap_failed")
 
     def _bind_loading_strategy(self, entered: Callable[[], None], *, grade: str | None = None) -> tuple[Any, str]:
         pair = read_loading_track(self.host, self._recognizer, entered, grade=grade, ev_dir=self._ev_dir)
@@ -477,7 +483,6 @@ class DailyEventHost:
             self.on_progress(rec, out_facts)
         return rec
 
-
 def build_bridged_daily_event_job(
     host: "Host", strategies: Any, *, mode_key: str,
     daily_options: Mapping[str, Any] | None, daily_event_arg: str | None, preview: bool,
@@ -502,7 +507,6 @@ def build_bridged_daily_event_job(
         if rotation:
             meta[name] = rotation.report
     return port, job, meta
-
 
 def run_android_daily_event_task(
     session: Any, task_id: str, opts: Mapping[str, Any], started: float, conflict: str,
@@ -538,15 +542,12 @@ def run_android_daily_event_task(
                    solo_finish=facts.get("solo_finish") is True)
     played = max(summary.booked_rounds, getattr(summary, "played_rounds", 0))
     unknown = sum(r.get("coins_known") is False for r in recs) + max(0, played-len(recs))
-    payload = {
-        "engine": "state_machine", "status_code": summary.status_code, "terminal": summary.terminal,
-        "event": ev, "mode": "race" if live else "preview", "session": summary.session,
-        "race_in_flight": summary.race_in_flight,
-        "rounds_settled": played, "coins_earned": summary.booked_coins,
-        "unknown_coin_rounds": unknown, "coins_known": unknown == 0,
-        "starts_sent": summary.starts_sent, "facts": summary.facts,
-        **({"ticket_reconciliations": recs} if recs else {}),
-    }
+    payload = dict(engine="state_machine", status_code=summary.status_code, terminal=summary.terminal,
+                   event=ev, mode="race" if live else "preview", session=summary.session, facts=summary.facts,
+                   race_in_flight=summary.race_in_flight, rounds_settled=played, coins_earned=summary.booked_coins,
+                   unknown_coin_rounds=unknown, coins_known=unknown == 0, starts_sent=summary.starts_sent)
+    if recs:
+        payload["ticket_reconciliations"] = recs
     meta_key = {"hunt": "hunt", "hunt_rank": "hunt", "condition": "condition_rotation", "cups": "cups_rotation"}.get(ev_arg)
     if meta_key:
         payload.update(summary.loot_meta.get(meta_key) or {})

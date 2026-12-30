@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
+import logging
 import os
 from pathlib import Path
 import time
@@ -40,7 +41,7 @@ from .telemetry_channel import stopped as report_stop
 
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
-ANDROID_UI_OPTIONS = ("inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
+ANDROID_UI_OPTIONS = ("car_browse_mode", "inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
                       "hunt_stop_on_finite_done", "condition_keyword", "allow_pass_free_refill")
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
     "enabled": True,
@@ -200,13 +201,12 @@ class _BoundedJob:
     """Wrap an engine job to stop cleanly at ``max_rounds`` or terminal single-run outcomes."""
 
     def __init__(self, inner: Any, ledger, *, max_rounds: int | None, wait_when_parked: bool,
-                 mirror: _StatusMirror, strict_rounds: bool = False):
-        self.inner = inner
-        self.name = inner.name
+                 mirror: _StatusMirror, strict_rounds: bool = False, stats_root: Path | None = None):
+        self.stats_root = stats_root
+        self.inner, self.name = inner, inner.name
         self._ledger = ledger
         self._base_id = max(ledger.entries, default=0)
-        self._base_booked = ledger.income().get(self.name, (0, 0))[0]
-        self._base_coins = ledger.income().get(self.name, (0, 0))[1]
+        self._base_booked, self._base_coins = ledger.income().get(self.name, (0, 0))
         self.max_rounds = max_rounds
         self.wait_when_parked = wait_when_parked
         self.mirror = mirror
@@ -233,7 +233,19 @@ class _BoundedJob:
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = self.terminal_result or "round_limit"
             return Outcome("finished", "goal", "done", facts=dict(self.terminal_facts))
-        outcome = self.inner.run()
+        start, last = time.monotonic(), max(self._ledger.entries, default=0)
+        try:
+            outcome = self.inner.run()
+        finally:
+            if self.stats_root is not None:
+                try:
+                    from ..stats_history import record_stats
+                    rounds = [(e.updated, e.facts["net"] if type(e.facts.get("net")) is int else e.facts.get("coins"))
+                              for k, e in self._ledger.entries.items() if k > last and e.job == self.name
+                              and (e.phase == "booked" or e.phase == "uncredited" and e.facts.get("reason") == "no_result")]
+                    record_stats(self.stats_root, self.name, rounds, time.monotonic() - start)
+                except Exception:
+                    logging.getLogger(__name__).warning("未能写入展示战绩", exc_info=True)
         self.history.append(outcome)
         if outcome.kind != "finished":
             self.mirror.on_outcome(outcome)
@@ -278,23 +290,11 @@ class BridgeSummary:
 
 
 def _build_mode_job(
-    context: Any,
-    host: Host,
-    strategies: Any,
-    *,
-    mode_key: str,
-    preview: bool,
-    goal: Goal,
-    use_default_series_goal: bool,
-    protect_rating: bool,
-    strategy_override: Mapping[str, Any] | None,
-    selection_options: Mapping[str, Any] | None,
-    daily_options: Mapping[str, Any] | None,
-    daily_event_arg: str | None,
-    allow_weak: bool,
-    cycle: Any,
-    require_post_lobby: bool,
-    on_loot_progress: Callable[..., Any] | None,
+    context: Any, host: Host, strategies: Any, *, mode_key: str, preview: bool,
+    goal: Goal, use_default_series_goal: bool, protect_rating: bool,
+    strategy_override: Mapping[str, Any] | None, selection_options: Mapping[str, Any] | None,
+    daily_options: Mapping[str, Any] | None, daily_event_arg: str | None,
+    allow_weak: bool, cycle: Any, require_post_lobby: bool, on_loot_progress: Callable[..., Any] | None,
 ) -> tuple[Any, Any, dict[str, Any]]:
     before_launch = None
     loot_meta: dict[str, Any] = {}
@@ -382,7 +382,8 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
 
         host.start_tap_wrapper = send_once
     bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
-                          wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds)
+                          wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds,
+                          stats_root=None if preview else data_root)
     store = host.folder / ("preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json"))
     if not preview and not wait_when_parked and not host.ledger.in_flight:
         clear_single_run_park(store, mode_key)
@@ -422,8 +423,6 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         session=f"engine-{time.time_ns()}",
     )
 
-
-# ---- Formal Desktop MFA Entrypoint Adapters --------------------------------------------------
 
 def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
                            strategy: Mapping[str, Any] | None = None) -> bool:

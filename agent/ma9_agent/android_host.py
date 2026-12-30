@@ -36,7 +36,7 @@ from .settlement_watch import stop_detail, stop_label
 from .free_rewards import FreeRewardsSession
 from .nav_index import NavExplorer, identify_screen, read_fresh
 from .treasure_hunt import SAFE_TREASURE_STATUSES, TreasureHuntSession, treasure_stop_reason
-from .viewport import template_scales
+from .screen_probe import RaceTouchCheck, TOUCH_WARNING
 from .webhook_notifier import (
     DEFAULT_EVENTS,
     WEBHOOK_CONFIG_REL,
@@ -72,7 +72,7 @@ PHASE2_PILOT_TASK_IDS: tuple[str, ...] = (
     "daily_events",
     "season_events",
     "multiplayer",
-    "gauntlet",
+    "gauntlet", "route_test",
 )
 
 # Default Android free-rewards targets: hold club & Legend Pass rewards by default to avoid resource overflow
@@ -383,6 +383,16 @@ def _engine_progress(session, rounds, preview):
         stream.poll(force=True)
 
 
+class _AndroidPort(CallableDevicePort):
+    touch_check = None
+
+    def capture(self):
+        frame = super().capture()
+        if self.touch_check:
+            self.touch_check.inspect(frame)
+        return frame
+
+
 class AndroidHostSession:
     """High-level coordinator bridging Kotlin host capabilities to MA9's zero-``maa`` Python core."""
 
@@ -441,7 +451,7 @@ class AndroidHostSession:
                 self._progress.poll()
             return (capture_fn or self._missing_capture)()
 
-        self.port = CallableDevicePort(
+        self.port = _AndroidPort(
             capture_fn=capture,
             ocr_fn=ocr_fn or (lambda _img, _roi: []),
             tap_fn=tap_fn,
@@ -449,7 +459,7 @@ class AndroidHostSession:
             touch_down_fn=touch_down_fn,
             touch_move_fn=touch_move_fn,
             touch_up_fn=touch_up_fn,
-            stop_fn=self._stop_fn,
+            stop_fn=lambda: self._stop_fn() or bool(self.port.touch_check and self.port.touch_check.failed),
             pause_wait_fn=pause_wait_fn,
             overlay_stealth_fn=overlay_stealth_fn,
             sleep_fn=sleep_fn,
@@ -569,6 +579,11 @@ class AndroidHostSession:
         return self._execute_task("daily_loot", opts, time.monotonic(), None)
 
     def _one_task(self, tid, opts, started, opener_fn):
+        if tid == "route_test":
+            from .route_direct_test import run_in_race_route_test
+            log_dir = self.storage.debug_dir / tid / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
+            log_dir.mkdir(parents=True, exist_ok=True)
+            return run_in_race_route_test(self.context, self.storage.bundle_root, self.storage.data_root, log_dir, opts)
         if tid == "screen_probe":
             return self._run_screen_probe(started)
         if tid == "clear_interrupted":
@@ -594,6 +609,28 @@ class AndroidHostSession:
             return self._run_webhook_test(opts, started, opener_fn=opener_fn)
         raise ValueError("未知任务")
 
+    def _checked_task(self, tid, opts, started, opener_fn):
+        if self.desktop or tid not in PHASE2_PILOT_TASK_IDS or opts.get("verify_touchdrive_on_race") is not True:
+            return self._one_task(tid, opts, started, opener_fn)
+        notify = getattr(self.context, "race_in_flight", None)
+        check = RaceTouchCheck(self.storage.bundle_root, notify)
+        self.port.touch_check = check
+        self.context.race_in_flight = check.flight
+        try:
+            result = self._one_task(tid, opts, started, opener_fn)
+        except Exception:
+            if not check.failed:
+                raise
+            result = AndroidTaskResult(False, tid, "safety_stopped", TOUCH_WARNING, elapsed_s=time.monotonic()-started)
+        finally:
+            self.port.touch_check = None
+            self.context.race_in_flight = notify
+        if check.failed:
+            self._emit_log("[安全暂停] " + TOUCH_WARNING)
+            result.ok, result.status = False, "safety_stopped"
+            result.summary = result.stop_reason = TOUCH_WARNING
+        return result
+
     def _execute_task(self, tid, opts, started, opener_fn):
         is_business_task = tid in PHASE2_PILOT_TASK_IDS or tid in ("free_rewards", "treasure_hunt")
         self.context.event_start_attempted = False
@@ -608,11 +645,12 @@ class AndroidHostSession:
         while True:
             self._task_guard = None
             try:
-                res = self._one_task(tid, run_opts, started, opener_fn)
+                res = self._checked_task(tid, run_opts, started, opener_fn)
 
                 # Native charts return a stopped report. Only a live two-part conflict can authorize a reconnect.
                 if (
                     is_business_task
+                    and res.stop_reason != TOUCH_WARNING
                     and res.status in ("nav_stalled", "step_limit_stopped", "partial", "board_unreachable", "safety_stopped")
                     and not self._stop_fn()
                     and self._probe_live_account_conflict()
@@ -770,69 +808,8 @@ class AndroidHostSession:
         return False
 
     def _run_screen_probe(self, started: float) -> AndroidTaskResult:
-        self._emit_log("[页面自检] 正在截屏并进行端侧 OCR 识别...")
-        t_cap = time.monotonic()
-        canvas = self.port.capture()
-        cap_ms = int(round((time.monotonic() - t_cap) * 1000))
-        layout = self.port.layout_of()
-        t_ocr = time.monotonic()
-        rows = self.port.ocr(canvas, (0, 0, int(canvas.shape[1]), int(canvas.shape[0])))
-        ocr_ms = int(round((time.monotonic() - t_ocr) * 1000))
-        obs = identify_screen(canvas, rows, root=self.storage.bundle_root,
-                              read_line=lambda roi: self.port.ocr(canvas, roi, only_rec=True))
-        raw_w, raw_h = (layout.raw_width, layout.raw_height)
-        if self._display_size_fn is not None:
-            try:
-                dw, dh = self._display_size_fn()
-                if dw > 0 and dh > 0:
-                    raw_w, raw_h = int(dw), int(dh)
-            except Exception:
-                pass
-        aspect_tag = "超宽全面屏" if layout.is_ultrawide else ("高屏平板" if layout.is_tall else "标准16:9")
-        bal = f"蓝币 {obs.balances[0]:,} · 金币 {obs.balances[1]:,}" if obs.balances else "顶栏余额未见"
-        diag = (
-            f"，返回={int(obs.has_back_arrow)}/主页={int(obs.has_home_icon)}/顶栏={int(obs.has_top_bar)}"
-            if obs.node_id == "unknown"
-            else ""
-        )
-        from .nav_index import CANONICAL_NODES
-
-        node_meta = CANONICAL_NODES.get(obs.node_id)
-        node_title = f"{node_meta.title_zh} ({obs.node_id})" if node_meta else obs.node_id
-        summary = (
-            f"页面 {node_title}（{aspect_tag} {raw_w}x{raw_h}→{layout.canvas_width}x{layout.canvas_height}，"
-            f"截屏 {cap_ms}ms · OCR {ocr_ms}ms / {len(rows)} 行，触控={self._input_backend_name}，{bal}{diag}）"
-        )
-        self._emit_log(f"[页面自检] {summary}")
-        return AndroidTaskResult(
-            ok=True,
-            task_id="screen_probe",
-            status="completed",
-            summary=summary,
-            elapsed_s=time.monotonic() - started,
-            report={
-                "node_id": obs.node_id,
-                "confidence": obs.confidence,
-                "is_home": obs.is_home,
-                "has_back_arrow": obs.has_back_arrow,
-                "has_home_icon": obs.has_home_icon,
-                "has_top_bar": obs.has_top_bar,
-                "input_backend": self._input_backend_name,
-                "supports_multitouch": self.port.supports_multitouch,
-                "raw_size": [raw_w, raw_h],
-                "capture_size": [layout.raw_width, layout.raw_height],
-                "canvas_size": [layout.canvas_width, layout.canvas_height],
-                "active_span": [layout.active_left, layout.active_right],
-                "template_scales": list(template_scales(layout.canvas_height, rounded=True)),
-                "aspect_category": aspect_tag,
-                "safe_insets": [layout.safe_inset_left, layout.safe_inset_right],
-                "capture_ms": cap_ms,
-                "ocr_ms": ocr_ms,
-                "ocr_word_count": len(rows),
-                "balances": list(obs.balances) if obs.balances else None,
-                "discovered": obs.discovered,
-            },
-        )
+        from .screen_probe import run_screen_probe
+        return run_screen_probe(self, started, AndroidTaskResult, identify_screen)
 
     def _run_latency_probe(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         """Zero-touch, zero-spend Phase-2 frame-capture & HUD latency benchmark + calibration save."""
@@ -1459,7 +1436,8 @@ class AndroidHostSession:
             log_fn=self._emit_log,
             max_total_edges=45,
         )
-        session = FreeRewardsSession(explorer, mode=mode, targets=targets)
+        session = FreeRewardsSession(explorer, mode=mode, targets=targets,
+                                     save_pack_snapshots=opts.get("save_pack_snapshots", True) is True)
         rep = session.run_verified(max_hops=4)
         rep_status = rep.status
         if mode == "inspect":
