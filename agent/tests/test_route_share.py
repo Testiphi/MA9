@@ -317,6 +317,75 @@ class RouteShareCodecAndSchemaTests(unittest.TestCase):
 
 
 class RouteShareOverrideAndResolverTests(unittest.TestCase):
+    def test_plaza_fields_and_map_edits(self):
+        from ma9_agent import android_host_ext as ext
+        with tempfile.TemporaryDirectory() as tmp:
+            data = _sample_strategy_payload()
+            key = "冰火岛/地心之外"
+            legacy = rs.encode_share_code(data)
+            self.assertEqual(rs.decode_share_code(legacy).payload, data)
+            meta = dict(track_key=key, display_name="路线甲", version="1.2", car_tag="KTM",
+                        created_at="2026-12-30", lap_time_ms=45123)
+            for bad in (dict(track_key="a/b"), dict(lap_time_ms=True), dict(lap_time_ms=-1),
+                        dict(car_tag={}), dict(version=[]), dict(command="run")):
+                with self.assertRaises(ValueError):
+                    rs.encode_share_code(dict(data, meta=dict(meta, **bad)))
+            original = rs.encode_share_code(dict(data, meta=meta))
+            rs.import_route_share(original, ROOT, tmp)
+            rs.import_route_share(original, ROOT, tmp, target_bundle="all")
+            self.assertEqual(rs.export_route_override(tmp, key), original)
+            rs.import_route_share(rs.encode_share_code(_sample_loot_payload()), ROOT, tmp)
+            other = "沙漠迷雾/国王的复兴"
+            listing = json.loads(ext.list_route_overrides_json(tmp))
+            self.assertEqual(listing["count"], 2)
+            first, second = listing["routes"]
+            self.assertEqual(first["lap_time_ms"], 45123)
+            self.assertEqual(rs.decode_share_code(first["share_code"]).payload["meta"], meta)
+            self.assertEqual(json.loads(ext.export_route_override_json(tmp, key))["code"], first["share_code"])
+            moved = json.loads(ext.nudge_route_override_progress_json(ROOT, tmp, key, 60))
+            actions = rs.decode_share_code(moved["share_code"]).payload["strategy"]["actions"]
+            self.assertEqual([a["progress_gte"] for a in actions], [65, 82, 100, 100])
+            self.assertEqual((actions[0]["not_after"], actions[2]["until_progress_gte"]), (69, 100))
+            self.assertEqual(rs.export_route_override(tmp, other), second["share_code"])
+            self.assertTrue(json.loads(ext.remove_route_override_json(ROOT, tmp, key))["ok"])
+            self.assertFalse(json.loads(ext.export_route_override_json(tmp, key))["ok"])
+            moved = rs.nudge_route_override_progress(ROOT, tmp, other, -20)
+            loot = rs.decode_share_code(moved["share_code"]).payload["loot"]["actions"]
+            self.assertEqual([a["progress"] for a in loot], [0, 0, 10, 32, 50])
+            rs.remove_route_override(ROOT, tmp, other)
+            self.assertFalse((Path(tmp) / "route_overrides").exists())
+
+    def test_season_and_loot_override_priority(self):
+        from types import SimpleNamespace
+        from ma9_agent.daily_loot import Loot
+        from ma9_agent.engine.loot_routes import route_for_car, weekly_routes
+        from ma9_agent.android_host_ext import encode_recorded_route_share_json
+        pair = ("明珠港口", "东方巴黎")
+        with tempfile.TemporaryDirectory() as tmp:
+            season = SimpleNamespace(bundle_root=ROOT, root=Path(tmp))
+            def replay():
+                Loot.prepare_tracks(season)
+                rules = load_loot_rules(ROOT, tmp)
+                doc = weekly_routes(season.catalogue, rules)[pair]
+                return route_for_car(doc, dict(vehicle_title="KTM X BOW GTX", score=1738), "loading_ocr", rules).replay
+            self.assertIsNotNone(replay())
+            events = json.dumps([dict(action="swipe_left", progress=12, elapsed_ms=300, source="human_sampled")])
+            for track in (pair, ("大桥海湾", "喧闹铁路")):
+                result = json.loads(encode_recorded_route_share_json(
+                    *track, events, bundle_root=ROOT, data_root=tmp, apply_override=True))
+                self.assertTrue(result["applied"])
+                self.assertEqual(rs.export_route_override(tmp, "/".join(track)), result["code"])
+            self.assertIsNone(replay())
+            self.assertEqual(season.catalogue.get(*pair, allowed_statuses=("scouted",))["actions"][0]["progress_gte"], 12)
+            code = rs.encode_share_code(_sample_loot_payload(event_id=50, city=pair[0], track=pair[1]))
+            rs.import_route_share(code, ROOT, tmp)
+            self.assertIsNotNone(replay())
+            rs.remove_route_override(ROOT, tmp, "/".join(pair))
+            self.assertIsNotNone(replay())
+            self.assertEqual(rs.list_route_overrides(tmp)[0]["track"], "喧闹铁路")
+            self.assertEqual(season.catalogue.bundle["tracks"][pair[0]][pair[1]],
+                             load_resolved_strategies(ROOT).bundle["tracks"][pair[0]][pair[1]])
+
     def test_import_priority_merge_readonly_builtin_and_one_click_reset(self):
         watched_builtins = (
             ROOT / rs.LOOT_RULES_REL,
@@ -553,6 +622,13 @@ class RouteShareCliTests(unittest.TestCase):
             p_imp_bad = self._run_cli("import", "MA9R1:invalid", "--bundle-root", str(ROOT), "--data-root", str(data_root))
             self.assertEqual(p_imp_bad.returncode, 1)
             self.assertTrue(override_status(data_root, routes=True)["active"])
+
+            listed = self._run_cli("list", "--data-root", str(data_root), "--json")
+            key = json.loads(listed.stdout)["routes"][0]["track_key"]
+            removed = self._run_cli("remove", "--data-root", str(data_root), "--track-key", key, "--json")
+            self.assertTrue(json.loads(removed.stdout)["ok"])
+            self.assertFalse(rs.list_route_overrides(data_root))
+            rs.import_route_share(friday_code, ROOT, data_root)
 
             # 6. reset -> restores builtin defaults
             p_rst = self._run_cli("reset", "--data-root", str(data_root), "--json")

@@ -1,12 +1,6 @@
-"""Pure-data MA9 route share code codec (`MA9R1:<base64url>`) and safe override manager.
+"""Pure-data MA9R1 route codec and atomic override manager.
 
-Implements offline, deterministic, tamper-evident route sharing for MA9 Strategy v2 track
-action tables and Daily Loot route tables:
-1. Wire codec (`MA9R1:<base64url>`) with binary version header, zip-bomb safe zlib framing,
-   full 256-bit SHA-256 verification, and strict pure-data schema checks.
-2. Safe export/import into ``<data_root>/route_overrides/`` preserving existing valid overrides,
-   compatible with ``ResourceResolver`` priority loading and one-click reset, while never
-   modifying builtin read-only resources under ``bundle_root``.
+Validate framing, full SHA-256 and schema before merging into writable resources.
 """
 from __future__ import annotations
 
@@ -26,32 +20,17 @@ import zlib
 
 from ..ma9_log import log
 from .resource_pack import (
-    ResourceResolver,
-    VALID_LOOT_OPS,
-    _atomic_swap_directory,
-    normalize_rel_path,
-    override_status,
-    validate_manifest_dict,
+    ResourceResolver, VALID_LOOT_OPS, _atomic_swap_directory,
+    normalize_rel_path, override_status, validate_manifest_dict,
     validate_resource_payload,
 )
 from .resource_updater import rule_pack_panel_status
 from .route_share_schema import (
-    DecodedRouteShare,
-    FORBIDDEN_EXEC_KEYS,
-    KIND_DAILY_LOOT,
-    KIND_STRATEGY_V2,
-    MAX_ACTIONS,
-    MAX_PAYLOAD_BYTES,
-    MAX_SHARE_CODE_CHARS,
-    MAX_WIRE_BYTES,
-    PROTOCOL_VERSION,
-    SHARE_FORMAT,
-    SHARE_PREFIX,
-    VALID_STRATEGY_V2_ACTIONS,
-    build_loot_share_payload,
-    build_strategy_share_payload,
-    no_duplicate_keys,
-    reject_json_constant,
+    DecodedRouteShare, FORBIDDEN_EXEC_KEYS, KIND_DAILY_LOOT, KIND_STRATEGY_V2,
+    MAX_ACTIONS, MAX_PAYLOAD_BYTES, MAX_SHARE_CODE_CHARS, MAX_WIRE_BYTES,
+    PROTOCOL_VERSION, SHARE_FORMAT, SHARE_PREFIX, VALID_STRATEGY_V2_ACTIONS,
+    build_loot_share_payload, build_strategy_share_payload,
+    no_duplicate_keys, reject_json_constant, route_key,
     validate_route_share_payload,
 )
 
@@ -211,8 +190,18 @@ def export_route_share(
     return {"ok": True, "code": code, "source_path": str(src_path), **decoded.summary_dict()}
 
 
+def _mark(doc, city, track, *, remove=False):
+    keys = set(doc.get("local_route_keys", ()))
+    if remove:
+        keys.discard(route_key(city, track))
+    else:
+        keys.add(route_key(city, track))
+    doc["local_route_keys"] = sorted(keys)
+
+
 def _merge_loot_rules(base_doc: Mapping[str, Any], decoded: DecodedRouteShare) -> bytes:
     doc = deepcopy(dict(base_doc))
+    _mark(doc, decoded.city, decoded.track)
     routes = doc.setdefault("routes", {})
     key = str(decoded.event_id)
     loot = deepcopy(decoded.payload["loot"])
@@ -236,13 +225,12 @@ def _merge_loot_rules(base_doc: Mapping[str, Any], decoded: DecodedRouteShare) -
         if isinstance(existing_variants, dict) and existing_variants:
             entry["variants"] = deepcopy(existing_variants)
         routes[key] = entry
-    raw = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    validate_resource_payload(LOOT_RULES_REL, raw)
-    return raw
+    return _serialize(doc, LOOT_RULES_REL)
 
 
 def _merge_strategy_bundle(base_doc: Mapping[str, Any], decoded: DecodedRouteShare, rel_path: str) -> bytes:
     doc = deepcopy(dict(base_doc))
+    _mark(doc, decoded.city, decoded.track)
     tracks = doc.setdefault("tracks", {})
     for existing_city, city_map in tracks.items():
         if existing_city != decoded.city and isinstance(city_map, dict) and decoded.track in city_map:
@@ -270,25 +258,24 @@ def _merge_strategy_bundle(base_doc: Mapping[str, Any], decoded: DecodedRouteSha
     if isinstance(existing, dict) and "benchmarks" in existing:
         merged["benchmarks"] = deepcopy(existing["benchmarks"])
     tracks.setdefault(decoded.city, {})[decoded.track] = merged
-    status_counts: dict[str, int] = {}
-    total = 0
-    for cmap in tracks.values():
-        for td in cmap.values():
-            total += 1
-            st = str(td.get("status", "draft_3d_prior"))
-            status_counts[st] = status_counts.get(st, 0) + 1
     doc["schema_version"] = 2
     doc.setdefault("format", STRATEGY_V2_BUNDLE_FORMAT)
-    doc["total_tracks"] = total
-    doc["status_counts"] = status_counts
     aliases = doc.setdefault("aliases", {})
     if "aliases" in strat:
         for stale in [k for k, v in aliases.items() if v == [decoded.city, decoded.track]]:
             del aliases[stale]
     for alt in merged.get("aliases", []):
         aliases[f"{decoded.city}/{alt}"] = [decoded.city, decoded.track]
+    return _serialize(doc, rel_path)
+
+
+def _serialize(doc, rel):
+    if rel != LOOT_RULES_REL:
+        from collections import Counter
+        counts = Counter(t.get("status", "draft_3d_prior") for m in doc["tracks"].values() for t in m.values())
+        doc.update(total_tracks=sum(counts.values()), status_counts=counts)
     raw = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    validate_resource_payload(rel_path, raw)
+    validate_resource_payload(rel, raw)
     return raw
 
 
@@ -334,29 +321,10 @@ def _commit_override_files(data_root: Path, files_map: Mapping[str, bytes], pack
     return override_status(data_root, routes=True)
 
 
-def _record_route_state(data_root: Path, decoded: DecodedRouteShare, targets: list[str], pack_version: str) -> None:
+def _save_state(data_root, entries, pack_version):
     state_path = data_root / ROUTE_SHARE_STATE_REL
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    entries: list[dict[str, Any]] = []
-    if state_path.is_file() and not state_path.is_symlink():
-        try:
-            old = json.loads(state_path.read_text(encoding="utf-8"))
-            if isinstance(old, dict) and isinstance(old.get("routes"), list):
-                entries = [r for r in old["routes"] if isinstance(r, dict)]
-        except (OSError, ValueError):
-            entries = []
-    key_tuple = (decoded.kind, decoded.event_id, decoded.city, decoded.track, decoded.variant_key)
-    entries = [
-        r for r in entries
-        if (r.get("kind"), r.get("event_id"), r.get("city"), r.get("track"), r.get("variant_key")) != key_tuple
-    ]
-    entries.append({
-        **decoded.summary_dict(),
-        "targets": targets,
-        "pack_version": pack_version,
-        "imported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    })
-    doc = {"schema_version": 1, "pack_version": pack_version, "routes": entries[-64:]}
+    doc = {"schema_version": 1, "pack_version": pack_version, "routes": entries}
     tmp = state_path.parent / f".route_share_{os.getpid()}_{os.urandom(4).hex()}.tmp"
     try:
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -404,31 +372,34 @@ def import_route_share(
         decoded = decode_share_code(code)
         files_map = _load_existing_overrides(d_root)
         resolver = ResourceResolver(b_root, d_root)
-        written_targets: list[str] = []
-        if decoded.kind == KIND_DAILY_LOOT:
-            base = (
-                json.loads(files_map[LOOT_RULES_REL].decode("utf-8"))
-                if LOOT_RULES_REL in files_map
-                else _read_json_file(resolver.resolve_resource(LOOT_RULES_REL))
-            )
-            files_map[LOOT_RULES_REL] = _merge_loot_rules(base, decoded)
-            written_targets.append(LOOT_RULES_REL)
-        else:
-            for rel in _select_strategy_targets(resolver, files_map, decoded, target_bundle):
-                if rel in files_map:
-                    base = json.loads(files_map[rel].decode("utf-8"))
-                elif (path := resolver.resolve_resource(rel)).is_file():
-                    base = _read_json_file(path)
-                else:
-                    base = {
-                        "schema_version": 2, "format": STRATEGY_V2_BUNDLE_FORMAT,
-                        "total_tracks": 0, "status_counts": {}, "aliases": {}, "tracks": {},
-                    }
-                files_map[rel] = _merge_strategy_bundle(base, decoded, rel)
-                written_targets.append(rel)
+        entries = route_override_status(d_root)["imported_routes"]
+        written_targets = ([LOOT_RULES_REL] if decoded.kind == KIND_DAILY_LOOT
+                           else _select_strategy_targets(resolver, files_map, decoded, target_bundle))
+        for rel in written_targets:
+            if rel in files_map:
+                base = json.loads(files_map[rel])
+            else:
+                path = resolver.resolve_resource(rel)
+                base = _read_json_file(path) if path.is_file() else {}
+            files_map[rel] = (_merge_loot_rules(base, decoded) if rel == LOOT_RULES_REL
+                              else _merge_strategy_bundle(base, decoded, rel))
         pack_ver = f"route-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{decoded.sha256[:8]}"
+        targets = written_targets.copy()
+        for old in entries.copy():
+            if old["kind"] != decoded.kind:
+                continue
+            if decoded.kind == KIND_STRATEGY_V2:
+                if (old["city"], old["track"]) != (decoded.city, decoded.track):
+                    continue
+                targets.extend(p for p in old["targets"] if p not in targets)
+            elif (old["event_id"], old.get("variant_key")) != (decoded.event_id, decoded.variant_key):
+                continue
+            entries.remove(old)
+        body = decoded.payload.get("strategy") or decoded.payload["loot"]
+        entries.append(dict(decoded.summary_dict(), targets=targets, fields=list(body), pack_version=pack_ver,
+                            imported_at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
         status = _commit_override_files(d_root, files_map, pack_ver)
-        _record_route_state(d_root, decoded, written_targets, pack_ver)
+        _save_state(d_root, entries, pack_ver)
         log("PKG", 10, "route_share_imported", kind=decoded.kind, actions=decoded.action_count, version=pack_ver)
         return {"ok": True, "targets": written_targets, "override": status, **decoded.summary_dict()}
     except Exception as exc:
@@ -472,6 +443,120 @@ def route_override_status(data_root: str | Path) -> dict[str, Any]:
     return {"override": ov, "imported_routes": routes, "count": len(routes)}
 
 
+def _snapshot(data_root):
+    root = Path(data_root).resolve()
+    state = route_override_status(root)
+    files = _load_existing_overrides(root)
+    rows = state["imported_routes"]
+    if files and (not rows or {p for r in rows for p in r["targets"]} != set(files)):
+        raise ValueError("incomplete route index")
+    return root, state, {rel: json.loads(raw) for rel, raw in files.items()}
+
+
+def _payload(doc, row, *, original=True):
+    city, track = row["city"], row["track"]
+    if row["kind"] == KIND_DAILY_LOOT:
+        payload = build_loot_share_payload(doc["routes"][str(row["event_id"])], variant_key=row.get("variant_key"))
+    else:
+        payload = build_strategy_share_payload(doc["tracks"][city][track])
+    if (payload["city"], payload["track"]) != (city, track):
+        raise ValueError("route identity changed")
+    # Bundle merging inherits defaults. Export only the fields explicitly shared.
+    if original and row.get("fields"):
+        body = "loot" if row["kind"] == KIND_DAILY_LOOT else "strategy"
+        payload[body] = {k: payload[body][k] for k in row["fields"]}
+        if row.get("event_id") is None:
+            payload.pop("event_id", None)
+    if row.get("meta"):
+        payload["meta"] = row["meta"]
+    return payload
+
+
+def list_route_overrides(data_root):
+    _, state, docs = _snapshot(data_root)
+    routes = []
+    for row in state["imported_routes"]:
+        meta = row.get("meta", {})
+        code = encode_share_code(_payload(docs[row["targets"][0]], row))
+        routes.append(dict(decode_share_code(code).summary_dict(), share_code=code,
+                           track_key=route_key(row["city"], row["track"]),
+                           display_name=meta.get("display_name") or meta.get("title") or row["track"],
+                           car_tag=meta.get("car_tag", ""), lap_time_ms=meta.get("lap_time_ms", 0)))
+    return routes
+
+
+def export_route_override(data_root, track_key):
+    for row in reversed(list_route_overrides(data_root)):
+        if row["track_key"] == track_key:
+            return row["share_code"]
+    raise ValueError("no such route")
+
+
+def _restore_track(resolver, rel, doc, row):
+    path = resolver._layer(rel, resolver.data_root / "overrides", resolver.builtin_path(rel))
+    base = _read_json_file(path) if path.is_file() else {}
+    city, track = row["city"], row["track"]
+    _mark(doc, city, track, remove=True)
+    if rel == LOOT_RULES_REL:
+        dest, src, key = doc["routes"], base.get("routes", {}), str(row["event_id"])
+    else:
+        dest, src, key = doc["tracks"][city], base.get("tracks", {}).get(city, {}), track
+        for alias, pair in list(doc.get("aliases", {}).items()):
+            if pair == [city, track]:
+                del doc["aliases"][alias]
+        doc.setdefault("aliases", {}).update({a: p for a, p in base.get("aliases", {}).items() if p == [city, track]})
+    dest.pop(key, None)
+    if key in src:
+        dest[key] = src[key]
+
+
+def _edit_track(bundle_root, data_root, track_key, delta):
+    root, state, docs = _snapshot(data_root)
+    rows = state["imported_routes"]
+    matches = [r for r in rows if route_key(r["city"], r["track"]) == track_key]
+    if not matches:
+        raise ValueError("no such route")
+    resolver = ResourceResolver(bundle_root, root)
+    version = "route-" + os.urandom(8).hex()
+    for row in matches:
+        for rel in row["targets"]:
+            if delta is None:
+                _restore_track(resolver, rel, docs[rel], row)
+                continue
+            primary = rel == row["targets"][0]
+            payload = _payload(docs[rel], row, original=primary)
+            for action in payload.get("strategy", payload.get("loot"))["actions"]:
+                for key in ("progress_gte", "progress", "not_after", "until_progress_gte"):
+                    if key in action:
+                        action[key] = min(100, max(0, action[key] + delta))
+            decoded = decode_share_code(encode_share_code(payload))
+            if primary:
+                row.update(decoded.summary_dict())
+            raw = (_merge_loot_rules(docs[rel], decoded) if rel == LOOT_RULES_REL
+                   else _merge_strategy_bundle(docs[rel], decoded, rel))
+            docs[rel] = json.loads(raw)
+    remaining = [r for r in rows if delta is not None or r not in matches]
+    files = {rel: _serialize(docs[rel], rel) for rel in {p for r in remaining for p in r["targets"]}}
+    if route_override_status(root)["override"] != state["override"]:
+        raise ValueError("route state changed")
+    if not remaining:
+        return reset_route_overrides(root)
+    status = _commit_override_files(root, files, version)
+    _save_state(root, [dict(r, pack_version=version) for r in remaining], version)
+    return dict(ok=True, override=status)
+
+
+def remove_route_override(bundle_root, data_root, track_key):
+    return _edit_track(bundle_root, data_root, track_key, None)
+
+
+def nudge_route_override_progress(bundle_root, data_root, track_key, delta):
+    if type(delta) is not int:
+        raise ValueError("expected integer percentage points")
+    result = _edit_track(bundle_root, data_root, track_key, delta)
+    return dict(result, share_code=export_route_override(data_root, track_key))
+
+
 def export_current_route_share(bundle_root: str | Path, data_root: str | Path) -> dict[str, Any]:
     """Rebuild the most recent active import from its verified resource, never from clipboard history."""
     root = Path(data_root).resolve()
@@ -509,5 +594,6 @@ __all__ = [
     "VALID_STRATEGY_V2_ACTIONS", "WIRE_MAGIC", "build_loot_share_payload",
     "build_strategy_share_payload", "decode_share_code", "encode_share_code",
     "export_current_route_share", "export_route_share", "import_route_share", "reset_route_overrides",
+    "list_route_overrides", "export_route_override", "remove_route_override", "nudge_route_override_progress",
     "route_override_status", "validate_route_share_payload", "verify_share_code",
 ]

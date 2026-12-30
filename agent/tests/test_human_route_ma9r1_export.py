@@ -14,6 +14,42 @@ def human(progress, ms, action, **extra):
 
 
 class HumanRouteExportTests(unittest.TestCase):
+    def test_read_only_companion(self):
+        import ast
+        import inspect
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ma9_agent.android_host_ext import start_human_route_companion
+        from ma9_agent.engine import human_route_companion as companion
+        tree = ast.parse(inspect.getsource(companion))
+        calls = {getattr(n.func, "attr", getattr(n.func, "id", "")) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+        self.assertFalse({c for c in calls if c.startswith(("tap", "swipe", "touch", "inject"))})
+        samples = []
+        root = Path(__file__).resolve().parents[2]
+        session = start_human_route_companion(root, root, "大桥海湾", "喧闹铁路", lambda p, t: samples.append((p, t)))
+        def read(frame, **kwargs):
+            return SimpleNamespace(raw_progress=frame, confidence=1)
+        with patch.object(session.tracker.reader, "read_raw", side_effect=read) as reader:
+            self.assertEqual(session.sample(None, 0)["track"], "喧闹铁路")
+            session.sample(None, 10, lines=["明珠港口", "东方巴黎"])
+            for t, progress in enumerate([0, 3, 1, 90, 5], 20):
+                session.sample(progress, t)
+            result = session.sample(None, 50000, lines=["比赛结果", "你的用时", "00:48.123"])
+            self.assertEqual(result["track_key"], "明珠港口/东方巴黎")
+            self.assertEqual(result["lap_time_ms"], 48123)
+            self.assertEqual(session.sample(None, 51000), result)
+            self.assertEqual(reader.call_count, 8)
+            self.assertEqual(samples, [(0, 20), (3, 21), (3, 22), (3, 23), (5, 24), (100, 50000)])
+
+        session = start_human_route_companion(root, root, read_lines=lambda _: ["大桥海湾", "喧闹铁路"])
+        with patch.object(session.tracker.reader, "read_raw", side_effect=read):
+            for progress in range(0, 101, 5):
+                session.sample(progress, 1200 + progress * 500)
+            result = session.sample(None, 55000, page="solo_result")
+            self.assertEqual(result["track_key"], "大桥海湾/喧闹铁路")
+            self.assertEqual((result["lap_time_ms"], result["time_source"]), (50000, "estimated"))
+
     def test_android_json_roundtrip(self):
         events = [
             human(5, 90, "hold_drift", duration_ms=560),
@@ -32,6 +68,8 @@ class HumanRouteExportTests(unittest.TestCase):
         self.assertTrue(result["code"].startswith("MA9R1:"))
         share = decode_share_code(result["code"])
         self.assertEqual(encode_share_code(share.payload), result["code"])
+        self.assertEqual(share.payload["meta"]["track_key"], "大桥海湾/喧闹铁路")
+        self.assertTrue({"created_at", "display_name", "version", "lap_time_ms", "car_tag"} <= share.payload["meta"].keys())
         strategy = share.payload["strategy"]
         self.assertEqual(strategy["status"], "scouted")
         self.assertEqual(strategy["notes"], "source=human_sampled\n实车采样")

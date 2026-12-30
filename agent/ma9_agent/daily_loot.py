@@ -2307,8 +2307,8 @@ class Loot:
         from hashlib import sha256
         from .race_strategy_schema import RaceStrategyCatalog
         from .track_recognizer import TrackRecognizer
-        self.track_file=self.bundle_root/"data/generated/all_261_strategies_v2.json"
-        # Keep the loaded revision even if another task updates the file mid-race.
+        from .engine.resource_pack import ResourceResolver
+        self.track_file = ResourceResolver(self.bundle_root, getattr(self, "root", None)).resolve_resource("data/generated/all_261_strategies_v2.json")
         data = self.track_file.read_bytes()
         self.catalogue=RaceStrategyCatalog.from_payload(json.loads(data))
         self.track_digest = sha256(data).hexdigest()

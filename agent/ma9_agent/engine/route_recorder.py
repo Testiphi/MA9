@@ -6,13 +6,13 @@ recorded tracks to ``verified_live`` (always emits ``status="scouted"`` for Stra
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from math import isfinite
 from typing import Any, Mapping, Sequence
 
 from .route_share import decode_share_code, encode_share_code
 from .route_share_schema import (
-    KIND_DAILY_LOOT,
-    KIND_STRATEGY_V2,
+    PROTOCOL_VERSION, route_key,
     MAX_ACTIONS,
     MAX_X,
     MAX_Y,
@@ -174,6 +174,16 @@ def tape_events_to_recorded_actions(tape_rows: Sequence[Mapping[str, Any]]) -> l
     return normalize_recorded_actions(raw)
 
 
+def _encode_recording(payload, source, car_tag, lap_time_ms, display_name, version, created_at):
+    meta = payload["meta"]
+    meta.update(track_key=route_key(payload["city"], payload["track"]),
+                display_name=display_name or meta["title"], car_tag=car_tag or "未指定",
+                lap_time_ms=lap_time_ms, version=version,
+                created_at=created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    code = encode_share_code(payload)
+    return dict(ok=True, source=source, code=code, **decode_share_code(code).summary_dict())
+
+
 def record_to_strategy_v2_share(
     city: str,
     track: str,
@@ -183,6 +193,8 @@ def record_to_strategy_v2_share(
     author: str = "local",
     summary: str = "",
     notes: str = "",
+    car_tag: str = "", lap_time_ms: int = 0, display_name: str = "",
+    version: str | int = PROTOCOL_VERSION, created_at: str = "",
 ) -> dict[str, Any]:
     """Convert recorded events into a self-verified ``MA9R1:`` Strategy v2 share code."""
     clean = normalize_recorded_actions(events)
@@ -224,19 +236,7 @@ def record_to_strategy_v2_share(
         author=author.strip() or "local",
         summary=summary.strip() or None,
     )
-    code = encode_share_code(payload)
-    decoded = decode_share_code(code)
-    return {
-        "ok": True,
-        "kind": KIND_STRATEGY_V2,
-        "source": clean[0].source,
-        "city": decoded.city,
-        "track": decoded.track,
-        "code": code,
-        "sha256": decoded.sha256,
-        "action_count": decoded.action_count,
-        "wire_bytes": decoded.wire_bytes,
-    }
+    return _encode_recording(payload, clean[0].source, car_tag, lap_time_ms, display_name, version, created_at)
 
 
 def record_to_daily_loot_share(
@@ -248,6 +248,8 @@ def record_to_daily_loot_share(
     route_id: str = "recorded_loot_v1",
     reason_prefix: str = "rec",
     title: str = "",
+    car_tag: str = "", lap_time_ms: int = 0, display_name: str = "",
+    version: str | int = PROTOCOL_VERSION, created_at: str = "",
 ) -> dict[str, Any]:
     """Convert recorded events into a self-verified ``MA9R1:`` Daily Loot share code."""
     clean = normalize_recorded_actions(events)
@@ -296,20 +298,7 @@ def record_to_daily_loot_share(
         title=title.strip() or f"{city} · {track} 战利品录制",
         summary=f"source={clean[0].source}",
     )
-    code = encode_share_code(payload)
-    decoded = decode_share_code(code)
-    return {
-        "ok": True,
-        "kind": KIND_DAILY_LOOT,
-        "source": clean[0].source,
-        "city": decoded.city,
-        "track": decoded.track,
-        "event_id": decoded.event_id,
-        "code": code,
-        "sha256": decoded.sha256,
-        "action_count": decoded.action_count,
-        "wire_bytes": decoded.wire_bytes,
-    }
+    return _encode_recording(payload, clean[0].source, car_tag, lap_time_ms, display_name, version, created_at)
 
 
 __all__ = [
