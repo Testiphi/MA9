@@ -1,11 +1,11 @@
-<div align="center">
+<div align="center"><!-- markdownlint-disable-line MD041 -->
 
 # MA9
 
-**Open-source Automation Assistant for Asphalt 9 (China Edition)**
+<strong>Open-source Automation Assistant for Asphalt 9 (China Edition)</strong>
 
-Built with image recognition and [MaaFramework](https://github.com/MaaXYZ/MaaFramework) for Windows x64 and MuMu Player.<br>
-Automates Multiplayer milestones, Daily & Season events, Daily Car Loot, Garage export, and Gauntlet routines — zero-spend guards by default and race-free preview mode.
+Run MA9 directly on an Android arm64 phone or tablet without a PC or root, or use the Windows x64 app with [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and MuMu Player.<br>
+Automate Multiplayer milestones, Daily and Season events, Daily Car Loot and Gauntlet runs. Preview car selection without racing. Purchases are off by default.
 
 [简体中文](README.md) · [Detailed Guide (ZH)](README.zh-CN.md) · [Releases](https://github.com/Testiphi/MA9/releases)
 
@@ -13,7 +13,16 @@ Automates Multiplayer milestones, Daily & Season events, Daily Car Loot, Garage 
 
 ## Quick Start
 
-> **Requirements**: Windows x64, MuMu Player with local ADB debugging enabled, game set to **Simplified Chinese** in **landscape** (16:9 recommended; common ultrawide ratios supported).
+Set the mainland China game client to **Simplified Chinese** and play in **full-screen landscape**. Finish game updates and sign in before starting.
+
+The **Android arm64 app** runs directly on your phone or tablet.
+
+1. Install `MA9-*.apk` from [Releases](https://github.com/Testiphi/MA9/releases). Follow the four setup steps to enable touch input, allow the overlay, grant screen capture and set up background operation. On Android 14 or later, share the **entire screen**. Allow unrestricted battery use and lock MA9 in Recent Apps where available.
+2. In **自动优选 (Auto)**, you can start with the MA9 accessibility service alone. It injects gestures and listens for Volume Down without reading window contents. Screen capture needs separate consent. If you also authorize Shizuku (root or shell) or Stellar, Auto prefers that connection and falls back to accessibility when available.
+3. MA9 detects [14 supported game packages](docs/open-beta-guide.md#核对游戏渠道), counting coexisting variants separately. If several are installed, pick one under **游戏渠道**. Avoid split screen and floating game windows.
+4. In the overlay, choose **车辆战利品 → 选车预演** to preview Daily Car Loot. Check the car before trying one **0票实车** race. With accessibility enabled, press **Volume Down** to stop. The red overlay button and notification also stop a run.
+
+The **Windows x64 app** requires MuMu Player with local ADB debugging enabled.
 
 1. Download the Windows x64 portable release from [Releases](https://github.com/Testiphi/MA9/releases) and extract it to a **new folder** (source archives and standalone `.ma9p` files cannot launch the app).
 2. Sign in to the game in MuMu, finish updates, and leave the game on the Home screen or Multiplayer intro.
@@ -21,21 +30,24 @@ Automates Multiplayer milestones, Daily & Season events, Daily Car Loot, Garage 
 4. For your first check, open **自定义 (Custom)**, leave only **多人上 (Classic)** checked, click its gear icon, switch to **仅选车预演 (Preview only)**, and start. MA9 stops on the car details screen so you can verify the car, rating, fuel, and TouchDrive without racing.
 
 > [!IMPORTANT]
-> **Before racing**: **一键持续运行** and **自定义** run live races by default (consuming fuel and affecting rating). **擂台 (Gauntlet)** is unchecked by default; once enabled, it runs live and challenging an opponent may consume tickets.
+> **Before racing**, check the run mode. On Windows, **一键持续运行** and **自定义** run live races by default (consuming fuel and affecting rating). **擂台 (Gauntlet)** is unchecked by default; once enabled, it runs live and challenging an opponent may consume tickets.
 
 ## Key Features
 
-- **One-click continuous run & custom queue**: Wakes the game, closes launch ads, takes over in-progress races, and runs Weekend, Trial, the rotating top multiplayer event, Daily Cups, and zero-ticket Daily Car Loot in order. Use **自定义 (Custom)** to run individual tasks or include Gauntlet and Car Hunts.
-- **Multiplayer automation**: Supports the rotating top event (34,000), Trial Challenge (6,000), and Weekend Duel (3,000). Skips closed weekends, preserves finished-event rewards by default, supports league stop targets, and offers cross-event fuel rotation (`里程碑刷满`).
-- **Smart car selection & offline car planner**: Prefers cars above 90% of CN max rank without extra star limits, falls back to lower-rated cars after re-checking details, and supports optional numeric slot fallback. Edit per-league priorities visually with the bundled `MA9-我的车单.html`.
-- **Daily, Season events & free rewards**: Daily Car Loot verifies zero ticket cost and selects tracks automatically; Daily Cups, Car Hunts, Daily Condition Events (`条件赛事`), Special Events (`特殊赛事` / `N74称霸`), and Weekend Rampage (`周末爆冲（赛季）`) default to race-free preview without buying tickets or fuel. Also includes Treasure Hunt (`狂飙寻宝`) and Free Rewards (`免费福利`).
-- **Garage scan & Gauntlet**: Scans owned cars for local export; supports Gauntlet defense, Sunday late-entry hold (`卡擂台（周日进组）`), and continuous attacks toward 22 daily gloves. Scheduling, coin refreshes, and ticket purchases are off by default.
-- **Zero-spend & safety guards**: Never refills fuel, buys tickets, or spends coins to refresh opponents by default. Stops and keeps local logs on ambiguous purchases, account conflicts, or unconfirmed results.
+- **Android display support** covers 16:9, 16:10 and 20:9 displays, camera cutouts and 100%–150% system font scaling. OCR runs locally without uploading frames. Multi-touch accessibility gestures let MA9 choose a route while holding a drift and apply nitro after release.
+- **Task queues** on Android let you rename or reorder pending tasks without interrupting the current race. Unchecking the active task stops it. On Windows, **一键持续运行** runs Weekend Duel, Trial Challenge, the top Multiplayer series, Daily Cups and Daily Car Loot in sequence.
+- **Multiplayer milestones** are set by default to 34,000 for the top series, 6,000 for Trial Challenge and 3,000 for Weekend Duel. Set a league target or use **里程碑刷满** to switch events when cars run out of fuel.
+- **Car selection** in the top series favors cars above 90% of their maximum rank in the China edition. Set priorities in the desktop car list editor or mix slot ranges and individual positions, such as `1-20,25`. MA9 taps the car body to avoid the blueprint panel on the right.
+- **Daily Car Loot** skips old cards without a countdown, verifies zero ticket cost before starting and checks the coin balance after racing. Standalone Daily Cups, Car Hunts, Daily Condition Events, Special Events and Weekend Rampage default to preview. Treasure Hunt and free reward collection are also available.
+- **Routes and rules** can be shared or updated without reinstalling the app. Import or export `MA9R1` route codes under **工具** in the Android overlay. Update event and track rules online or import a trusted `.ma9p` file offline. MA9 checks the contents before applying the update.
+- **Gauntlet** supports defense setup, Sunday entry and consecutive attacks. Lineup suggestions use your typical times and consistency on each track. You can also scan and export your garage.
+- **Spending controls** are on by default. MA9 avoids fuel and ticket purchases, reward ads and paid opponent refreshes. It blocks cash offers and unauthorized token purchases before tapping, stops on unexpected token loss and prevents a second start while the previous race remains unresolved.
 
 ## Custom Car Lists & Privacy
 
 - **Car priority editor**: Open `MA9-我的车单.html` in desktop Edge or Chrome, click **读取 MA9** to select your distribution folder, reorder cars, then click **写入 MA9** (automatically backs up the old config in `config/`). If folder write is unavailable, click **导出车单 ↓** and save the JSON as `config/mp_car_selection_strategy.json`.
-- **Diagnostics & privacy**: Local stop summaries and logs live under `debug/player-stop.json` and `debug/sessions/`. Race tapes stay local by default. **Do not publicly upload raw logs, full `config/` files, personal garage files, race tapes, or unredacted screenshots.**
+- Export **Android diagnostics** from the overlay under **日志 → 导出诊断包(.zip)**. The redacted `ma9-diag-*.zip` includes environment checks, recent task history and available race start records. Review any included images before sharing.
+- For **desktop diagnostics**, run `python -X utf8 tools/export_issue_report.py` from the source directory to export a redacted report. Local stop summaries and logs live under `debug/player-stop.json` and `debug/sessions/`. Race tapes stay local by default. **Do not publicly upload raw logs, full `config/` files, personal garage files, race tapes, or unredacted screenshots.**
 
 ## Development
 
