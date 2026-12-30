@@ -3,6 +3,7 @@ package com.ma9.host.overlay
 import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
+import android.widget.Toast
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.OverlayConfigStore
 import org.json.JSONObject
@@ -84,36 +85,36 @@ internal object OverlayCycleHelper {
             }
         }
 
-    fun buildTrialContinuousPayload(config: OverlayConfigStore): JSONObject =
-        buildPayload(trialContinuousSpec(config.accountConflictPolicy), config.rewardChoices())
+    fun buildTrialContinuousPayload(config: OverlayConfigStore, night: Boolean = false): JSONObject {
+        val spec = trialContinuousSpec(config.accountConflictPolicy)
+        return buildPayload(if (night) spec.copy(kind = "night") else spec, config.rewardChoices())
+    }
 
-    /** Top-level 1-tap continuous multiplayer launcher shown directly on the overlay Tasks tab. */
+    /** Direct two-task rotations are independent of the checked queue and advanced scope. */
     fun buildQuickContinuousBar(
         context: Context,
         config: OverlayConfigStore,
         onLaunchBasicCycle: (JSONObject) -> Unit,
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
-        addView(
-            OverlayWidgets.makeButton(
-                context = context,
-                label = LABEL_TRIAL_CONTINUOUS,
-                bgHex = OverlayTheme.STATE_RUNNING,
-                pressedHex = "#FF059669",
-                fgHex = "#FFFFFFFF",
-                icon = OverlayIcon.PLAY,
-                heightDp = 34f,
-                hPadDp = 10f,
-                textSizeSp = 11.5f,
-                onClick = { onLaunchBasicCycle(buildTrialContinuousPayload(config)) },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-            },
-        )
+        gravity = Gravity.CENTER_VERTICAL
+        addView(OverlayWidgets.makeNote(context, "多人中＋战利品轮转"),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f))
+        fun pill(label: String, night: Boolean) {
+            addView(OverlayWidgets.makeButton(context, label, OverlayTheme.ACCENT_SKY_SOFT,
+                OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY,
+                heightDp = 32f, hPadDp = 3f, radiusDp = 16f, textSizeSp = 11.5f) {
+                if (night && !java.io.File(context.filesDir, "ma9_data/debug/basic_cycle/two_hours_ok.json").isFile) {
+                    Toast.makeText(context, "夜挂需先在高级设置中选择全三项，完成常规 2 小时轮转验证。", Toast.LENGTH_LONG).show()
+                } else {
+                    onLaunchBasicCycle(buildTrialContinuousPayload(config, night))
+                }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = OverlayTheme.dp(context, 4f)
+            })
+        }
+        pill("挂 2 小时", false)
+        pill("夜挂 8 小时", true)
     }
 
     /** Extracted multiplayer continuous-cycle controls for the right-hand detail card. */
@@ -127,27 +128,6 @@ internal object OverlayCycleHelper {
         onLaunchBasicCycle: (JSONObject) -> Unit,
     ) {
         val debug = BuildConfig.DEBUG && currentScope == SCOPE_ALL
-        host.addView(OverlayWidgets.makeFieldLabel(context, "连续挂机"))
-        host.addView(
-            OverlayWidgets.makeButton(
-                context = context,
-                label = LABEL_TRIAL_CONTINUOUS,
-                bgHex = OverlayTheme.STATE_RUNNING,
-                pressedHex = "#FF059669",
-                fgHex = "#FFFFFFFF",
-                icon = OverlayIcon.PLAY,
-                heightDp = 34f,
-                hPadDp = 12f,
-                textSizeSp = 12f,
-                onClick = { onLaunchBasicCycle(buildTrialContinuousPayload(config)) },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-            },
-        )
-
         val scopeTitle = "更多轮转 · ${scopeOrderLabel(currentScope)}"
         host.addView(OverlayWidgets.makeFieldLabel(context, scopeTitle))
         host.addView(

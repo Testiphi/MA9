@@ -14,6 +14,75 @@ class V038OverlayErgonomicsAndCompatTest {
     private val game = BoundGameClient.HUAWEI_GAME
     private val focus = "mFocusedApp=ActivityRecord{abc u0 $game/.MainActivity t12}"
 
+    @Test fun continuousComesFirstAndLootIgnoresTheLegacyCooldownLabel() {
+        assertEquals("连续刷", OverlayConfigStore.MP_ROUND_MODES["-1"])
+        assertEquals("连续刷", OverlayConfigStore.ROUND_OPTIONS["-1"])
+        assertEquals(listOf("-1", "1", "5", "custom"), OverlayConfigStore.MP_ROUND_MODES.keys.toList())
+        assertEquals(listOf("-1", "1", "5"), OverlayConfigStore.ROUND_OPTIONS.keys.toList())
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.dailyLootRounds = -1
+        for (skip in listOf(true, false)) {
+            store.skipLootCooldown = skip
+            assertTrue(store.badgeSummaryFor("daily_loot").contains("连续刷"))
+            assertEquals(-1, store.buildParamsFor("daily_loot").getInt("rounds"))
+        }
+    }
+
+    @Test fun quickMinutesUseExistingKeysAndDoNotChangeRoundCounts() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        store.lootBudgetMinutes = 47
+        store.option("mp_trial", "budget_minutes", "75")
+        store.selectRaceRounds("daily_cups", 27)
+        assertEquals(47, store.taskBudgetMinutes("daily_loot"))
+        assertEquals(75, store.taskBudgetMinutes("mp_middle"))
+        for (n in listOf(30, 60, 120, 47, 0)) {
+            assertEquals(if (n == 47) "custom" else n.toString(), OverlayConsoleTabs.durationChoice(n, false))
+            assertEquals("custom", OverlayConsoleTabs.durationChoice(n, true))
+            for (id in listOf("daily_loot", "mp_middle", "mp_upper", "mp_weekend", "daily_cups", "daily_hunt")) {
+                store.setTaskBudgetMinutes(id, n)
+                val restored = OverlayConfigStore(prefs)
+                assertEquals(n, restored.taskBudgetMinutes(id))
+                val params = restored.buildParamsFor(id)
+                assertEquals(n, params.optInt("budget_minutes", 0))
+                if (id == "daily_cups") assertEquals(27, params.getInt("custom_rounds"))
+            }
+        }
+        assertEquals(0, store.lootBudgetMinutes)
+        assertFalse(store.buildParamsFor("mp_trial").has("budget_minutes"))
+    }
+
+    @Test fun carOverridesMarkOnlyTheirOwnSeriesAsCustomized() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        fun custom(id: String) = MpSeriesDetailControls.hasAdvancedCarOptions(store, id)
+        assertFalse(OverlayConfigStore.MP_SERIES_TASK_IDS.any(::custom))
+        store.mpAllowLowerLeagueFallback = false
+        assertTrue(custom("mp_classic"))
+        assertFalse(custom("mp_trial"))
+        store.mpTrialAllowWeakFallback = true
+        assertTrue(custom("mp_trial"))
+        assertFalse(custom("mp_weekend"))
+        store.setFavoriteGroup("mp_weekend", 7)
+        assertTrue(custom("mp_weekend"))
+        store.setFavoriteGroup("mp_weekend", 0)
+        assertFalse(custom("mp_weekend"))
+    }
+
+    @Test fun trialShortcutsUseTwoTaskCyclesIndependentOfTheQueueBudget() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.setTaskBudgetMinutes("mp_trial", 30)
+        store.accountConflictPolicy = "60m"
+        for (night in listOf(false, true)) {
+            val params = OverlayCycleHelper.buildTrialContinuousPayload(store, night)
+            assertEquals("race", params.getString("mode"))
+            assertEquals(if (night) "night" else "regular", params.getString("kind"))
+            assertEquals("skip_classic", params.getString("scope"))
+            assertEquals("60m", params.getString("account_conflict_policy"))
+            assertFalse(params.has("target_races") || params.has("budget_minutes"))
+        }
+        assertEquals(30, store.taskBudgetMinutes("mp_trial"))
+    }
+
     @Test fun huntVisibleWhileUncheckedAndCustomRoundsSurviveReload() {
         val prefs = InMemorySharedPreferences()
         val store = OverlayConfigStore(prefs)

@@ -161,8 +161,8 @@ class OverlayConfigStore internal constructor(
             "none" to "不设分数上限持续刷",
             "target_league" to "达到目标段位即停",
         )
-        val MP_ROUND_MODES = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完票油", "custom" to "自定义")
-        val ROUND_OPTIONS = linkedMapOf("1" to "1 局", "5" to "5 局", "-1" to "用完现有票油")
+        val ROUND_OPTIONS = linkedMapOf("-1" to "连续刷", "1" to "1 局", "5" to "5 局")
+        val MP_ROUND_MODES = ROUND_OPTIONS + ("custom" to "自定义")
         val GAUNTLET_OPTIONS = (1..5).associate { it.toString() to "${it} 券" }
 
         val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
@@ -886,6 +886,15 @@ class OverlayConfigStore internal constructor(
             require(value >= 0)
             prefs.edit().putInt("loot_budget_minutes", value).apply()
         }
+
+    internal fun taskBudgetMinutes(id: String): Int = if (id == "daily_loot") lootBudgetMinutes
+        else option(storageId(id), "budget_minutes").toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+    internal fun setTaskBudgetMinutes(id: String, minutes: Int) {
+        require(minutes >= 0)
+        if (id == "daily_loot") lootBudgetMinutes = minutes
+        else option(storageId(id), "budget_minutes", if (minutes == 0) "" else minutes.toString())
+    }
 
     var skipLootCooldown: Boolean
         get() = prefs.getBoolean("loot_skip_cooldown", true)
@@ -1611,11 +1620,7 @@ class OverlayConfigStore internal constructor(
             (if (taskId == "multiplayer" && mpContinueAfterMilestone) " · 满额续刷" else "")
         "daily_loot" -> {
             val m = if (dailyLootMode == "inspect") "只读" else "0票实车"
-            val r = when {
-                dailyLootRounds != -1 -> "${dailyLootRounds}局"
-                skipLootCooldown -> "至耗油"
-                else -> "等回油"
-            }
+            val r = if (dailyLootRounds == -1) ROUND_OPTIONS.getValue("-1") else "${dailyLootRounds}局"
             val budget = if (lootBudgetMinutes > 0) " · ${lootBudgetMinutes}分" else ""
             if (dailyLootMode == "race") "$m · $r$budget" else m
         }

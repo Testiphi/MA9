@@ -75,7 +75,22 @@ internal object MpSeriesDetailControls {
                 actions.onConfigMutated()
             }
         }
+    }
 
+    fun hasAdvancedCarOptions(config: OverlayConfigStore, taskId: String): Boolean =
+        config.favoriteGroup(taskId) > 0 || when (taskId) {
+            "mp_classic" -> !config.mpAllowLowerLeagueFallback
+            "mp_trial" -> config.mpTrialAllowWeakFallback
+            else -> false
+        }
+
+    fun appendAdvancedCarOptions(
+        host: LinearLayout,
+        config: OverlayConfigStore,
+        taskId: String,
+        changed: () -> Unit,
+    ) {
+        val context = host.context
         host.addView(OverlayWidgets.makeFieldLabel(context, "红心收藏车组"))
         val fav = config.favoriteGroup(taskId)
         for (group in (0..7).chunked(4)) {
