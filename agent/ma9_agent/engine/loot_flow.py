@@ -267,7 +267,7 @@ def at_loot_reveal(run: Run, now: Sighting) -> Any:
         return Wait("reveal")
     memo.reveal_sample = (now.obs.seq, button)
     if (not previous or previous[0] + 1 != now.obs.seq or not button.same(previous[1])
-            or run.watched < 2.5 or now.obs.at - run.last_input_at < 1.8 or now.obs.at - memo.reveal_at < 4.0):
+            or run.watched < 1.1 or now.obs.at - run.last_input_at < 1.6 or now.obs.at - memo.reveal_at < 1.6):
         return Wait("loot_reveal_settling")
     if memo.reveal_attempts >= 2:
         return Fail(Fault.TRANSIENT, "loot_reveal_no_progress")

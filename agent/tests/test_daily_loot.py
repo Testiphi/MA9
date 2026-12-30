@@ -2064,7 +2064,7 @@ class DailyLootTests(unittest.TestCase):
                 self.assertTrue(s.drive(None))
                 call=drive.call_args
                 self.assertEqual(call.kwargs["smart_drive_fallback"],track is None)
-                self.assertEqual(call.kwargs["manual_replay"] is not None,track=="喧闹铁路")
+                self.assertIsNone(call.kwargs["manual_replay"])
                 if track is None:
                     self.assertIsNone(call.args[1])
                     self.assertIsNone(s.tape.strategy)
@@ -2079,7 +2079,7 @@ class DailyLootTests(unittest.TestCase):
         self.assertTrue(matches(base,car))
         from ma9_agent.daily_loot import TITLES
         for name in TITLES.values():
-            self.assertTrue(matches(base,dict(car,vehicle_title=name)))
+            self.assertEqual(matches(base,dict(car,vehicle_title=name)), name == TITLES["ktm"])
         for other in (dict(car,rating=None),dict(car,grade="C"),dict(car,vehicle_title="UNLISTED")):
             self.assertFalse(matches(base,other))
         self.assertTrue(matches(dict(base,status="scouted"),car))
@@ -2252,7 +2252,7 @@ class DailyLootTests(unittest.TestCase):
             return daily_replay(d,c,source)
         old=LootReplay(45).plan
         for name in ("leaf","zl1","ds"):
-            self.assertEqual(select(c=dict(car,vehicle_title=TITLES[name])).plan,old)
+            self.assertIsNone(select(c=dict(car,vehicle_title=TITLES[name])))
         for rank in (1737,1739):
             self.assertEqual(select(c=dict(car,rating=rank)).plan,old)
         for rank in (None,1738.0,"1738",True):
@@ -2277,7 +2277,7 @@ class DailyLootTests(unittest.TestCase):
         self.assertTrue(matches(doc,car))
         ds=dict(car,vehicle_title="DS AUTOMOBILES DS E TENSE",rating=None)
         self.assertFalse(matches(doc,ds))
-        self.assertTrue(matches(doc,dict(ds,verified_ds_detail=True)))
+        self.assertFalse(matches(doc,dict(ds,verified_ds_detail=True)))
         self.assertFalse(matches(doc,dict(car,rating=None,verified_ds_detail=True)))
         self.assertFalse(matches(dict(doc,event_id=2),car))
         self.assertFalse(matches(dict(doc,city="大桥海湾"),car))

@@ -1,7 +1,7 @@
 """Order limited hunt objectives and repeatable packs within one selected event."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .car_picker import PickerStatus, canonical_car_key
@@ -9,8 +9,8 @@ from .chart import Fail, Finish, Go, Outcome, Press, Wait
 from .daily_event_refill import prepare_if_allowed
 from .gateway import Effect
 from .hunt_efficiency import HuntEfficiency
-from .hunt_refresh import refresh_hunt_board, remember_hunt_board
-from .hunt_sweep import read_hunt_board
+from .hunt_refresh import _check_receipt, _Refresh, refresh_hunt_board, remember_hunt_board
+from .hunt_sweep import _Incomplete, read_hunt_board
 from .recovery import Fault
 
 
@@ -66,6 +66,36 @@ class HuntSession:
             if end.message:
                 self.stop(end.reason, self.last_shortfall + end.message)
 
+    def _after_board(self, port):
+        active = [c for c in self.cards if not c.locked]
+        packs = [c for c in active if c.reward == "pack"]
+        if packs and all(c.reward == "pack" or (c.total and c.done == c.total) for c in active):
+            # Timed packs use this race's clock. Never carry a win or stunt badge across races.
+            board = getattr(port, "_hunt_refresh_board", None)
+            try:
+                if self.refreshable:
+                    _check_receipt(port, self.title, self.cards, board)
+                badges = {i: c for i, c in enumerate(self.cards) if c in packs and c.kind not in ("timed", "car_timed")}
+                fresh = {i: replace(c, met=True) for i, c in badges.items()
+                         if c.kind in ("finish", "car_finish") and "完成" in c.label and "赢得" not in c.label}
+                if badges.keys() - fresh.keys():
+                    if not self.refreshable:
+                        return read_hunt_board(port, self.title)
+                    task = _Refresh(port, board)
+                    _, view = task.settled()
+                    task._record(view, None)
+                    fresh.update(task.fresh)
+                if badges.keys() <= fresh.keys():
+                    cards = tuple(fresh.get(i, c) for i, c in enumerate(self.cards))
+                    if self.refreshable:
+                        port._hunt_refresh_board = replace(board, cards=cards, last_id=board.last_id+1,
+                                                           receipts=board.receipts+1)
+                    return cards, True
+            except _Incomplete:
+                return (), False
+        return (refresh_hunt_board(port, self.title, self.cards)
+                if self.refreshable else read_hunt_board(port, self.title))
+
     def settled(self, port, facts, rec, actual_ms):
         if self.ranked:
             self.entered = True
@@ -74,8 +104,7 @@ class HuntSession:
         if not rec.ok or not self.title or not self.cards or not self.plan:
             self.stop("hunt_unknown", "本局条件缺少可靠记录，已停止用票")
             return
-        cards, complete = (refresh_hunt_board(port, self.title, self.cards)
-                           if self.refreshable else read_hunt_board(port, self.title))
+        cards, complete = self._after_board(port)
         car = (facts.get("selection") or {}).get("vehicle_title") or ""
         score = (facts.get("detail") or {}).get("score")
         result = self.efficiency.record(self.cards, cards, car=car, score=score, actual_ms=actual_ms,

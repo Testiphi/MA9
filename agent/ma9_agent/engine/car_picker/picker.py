@@ -129,6 +129,7 @@ class CarPicker:
         """A discovery frame alone can never authorize a tap, even if its pixels are unchanged."""
         fresh, reused = self._landing_frame(before, discovery=discovery, same_column=same_column)
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
+                or fresh.facts.get("price") or (same_column and fresh.risk.level != Risk.CLEAR)
                 or not fresh.complete or fresh.obs.ocr_reused or fresh.obs.reused_from is not None or fresh.read.provisional
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0
                 or owned_view(before.obs.frame) != owned_view(fresh.obs.frame)):
@@ -332,7 +333,7 @@ class CarPicker:
         focus = {}
         if isinstance(self.policy, LootCarPolicy) and not allow_adjacent_viewport and isinstance(self.reader, CardReader):
             focus["focus_column"] = bm.col_x
-        visible = self.reader.read_visible(
+        visible = self._visible(seen) if isinstance(self.policy, TrialCarPolicy) else self.reader.read_visible(
             seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line, **focus,
         )
         if self.fuel_skipped:
@@ -343,11 +344,14 @@ class CarPicker:
         snap = ScanSummary(swipes, self.scroller.at_origin(seen), False, False, uncertain,
                            tuple(mem.resolved), tuple(mem.fuelled), candidates_seen=mem.resolved_candidates())
         cand, zone = match_in_columns(visible, bm, allow_adjacent_viewport=allow_adjacent_viewport)
-        if cand is None:
+        if cand is None or not self.policy.is_eligible(cand) or seen.facts.get("price") or navigation_blocked(seen):
             return None, "", snap
-        eligible_fn = getattr(self.policy, "is_eligible", None)
-        if callable(eligible_fn) and not eligible_fn(cand):
-            return None, "", snap
+        if (bm.survey_complete and zone == "same_col" and abs(cand.point[1]-bm.row_y) <= 14
+                and not uncertain and seen.complete
+                and not seen.read.provisional and not seen.obs.ocr_reused and seen.obs.reused_from is None
+                and seen.risk.level == seen.raw.level == Risk.CLEAR and type(cand.fuel) is int and cand.fuel > 0
+                and cand.playable and (not bm.candidate or cand.score == bm.candidate.score)):
+            snap = replace(snap, swept_to_end=True)
         action, picked, _ = self.policy.decide(visible, snap)
         if action is PolicyAction.PICK and picked is not None and bm.car_keys.intersection(candidate_keys(picked)):
             return picked, zone, snap
@@ -357,39 +361,39 @@ class CarPicker:
         """Probe remembered column and adjacent ±1 column for the same event; fall back on mismatch."""
         if self.column_memory is None or not self.event_key or getattr(self.policy, "slot_order", ()):
             return None
-        bm = self.column_memory.get(self.event_key)
+        bm = self.column_memory.target(self.event_key, self.policy, self.fuel_skipped)
         if bm is None:
-            return None
-        drained = set(getattr(self.policy, "drained_ids", ()) or ()) | self.fuel_skipped
-        if bm.car_keys.intersection(drained):
-            self.column_memory.invalidate(self.event_key)
             return None
         seen = arrival or getattr(getattr(self.gateway, "tracker", None), "last", None)
         if (seen is None or seen.page not in self.scroller.garage_pages or navigation_blocked(seen)
                 or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
                 or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):
             seen = self.scroller.wait_settled_garage()
-        # 1) Check current settled viewport (this column + adjacent ±1 column).
         match, zone, snap = self._probe_bookmark_view(seen, bm, 0)
-        landed_swipes = 0
-        # 2) If not visible here and bookmark was deeper, step to remembered swipe offset.
+        landed_swipes = bm.swipes_from_origin if match and not snap.at_left_edge else 0
+        offset = self.column_memory.offset(self.event_key, snap)
         limit = min(3, self.max_swipes) if isinstance(self.policy, LootCarPolicy) else self.max_swipes
-        if match is None and 0 < bm.swipes_from_origin <= limit:
-            origin = self.scroller.ensure_origin(arrival=seen)
-            if isinstance(origin, SwipeOpenedDetail):
-                return origin
-            seen, _ = origin
-            for step_idx in range(1, min(bm.swipes_from_origin, self.max_swipes) + 1):
-                step = self.scroller.step("next", before=seen)
+        if match is None and (offset or bm.swipes_from_origin) and bm.swipes_from_origin <= limit:
+            if offset is None:
+                origin = self.scroller.ensure_origin(arrival=seen)
+                if isinstance(origin, SwipeOpenedDetail):
+                    return origin
+                seen, _ = origin
+                offset = 0
+            landed_swipes = offset
+            delta = bm.swipes_from_origin - offset
+            for _ in range(min(abs(delta), limit)):
+                step = self.scroller.step("next" if delta > 0 else "prev", before=seen)
                 if isinstance(step, SwipeOpenedDetail):
                     return step
-                moved, _, at_right = step
+                moved, at_left, at_right = step
                 seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
-                landed_swipes = step_idx
-                if not moved or at_right:
+                if moved:
+                    landed_swipes += 1 if delta > 0 else -1
+                if not moved or (at_right if delta > 0 else at_left):
                     break
             match, zone, snap = self._probe_bookmark_view(seen, bm, landed_swipes)
-            # 3) If still missing at landed offset, peek at most 1 adjacent column viewport.
+            # At most one adjacent viewport before falling back to discovery.
             if match is None:
                 mid_x = seen.obs.frame.shape[1] // 2
                 peek_dir = "next" if bm.col_x >= mid_x else "prev"
@@ -412,7 +416,7 @@ class CarPicker:
         self._log(run, "memory_hit", "selected_ready", snap.candidates_seen, snap)
         res = self._confirm_detail_landing(match, snap)
         if res.status is PickerStatus.READY and res.candidate is not None:
-            self.column_memory.remember(self.event_key, res.candidate, landed_swipes)
+            self.column_memory.remember(self.event_key, res.candidate, landed_swipes, survey_complete=bm.survey_complete)
             return res
         self.column_memory.invalidate(self.event_key)
         return res
@@ -449,6 +453,10 @@ class CarPicker:
         trial = isinstance(self.policy, TrialCarPolicy)
         cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
                                          read_line=self._trial_number if trial and self.read_line else self.read_line)
+        if isinstance(self.policy, LootCarPolicy) and not self.policy.slot_order:
+            higher = ("B", "A", "S") if getattr(self.policy, "allow_cross_grade", False) else ("C", "B", "A", "S")
+            return tuple(replace(c, playable=False, uncertain=False, reason="higher_grade")
+                         if c.tier in higher else c for c in cards)
         if not trial:
             return cards
         return tuple(self.policy.scope_card(c) for c in cards)
@@ -456,11 +464,14 @@ class CarPicker:
     def _begin(self, run, arrival):
         if isinstance(self.policy, TrialCarPolicy):
             seen = self.scroller.wait_settled_garage()
+            if remembered := self._try_column_memory(run, seen):
+                return remembered
+            seen = self.scroller.last_settled or seen
             visible = self._visible(seen)
             origin = getattr(self.reader, "last_at_origin", False) or self.scroller.at_origin(seen)
             short = getattr(self.reader, "last_active_tier", None) == "小白" and self.reader.last_at_tail
             if origin or short:
-                return self._survey(run, seen, True, initial=visible, direct=True)
+                return self._survey(run, seen, True, initial=visible, direct=short or not self.column_memory)
             arrival = seen
         elif fast := self._fast_pick(run, arrival):
             return fast
@@ -496,13 +507,15 @@ class CarPicker:
     def _outside_d_grade(self, visible, swipes):
         if not isinstance(self.policy, LootCarPolicy) or self.policy.slot_order or not swipes or not visible:
             return False
-        if any(c.tier == "D" or candidate_keys(c).intersection(DEFAULT_LOOT_PRIORITY) for c in visible):
+        if any(c.tier == "D" or (c.tier == "C" and getattr(self.policy, "allow_cross_grade", False))
+               or candidate_keys(c).intersection(DEFAULT_LOOT_PRIORITY) for c in visible):
             return False
         return (all(c.tier in ("C", "B", "A", "S") for c in visible)
                 or sum((c.score or 0) >= 3500 for c in visible) >= 2)
 
     def _survey(self, run, seen, saw_left, *, initial=None, direct=False, recovered=False, discovery=False):
         memory = ViewportMemory()
+        positions = {}
         slots = SlotIndexTracker() if getattr(self.policy, "slot_order", ()) else None
         swipes = rewinds = offset = 0
         at_left, at_right = saw_left, False
@@ -520,12 +533,15 @@ class CarPicker:
             if self.on_page is not None:
                 self.on_page(tuple(visible))
             outside = self._outside_d_grade(visible, swipes)
-            grade_confirmed = outside and all(c.tier in ("C", "B", "A", "S") for c in visible)
+            grade_confirmed = any(c.reason == "higher_grade" for c in visible)
             if isinstance(self.policy, LootCarPolicy) and not self.policy.slot_order:
                 bound = bound or outside or swipes >= 3
-            if outside:
+            if outside and all(c.reason == "higher_grade" for c in visible):
                 visible = ()  # Out-of-scope cards are neither fallback targets nor unresolved D cars.
             uncertain = memory.observe(swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None))
+            for card in visible:
+                if not card.uncertain:
+                    positions[candidate_keys(card)] = offset
             locked = locked or getattr(self.reader, "last_locked_tier_reached", False)
             tail = getattr(self.reader, "last_at_tail", False)
             swept = swept or saw_left and (at_right or locked or tail or grade_confirmed)
@@ -545,10 +561,11 @@ class CarPicker:
                 if not self._reconfirm_and_tap_card(seen, target, discovery=discovery):
                     return PickerResult(PickerStatus.UNSURE, "car_not_ready", summary=summary)
                 res = self._confirm_detail_landing(target, summary)
-                if res.status is PickerStatus.READY and res.candidate and self.column_memory and self.event_key:
-                    self.column_memory.remember(self.event_key, res.candidate, 0 if at_left else offset)
+                if (res.status is PickerStatus.READY and res.candidate and self.column_memory and self.event_key
+                        and not recovered and slots is None):
+                    self.column_memory.save_survey(self.event_key, self.policy, res.candidate, offset, summary, positions)
                 return res
-            if not visible and not memory.resolved:
+            if not visible and not memory.resolved and not grade_confirmed:
                 return PickerResult(PickerStatus.UNSURE, "garage_cards_unreadable", summary=summary)
             if action is PolicyAction.EMPTY:
                 if uncertain or not swept or recovered:
