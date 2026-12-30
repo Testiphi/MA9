@@ -9,28 +9,25 @@ import unicodedata
 import cv2
 import numpy as np
 
-from .car_slots import SlotOrder, series_positions, stationary_with_wallet
-from .common_popups import CommonPopupKind, classify_common_popup
+from .car_slots import (LeagueOrders, SlotOrder, interface_slots, read_slots, series_fallback,
+                        series_positions, stationary_with_wallet)
+from .common_popups import CommonPopupKind, classify_common_popup, navigation_wait, recheck_hub
 from .gauntlet_guard import DailyGuard, Halt, require_clear
 from .mp_control import touch_swipe
-from .mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, _lime_pixel_fraction
+from .mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, _lime_pixel_fraction, read_mp_lobby_status
 from .viewport import action_layout, capture_overlay, layout_of_frame, snapshot_canvas
 from .vision import changed_fraction, control_pixels
 from .mp_event_pool import Event, order_eligible
-from .mp_event_rewards import (
-    SETTLEMENT_ANCHORS, promotion_card, ranked_trial_receipt, receipt_ready, reward_layout,
-    settlement_button, token_receipt,
-)
-from .mp_event_screen import (
-    LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry, _same_view, _tail,
-    locate_entry, read_event_lobby, words_in,
-)
+from .mp_event_rewards import (SETTLEMENT_ANCHORS, promotion_card, ranked_trial_receipt, receipt_ready,
+                               reward_layout, settlement_button, token_receipt,
+                               trial_coin_target, _classic_receipt_page, _promotion_proof, stable_trade_strips)
+from .mp_event_screen import (LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry,
+                              _same_view, _tail, locate_entry, read_event_lobby, words_in)
 from .mp_result_screen import _verified_loss_result, rating_recheck
-from .mp_event_selection import (
-    ListObservation, _card_still_safe, catalog_for_events, detail_car, list_identity, survey_page,
-)
-from .screen_evidence import merged
-from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
+from .mp_event_selection import (ListObservation, _card_still_safe, catalog_for_events, detail_car,
+                                 list_identity, survey_page, series_origin)
+from .screen_evidence import merged, Evidence
+from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
 from .vehicle_screen import detect_cards
 
 
@@ -38,16 +35,32 @@ def _split_loss_hint(words, before, *, frame=None):
     """Only permits another read, never a settlement click."""
     if type(before) is not int:
         return False
-    layout = layout_of_frame(frame)
-    def field(rect, confidence):
-        area = layout.bounds_ltrb_to_canvas(rect, "left", v_anchor="bottom")
-        return words_in(words, area, confidence, frame=frame)
-
-    ratings = [int(m[1].replace(",", "")) for text, _, _ in field((155, 550, 331, 603), .90)
+    bounds = layout_of_frame(frame).bounds_ltrb_to_canvas
+    rating = bounds((155, 550, 331, 603), "left", v_anchor="bottom")
+    loss = bounds((317, 550, 403, 603), "left", v_anchor="bottom")
+    ratings = [int(m[1].replace(",", "")) for text, _, _ in words_in(words, rating, .90, frame=frame)
                if (m := re.fullmatch(r"评级分[：:]([1-4],?\d{3})", text))]
-    losses = [int(m[1]) for text, _, _ in field((317, 550, 403, 603), .60)
+    losses = [int(m[1]) for text, _, _ in words_in(words, loss, .60, frame=frame)
               if (m := re.fullmatch(r"\d?[￥¥]([1-9]\d?)", text))]
     return len(ratings) == len(losses) == 1 and ratings[0] + losses[0] == before
+
+
+def reread_classic_league(capture, read, sleep, stopping, root):
+    previous = None
+    for _ in range(8):
+        sleep(.25)
+        if stopping():
+            break
+        frame = capture()
+        rows = read(frame)
+        lobby = read_mp_lobby_status(rows, frame=frame, bundle_root=root)
+        if lobby.on_intro_screen and lobby.league is not None and not classify_common_popup(rows, frame=frame):
+            if previous == (lobby.league, lobby.rating):
+                return lobby.league
+            previous = (lobby.league, lobby.rating)
+        else:
+            previous = None
+    return None
 
 
 def _panel(frame, box, horizontal, vertical):
@@ -158,17 +171,14 @@ def _merge_view(pool, excluded, seen, pending=None):
 
 
 class EventSession:
-    def __init__(self, event: Event, root, *, stop_at_limit=True, allow_weak=False,
-                 number_fn=read_digits):
+    def __init__(self, event: Event, root, *, stop_at_limit=True, allow_weak=False, number_fn=read_digits):
         if not isinstance(event, Event) or type(stop_at_limit) is not bool or type(allow_weak) is not bool:
             raise ValueError("invalid event options")
-        self.event = event
+        self.event, self.allow_weak, self.number_fn = event, allow_weak, number_fn
         self.limit = LIMITS[event] if stop_at_limit else None
-        self.allow_weak = allow_weak
         self.idle_recovery = False
         self.catalog = catalog_for_events(root)
         self.slot_root, self.car_slots = root, {}
-        self.number_fn = number_fn
         self.lobby = self.listing = self.car = self._detail = None
         self.title = self.last_score = None
         self.mode = "mp_" + event.name.lower()
@@ -328,7 +338,6 @@ class EventSession:
         """The lobby can be visible for several seconds before the actual receipt."""
         from .currency_guard import is_forbidden_purchase_visual
         from .reward_controls import EarnedReveal
-        from .screen_risk import spend_text, store_grid
 
         reveal, deadline, delay = EarnedReveal(), time.monotonic() + 10, .65
         for index in range(36):
@@ -358,7 +367,6 @@ class EventSession:
 
     def advance_promotion_receipt(self, row, frame, words, det):
         """Only the exact token receipt, then an optional separate coin card."""
-        from .mp_event_rewards import trial_coin_target
 
         award = row.get("event_promotion")
         if (not award or self.event is not Event.TRIAL or not det
@@ -391,13 +399,10 @@ class EventSession:
         """Allow passive '升级' or verified red-trade-coin pills ONLY on earned free reward showcases."""
         if not row.get("result_confirmed"):
             return None, None
-        from .mp_event_rewards import _classic_receipt_page
-        from .screen_evidence import Evidence
         rows = Evidence.for_frame(labels, image)
         if "你获得了这些奖励" not in rows.all_text:
             return None, None
         if "升级" in rows.all_text or "交易价格" in rows.all_text:
-            from .mp_event_rewards import _promotion_proof
             if not _promotion_proof(row) or row.get("purchase_guard"):
                 return None, None
             det = classify_common_popup(labels, frame=image, allow_settlement=True)
@@ -467,7 +472,6 @@ class EventSession:
             fresh = _snapshot(fresh)
         last = self._unchanged(fresh, [(y-20, x-80, 160, 40)], settlement=key)
         if isinstance(part_proof, tuple):
-            from .mp_event_rewards import stable_trade_strips
             if not stable_trade_strips((frame, fresh, last), part_proof):
                 raise Halt("event_settlement_changed")
         elif part_proof:
@@ -498,7 +502,6 @@ class EventSession:
                 self.guard.wait(.35)
             sample = self.guard.read(stage)
             if stage in ("event_entry", "event_hub_verify") and risk_words(sample.words):
-                from .common_popups import navigation_wait, recheck_hub
                 popup = classify_common_popup(sample.words, frame=sample.frame, allow_settlement=True)
                 if navigation_wait(sample.frame, sample.words, popup) == "recheck_price":
                     reviewed = recheck_hub(
@@ -708,7 +711,6 @@ class EventSession:
     def _head(self, row):
         """An unlabelled list is never an entry point or permission to select a car."""
         from .garage_reset import seek_origin
-        from .mp_event_selection import series_origin
         numbered = isinstance(self.car_slots, SlotOrder)
 
         def origin(sample):
@@ -952,7 +954,6 @@ class EventSession:
 
     def _choose(self, row):
         sample, seen, pool = self._survey(row)
-        from .car_slots import series_fallback
         direct = isinstance(self.car_slots, SlotOrder)
         trial = self.event is Event.TRIAL
         if direct:
@@ -984,7 +985,6 @@ class EventSession:
         raise Halt("event_relocation_failed")
 
     def prepare(self, context, row, stats, balance, log, *, capture_fn, ocr_fn, sleep=time.sleep):
-        from .car_slots import interface_slots, read_slots, LeagueOrders
         slots = interface_slots(context, scope=self.event.name.lower())
         self.guard = DailyGuard(context, capture_fn, ocr_fn, sleep, None)
         self.sleep, self.amounts, self._detail = sleep, None, None

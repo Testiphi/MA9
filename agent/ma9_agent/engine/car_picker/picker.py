@@ -17,7 +17,7 @@ from ..gateway import Effect, Gateway
 from ..menu_evidence import button_risk, navigation_blocked
 from ..recovery import Fault, FaultError
 from .card_reader import CardReader
-from .column_memory import ColumnBookmark, EventColumnMemory, jump_plan, match_in_columns
+from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
 from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance, main_card_point, owned_view
 from .slot_ranges import SlotIndexTracker
@@ -47,6 +47,61 @@ def picker_diagnostics(reason, counts=None):
     return fields
 
 
+def favorite_control(frame, rows, group, *, expanded=False, after_menu=False):
+    """Return a unique numbered control and its selection evidence, never a guessed slot."""
+    from ...popup_recognition import PopupObservation
+    from ...screen_evidence import Evidence, only
+    from ...screen_risk import risk_words
+    from ...viewport import action_layout, capture_overlay
+    layout = action_layout(frame)
+    if layout is None or (expanded and (risk_words(rows) or PopupObservation(frame, rows).purchase_visual)):
+        return None, False
+    h, cover = layout.canvas_height, capture_overlay(frame)
+    area = (layout.active_left, .108*h, layout.active_right, (.89 if expanded else .27)*h)
+    labels = []
+    for word in Evidence.for_frame(rows, frame).region(area, .78):
+        match = re.fullmatch(r"(?:[♥❤♡]|爱心车组|收藏)?[#＃]([1-7])(已选|✓)?", word.text)
+        if match:
+            labels.append((int(match[1]), word.point, bool(match[2])))
+    choice = only(item for item in labels if item[0] == group)
+    if not choice:
+        return None, False
+    _, (x, y), marked = choice
+    r = round(.032*h)
+    if cover and cover[0] < x+r and cover[2] > x-r and cover[1] < y+r and cover[3] > y-r:
+        return None, False
+    b, g, red = frame[y-r:y+r, x-r:x+r, :3].transpose(2, 0, 1)
+    pink = (red > 175) & (g < 90) & (b > 45)
+    lime = (red > 145) & (g > 205) & (b < 85)
+    highlighted = (pink | lime).mean() > .18
+    return (x, y), marked or highlighted or (after_menu and len(labels) == 1)
+
+
+def favorite_heart(frame):
+    """Find the white heart tile by its two lobes and taper in the top filter strip."""
+    import cv2
+    from ...viewport import action_layout, capture_overlay
+    from ...screen_evidence import only
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    h, right, cover = layout.canvas_height, layout.active_right, capture_overlay(frame)
+    left, top = right-round(.55*h), round(.10*h)
+    gray = cv2.cvtColor(frame[top:round(.28*h), left:right], cv2.COLOR_BGR2GRAY)
+    edges, _ = cv2.findContours((gray > 180).astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    points = []
+    for x, y, w, size in map(cv2.boundingRect, edges):
+        if not (.055*h <= size <= .105*h and .9 <= w/size <= 1.1):
+            continue
+        if cover and cover[0] < left+x+w and cover[2] > left+x and cover[1] < top+y+size and cover[3] > top+y:
+            continue
+        mask = cv2.resize(gray[y:y+size, x:x+w], (32, 32)) < 90
+        if (mask[9, 10] and mask[9, 21] and not mask[9, 16] and mask[14, 6:26].mean() > .85
+                and mask[22, 14:18].all() and 4 <= mask[22].sum() <= 11 and mask[26].sum() <= 4):
+            points.append((left+x+w//2, top+y+size//2))
+    return only(points)
+
+
 class CarPicker:
     """Generic 4-layer car picker composing ``CardReader`` + ``GarageScrollDriver`` + ``CarSelectionPolicy``."""
 
@@ -70,16 +125,10 @@ class CarPicker:
         event_key: str = "",
         journal=None,
     ):
-        self.gateway = gateway
-        self.clock = clock
-        self.reader = reader
-        self.scroller = scroller
-        self.policy = policy
-        self.tap_fn = tap_fn
-        self.reread_roi = reread_roi
-        self.read_line = read_line
-        self.switch_td_on = switch_td_on
-        self.fuel_popup = fuel_popup
+        self.gateway, self.clock, self.tap_fn = gateway, clock, tap_fn
+        self.reader, self.scroller, self.policy = reader, scroller, policy
+        self.reread_roi, self.read_line = reread_roi, read_line
+        self.switch_td_on, self.fuel_popup = switch_td_on, fuel_popup
         self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
         self.max_swipes = max_swipes
         self.on_page = on_page
@@ -216,16 +265,9 @@ class CarPicker:
                 self.gateway.foreign_input()
                 continue
             car = Car.of(seen.facts)
-            last_diag = {
-                "page": seen.page,
-                "streak": self.gateway.tracker.streak,
-                "td": seen.facts.get("touchdrive"),
-                "fuel": car.fuel,
-                "tank": car.tank,
-                "score": car.score,
-                "has_figures": car.figures is not None,
-                "risk": seen.risk.level.name,
-            }
+            last_diag = dict(page=seen.page, streak=self.gateway.tracker.streak, td=seen.facts.get("touchdrive"),
+                             fuel=car.fuel, tank=car.tank, score=car.score, has_figures=car.figures is not None,
+                             risk=seen.risk.level.name)
             if (seen.facts.get("touchdrive") is True and type(car.fuel) is int and car.fuel > 0
                     and (isinstance(self.policy, LootCarPolicy) or car.figures is not None
                          or seen.facts.get("playable") is True)):
@@ -237,24 +279,10 @@ class CarPicker:
                 if extra is None:
                     return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate,
                                         summary=summary)
-                facts = {
-                    **extra,
-                    "vehicle_id": candidate.vehicle_id,
-                    "vehicle_title": candidate.title,
-                    "score": car.score or candidate.score,
-                    "fuel": car.fuel,
-                    "tank": car.tank,
-                    "swipes": summary.swipes,
-                }
-                return PickerResult(
-                    PickerStatus.READY,
-                    "selected_ready",
-                    candidate=candidate,
-                    car=car,
-                    summary=summary,
-                    facts=facts,
-                    detail_sighting=seen if handoff else None,
-                )
+                facts = dict(extra, vehicle_id=candidate.vehicle_id, vehicle_title=candidate.title,
+                             score=car.score or candidate.score, fuel=car.fuel, tank=car.tank, swipes=summary.swipes)
+                return PickerResult(PickerStatus.READY, "selected_ready", candidate=candidate, car=car,
+                                    summary=summary, facts=facts, detail_sighting=seen if handoff else None)
         tag = (f"page={last_diag.get('page')},streak={last_diag.get('streak')},td={last_diag.get('td')},"
                f"fuel={last_diag.get('fuel')}/{last_diag.get('tank')},fig={last_diag.get('has_figures')}")
         return PickerResult(PickerStatus.UNSURE, f"detail_not_confirmed:{tag}",
@@ -372,48 +400,11 @@ class CarPicker:
         bm = self.column_memory.target(self.event_key, self.policy, self.fuel_skipped)
         if not bm:
             return None
-        match, zone, snap, bm = self._probe_bookmark_view(seen, bm, 0)
-        landed_swipes = bm.swipes_from_origin if match and not snap.at_left_edge else 0
-        offset = self.column_memory.offset(self.event_key, snap)
         limit = min(3, self.max_swipes) if isinstance(self.policy, LootCarPolicy) else self.max_swipes
-        if not match and bm.swipes_from_origin <= limit:
-            initial = seen
-            if offset is None:
-                origin = self.scroller.ensure_origin(arrival=seen)
-                if isinstance(origin, SwipeOpenedDetail):
-                    return origin
-                seen, _ = origin
-                offset = 0
-            landed_swipes, delta = offset, bm.swipes_from_origin - offset
-            if delta:
-                direction = "next" if delta > 0 else "prev"
-                if abs(delta) > 1 and isinstance(self.scroller, GarageScrollDriver):
-                    planner = self.scroller.swipe_planner
-                    try:
-                        self.scroller.swipe_planner = jump_plan(abs(delta), planner)
-                        step = self.scroller.step(direction, before=seen)
-                    finally:
-                        self.scroller.swipe_planner = planner
-                else:
-                    step = self.scroller.step(direction, before=seen)
-                if isinstance(step, SwipeOpenedDetail):
-                    return step
-                seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
-                if step[0]:
-                    landed_swipes += delta
-            if seen is not initial:
-                match, zone, snap, bm = self._probe_bookmark_view(seen, bm, landed_swipes)
-            if not match and not any(bm.car_keys & candidate_keys(c) for c in snap.candidates_seen):
-                direction = "next" if bm.col_x >= seen.obs.frame.shape[1] // 2 else "prev"
-                if (direction == "prev" and landed_swipes or direction == "next" and landed_swipes < limit):
-                    step = self.scroller.step(direction, before=seen)
-                    if isinstance(step, SwipeOpenedDetail):
-                        return step
-                    if step[0]:
-                        seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
-                        landed_swipes += 1 if direction == "next" else -1
-                        match, zone, snap, bm = self._probe_bookmark_view(seen, bm, landed_swipes,
-                                                                         allow_adjacent_viewport=True)
+        result = seek_bookmark(self.column_memory, self.scroller, seen, bm, self._probe_bookmark_view, limit)
+        if isinstance(result, SwipeOpenedDetail):
+            return result
+        seen, match, zone, snap, bm, landed_swipes = result
         same = zone == "same_col"
         if match is None or not self._reconfirm_and_tap_card(seen, match, discovery=not same, same_column=same):
             self._log(run, "memory_miss", "car_not_ready", snap.candidates_seen, snap)

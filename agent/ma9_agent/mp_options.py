@@ -44,7 +44,7 @@ _LEGACY_FIELDS = {
     "目标评级分": ("stop_target_rating",),
     "目标里程碑": ("stop_target_milestone",),
     "目标排名": ("stop_target_rank",),
-    "选车方案": ("car_selection_mode", "change_form"),
+    "选车方案": ("car_selection_mode", "change_form", "favorite_group"),
     "用油方式": ("fuel_policy",),
     "自定义车单": ("custom_priority_cars",),
     "赛道策略": ("use_track_strategy", "strategy_source", "allowed_statuses"),
@@ -87,6 +87,20 @@ def _cars(value):
             or value.strip() in ("{custom_priority_cars}", "{dynamic_reward_cars}")):
         raise ValueError("invalid event choices")
     return value
+
+
+def parse_favorite_group(value):
+    """Accept a single host-substituted digit, never booleans or a clamped group."""
+    return _number(0 if value == "0" else value, 0, 7)
+
+
+def _with_group(context, params, value):
+    group = params["favorite_group"] = parse_favorite_group(value)
+    # ClassicHost builds its strategy from a fixed subset of options. The MFA
+    # action context is shared with its selector and scoped to this invocation.
+    if hasattr(context, "__dict__"):
+        context.mp_favorite_group = group
+    return params
 
 
 def _change_policy(read, params):
@@ -195,7 +209,7 @@ def resolve_mp_loop_params(context, raw_custom_action_param):
         params.pop("repeat_batches", None)
         if params.get("allow_start_race") is not True or params.get("record_race_tape") is False:
             params.update(upload_race_tape_enabled=False, upload_race_tape_url="")
-        return params
+        return _with_group(context, params, params.get("favorite_group", 0))
 
     # Only shared defaults can outlive a branch change. This also isolates
     # preview from a saved resume token and a previous upload destination.
@@ -228,4 +242,5 @@ def resolve_mp_loop_params(context, raw_custom_action_param):
         if "fuel_policy" in old:
             params["fuel_policy"] = _choice(old["fuel_policy"], ("smart", "rotate", "drain", "auto"))
     _advanced_options(read, params)
-    return params
+    value = selection.get("favorite_group", base.get("favorite_group", 0))
+    return _with_group(context, params, value)
