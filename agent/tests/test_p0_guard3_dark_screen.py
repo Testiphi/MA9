@@ -7,7 +7,7 @@ from ma9_agent.engine.chart import Chart, Engine, State, Wait
 from ma9_agent.engine.evidence import Control, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
 from ma9_agent.engine.ledger import CANCELLED, StartBlocked, StartLedger
-from ma9_agent.engine.observer import DIM_SCREEN_PAUSE_PROMPT, DimScreenPause
+from ma9_agent.engine.observer import DIM_SCREEN_PAUSE_PROMPT, DimScreenPause, _brightness
 from ma9_agent.engine.recovery import Fault
 
 
@@ -56,7 +56,7 @@ def test_single_dim_frame_cannot_reuse_bright_proof(high):
 
 def test_fades_and_interrupted_streaks():
     dark = picture(32)
-    _, obs, clock, _ = setup_gate(picture(130), picture(0), picture(15, 6), dark, dark, dark,
+    _, obs, clock, _ = setup_gate(picture(15, 6), picture(130), picture(0), picture(15, 6), dark, dark,
                                   picture(0), dark, picture(65), dark, None, dark)
     for i, expected in enumerate((0, 0, 0, 1, 2, 3, 0, 1, 0, 1, 0, 1)):
         obs.glance()
@@ -75,7 +75,7 @@ def test_flat_canvas_with_glint():
 
 
 @pytest.mark.parametrize("width", [25, 100])
-def test_highlight_needs_readable_control_and_no_cliff(width):
+def test_isolated_highlight_requires_readable_control_without_blocking_ocr(width):
     frame = picture(60, 7).copy()
     frame[100:120, 100:100+width] = 190
     gate, obs, _, _ = setup_gate(picture(130), frame, frame, picture(140), frame, frame)
@@ -84,20 +84,42 @@ def test_highlight_needs_readable_control_and_no_cliff(width):
     assert gate.look().complete and not obs.dim_hold
     assert gate.look().complete and gate.tracker.streak == 2
     obs.glance()
-    assert not gate.look().complete and obs.dim_hold
+    assert gate.look().complete and not obs.dim_hold
     obs.reset_session()
     assert obs.peak_p98 == obs.dim_count == 0
     obs._recognize = lambda _: [dict(text="返回", confidence=.4, box=[100, 100, 20, 20])]
     assert not gate.look().complete and not gate.press("back", Effect.BACK).dispatched
+    assert not obs.dim_hold and not obs.ocr_skips
 
 
-def test_fast_frames_then_fuse_and_recover():
-    gate, obs, clock, taps = setup_gate(*([picture(46)]*5), picture(80), picture(140))
-    for at in (0, .1, .3, 1.49):
+@pytest.mark.parametrize("p995,p999", [(197, 249), (78, 94), (77, 95)])
+def test_post_race_logo_keeps_ocr_and_breaks_dim_streak_after_cliff(p995, p999):
+    # Reproduce race26 on the observer's 128 x 72 sampling grid.
+    frame = np.full((72, 128, 3), 30, np.uint8)
+    frame[:8], frame[-8:-2], frame[-2:] = 27, 36, 41
+    frame[31:41, 59:69] = p995
+    frame[35:37, 59:69] = p999
+    assert _brightness(frame) == [27, 30, 36, 41, p995, p999]
+    gate, obs, clock, _ = setup_gate(picture(255), frame, picture(42), *([frame]*11), picture(42))
+    gate.look()
+    assert gate.look().complete and obs.peak_p98 == 255 and not obs.dim_hold
+    assert not gate.look().complete and obs.dim_count == 1
+    for _ in range(11):
+        clock.sleep(.7)
+        assert gate.look().complete
+        assert not obs.dim_hold and not obs.dim_fused and obs.dim_count == 0
+    assert obs.ocr_calls == 13 and obs.ocr_skips == 1
+    assert not gate.look().complete and obs.dim_count == 1
+
+
+@pytest.mark.parametrize("times", [range(10), [i*.5 for i in range(11)] + [6.49, 6.5]])
+def test_both_frame_and_duration_thresholds_required_then_recover(times):
+    gate, obs, clock, taps = setup_gate(*([picture(46)]*len(times)), picture(80), picture(140))
+    for at in times[:-1]:
         clock.now = at
         prior = gate.look()
         assert obs.dim_hold and not obs.dim_fused
-    clock.now = 1.5
+    clock.now = times[-1]
     with pytest.raises(DimScreenPause) as paused:
         gate.look()
     assert str(paused.value) == DIM_SCREEN_PAUSE_PROMPT and obs.dim_fused
@@ -111,7 +133,7 @@ def test_fast_frames_then_fuse_and_recover():
 
 
 def test_engine_suspends_without_click_or_restart():
-    gate, obs, clock, taps = setup_gate(*([picture(54)]*4), diagnostics=True)
+    gate, obs, clock, taps = setup_gate(*([picture(54)]*14), diagnostics=True)
     state = State("watch", on={"sample": lambda *_: Wait()}, poll=.5)
     events = []
     engine = Engine(Chart("test", "watch", {"watch": state}), gate, clock,
@@ -120,17 +142,22 @@ def test_engine_suspends_without_click_or_restart():
     prompt = "检测到屏幕亮度过低（可能触发系统省电自动压暗），为防止误触已安全暂停，请关闭省电调光后点击继续"
     assert result.fault is Fault.INPUT and result.result == DIM_SCREEN_PAUSE_PROMPT == prompt
     assert ("input_suspended", dict(reason="dim_screen", message=prompt)) in events
-    assert obs.dim_fused and obs.dim_count == 4 and not taps and not obs.ocr_calls
+    assert obs.dim_fused and obs.dim_count == 14 and not taps and not obs.ocr_calls
 
 
 def test_armed_start_fuses_at_pre_send_recheck(tmp_path):
-    gate, obs, clock, taps = setup_gate(picture(180), *([picture(36)]*5))
+    gate, obs, clock, taps = setup_gate(picture(180), *([picture(36)]*10))
     gate.ledger = StartLedger(tmp_path / "starts.jsonl", clock.wall)
     gate.look()
     permit = gate.ledger.reserve("test")
-    # A delayed delivery must revalidate even though the first proof was bright.
-    gate._journal = lambda event, **_: clock.sleep(.5) if event == "press" else None
-    clock.on_sleep = lambda: setattr(clock, "now", clock.now + .35)
+    # Nine dim captures while queued. The armed recheck sees the tenth after 6.5s.
+    def during_queue(event, **_):
+        if event == "press":
+            for i in range(9):
+                clock.now = i * .8
+                obs.glance()
+
+    gate._journal = during_queue
     with pytest.raises(DimScreenPause):
         gate.press("go", Effect.START_RACE, permit)
     assert obs.dim_fused and not taps and permit.used
@@ -140,7 +167,7 @@ def test_armed_start_fuses_at_pre_send_recheck(tmp_path):
 
 
 def test_reset_and_recovery_invalidate_cached_proof():
-    gate, obs, _, taps = setup_gate(picture(150), picture(24), picture(79), picture(80), picture(170))
+    gate, obs, _, taps = setup_gate(picture(150), picture(24), picture(77), picture(78), picture(170))
     old = gate.look()
     obs.glance()
     obs.glance()

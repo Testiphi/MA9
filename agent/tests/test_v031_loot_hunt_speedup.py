@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ma9_agent.engine import hunt_sweep as sweep
 from ma9_agent.engine.car_picker import CarPicker, EventColumnMemory, LootCarPolicy
 from ma9_agent.engine.chart import Go, Wait
-from ma9_agent.engine.evidence import PageRead, Risk, RiskReport
+from ma9_agent.engine.evidence import Control, PageRead, Risk, RiskReport
 from ma9_agent.engine.gateway import Effect
 from ma9_agent.engine.hunt_objectives import HuntObjective, HuntView
 from ma9_agent.engine.loot_flow import LOOT_STATES
@@ -123,6 +123,45 @@ class SoloTiming(unittest.TestCase):
             frame.fill(255)
             with self.assertRaisesRegex(sweep._Incomplete, "obstructed_lane"):
                 sweep._plan(seen, view, layout, 1)
+
+    def test_ultrawide_right_edge_sweeps_back_inside_scroll_view(self):
+        frame, layout = capture_canvas(np.zeros((720, 1570, 3), np.uint8))
+        seen = _garage_sighting(1, "daily_hunt_hub", frame=frame)
+        boxes = ((8, 257, 269, 316), (298, 257, 270, 315), (590, 257, 269, 315),
+                 (880, 257, 271, 316), (1236, 257, 271, 316))
+        rewards = ("pack", "pack", "pack", "blueprint", "key")
+        cards = tuple(HuntObjective("finish", reward=reward, cx=box[0]+box[2]//2, box=box, locked=reward == "key")
+                      for box, reward in zip(boxes, rewards))
+        view = HuntView("car", cards, False, True)
+        start, end = sweep._plan(seen, view, layout, -1)
+        self.assertGreaterEqual(start[0], 120)
+        self.assertTrue(590 < start[0] < 859 and 880 < end[0] < 1151)
+        self.assertEqual((start[1], end[1]), (558, 558))
+        # The completed blueprint in second.png is bright. Use the next central pair.
+        frame[257:573, 880:1151] = 255
+        start, end = sweep._plan(seen, view, layout, -1)
+        self.assertTrue(298 < start[0] < 568 and 590 < end[0] < 859)
+        start, end = sweep._plan(seen, replace(view, cards=cards[:2]), layout, -1)
+        self.assertTrue(298 < start[0] < end[0] < 568)
+        with self.assertRaisesRegex(sweep._Incomplete, "obstructed_lane"):
+            sweep._plan(seen, replace(view, cards=cards[:1]), layout, -1)
+        # Both single and paired packs must refuse the otherwise clear upper lane.
+        frame[550:566] = 255
+        for subset in (cards[1:2], cards[1:3]):
+            with self.assertRaisesRegex(sweep._Incomplete, "obstructed_lane"):
+                sweep._plan(seen, replace(view, cards=subset), layout, -1)
+
+    def test_hud_edges_include_drag_padding_in_both_directions(self):
+        frame, layout = capture_canvas(np.zeros((720, 1570, 3), np.uint8))
+        seen = _garage_sighting(1, "daily_hunt_hub", frame=frame)
+        controls = {"返回": Control("返回", (86, 36)), "主页": Control("主页", (1484, 36))}
+        hud = replace(seen, read=replace(seen.read, controls=controls))
+        for x, direction in ((122, -1), (1178, 1)):
+            card = HuntObjective("finish", cx=x+135, box=(x, 257, 270, 316))
+            view = HuntView("car", (card,), False, True)
+            sweep._plan(seen, view, layout, direction)
+            with self.assertRaisesRegex(sweep._Incomplete, "obstructed_lane"):
+                sweep._plan(hud, view, layout, direction)
 
     def test_drag_keeps_ledger_and_overlap_guards(self):
         frame, layout = capture_canvas(np.zeros((720, 1280, 3), np.uint8))

@@ -53,7 +53,7 @@ class Observer:
 
     SLOW = .5
     ROI_MISS_LIMIT = 2
-    DIM_FRAMES, DIM_SECONDS = 4, 1.5
+    DIM_FRAMES, DIM_SECONDS = 10, 6.5
 
     def __init__(self, capture: Callable[[], Any], recognize: Callable[[Any], list], catalog: PageCatalog,
                  clock, stopping: Callable[[], bool], *,
@@ -102,16 +102,17 @@ class Observer:
         self.p5, self.p50, p95, self.p98, p995, p999 = stats
         self.span = self.p98 - self.p5
         self.peak_p98 = max(self.peak_p98, self.p98)
-        if self.p98 >= 80:
-            if self.dim_hold:
-                self._reset_dim(self.seq - 1)
-            return
-        textured = p95 - self.p5 >= 3 and not (self.p98 < 16 and self.span < 10)
+        textured = p95 - self.p5 >= 3
         cliff = self.peak_p98 >= 130 and self.p98 < .45 * self.peak_p98
         dark = textured and self.p98 < 65
-        if dark and p999 >= 160 and not cliff and not self.dim_hold:
-            self._highlight_seq = self.seq  # Only a matching control on this capture can clear a sparse highlight.
-        if dark and (cliff or (self.p98 >= 16 and p995 < 85)):
+        # Local highlights rule out global dimming even after a steep fall from the session peak.
+        if p995 >= 78 or p999 >= 95:
+            if self.dim_hold:
+                self._reset_dim(self.seq - 1)
+            elif dark and p999 >= 160 and not cliff:
+                self._highlight_seq = self.seq  # Still require full OCR proof for an isolated glint.
+            return
+        if dark and (self.p98 >= 16 or cliff):
             if not self.dim_count:
                 self._dim_since = at
             self.dim_hold = True
@@ -121,7 +122,7 @@ class Observer:
         else:
             # Transitions break continuity. A previous block still needs positive recovery.
             self.dim_count, self._dim_since = 0, None
-        if self.dim_hold and self._highlight_seq is None:
+        if self.dim_hold:
             self._expire_frames(self.seq)
         if self.dim_fused:
             raise DimScreenPause()
@@ -286,8 +287,6 @@ class Observer:
             if not seen.read.incomplete_fields() and any(
                     control.same(Control(word.text, word.point))
                     for control in seen.read.controls.values() for word in seen.obs.evidence.words if word.score >= .95):
-                # Clear only this provisional hold. A verified page must still accumulate independent sightings.
-                self.dim_hold, self.dim_count, self._dim_since = False, 0, None
                 return seen
             self._expire_frames(shot.seq)
             return Sighting(replace(shot, complete=False), note="unconfirmed_highlight")

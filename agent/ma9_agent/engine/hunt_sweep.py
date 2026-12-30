@@ -209,13 +209,22 @@ def _clear_lane(seen, left, right, y, pad):
     return cv2.countNonZero(bright) <= bright.size*.04 and not cv2.erode(bright, kernel).any()
 
 
+def _lane_fractions(*cards):
+    return (.955,) if any(c.reward == "pack" for c in cards) else (.955, .79)
+
+
 def _wide_lane(seen, cards, l, r, direction):
     anchor = next((c for c in cards[::-direction] if not c.locked and c.kind != "unknown"), None)
     if anchor is None:
         return None
     ax, _, aw, _ = anchor.box
     room = (ax-l if direction == 1 else r-ax-aw) - .09*aw
-    for a, b in zip(cards, cards[1:]):
+
+    def priority(pair):
+        a, b = pair
+        return abs((a.cx+b.cx)/2 - (l+r)/2), sum(c.reward == "pack" for c in pair)
+
+    for a, b in sorted(zip(cards, cards[1:]), key=priority):
         if a.locked or b.locked:
             continue
         x, y, w, h = a.box
@@ -224,10 +233,10 @@ def _wide_lane(seen, cards, l, r, direction):
         span = int(min(room, 1.60*min(w, bw)))
         lo = round((a.cx+b.cx-span)/2)
         hi = lo + span
-        if (span <= .78*max(w, bw) or lo-pad < l or hi+pad >= r
+        if (span <= .78*max(w, bw) or lo-pad <= l or hi+pad >= r
                 or not x+.11*w <= lo <= x+.89*w or not bx+.11*bw <= hi <= bx+.89*bw):
             continue
-        for fraction in (.955, .79):
+        for fraction in _lane_fractions(a, b):
             cy = y+round(h*fraction)
             if abs(cy-(by+round(bh*fraction))) <= pad//2 and _clear_lane(seen, lo, hi, cy, pad):
                 pair = ((hi, cy), (lo, cy))
@@ -236,8 +245,15 @@ def _wide_lane(seen, cards, l, r, direction):
 
 def _plan(seen, view, layout, direction):
     """Prefer adjacent dark strips, falling back to a single unobstructed card."""
-    l = max(layout.active_left, layout.safe_inset_left)
-    r = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    # Visible edge cards can extend beyond the reward strip's touch target.
+    inset = round(.07 * layout.active_width)
+    l = max(layout.active_left + inset, layout.safe_inset_left)
+    r = min(layout.active_right - inset, layout.canvas_width-layout.safe_inset_right)
+    if back := seen.read.controls.get("返回"):
+        x, _, w, _ = back.box
+        l = max(l, x+w)
+    if home := seen.read.controls.get("主页"):
+        r = min(r, home.box[0])
     if pair := _wide_lane(seen, view.cards, l, r, direction):
         return pair
     cards = sorted(view.cards, key=lambda c: (c.met is True, abs(c.cx - (l+r)/2)))
@@ -247,9 +263,9 @@ def _plan(seen, view, layout, direction):
         x, y, w, h = card.box
         pad = max(5, round(h*.018))
         left, right = x+round(w*.11), x+round(w*.89)
-        if left-pad < l or right+pad >= r:
+        if left-pad <= l or right+pad >= r:
             continue
-        for fraction in (.955, .79):
+        for fraction in _lane_fractions(card):
             cy = y+round(h*fraction)
             if _clear_lane(seen, left, right, cy, pad):
                 pair = ((right, cy), (left, cy))
