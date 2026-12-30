@@ -290,7 +290,6 @@ def scan_mp_viewport(
     f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
-    _, canvas_w = f.shape[:2]
     row_split = int(round(layout.y_to_canvas(300, "center")))
 
     league = selected_league(f)
@@ -336,8 +335,8 @@ def scan_mp_viewport(
             if (title and league_priorities)
             else None
         )
-        tap_x, tap_y = card_roi(box, min(130, max(45, w // 3)), 125, 0, 0)[:2]
-        tap_x = min(canvas_w - 40, tap_x)
+        # Match main_card_point on the measured body, never the blueprint area.
+        tap_x, tap_y = x + round(.34 * w), y + round(.61 * h)
 
         cards.append(
             MPCardVisual(

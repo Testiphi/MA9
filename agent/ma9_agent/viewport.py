@@ -16,7 +16,7 @@ VAnchor = Literal["top", "center", "bottom", "stretch"]
 REF_WIDTH = 1280
 REF_HEIGHT = 720
 REF_ASPECT = REF_WIDTH / REF_HEIGHT
-MIN_LANDSCAPE_ASPECT = 1.25  # Covers 4:3 (1.33), 3:2 (1.45/1.50), and 16:10 (1.60) tablets
+MIN_LANDSCAPE_ASPECT = 1.02  # Unfolded phones can be almost square in landscape.
 MAX_LANDSCAPE_ASPECT = 2.60  # Covers 18:9, 19.5:9, 20:9, and 21:9 full-screen phones
 
 
@@ -168,9 +168,10 @@ class ViewportLayout:
         if not (MIN_LANDSCAPE_ASPECT <= ratio <= MAX_LANDSCAPE_ASPECT):
             raise ValueError(f"unsupported landscape aspect ratio {ratio:.3f} ({w}x{h})")
         if ratio < REF_ASPECT:
-            # 16:10 / 3:2 / 4:3 tablets: Unity Expand fixes width=1280 and expands height > 720
+            # Tablets and unfolded phones keep the reference width and expand vertically.
             scale = REF_WIDTH / w
-            ch = max(REF_HEIGHT, int(round(h * scale)))
+            # Rounding at the lower bound must not turn a valid canvas into a rejected frame.
+            ch = min(floor(REF_WIDTH / MIN_LANDSCAPE_ASPECT), max(REF_HEIGHT, round(h * scale)))
             return cls(w, h, REF_WIDTH, ch, 0, REF_WIDTH, safe_inset_left, safe_inset_right)
         # 18:9 .. 21:9 full-screen phones: Unity Expand fixes height=720 and expands width > 1280
         scale = REF_HEIGHT / h

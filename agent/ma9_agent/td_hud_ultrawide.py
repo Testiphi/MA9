@@ -7,14 +7,26 @@ template space without altering 16:9 or Y700 16:10 behavior.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any
 
 import cv2
 import numpy as np
 
-from .viewport import ViewportLayout, to_height_720p
+from .viewport import REF_WIDTH, ViewportLayout, layout_of_frame, to_height_720p
 
 _UW_HUD_SCALE = 1.20
+
+
+def _hud_layout(scaled):
+    # The HUD reader passes a full [:, :, :3] view. Preserve its capture insets
+    # without transferring geometry to a crop, flip or resized image.
+    layout = layout_of_frame(scaled)
+    if layout.safe_inset_left or layout.safe_inset_right:
+        return layout
+    source = scaled.base
+    if isinstance(source, np.ndarray) and source.shape == scaled.shape and source.strides == scaled.strides:
+        return layout_of_frame(source)
+    return layout
 
 
 def crop_ultrawide_hud_720p(
@@ -27,22 +39,25 @@ def crop_ultrawide_hud_720p(
     anchor: str,
 ) -> np.ndarray | None:
     """Inverse-map a 20:9 scaled HUD crop back to canonical ``(y1-y0, x1-x0)`` 1.0x BGR pixels."""
-    sh, sw = scaled.shape[:2]
+    sh = scaled.shape[0]
     tw, th = x1 - x0, y1 - y0
-    if sw <= 1320 or sh < 700 or tw <= 0 or th <= 0:
+    if sh < 700 or tw <= 0 or th <= 0:
         return None
-    sx = sw / 1600.0
+    layout = _hud_layout(scaled)
+    if not layout.is_ultrawide or layout.active_width <= layout.safe_inset_left + layout.safe_inset_right:
+        return None
+    left = round(layout.x_to_canvas(0, "left"))
+    right = round(layout.x_to_canvas(REF_WIDTH, "right"))
     sc = _UW_HUD_SCALE
     w_src, h_src = max(1, round(tw * sc)), max(1, round(th * sc))
     if anchor == "center":
-        cx = sw / 2.0 + ((x0 + x1) / 2.0 - 640.0) * sc
+        cx = layout.x_to_canvas(REF_WIDTH / 2, "center") + (x0 + x1 - REF_WIDTH) * sc / 2
         lx0 = round(cx - w_src / 2.0)
         ly0 = max(0, round(y0 * sc) - (4 if y0 <= 35 else 0))
     elif anchor == "left":
         if x0 >= 150 and y1 <= 100:
-            # Wide horizontal progress band covering 0..75px cutout insets across 19:9..21:9.
-            lx0 = max(0, round(185.0 * sx))
-            lx1 = min(sw, round(385.0 * sx))
+            # Keep the glyph search width constant even on longer displays.
+            lx0, lx1 = left + 185, min(right, left + 385)
             ly0 = max(0, min(sh - h_src, round(y0 * sc)))
             crop = scaled[ly0 : ly0 + h_src, lx0:lx1, :3]
             if crop.shape[0] < 2 or crop.shape[1] < 2:
@@ -50,17 +65,19 @@ def crop_ultrawide_hud_720p(
             out_w = max(tw, round(crop.shape[1] / sc))
             return cv2.resize(crop, (out_w, th), interpolation=cv2.INTER_AREA)
         elif y0 >= 150 and x0 <= 60:
-            # Left minimap crop: 1.20x + 40px safe inset -> [198:300, 94:316]
-            lx0 = round(x0 * sc + 40.0 * sx)
+            # The artwork has its own minimum margin even on an uncut display.
+            lx0 = max(left, layout.active_left + 40) + round(x0 * sc)
             ly0 = max(0, round(y0 * sc) - 6)
         else:
-            lx0, ly0 = round(x0 * sc), round(y0 * sc)
+            lx0, ly0 = left + round(x0 * sc), round(y0 * sc)
     elif anchor == "right":
-        lx0 = sw - round((1280 - x0) * sc) - round(45.0 * sx)
+        lx0 = min(right, layout.active_right - 45) - round((REF_WIDTH - x0) * sc)
         ly0 = round(y0 * sc)
     else:
         return None
-    lx0 = max(0, min(sw - w_src, lx0))
+    if right - left < w_src:
+        return None
+    lx0 = max(left, min(right - w_src, lx0))
     ly0 = max(0, min(sh - h_src, ly0))
     crop = scaled[ly0 : ly0 + h_src, lx0 : lx0 + w_src, :3]
     if crop.shape[0] < 2 or crop.shape[1] < 2:
@@ -73,12 +90,11 @@ def ultrawide_minimap_rim_hits(frame: np.ndarray, *, bgr: bool = True) -> int:
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3 or arr.shape[0] <= 0 or arr.shape[1] / arr.shape[0] <= 1.82:
         return 0
-    scaled, _ = to_height_720p(arr[:, :, :3])
-    sh, sw = scaled.shape[:2]
-    sx = sw / 1600.0
-    x0, x1 = max(0, round(70 * sx)), min(sw, round(280 * sx))
-    y0, y1 = max(0, 220), min(sh, 330)
-    patch = scaled[y0:y1, x0:x1]
+    scaled, layout = to_height_720p(arr)
+    if not layout.is_ultrawide:
+        return 0
+    x0, x1 = (round(layout.x_to_canvas(x, "left")) for x in (70, 280))
+    patch = scaled[220:330, x0:x1, :3]
     if patch.size == 0:
         return 0
     rgb = patch[:, :, ::-1].astype(np.int16) if bgr else patch.astype(np.int16)
@@ -93,12 +109,9 @@ def ultrawide_minimap_rim_hits(frame: np.ndarray, *, bgr: bool = True) -> int:
     return min(6, best_cnt // 12)
 
 
-def _scan_uw_pause_bars(rgb: np.ndarray, sx: float) -> bool:
+def _scan_uw_pause_bars(rgb: np.ndarray, layout: ViewportLayout) -> bool:
     """Scan top-left y=34..84, x=16..200 for twin vertical white pause bars + dark center gap."""
-    sh, sw = rgb.shape[:2]
-    x0, x1 = max(0, round(16 * sx)), min(sw, round(200 * sx))
-    if sh < 84 or x1 - x0 < 30:
-        return False
+    x0, x1 = (round(layout.x_to_canvas(x, "left")) for x in (16, 200))
     band = rgb[34:84, x0:x1]
     white_col = (band.min(axis=2) >= 205).mean(axis=0)
     runs: list[tuple[int, int]] = []
@@ -132,12 +145,9 @@ def _scan_uw_pause_bars(rgb: np.ndarray, sx: float) -> bool:
     return False
 
 
-def _scan_uw_pink_badge(rgb: np.ndarray, sx: float) -> int:
+def _scan_uw_pink_badge(rgb: np.ndarray, layout: ViewportLayout) -> int:
     """Scan top-right y=85..175, x=sw-380..sw-16 for the pink speed/time badge pixel cluster."""
-    sh, sw = rgb.shape[:2]
-    x0, x1 = max(0, sw - round(380 * sx)), max(1, sw - round(16 * sx))
-    if sh < 175 or x1 - x0 < 160:
-        return 0
+    x0, x1 = (round(layout.x_to_canvas(REF_WIDTH - d, "right")) for d in (380, 16))
     band = rgb[85:175, x0:x1]
     pink = ((band[:, :, 0] >= 190) & (band[:, :, 1] <= 65)
             & (band[:, :, 2] >= 50) & (band[:, :, 2] <= 150)).astype(np.uint8)
@@ -161,77 +171,93 @@ def is_race_hud_alive_ultrawide(
 ) -> tuple[bool, bool, int, int]:
     """Detect ultrawide (19:9..21:9) pause bars, top-right pink speed badge, and minimap arrow."""
     arr = np.asarray(frame)
-    scaled, _ = to_height_720p(arr[:, :, :3])
-    sx = scaled.shape[1] / 1600.0
+    scaled, layout = to_height_720p(arr)
+    if not layout.is_ultrawide:
+        return base_pause or base_pink >= 3 or base_rim >= 4, base_pause, base_pink, base_rim
+    scaled = scaled if scaled.shape[2] == 3 else scaled[:, :, :3]
     rgb = scaled[:, :, ::-1].astype(np.int16) if bgr else scaled.astype(np.int16)
 
-    pause_hit = bool(base_pause) or _scan_uw_pause_bars(rgb, sx)
-    if not pause_hit and rgb.shape[0] > 53 and rgb.shape[1] > 71:
-        min_bar = int(min(rgb[53, 51].min(), rgb[53, 71].min()))
-        pause_hit = min_bar >= 205 and int(rgb[53, 60].max()) <= (min_bar - 40)
+    pause_hit = bool(base_pause) or _scan_uw_pause_bars(rgb, layout)
+    if not pause_hit:
+        a, gap, b = (layout.point_to_canvas((x, 53), "left")[0] for x in (51, 60, 71))
+        min_bar = int(min(rgb[53, a].min(), rgb[53, b].min()))
+        pause_hit = min_bar >= 205 and int(rgb[53, gap].max()) <= (min_bar - 40)
     unscaled_pink = 0
-    dx = rgb.shape[1] - 1280
-    if dx > 0 and rgb.shape[0] > 127:
-        for px, py in ((1071, 98), (1071, 127), (1255, 98), (1255, 127)):
-            r, g, b = int(rgb[py, px + dx, 0]), int(rgb[py, px + dx, 1]), int(rgb[py, px + dx, 2])
-            if r >= 190 and g <= 65 and 50 <= b <= 150:
-                unscaled_pink += 1
-    pink_hits = max(int(base_pink), _scan_uw_pink_badge(rgb, sx), unscaled_pink)
+    for ref in ((1071, 98), (1071, 127), (1255, 98), (1255, 127)):
+        px, py = layout.point_to_canvas(ref, "right")
+        r, g, b = rgb[py, px]
+        if r >= 190 and g <= 65 and 50 <= b <= 150:
+            unscaled_pink += 1
+    pink_hits = max(int(base_pink), _scan_uw_pink_badge(rgb, layout), unscaled_pink)
     rim_hits = max(int(base_rim), ultrawide_minimap_rim_hits(scaled, bgr=bgr))
     alive = pause_hit or (pink_hits >= 3) or (rim_hits >= 4)
     return alive, pause_hit, pink_hits, rim_hits
 
 
 _CLASSIC_UW_CENTERS: tuple[int, ...] = (704, 770, 836, 902, 968, 1035, 1101, 1167, 1233)
+# Legacy tap references consumed by mp_classic_screen.league_tab_point only.
 _CLASSIC_UW_CUTOUT_CENTERS: tuple[int, ...] = (744, 807, 871, 934, 998, 1061, 1125, 1188, 1252)
 
 
+def ultrawide_shield_centers(frame: np.ndarray, layout: ViewportLayout) -> tuple[int, ...]:
+    """Anchor the strip on the safe center, then refine with five regularly spaced icons."""
+    left, right = layout.safe_inset_left, layout.safe_inset_right
+    mid = layout.x_to_canvas(REF_WIDTH / 2, "center") + (left - right) / 2
+    # Relative to the measured HUD center. Extra screen width does not stretch icons.
+    projected = tuple(round(mid + (x - 800)) for x in _CLASSIC_UW_CENTERS)
+    pitch = (projected[-1] - projected[0]) / 8
+    # Cropped recordings can lack OS inset metadata. Use only a complete, regular
+    # right group, shared by Trial and Classic. Never infer selection from icon color.
+    icons = (frame[124:176, :, 2] > 110).mean(axis=0) > .18
+    edges = np.flatnonzero(np.diff(np.r_[False, icons, False]))
+    xs = [int(a + b) // 2 for a, b in edges.reshape(-1, 2) if .12 * pitch <= b - a <= .8 * pitch]
+    groups = []
+    for i in range(len(xs) - 4):
+        group = xs[i:i + 5]
+        if abs(group[0] - projected[4]) > .8 * pitch:
+            continue
+        if all(.85 * pitch <= b - a <= 1.15 * pitch for a, b in zip(group, group[1:])):
+            if i >= 4 and all(.85 * pitch <= b - a <= 1.15 * pitch for a, b in zip(xs[i-4:i], xs[i-3:i+1])):
+                return tuple(xs[i-4:i+5])
+            groups.append(group)
+    if len(groups) != 1:
+        return projected
+    tabs = groups[0]
+    step = (tabs[-1] - tabs[0]) / 4
+    return tuple(round(tabs[0] - i * step) for i in range(4, 0, -1)) + tuple(tabs)
+
+
+def _underlines(frame, centers):
+    for i, cx in enumerate(centers):
+        if cx < 22 or cx + 22 >= frame.shape[1]:
+            continue
+        bar = frame[176:192, cx - 20:cx + 21]
+        b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
+        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= .08:
+            yield i
+
+
 def has_ultrawide_league_underline(frame: np.ndarray) -> bool:
-    """Return True if any 20:9 1.25x league/trial shield slot has a pink underline at y=176..192."""
-    fh, fw = frame.shape[:2]
-    if fh < 200 or fw <= 1320:
+    """Guard both the Classic strip and the shorter Trial strip."""
+    layout = layout_of_frame(frame)
+    if frame.shape[0] < 200 or not layout.is_ultrawide:
         return False
-    sx = fw / 1600.0
-    for centers in (_CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS):
-        for ref_x in centers:
-            cx = round(ref_x * sx)
-            if cx < 22 or cx + 22 >= fw:
-                continue
-            bar = frame[176:192, cx - 20 : cx + 21]
-            b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
-            if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
-                return True
-    return False
+    return next(_underlines(frame, ultrawide_shield_centers(frame, layout)), None) is not None
 
 
-def _selected_league_ultrawide_pair(frame: np.ndarray) -> tuple[Any, tuple[int, ...]] | None:
-    """Detect the active pink underline among the 9 scaled Classic league shields on 20:9 frames."""
+def _selected_league_ultrawide_pair(frame: np.ndarray, layout=None) -> tuple[Any, tuple[int, ...]] | None:
     from .models import League
 
-    fh, fw = frame.shape[:2]
-    if fh < 200 or fw <= 1320:
+    layout = layout or layout_of_frame(frame)
+    if frame.shape[0] < 200 or not layout.is_ultrawide:
         return None
-    sx = fw / 1600.0
-    for centers in (_CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS):
-        # Require >=3 of the left-4 Classic shield icons so 5-tab Trial garages never false-match.
-        left_icons = sum(
-            1 for ref_x in centers[:4]
-            if (cx := round(ref_x * sx)) >= 16 and cx + 16 < fw
-            and float((frame[124:176, cx - 15 : cx + 15, 2] > 110).mean()) > 0.06
-        )
-        if left_icons < 3:
-            continue
-        matches: list[League] = []
-        for league, ref_x in zip(League, centers):
-            cx = round(ref_x * sx)
-            if cx < 22 or cx + 22 >= fw:
-                continue
-            bar = frame[176:192, cx - 20 : cx + 21]
-            b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
-            if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
-                matches.append(league)
-        if len(matches) == 1:
-            return matches[0], centers
+    centers = ultrawide_shield_centers(frame, layout)
+    # Require at least three left icons to exclude the five-tab Trial strip.
+    left_icons = sum(1 for cx in centers[:4] if 16 <= cx < frame.shape[1] - 16
+                     and float((frame[124:176, cx - 15:cx + 15, 2] > 110).mean()) > .06)
+    matches = list(_underlines(frame, centers))
+    if left_icons >= 3 and len(matches) == 1:
+        return list(League)[matches[0]], centers
     return None
 
 
@@ -248,20 +274,19 @@ def mp_car_list_league_ultrawide(
     play_btn_roi: tuple[int, int, int, int],
 ) -> Any:
     """Hardened 20:9 Classic 9-league detector with dark header, sweep guard, and no Start button."""
-    found = _selected_league_ultrawide_pair(frame_bgr)
+    found = _selected_league_ultrawide_pair(frame_bgr, layout)
     if found is None:
         return None
     lg, centers = found
-    fh, fw = frame_bgr.shape[:2]
-    sx = fw / 1600.0
-    bx0, bx1 = max(0, round((centers[0] - 34) * sx)), min(fw, round((centers[-1] + 34) * sx))
+    fw = frame_bgr.shape[1]
+    bx0, bx1 = max(0, centers[0] - 34), min(fw, centers[-1] + 34)
     bar = frame_bgr[124:176, bx0:bx1]
     if bar.size == 0:
         return None
     dark_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
     if dark_frac < 0.50:
         return None
-    lx = round(centers[int(lg)] * sx)
+    lx = centers[int(lg)]
     below = frame_bgr[192:206, max(0, lx - 18) : min(fw, lx + 19)]
     if below.size:
         b, g, r = below.transpose(2, 0, 1)
@@ -280,7 +305,7 @@ def project_td_coords_ultrawide(
     """Inset 20:9 brake/drift and nitro touch targets inward onto the measured on-screen circles."""
     if not layout.is_ultrawide or layout.safe_inset_left > 0 or layout.safe_inset_right > 0:
         return projected
-    inset = round(52.0 * layout.canvas_width / 1600.0)
+    inset = 52  # Normalized HUD art, independent of the width added by Expand.
     out = dict(projected)
     if "brake_drift" in out:
         bx, by = out["brake_drift"]

@@ -18,6 +18,7 @@ from ...garage_ticket_timer import without_ticket_refill_timer
 from ...mp_event_screen import TRIAL_TIERS
 from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import risk_words
+from ...td_hud_ultrawide import ultrawide_shield_centers
 from ...vehicle_screen import (
     car_row_tops,
     card_region,
@@ -42,10 +43,6 @@ from .types import CarCandidate
 
 _TRIAL_TAB_REF_XS: tuple[int, ...] = (784, 839, 894, 949, 1004)
 _CLASSIC_LEFT_TAB_XS: tuple[int, ...] = (560, 616, 671, 727)
-_TRIAL_TAB_UW_XS: tuple[int, ...] = (968, 1035, 1101, 1167, 1233)
-_CLASSIC_LEFT_UW_XS: tuple[int, ...] = (704, 770, 836, 902)
-_TRIAL_TAB_UW_CUTOUT_XS: tuple[int, ...] = (998, 1061, 1125, 1188, 1252)
-_CLASSIC_LEFT_UW_CUTOUT_XS: tuple[int, ...] = (744, 807, 871, 934)
 
 
 @dataclass(frozen=True)
@@ -111,16 +108,11 @@ def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
     if hit is not None:
         return hit
     if layout.is_ultrawide:
-        scale_x = canvas.shape[1] / 1600.0
-        for tab_xs, left_cand in (
-            (_TRIAL_TAB_UW_XS, _CLASSIC_LEFT_UW_XS),
-            (_TRIAL_TAB_UW_CUTOUT_XS, _CLASSIC_LEFT_UW_CUTOUT_XS),
-        ):
-            uw_centers = tuple((round(x * scale_x), 152) for x in tab_xs)
-            uw_left = [round(x * scale_x) for x in left_cand]
-            uw_hit = _probe_trial_tabs(canvas, uw_centers, uw_left, (124, 176), (176, 192))
-            if uw_hit is not None:
-                return uw_hit
+        shields = ultrawide_shield_centers(canvas, layout)
+        uw_centers = tuple((x, 152) for x in shields[4:])
+        uw_hit = _probe_trial_tabs(canvas, uw_centers, shields[:4], (124, 176), (176, 192))
+        if uw_hit is not None:
+            return uw_hit
     return TrialTabBar(False, None, None, centers)
 
 

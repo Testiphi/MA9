@@ -28,7 +28,7 @@ from ..mp_detail_match import Nameplate, detail_identity, detail_score_field, pe
 from ..popup_recognition import PopupObservation, classify_common_popup
 from ..screen_evidence import center, compact, confidence
 from ..screen_risk import PRICE_OR_CONFIRMATION, risk_words, vehicle_risk_rows
-from ..viewport import full_frame_roi, layout_of_frame
+from ..viewport import REF_WIDTH, full_frame_roi, layout_of_frame, template_scales
 from .page_rois import DEFAULT_ROI_PROVIDER, PAGE_ROI_TABLE, UnmappedRegion
 
 
@@ -81,14 +81,10 @@ def resolve_detail_td_on(
         else:
             # 20:9 real UI renders TD ON at x=1021..1100, TD OFF at x=1106..1180,
             # while the 1.25x Start button extends left to x=1215 (colliding with 16:9 off_roi=1212..1280).
-            sx = frame.shape[1] / 1600.0
-            utx, uox = round(1022 * sx), round(1106 * sx)
-            u_on = lime_fn(frame[640:680, utx : utx + max(1, round(74 * sx))])
-            u_off = lime_fn(frame[640:680, uox : uox + max(1, round(30 * sx))])
-            if u_on >= 0.35 and u_on > u_off + 0.15:
-                return True
-            if u_off >= 0.35 and u_off > u_on + 0.15:
-                return False
+            # Distances from the safe right edge stay constant on the 720-high canvas.
+            tx, ty = layout.point_to_canvas((REF_WIDTH - 578, 640), "right", "bottom")
+            ox, oy = layout.point_to_canvas((REF_WIDTH - 494, 640), "right", "bottom")
+            tw, ow, th, oh = 74, 30, 40, 40
     td_on_frac = lime_fn(frame[ty : ty + th, tx : tx + tw])
     td_off_frac = lime_fn(frame[oy : oy + oh, ox : ox + ow])
     if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
@@ -96,13 +92,12 @@ def resolve_detail_td_on(
     if td_off_frac >= 0.35 and td_off_frac > td_on_frac + 0.15:
         return False
     if layout.is_tall:
-        ratio = frame.shape[0] / 720.0
         ch_f, cw_f = frame.shape[:2]
-        for sc in (ratio ** 0.5, ratio):
+        for sc in template_scales(layout.canvas_height)[1:]:
             sw, sh = int(round(68 * sc)), int(round(36 * sc))
             sy = max(0, int(round(ch_f - (720 - 650) * sc)))
-            stx = max(0, int(round(cw_f - (1280 - 820) * sc)))
-            sox = max(0, int(round(cw_f - (1280 - 892) * sc)))
+            stx = max(0, round(layout.x_to_canvas(REF_WIDTH - (REF_WIDTH - 820) * sc, "right")))
+            sox = max(0, round(layout.x_to_canvas(REF_WIDTH - (REF_WIDTH - 892) * sc, "right")))
             on_s = lime_fn(frame[sy : min(ch_f, sy + sh), stx : min(cw_f, stx + sw)])
             off_s = lime_fn(frame[sy : min(ch_f, sy + sh), sox : min(cw_f, sox + sw)])
             if on_s >= 0.35 and on_s > off_s + 0.15:
