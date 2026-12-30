@@ -40,7 +40,8 @@ class CreditsSession(AndroidHostSession):
         log.mkdir(parents=True)
         args = SimpleNamespace(event="credits", mode="race", rounds=1, evidence=False)
         race = DailyCredits(self.context, root, log, args)
-        if not race.play():
+        result = race.play()
+        if not result:
             raise RuntimeError("金币赛未完成")
         attempted = self.context.event_start_attempted
         if race.result_verified != attempted or len(race.receipts) != int(attempted):
@@ -49,8 +50,33 @@ class CreditsSession(AndroidHostSession):
                 for row in race.receipts]
         report = dict(session=session, mode="race", event="credits", starts_sent=int(attempted),
                       rounds_settled=len(rows), race_in_flight=False, ticket_reconciliations=rows)
+        # Only accept metadata from this session. Never overwrite verified starts or receipts.
+        path = log / "report.json"
+        meta = json.loads(path.read_bytes()) if path.is_file() else {}
+        if isinstance(result, dict):
+            meta.update(result)
+        if (meta.get("ok") is False or meta.get("status", "completed" if rows else "skipped")
+                != ("completed" if rows else "skipped") or meta.get("suspected_start")
+                or meta.get("race_in_flight") or meta.get("starts_sent", int(attempted)) != int(attempted)
+                or meta.get("rounds_settled", len(rows)) != len(rows)):
+            raise RuntimeError("金币赛运行结果与结算记录不一致")
+        for key in ("fuel_exhausted", "next_fuel_ready_at", "completed_runs", "status_code", "skip_reason"):
+            value = meta.get(key, getattr(race, key, None))
+            if value is not None:
+                report[key] = value
+        report.setdefault("fuel_exhausted", False)
+        report.setdefault("completed_runs", len(rows))
+        if not report.get("skip_reason") and meta.get("reason"):
+            report["skip_reason"] = meta["reason"]
+        if (type(report["fuel_exhausted"]) is not bool or type(report["completed_runs"]) is not int
+                or report["completed_runs"] != len(rows)):
+            raise RuntimeError("金币赛缺油或局数记录异常")
+        if type(report.get("next_fuel_ready_at")) is not int:
+            report.pop("next_fuel_ready_at", None)
+        summary = ("车辆燃油不足，等待回油后续刷金币赛" if report["fuel_exhausted"]
+                   else "今日已尝试、有成绩或门票不足，跳过金币赛")
         return AndroidTaskResult(True, tid, "completed" if rows else "skipped",
-                                 f"金币争夺战 +{rows[0]['coins']}" if rows else "今日已尝试、有成绩或门票不足，跳过金币赛",
+                                 f"金币争夺战 +{rows[0]['coins']}" if rows else summary,
                                  elapsed_s=time.monotonic() - started, report=report)
 
 

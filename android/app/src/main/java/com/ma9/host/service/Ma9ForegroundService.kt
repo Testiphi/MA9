@@ -30,6 +30,7 @@ import com.ma9.host.overlay.DiagnosticBundleExporter
 import com.ma9.host.overlay.DiagnosticCodeCodec
 import com.ma9.host.overlay.MaskedDiagnosticExport
 import com.ma9.host.overlay.FloatingOverlayController
+import com.ma9.host.overlay.FuelCooldown
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
@@ -513,6 +514,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     }
 
     private val stateBusListener: (HostRunState, String?) -> Unit = state@{ newState, detail ->
+        activeHotQueue?.wake()
         if (newState != HostRunState.RUNNING) overlayController.setCaptureStealth(false)
         if (activeTaskId == "human_record" && newState in setOf(HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
             EmergencyStopBus.triggerStop("录制中断")
@@ -1425,7 +1427,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             var finalDetail = "已结束"
             var huntMessage: String? = null
             var offerHold = false
-            val completedSummaries = mutableListOf<String>()
             val policy = QueueRunPolicy()
             var rotation: com.chaquo.python.PyObject? = null
             var rotationEmergency = false
@@ -1570,10 +1571,39 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 val tasks = if (cycleRequest == null) {
                     val hq = checkNotNull(hotQueue)
                     sequence {
-                        while (true) {
-                            val next = hq.takeNext() ?: break
-                            yield(next.second)
+                        var cooling: FuelCooldown? = null
+                        var refreshAt = 0L
+                        while (!EmergencyStopBus.waitIfPausedOrStopping()) {
+                            val now = System.currentTimeMillis()
+                            when (val next = hq.poll(now)) {
+                                null -> {
+                                    if (cooling != null) finalDetail = "队列已结束，没有待续刷的任务"
+                                    break
+                                }
+                                is QueueHotSync.Step.Wait -> {
+                                    if (cooling == null || now >= refreshAt || cooling.detail != currentSnapshot.detail) {
+                                        activeTaskId = next.task.taskId
+                                        activeParams = next.task.params
+                                        activeQueueIndex = 0
+                                        val name = next.task.displayName.ifBlank { taskLabelOf(next.task.taskId, next.task.params) }
+                                        cooling = FuelCooldown.at(name, next.count, next.readyAtMs - now)
+                                        if (cooling != null && EmergencyStopBus.currentState() == HostRunState.RUNNING) {
+                                            publishState(HostRunState.RUNNING, cooling.detail, cooling.hud)
+                                            refreshAt = now + 5000L
+                                        }
+                                    }
+                                    hq.awaitFuel(next.readyAtMs)
+                                }
+                                is QueueHotSync.Step.Run -> {
+                                    if (cooling != null && EmergencyStopBus.currentState() == HostRunState.RUNNING)
+                                        publishState(HostRunState.RUNNING, "回到任务队列，准备继续运行")
+                                    cooling = null
+                                    yield(next)
+                                }
+                            }
                         }
+                        if (EmergencyStopBus.isStopping())
+                            finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）"
                     }
                 } else {
                     val targetRaces: Int? = if (cycleRequest.has("target_races") && !cycleRequest.isNull("target_races")) {
@@ -1627,36 +1657,53 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             yield(task)
                             pendingRest = true
                         }
-                    }
+                    }.mapIndexed { index, task -> QueueHotSync.Step.Run(index + 1, task, null) }
                 }
                 var verified: JSONObject?
                 val dispatch = sequence {
-                    for ((index, original) in tasks.withIndex()) {
+                    var deferred = false
+                    for ((index, current) in tasks.withIndex()) {
+                        val original = current.task
                         if (rotation != null) {
                             yield(index to original)
                             continue
                         }
-                        if (index > 0) restBetween()
+                        if (index > 0 && !deferred && current.priorDeadline == null) restBetween()
+                        deferred = false
                         waitForBoundary()
+                        val batches = RaceBatches(original, if (quiet) maxOf(1, rest) else rest, current.priorDeadline)
+                        if (batches.expired()) {
+                            finalDetail = "本项运行时间已到，结束等待"
+                            continue
+                        }
                         if (store.isClosed(original, Instant.now())) {
                             val name = original.displayName.ifBlank { taskLabelOf(original.taskId, original.params) }
                             finalDetail = "$name 当前非开放日，已自动跳过"
                             broadcastLog("[队列] $finalDetail")
-                            completedSummaries.add(finalDetail)
                             continue
                         }
-                        val batches = RaceBatches(original, if (quiet) maxOf(1, rest) else rest)
+                        if (current.priorDeadline != null) {
+                            val name = original.displayName.ifBlank { taskLabelOf(original.taskId, original.params) }
+                            broadcastLog("[队列] 前序任务车辆已回油，自动折返续刷：$name")
+                        }
                         do {
                             verified = null
-                            yield(index to batches.next())
+                            yield((current.index - 1) to batches.next())
                             if (!batches.more(verified)) break
                             restBetween(batches::expired)
                             waitForBoundary(expired = batches::expired)
                             if (store.isClosed(original, Instant.now())) break
                         } while (!batches.expired() && !EmergencyStopBus.isStopping())
-                        if (batches.completed > 0 && !EmergencyStopBus.isStopping()) {
-                            finalDetail = "本项累计完成 ${batches.completed} 局"
-                            broadcastLog("[队列] $finalDetail")
+                        if (!EmergencyStopBus.isStopping()) {
+                            val label = currentActiveLabel()
+                            deferred = checkNotNull(hotQueue).deferFuel(batches)
+                            if (deferred) {
+                                finalDetail = "本趟完成 ${batches.completed} 局，等车辆回油后自动续刷"
+                                broadcastLog("[队列] $label · $finalDetail")
+                            } else if (batches.split && batches.completed > 0) {
+                                finalDetail = "本趟完成 ${batches.completed} 局"
+                                broadcastLog("[队列] $finalDetail")
+                            }
                         }
                     }
                 }
@@ -1783,7 +1830,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val ok = policy.accept(
                         item.taskId, result.opt("task_id"), if (proof) result.opt("ok") else false, result.opt("status"),
                         report?.optInt("conflict_detections", 0) ?: 0,
-                        report?.opt("race_in_flight"), report?.opt("rounds_settled"),
+                        report?.opt("race_in_flight"), report?.let(QueueResultProof::settled),
                     )
                     if (!ok) diagnostic(result.optString("summary"))
                     val summary = userText(when {
@@ -1831,7 +1878,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         if (item.taskId != "webhook_test") runCatching {
                             PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, summary, stepLabel)
                         }
-                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - idx - 1
+                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - (hotQueue?.completedCount() ?: idx) - 1
                         if (remaining > 0) {
                             broadcastLog("[队列] 因「$stepLabel」安全停机，已中止后续 $remaining 项任务")
                         }
@@ -1839,7 +1886,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                     offerHold = scheduledStart && defense?.event == GauntletDefensePolicy.PREPARE &&
                         status == "completed" && report?.opt("hold_screen") == true
-                    verified = report.takeIf { status == "completed" }
+                    verified = report.takeIf { status == "completed" || status == "skipped" }
                     if (status == "completed" && loot != null) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
                         item.taskId in setOf("daily_events", "season_events") && report != null) {
@@ -1866,16 +1913,18 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     if (rotation != null) {
                         val protection = rotation.callAttr("accept_json", result.toString()).toString()
                         if (protection.isNotBlank()) broadcastLog("[轮转] $protection")
-                    } else {
-                        if (completedSummaries.size == idx) completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
                     }
-                    val outcome = if (status == "skipped") "跳过" else "完成"
+                    val outcome = when {
+                        report?.opt("fuel_exhausted") == true -> "缺油"
+                        status == "skipped" -> "跳过"
+                        else -> "完成"
+                    }
                     broadcastLog("[$outcome] $stepLabel · $summary")
                     lastStopReason = ""
                     val totalNow = hotQueue?.totalCount() ?: queueCopy.size
                     activeQueueTotal = totalNow
                     finalDetail = if (totalNow > 1) {
-                        "队列完成（${completedSummaries.size}/$totalNow）：$summary"
+                        "队列完成（${(hotQueue?.completedCount() ?: idx) + 1}/$totalNow）：$summary"
                     } else {
                         "已完成：$summary"
                     }
@@ -2052,7 +2101,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             row.opt("event") == "race_receipt" && used in 1..2
     }
 
-    private fun publishState(state: HostRunState, rawDetail: String) {
+    private fun publishState(state: HostRunState, rawDetail: String, cooldownHud: String? = null) {
         val detail = if (projectionLost) InputChannelSuspendController.PROJECTION_LOST else userText(rawDetail)
         val activeLbl = currentActiveLabel()
         val snap = StatusSnapshot(
@@ -2074,6 +2123,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             canRestart = lastQueue.isNotEmpty(),
             queueIndex = activeQueueIndex,
             queueTotal = activeQueueTotal,
+            cooldownHud = cooldownHud,
         )
         if (isProjectionReady || projectionLost) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

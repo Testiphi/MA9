@@ -55,6 +55,16 @@ internal object TicketRefillPolicy {
         return values
     }
 
+    /** Subtract only verified receipts from the current pass's original grant. */
+    fun applyRemaining(params: JSONObject, paidUsed: Long) {
+        val grant = params.optJSONObject("ticket_refill") ?: return
+        val limit = grant.getInt("limit")
+        if (limit == -1) return
+        require(paidUsed in 0L..limit.toLong())
+        val left = limit - paidUsed.toInt()
+        grant.put("limit", left).put("mode", if (left == 0) "free" else "blue")
+    }
+
     fun resultMatches(task: String, params: JSONObject, report: JSONObject?): Boolean {
         val grant = runCatching { request(task, params) }.getOrElse { return false }
         if (grant == null) return report?.has("ticket_refill") != true
