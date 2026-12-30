@@ -7,10 +7,11 @@ outcome classification live in one cohesive module.
 from __future__ import annotations
 
 from dataclasses import replace
+import time
 from typing import Any, Mapping
 
 from ..car_slots import LeagueOrders, SlotOrder, interface_slots, parse_car_slot_spec, read_slots
-from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
+from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL, AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
 from ..models import League
 from ..mp_car_exclusions import CarExclusions
 from ..mp_car_policy import (
@@ -20,13 +21,61 @@ from ..mp_car_policy import (
     load_mp_car_selection_strategy,
 )
 from ..mp_car_selection import max_rank_catalog, stock_ranks
+from ..mp_card_screen import _norm_car_key
 from ..mp_classic_screen import MP_DETAIL_TD_ON_TAP_720P
+from ..mp_event_selection import catalog_for_events
 from ..viewport import layout_of_frame
+from .car_picker.column_memory import _MINUTES
 from .evidence import Car
 from .gateway import Stopped
 from .mp_flow import Choice, Selection
 from .resource_pack import ResourceResolver
 from .session_hooks import _unsure
+
+
+def fuel_ready_at(candidates):
+    """Earliest one-unit recovery from confirmed dry cars, never a launch authorization."""
+    now = int(time.time())
+    deadlines = []
+    for grade, observed in candidates:
+        if grade not in _MINUTES:
+            continue
+        period = 60 * _MINUTES[grade]
+        if not isinstance(observed, (int, float)) or not now - period < observed <= now:
+            observed = now
+        deadlines.append(int(observed) + period)
+    return min(deadlines, default=now + 300)
+
+
+def _classic_dry_cars(found, host, strategy, league):
+    """List-only scans report counts. Recover known last-unit cars from booked rounds in this pool."""
+    dry = []
+    for attempt in found.get("attempts") or ():
+        card, detail = attempt.get("card") or {}, attempt.get("detail") or {}
+        if detail.get("blocked_by_star_up_or_unlock") or (attempt.get("strength") or {}).get("reason"):
+            continue
+        if detail.get("fuel_cur") != 0 and card.get("fuel_status") != "NO_OIL":
+            continue
+        dry.append((card, detail.get("grade") or attempt.get("grade"), None))
+    if (found.get("card_counts") or {}).get("no_oil"):
+        dry.extend((card, None, at) for (pool, _), (card, at) in strategy.get("_last_units", {}).items()
+                   if pool == league)
+    catalog = None
+    for card, grade, observed in dry:
+        grade = grade or card.get("grade") or card.get("class")
+        if not grade and getattr(host, "root", None):
+            if catalog is None:
+                try:
+                    catalog = catalog_for_events(host.root)
+                except (OSError, ValueError, KeyError):
+                    catalog = {}
+            grade = catalog.get(card.get("vehicle_id"), {}).get("class")
+            if not grade and (title := _norm_car_key(card.get("vehicle_title"))):
+                matches = {r["class"] for r in catalog.values() if _norm_car_key(r["title"]) == title}
+                if len(matches) == 1:
+                    grade = matches.pop()
+        if observed is None or observed + 60 * _MINUTES.get(grade, 0) > time.time():
+            yield grade, observed
 
 
 def build_classic_strategy_and_ranks(host: Any, base_strategy: Mapping[str, Any] | None,
@@ -87,6 +136,15 @@ def advance_classic_fuel(strategy: dict[str, Any], settled_facts: Mapping[str, A
         final_detail=dict(fuel_cur=detail.get("fuel"), fuel_max=detail.get("tank")),
     )
     advance_fuel_order(strategy, row)
+    card = raw_sel.get("card") or {}
+    model = (raw_sel.get("performance") or {}).get("model") or card.get("vehicle_title")
+    if model and row["player_league"]:
+        last_units = strategy.setdefault("_last_units", {})
+        key = row["player_league"], _norm_car_key(model)
+        if detail.get("fuel") == 1:
+            last_units[key] = (dict(card, vehicle_title=model), time.time())
+        else:
+            last_units.pop(key, None)
 
 
 def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], ranks: list,
@@ -135,6 +193,11 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
     phase = "selection_failed:" + status
     verdict = classify_selection_outcome("classic", phase, dict(selection=found))
     info = dict(phase=phase, raw=found, availability=verdict.to_dict() if verdict else None)
+    if verdict and verdict.kind == AVAIL_CONFIRMED_NO_FUEL:
+        # The legacy classifier can default to no fuel even for lock-only attempts.
+        dry = list(_classic_dry_cars(found, host, strategy, league))
+        if dry or (found.get("card_counts") or {}).get("no_oil", 0) > 0:
+            info["next_fuel_ready_at"] = fuel_ready_at(dry)
     empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
     sel = Selection(Choice.EMPTY, status, facts=info) if empty else replace(_unsure(status), facts=info)
     return sel, info

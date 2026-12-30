@@ -7,57 +7,32 @@ from pathlib import Path
 import re
 
 from ..button_frames import play_pulse
-from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art,
+from ..currency_guard import has_blue_token_pixels
+from ..daily_event_screen import (_scaled_template, confirm_full_detail_meter, image_folder, match as art,
                                   ticket_cost, tickets, verified_start_rows)
-from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
+from ..detail_fuel_italic import (detail_fuel_glyph_proof as _detail_fuel_glyph_proof,
+                                  detail_italic_fuel_rows as _italic_fuel_rows)
+from ..mp_classic_screen import (MP_DETAIL_PLAY_BTN_ROI_720P, detail_fuel_rows, read_mp_detail_status,
+                                 read_mp_lobby_status, selected_league)
 from ..mp_detail_match import detail_identity, detail_score_field, position_title
 from ..mp_event_pool import Event, TRIAL_TITLES
 from ..mp_event_screen import SUBTITLES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_recognition import classify_common_popup
-from ..screen_evidence import compact, only
+from ..screen_evidence import center, compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
-from ..viewport import layout_of_frame
+from ..viewport import capture_overlay, layout_of_frame
 from .closeup import add_rows
 from . import common_pages
-from .menu_evidence import menu_observation
+from .menu_evidence import menu_observation, navigation_modal
 from .start_button_readiness import start_lit
 from .portal_pages import build_portal_page_pack, duel_controls
 from .common_pages import (
-    CONTINUE_AREA,
-    RIGHT_BOTTOM,
-    _back,
-    _home,
-    _home_tab_controls,
-    _icon,
-    _pass_unlock_identity,
-    _popup,
-    _result,
-    _rows_of,
-    _storage,
-    _tabs,
-    _wallet,
-    build_common_page_pack,
-    conflict,
-    connection_error,
-    dynamic_reward,
-    home,
-    league_change,
-    loading,
-    menu,
-    notice,
-    offer,
-    pause,
-    promotion,
-    purchase,
-    race,
-    receipt,
-    reveal,
-    rewards,
-    server_error,
-    solo_result,
-    standings,
+    CONTINUE_AREA, RIGHT_BOTTOM, _back, _home, _home_tab_controls, _icon, _pass_unlock_identity,
+    _popup, _result, _rows_of, _storage, _tabs, _wallet, build_common_page_pack,
+    conflict, connection_error, dynamic_reward, home, league_change, loading, menu, notice, offer,
+    pause, promotion, purchase, race, receipt, reveal, rewards, server_error, solo_result, standings,
 )
 from .detail_ticket_meter import confirm_detail_count
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
@@ -190,7 +165,7 @@ def lobby(obs: Observation, root: Path | None = None):
     facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
                  milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
-                    {**_back(obs),
+                    {**_back(obs), **_home(obs, root),
                      **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
 
 
@@ -237,7 +212,8 @@ def _local_detail_rows(frame, read_part, area, anchor: str, v_anchor: str) -> li
     if cr - cl < 8 or cb - ct < 8:
         return []
     found = list(read_part(frame, (cl, ct, cr - cl, cb - ct)) or ())
-    return found if assess_risk(found, frame).level is Risk.CLEAR else []
+    # Keep local price evidence for the button veto, even when the full-frame read missed it.
+    return found if area == _START_AREA or assess_risk(found, frame).level is Risk.CLEAR else []
 
 
 def _score(obs: Observation, read_part=None):
@@ -314,7 +290,6 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
 
 def _zero_badge(frame, images: Path, layout):
     """Fit the ticket at the safe-area and panel scales. Never infer a zero from an absent price."""
-    from ..daily_event_screen import _scaled_template
     from ..viewport import REF_WIDTH, template_scales
     from ..vision import AmbiguousTemplate, best_template_peak
 
@@ -342,7 +317,6 @@ def _zero_badge(frame, images: Path, layout):
 def _zero_digit(frame, images: Path, peak) -> bool:
     """Check the digit at the scale and offset of the badge. Its ticket icon alone is ambiguous."""
     import cv2
-    from ..daily_event_screen import _scaled_template
 
     x, y, width, height = peak.box
     template = _scaled_template(images / "daily_loot", "start_zero", peak.scale)
@@ -364,13 +338,11 @@ def _zero_digit(frame, images: Path, peak) -> bool:
 
 def _zero_fields(frame, peak, read_line):
     """Independently read the label and ticket digit, using the measured badge scale."""
-    from ..screen_evidence import confidence
     x, y, w, h = peak.box
     label = (x-round(.94*w), y+round(.12*h), round(.94*w), round(.72*h))
     number = (x+round(.66*w), y+round(.20*h), round(.32*w), round(.51*h))
     if not read_line:
-        # A reader-less catalog describes clean reference images for offline probes only.
-        return True
+        return True  # Reader-less catalogs describe clean offline reference images only.
     word = only(read_line(frame, label) or ())
     if not word or confidence(word) < .90 or compact(word.get("text")) != "开始":
         return False
@@ -383,10 +355,6 @@ def _zero_fields(frame, peak, read_line):
 
 
 def _zero_safe(obs, peak):
-    from ..currency_guard import has_blue_token_pixels
-    from ..viewport import capture_overlay
-    from .menu_evidence import navigation_modal
-
     if obs.once(navigation_modal):
         return False
     x, y, w, h = peak.box
@@ -403,10 +371,6 @@ def _zero_safe(obs, peak):
 
 def _ticket_face_safe(obs, layout, normalized):
     """Only the measured ticket digit may disappear from the label. Check the whole start face."""
-    from ..currency_guard import has_blue_token_pixels
-    from ..viewport import capture_overlay
-    from .menu_evidence import navigation_modal
-
     if not normalized or obs.once(navigation_modal):
         return False
     x, y, r, b = layout.bounds_ltrb_to_canvas(_START_AREA, "right", v_anchor="bottom")
@@ -436,10 +400,57 @@ def _start(obs: Observation, images: Path | None, read_line=None):
                                  and _zero_safe(obs, peak) and _zero_fields(obs.frame, peak, read_line))
             rows = normalized or verified_start_rows(layout, obs.rows, 0) or obs.rows
     clean_obs = obs if rows is obs.rows else replace(obs, rows=tuple(rows))
+    if not price and any(re.search(r"\d", w.text) for w in clean_obs.evidence.region(
+            layout.bounds_ltrb_to_canvas(_START_AREA, **RIGHT_BOTTOM), 0)):
+        return None, price, rows, False
     plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
     printed = {f"开始{mark}{number}" for mark in ("", *"今令又A") for number in ("", price or "")}
     control = plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM)
     return control, price, rows, zero_verified
+
+
+def _detail_button(obs, images, read_line, read_part, original):
+    """Replace stale button boxes only. Neither OCR pass may erase a price or spending cue."""
+    layout = layout_of_frame(obs.frame)
+    l, t, r, b = layout.bounds_ltrb_to_canvas(_START_AREA, **RIGHT_BOTTOM)
+    def inside(row):
+        p = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        return p and l <= p[0] < r and t <= p[1] < b
+    def label(rows):
+        return "".join(compact(w["text"]) for w in sorted(filter(inside, rows), key=lambda w: w["box"][0]))
+
+    start, price, rows, zero = _start(obs, images, read_line)
+    # Match the interior checked by read_mp_detail_status, excluding the angled button edges.
+    left, top, width, height = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, **RIGHT_BOTTOM)
+    roi = x, y, w, h = left + 20, top + 7, width - 50, height - 19
+    blue, green, red = original.frame[y:y+h, x:x+w, :3].transpose(2, 0, 1)
+    white = not zero and blue.size and ((green >= 235) & (red >= 215) & (blue >= 175)).mean() >= .15
+    old = label(obs.rows)
+    retry = not start or (white and not price)
+    more = _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom") if retry else []
+    fresh = label(more)
+    blocked = None, price, obs.rows, False, False, "currency_guard:price_on_play_button"
+    if more and assess_risk(more, obs.frame).level is not Risk.CLEAR:
+        return blocked
+    for text in (old.upper(), fresh.upper()):
+        if (SPEND.search(text) or PRICE_OR_CONFIRMATION.search(text) or re.search(
+                r"补充|跳过|升级|解锁|消费|付费|元|円|SKIP|UPGRADE|UNLOCK|PAY|USD|CNY|EUR", text)
+                or re.sub(r"\D", "", text) not in ("", "0", "1", "2")):
+            return blocked
+    outside = tuple(w for w in obs.rows if not inside(w)) if retry else obs.rows
+    if fresh and (not re.search(r"\d", old) or re.search(r"\d", fresh)):
+        if (not re.fullmatch(r"(?:[开始比赛今令又AY012🎫😂]|PLAY)*", old)
+                or re.search(r"\d", old) and re.findall(r"\d", old) != re.findall(r"\d", fresh)):
+            return blocked
+        start, price, rows, zero = _start(replace(obs, rows=outside + tuple(more)), images, read_line)
+        old = fresh
+    if white and (not price or not start) and re.fullmatch(r"(?:开始[今令又AY🎫]?)+[12]", old):
+        if has_blue_token_pixels(original.frame, roi, step_x=1, step_y=1, min_hits=1)[0]:
+            return None, price, rows, False, False, "currency_guard:blue_token_on_play_button"
+        if ((not price or old.endswith(str(price))) and _ticket_face_safe(original, layout, outside)
+                and ((green >= 215) & (red >= 170) & (green >= blue)).mean() >= .65):
+            return None, price, outside, False, True, None
+    return start, price, rows, zero, False, None
 
 
 def _pulsing(frame, start: Control | None) -> bool:
@@ -449,10 +460,6 @@ def _pulsing(frame, start: Control | None) -> bool:
     b, g, r = (frame[y - 15:y + 15, x - 54:x + 54, i].astype(float) for i in range(3))
     on_the_way = (b >= 26) & (b < 230) & (g >= 238) & (abs(r - 195 - (b - 18) * 60 / 237) <= 12)
     return bool(on_the_way.size and on_the_way.mean() >= .35)
-
-
-from ..detail_fuel_italic import detail_fuel_glyph_proof as _detail_fuel_glyph_proof
-from ..detail_fuel_italic import detail_italic_fuel_rows as _italic_fuel_rows
 
 
 def _detail_italic_fuel_rows(obs: Observation, seen, start: Control | None, read_part) -> list:
@@ -495,10 +502,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     obs = obs.once(menu_observation)
     if original is not obs and images and ticket_cost(original.frame, images / "daily_events", True):
         obs = original
-    start, price, rows, zero_verified = _start(obs, images, read_line)
-    if start is None and read_part and (more_start := _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom")):
-        start, price, rows, zero_verified = _start(
-            replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images, read_line)
+    start, price, rows, zero_verified, shimmer, veto = _detail_button(obs, images, read_line, read_part, original)
     status = partial(read_mp_detail_status, obs.frame, require_verified_fuel=True, allow_pulse=price is None)
     seen = status(rows)
     if seen.touchdrive_on is None and read_part and not seen.blocked_reason:
@@ -528,11 +532,12 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     facts = dict(wallet, fuel=seen.fuel_cur, tank=seen.fuel_max, touchdrive=seen.touchdrive_on,
                  score=score, figures=figures, price=price, tickets=ticket_cnt, playable=playable,
                  zero_ticket_verified=zero_verified,
-                 blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
+                 blocked=veto or seen.blocked_reason,
+                 pulse=not seen.blocked_reason and (shimmer or bool(usable and not playable and _pulsing(obs.frame, start))))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     facts["start_lit"] = offered and start_lit(original, start)
     facts["pulse"] |= offered and not facts["start_lit"] and assess_risk(original.rows, original.frame).level == Risk.CLEAR
-    controls = {**_back(obs)}
+    controls = {**_back(obs), **_home(obs, root)}
     if offered and (zero_verified or facts["start_lit"]):
         controls["发车"] = start
     elif playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY"):
@@ -542,18 +547,14 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     full = prescribed or (not price and layout.is_ultrawide and layout.safe_inset_left)
     core = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on)
     identity = (*core, "event", price) if price in (1, 2) else (*core, score, figures, price)
-    return PageRead(identity, facts, controls, provisional=provisional,
-                    prefer_full_ocr=bool(full))
+    return PageRead(identity, facts, controls, provisional=provisional, prefer_full_ocr=bool(full))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:
     """Shared car-detail launch screen used by both multiplayer and daily event modes."""
     car = partial(detail, root=root, read_line=read_line, read_part=read_part)
-    return PagePack(
-        "car_detail",
-        (PageSpec("detail", car, covers=frozenset({"menu"})),),
-        "Single-car detail page with verified fuel, TouchDrive, and Start button",
-    )
+    return PagePack("car_detail", (PageSpec("detail", car, covers=frozenset({"menu"})),),
+                    "Single-car detail page with verified fuel, TouchDrive, and Start button")
 
 
 def build_multiplayer_page_pack(root: Path | None = None) -> PagePack:

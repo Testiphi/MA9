@@ -214,7 +214,8 @@ def choose(run):
     if picked.choice is Choice.READY:
         return Go("launch")
     if picked.choice is Choice.EMPTY:
-        return Finish("empty", dict(picked.facts, reason=picked.reason, lobby=dict(run.memo.lobby)))
+        dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
+        return Finish("empty", dict(picked.facts, reason=picked.reason, lobby=dict(memo.lobby), retry_dry=dry))
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
@@ -513,15 +514,16 @@ BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS, Effect.BACK})
 _POST_RACE = ("standings", "rewards", "triple_offer", "offer")
+_INTRO = ("lobby", "series")
 
 STATES = {s.name: s for s in (
-    resume_trial(make_navigate_state(
-        "approach", F({"lobby", "series"}), on_target=at_introduction,
+    replace(resume_trial(make_navigate_state("approach", F(_INTRO), on_target=at_introduction,
         extra_on=dict(RESULTS, hub=at_hub, lobby=at_introduction, series=at_introduction),
-        pages=(*MENUS, "menu"), waits=F({"reveal", "matching", "loading", "race"}),
-        exits=F({"lobby"}), extra_effects=SETTLE_EFFECTS, budget=Budget(150, inputs=20),
-    )),
-    State("lobby", frames=1, poll=.20, single_frame_transition=True,
+        pages=(*MENUS, "menu"), waits=F({"reveal", "matching", "loading", "race"}), exits=F({"lobby"}),
+        extra_effects=SETTLE_EFFECTS,
+    )), probe_pages=("hub",), next_probes={"hub": _INTRO, "garage": _INTRO}),
+    State("lobby", frames=1, poll=.20, single_frame_transition=True, probe_pages=_INTRO,
+          next_probes={"lobby": ("lobby", "garage"), "detail": ("garage",)},
           on=dict(lobby=at_lobby, series=at_lobby, garage=at_lobby,
                   detail=press("返回", Effect.BACK), menu=at_lobby_menu, home=at_lobby_menu),
           exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
