@@ -140,7 +140,7 @@ class OverlayConfigStorePolicyTest {
     fun eachMultiplayerSeriesSurvivesBusinessQueueFiltering() {
         val cards = OverlayConfigStore.ALL_TASK_SLOTS.filter { it.runtimeTaskId == "multiplayer" }
         assertEquals(listOf("mp_classic", "mp_trial", "mp_weekend"), cards.map { it.taskId })
-        assertEquals(listOf("多人上", "多人中", "周末联赛"), cards.map { it.title })
+        assertEquals(listOf("多人上", "多人中", "周末对决"), cards.map { it.title })
         assertTrue(cards.all { it.category == "多人" && it.unlocked })
         for (series in cards.map { it.taskId }) {
             val store = OverlayConfigStore(InMemorySharedPreferences())

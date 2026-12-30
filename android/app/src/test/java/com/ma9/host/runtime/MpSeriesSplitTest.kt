@@ -63,6 +63,17 @@ class MpSeriesSplitTest {
         assertEquals(6, weekendP.getJSONArray("car_order").length())
     }
 
+    @Test fun weekendAliasesUseTheNativeTitleAndKeepCustomNames() {
+        assertEquals("周末对决", OverlayConfigStore.RACE_OPTIONS.getValue("multiplayer").events["weekend"])
+        fun restore(name: String) = OverlayConfigStore.deserializeQueue(
+            """[{"task_id":"multiplayer","display_name":"$name","params":{"event":"weekend"}}]"""
+        ).single().displayName
+        for (name in listOf("周末联赛", "多人下", "多人右", "周末对决")) {
+            assertEquals("周末对决", restore(name))
+        }
+        assertEquals("我的周末车队", restore("我的周末车队"))
+    }
+
     @Test fun legacyLowerMigratesOnceAndPresetKeepsOneWeekendSlot() {
         val prefs = InMemorySharedPreferences(mapOf(
             "queue_mp_lower" to true, "queue_mp_weekend" to false,
@@ -89,7 +100,7 @@ class MpSeriesSplitTest {
         assertEquals("multiplayer:weekend", saved.taskInstanceId)
         assertEquals("weekend", saved.params.getString("event"))
         assertEquals(5, saved.params.getInt("rounds"))
-        assertEquals("周末联赛", saved.displayName)
+        assertEquals("周末对决", saved.displayName)
         val both = OverlayConfigStore.deserializeQueue("""[
             {"task_id":"multiplayer","task_instance_id":"multiplayer:lower","params":{"event":"trial"}},
             {"task_id":"multiplayer","params":{"event":"weekend","rounds":1}}]""")

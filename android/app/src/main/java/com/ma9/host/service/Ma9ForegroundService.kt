@@ -192,7 +192,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val event = when (params?.optString("event")) {
                         "classic" -> "多人上"
                         "trial" -> "多人中"
-                        "weekend" -> "周末联赛"
+                        "weekend" -> OverlayConfigStore.WEEKEND_TITLE
                         else -> "多人游戏"
                     }
                     event + when (mode) {
