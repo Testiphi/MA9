@@ -13,13 +13,6 @@ from .task_options import attachment
 KINDS = {"blueprint":"图纸", "decal":"车贴"}
 MAX_REWARD_CHOICES = 96
 
-# Live dynamic-reward cards that omit a catalog edition suffix on their printed face.
-# Keyed by (_key(maker), _key(model)) -> _key(canonical catalog title) to prevent fuzzy collisions
-# (e.g. 34,000 decal #10 prints "TECHRULES" + "AT96" for A-class Track Version, never S-class Dragon Boat).
-_CARD_SHORT_ALIASES: dict[tuple[str, str], str] = {
-    ("TECHRULES", "AT96"): "TECHRULESAT96TRACKVERSION",
-}
-
 
 def _check_car_id(value):
     if not isinstance(value, str) or not re.fullmatch("car_[0-9a-f]{16}", value):
@@ -96,6 +89,29 @@ def _key(title):
     return "".join(c for c in text if c.isalnum())
 
 
+# Exact maker/model pairs only. The 34,000 decal #1 prints TECHRULES + AT96
+# for the A-class Track Version, never the S-class Dragon Boat Edition.
+_CARD_SHORT_ALIASES = {
+    (_key(maker), _key(model)): _key(title)
+    for maker, model, title in (
+        ("Techrules", "AT96", "Techrules AT96 Track Version"),
+        ("Aston Martin", "Valhalla", "Aston Martin Valhalla Concept Car"),
+        ("Formula E", "Gen 2", "Formula E Gen 2 Asphalt Edition"),
+        ("Mercedes-AMG", "GT Black Series", "Mercedes-Benz Mercedes-AMG GT Black Series"),
+        ("Mercedes-Benz", "GT Black Series", "Mercedes-Benz Mercedes-AMG GT Black Series"),
+        ("Porsche", "911 50 Years Design", "Porsche 911 50 Years Porsche Design"),
+        ("Donkervoort", "D8 GTO", "Donkervoort D8 GTO Individual Series"),
+        ("DS", "E-Tense Performance", "DS Automobiles DS E-Tense Performance"),
+        ("Dodge", "Charger SRT Hellcat Redeye", "Dodge Charger SRT Hellcat Redeye Widebody"),
+        ("Lamborghini", "Reventón", "Lamborghini Reventon Roadster"),
+        ("Lexus", "Electrified Sport", "Lexus Electrified Sport Concept"),
+        ("Nissan", "GT-R Neon", "Nissan GT-R Neon Edition"),
+        ("Formula E", "Gen 3 EVO", "Formula E Gen 3 EVO Championship Edition"),
+        ("Pininfarina", "Battista", "Automobili Pininfarina Battista"),
+    )
+}
+
+
 @lru_cache(maxsize=4)
 def _titles(root):
     doc = json.loads((Path(root)/"data/generated/vehicle_catalog.json").read_bytes())
@@ -111,9 +127,10 @@ def verified_model(maker, model, storage):
     if re.search("[A-Z0-9]{2}", model.upper()) and model.isascii():
         return model
     root = getattr(storage, "bundle_root", None)
-    if not root or not _key(maker) or not _key(model):
+    make, label = _key(maker), _key(model)
+    if not root or not make or not label:
         return ""
-    full = _key(maker) + _key(model)
+    full = _CARD_SHORT_ALIASES.get((make, label), make + label)
     return model if sum(name == full for name in _titles(Path(root)).values()) == 1 else ""
 
 

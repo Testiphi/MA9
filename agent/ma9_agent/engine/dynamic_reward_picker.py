@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..mp_control import touch_swipe
-from ..mp_dynamic_reward import _captions, _static_labels, _trade_number
+from ..mp_dynamic_reward import _captions, _static_labels, _trade_number, cache_visible_rewards
 from ..mp_reward_options import CatalogPicker
 from ..mp_reward_strip import Card, Carousel, measure_strip, quantity_proof, reward_kind, signature
 from ..viewport import capture_overlay
@@ -128,6 +128,10 @@ def _step(state, port, host, now, root):
         return state.retry()
     state.last_seq = obs.seq
     strip, cards = _visible(obs, root)
+    if cards:
+        cache_visible_rewards(obs.frame, strip, cards, host or port, state.picker)
+    if not state.picker.choices:
+        return state.default()
     if strip is None:
         return state.retry()
     best = _best(cards, state.picker)
@@ -164,12 +168,10 @@ def claim_dynamic_reward(run, now):
             picker = getattr(port, "reward_picker", None)
             if picker is None:
                 choices = (getattr(port, "selection_options", None) or {}).get("reward_choices")
-                if not choices or root is None:
+                if root is None:
                     return Press("选择", Effect.CONTINUE)
                 picker = CatalogPicker(root, choices, strict=False)
             state = memo._dynamic_reward_state = _State(picker)
-            if not picker.choices:
-                return state.default()
         return _step(state, port, host, now, root)
     except Stopped:
         raise
