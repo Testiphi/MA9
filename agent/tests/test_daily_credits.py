@@ -144,6 +144,84 @@ class CreditScreenTests(unittest.TestCase):
             self.assertIsNone(run(data))
 
 
+class CreditFallbackTests(unittest.TestCase):
+    def roster(self, ratings, fuels, *, cursor=None, shifted=0):
+        frame, rows = blank(), []
+        cars = []
+        for i, (rating, fuel) in enumerate(zip(ratings, fuels)):
+            dx, dy = (i//2)*475-shifted, (i%2)*243
+            if dx < -90:
+                continue
+            name = f"VEHICLE{i}"
+            cars.append({"title": name, "class": "S"})
+            rows += [word(str(rating), 167+dx, 243+dy), word(name, 465+dx, 345+dy)]
+            if fuel is not None:
+                rows.append(word(f"{fuel}/3", 145+dx, 399+dy))
+                frame[389+dy:414+dy, 106+dx:168+dx] = (20, 220, 180) if fuel else (65, 15, 210)
+        with patch("ma9_agent.car_slots.daily_head", return_value=True):
+            return screen.highest_owned(frame, rows, cars, lambda roi: rows, goals(), cursor=cursor, shifted=shifted)
+
+    def test_fallback_uses_current_score_and_highest_attainable_tier(self):
+        for top, second in ((5300, 4700), (4600, 4400)):
+            leader = self.roster([top, second], [0, 2])
+            self.assertEqual((leader.name, leader.rating, leader.point), ("VEHICLE1", second, (236, 557)))
+            dry = self.roster([top, second-1], [0, 2])
+            self.assertTrue(dry.done)
+            self.assertEqual((dry.threshold, dry.grade), (second, "S"))
+        leader = self.roster([5000, 4900, 4800, 4600], [0, 0, 1, 1])
+        self.assertEqual(leader.point, (711, 314))
+        self.assertIsNone(self.roster([5300, 4800], [None, 1]))
+        self.assertTrue(self.roster([5300, 4800], [0, 0]).done)
+
+    def test_next_column_keeps_original_reward_threshold(self):
+        dry = self.roster([5120, 5000, 4850, 4800], [0]*4)
+        self.assertFalse(dry.done)
+        self.assertEqual(dry.next_column, 2)
+        for fifth in (4700, 4699):
+            result = self.roster([5120, 5000, 4850, 4800, fifth, 4600], [0]*4+[2, 3], cursor=dry, shifted=510)
+            if fifth == 4700:
+                self.assertEqual((result.name, result.point), ("VEHICLE4", (676, 314)))
+            else:
+                self.assertTrue(result.done)
+
+    def test_dry_roster_returns_to_hub_without_start_or_marker(self):
+        dry = self.roster([5200, 4700, 4600, 4200], [0, 0, 3, 3])
+        self.assertTrue(dry.done)
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            run = credits.DailyCredits.__new__(credits.DailyCredits)
+            run.root, run.log, run.marker = root, root, root/"attempt.json"
+            run.day, run.session, run.racing = credits.game_day(), "credits-test", True
+            run.args = SimpleNamespace(mode="race", evidence=False)
+            run.refill, run.start_entry, run.receipts = Mock(pending=lambda: []), None, []
+            run.empty_record, run.best_time, run.skip_reason = True, None, ""
+            run.frame, run.rows, run.vehicles = blank(), [], []
+            hub = Hub("金币争夺战:神山垭口", 1, 10, (500, 10000), goals())
+            run.stable_hub, run.car_list = Mock(return_value=hub), Mock(return_value=True)
+            actions = Mock()
+            for name in ("read", "navigate", "change_sort", "open_garage", "safe", "record",
+                         "restore_list", "back_to_hub", "tap", "race_once"):
+                setattr(run, name, getattr(actions, name))
+            with patch.object(credits, "DailyCredits", return_value=run), patch.object(
+                    credits, "read_balances", return_value=hub.balance), patch.object(
+                    screen, "highest_owned", return_value=dry), patch.object(credits.time, "time", return_value=1000):
+                ok, message = credits.run_android_daily_credits(None, root, root)
+            self.assertTrue(ok, message)
+            self.assertIn("回油", message)
+            calls = [c[0] for c in actions.mock_calls if c[0] in ("restore_list", "back_to_hub", "tap", "race_once")]
+            self.assertEqual(calls, ["restore_list", "back_to_hub"])
+            self.assertFalse(run.marker.exists())
+            self.assertIsNone(run.ledger.last(credits.JOB))
+            report = json.loads((root/"report.json").read_bytes())
+            self.assertEqual(report["status"], "skipped")
+            self.assertEqual(report["skip_reason"], "no_fuel")
+            self.assertEqual(report["status_code"], "selection_failed:no_playable_car_found")
+            self.assertEqual(report["next_fuel_ready_at"], 8200)
+            self.assertIs(report["fuel_exhausted"], True)
+            for key in ("starts_sent", "rounds_settled", "completed_runs"):
+                self.assertEqual(report[key], 0)
+
+
 class CreditStartTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

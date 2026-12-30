@@ -177,20 +177,65 @@ class Leader:
     rating: int
     second: int
     point: tuple[int, int]
+    threshold: int | None = None
 
 
-def highest_owned(frame, rows, catalog, reread):
-    """A descending list must begin at the verified head and actually be descending.
+@dataclass(frozen=True)
+class EmptyRoster:
+    threshold: int
+    last_rating: int
+    grade: str | None
+    next_column: int
+    point: tuple[int, int]
+    done: bool = False
 
-    A missing fuel badge on the first car never promotes a weaker car. Local
-    reads can repair a missing number but cannot override a different value.
-    """
+
+def _owned_slot(frame, rows, catalog, local, area, evidence, dx, dy):
+    """Return a verified playable or empty slot. An unreadable badge proves neither."""
     from . import daily_event_screen as screen
-    from .car_slots import daily_head
-    from .vehicle_screen import current_score
+    from .engine.car_picker.card_reader import _read_card_fuel
     from .screen_evidence import compact
 
-    if not daily_head(frame):
+    def bounds(left, top, right, bottom):
+        return area(left+dx, top+dy, right+dx, bottom+dy)
+
+    if any(re.search(r"解锁|购买|升星|补油|免费试驾|规定车辆|不可用|尚未拥有|钥匙|广告", w.text)
+           for w in evidence.region(bounds(94, 193, 560, 427), 0)):
+        return None
+    plate = bounds(421, 319, 552, 375)
+    wide = bounds(408, 319, 558, 377)
+
+    def exact(words):
+        names = sorted((t for t in Evidence.for_frame(words, frame).region(wide, .78)
+                        if re.search(r"[A-Za-z0-9]", t.text)), key=lambda t: (t.y, t.x))
+        return screen.identify("".join(compact(t.text) for t in names), catalog)
+
+    near, known = exact(local(plate)), exact(rows)
+    if not near or (known and known != near):
+        return None
+    x, y, right, bottom = bounds(96, 195, 556, 422)
+    point = x+140, y+119
+    card = screen.candidate(frame, rows, near, False, catalog)
+    if card:
+        if card.trial or abs(card.x-point[0]) > 5 or abs(card.y-point[1]) > 3:
+            return None
+        return near, (card.x, card.y), True
+
+    def number(roi):
+        x, y, width, height = roi
+        return "".join(compact(w["text"]) for w in local((x, y, x+width, y+height)))
+
+    pair, conflict = _read_card_fuel(evidence, frame, (x, y, right-x, bottom-y), number)
+    if not conflict and pair and pair[0] == 0:
+        return near, point, False
+
+
+def highest_owned(frame, rows, catalog, reread, goals=(), *, cursor=None, shifted=0):
+    """Walk verified descending columns only as far as the best attainable reward."""
+    from .car_slots import daily_head
+    from .vehicle_screen import current_score
+
+    if cursor is None and not daily_head(frame):
         return None
     layout = layout_of_frame(frame)
     evidence = Evidence.for_frame(rows, frame)
@@ -213,35 +258,52 @@ def highest_owned(frame, rows, catalog, reread):
         result = Evidence.for_frame(local(rect), frame).value(rect, current_score, .86)
         return result if not digits or result in digits else None
 
-    best, second = score(115, 226), score(115, 469)
-    if not best or not second or best < second:
+    column = cursor.next_column if cursor else 0
+    dx = column*475 - shifted
+    if layout.x_to_canvas(94+dx, "left") < layout.active_left:
         return None
-    for top in (226, 469):
-        other = score(590, top)
-        if other and other > second:
+    if layout.x_to_canvas(560+dx, "left") > layout.active_right:
+        return cursor
+    if cursor:
+        threshold, last, grade = cursor.threshold, cursor.last_rating, cursor.grade
+        second = None
+    else:
+        best, second = score(115, 226), score(115, 469)
+        if not best or not second or best < second:
             return None
-    # Titles are often split into brand and model. Bind the two lines in
-    # display order, never by OCR iteration order.
-    plate = area(421, 319, 552, 375)
-    wide = area(408, 319, 558, 377)
-
-    def exact(words):
-        names = sorted((t for t in Evidence.for_frame(words, frame).region(wide, .78)
-                        if re.search(r"[A-Za-z0-9]", t.text)), key=lambda t: (t.y, t.x))
-        return screen.identify("".join(compact(t.text) for t in names), catalog)
-
-    near = exact(local(plate))
-    known = exact(rows)
-    if not near or (known and known != near):
-        return None
-    card = screen.candidate(frame, rows, near, False, catalog)
-    if not card or card.trial or abs(card.x-layout.x_to_canvas(236, "left")) > 5 or abs(
-            card.y-layout.y_to_canvas(314, "center")) > 3:
-        return None
-    if any(re.search(r"解锁|购买|升星|补油|免费试驾|规定车辆|不可用|尚未拥有|钥匙|广告", w.text)
-           for w in evidence.region(area(94, 193, 560, 427), 0)):
-        return None
-    return Leader(near, best, second, (card.x, card.y))
+        for top in (226, 469):
+            other = score(590, top)
+            if other and other > second:
+                return None
+        threshold = next((g.rating for g in goals if g.rating <= best), best)
+        last, grade = best, None
+    while layout.x_to_canvas(560+dx, "left") <= layout.active_right:
+        for dy in (0, 243):
+            rating = score(115+dx, 226+dy) if column else (second if dy else best)
+            if not rating and cursor:
+                # A blank list tail needs both absent labels and a dark, empty card area.
+                rect = area(94+dx, 193+dy, 560+dx, 427+dy)
+                x, y, right, bottom = rect
+                patch = frame[y:bottom, x:right]
+                if patch.size and not any(evidence.region(rect, 0)) and (patch.max(axis=2) < 105).mean() > .98:
+                    return replace(cursor, done=True)
+            if not rating or rating > last:
+                return None
+            if rating < threshold:
+                return replace(cursor, done=True)
+            slot = _owned_slot(frame, rows, catalog, local, area, evidence, dx, dy)
+            if not slot:
+                return None
+            name, point, fueled = slot
+            if fueled:
+                return Leader(name, rating, second or rating, point, threshold if goals else None)
+            if cursor is None:
+                grade = next((v.get("class") for v in catalog if v["title"] == name), None)
+            last = rating
+            cursor = EmptyRoster(threshold, last, grade, column+1, point)
+        column += 1
+        dx += 475
+    return cursor
 
 
 def credit_title(frame, rows, *, gallery=False):

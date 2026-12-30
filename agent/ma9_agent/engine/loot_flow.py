@@ -443,7 +443,20 @@ def _loot_offer(run, now):
 _LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
-_AFTER_HUB = ("loot_garage", "loot_hub")
+_LOOT_PAGES = ("loot_hub", "daily_gallery", "loot_garage", "receipt", "reveal", "home")
+_LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub")
+
+
+def solo_transitions(hub, garage):
+    # The ROI planner drops lower priorities before cropping any guard.
+    back = (hub, "receipt", "reveal", "home", "daily_gallery", garage)
+    return {"home": ("daily_gallery", hub), "daily_gallery": (hub, "daily_gallery"),
+            hub: (garage, hub), "solo_result": ("rewards", "triple_offer", "offer", *back),
+            "rewards": ("triple_offer", "offer", *back), "offer": back, "triple_offer": back,
+            "receipt": back, "reveal": back}
+
+
+_LOOT_NEXT = solo_transitions("loot_hub", "loot_garage")
 
 
 def _loot_approach() -> State:
@@ -472,7 +485,7 @@ def _loot_approach() -> State:
 
     handlers = dict(state.on, menu=at_loot_approach_menu(state.on["menu"]))
     return replace(state, on={key: guarded(fn) for key, fn in handlers.items()}, frames=1,
-                   single_frame_transition=True, probe_pages=("loot_hub",), next_probes={"loot_hub": _AFTER_HUB})
+                   single_frame_transition=True, probe_pages=_LOOT_PAGES, next_probes=_LOOT_NEXT)
 
 
 LOOT_STATES = {
@@ -480,7 +493,7 @@ LOOT_STATES = {
         gallery_approach(_loot_approach(), _TARGETS),
         State("gallery_seek", run=gallery_search(seek_gallery, _TARGETS), exits=F({"approach"})),
         State(
-            "entry_wait", frames=1, poll=.20, single_frame_transition=True, probe_pages=("loot_hub",),
+            "entry_wait", frames=1, poll=.20, single_frame_transition=True, probe_pages=_LOOT_PAGES,
             on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub, reveal=at_loot_reveal, receipt=at_hub_receipt),
             waits=F({"menu"}), exits=F({"hub", "approach"}), effects=F({Effect.CONTINUE}),
             budget=Budget(45), exhausted=Fail(Fault.HOST, "loot_entry_unconfirmed"),
@@ -491,34 +504,21 @@ LOOT_STATES = {
                     receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu, home=at_hub_menu),
             exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(90, inputs=12), exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
-            probe_pages=("loot_hub",), next_probes={"loot_hub": _AFTER_HUB},
+            probe_pages=_LOOT_PAGES, next_probes=_LOOT_NEXT,
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),
-        State(
-            "launch", on=dict(detail=at_loot_detail), exits=F({"drive"}),
-            effects=F({Effect.START_RACE, Effect.BACK}),
-            budget=Budget(25, inputs=1),
-            exhausted=Fail(Fault.HOST, "start_not_ready"),
-        ),
+        State("launch", on=dict(detail=at_loot_detail), exits=F({"drive"}),
+              effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
+              exhausted=Fail(Fault.HOST, "start_not_ready")),
         State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
         State(
-            "settle",
-            on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
-            exits=F({"reconcile"}),
-            effects=SETTLE_EFFECTS,
+            "settle", on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
+            exits=F({"reconcile"}), effects=SETTLE_EFFECTS, exhausted=Go("reconcile"),
             frames=1, poll=.20, single_frame_transition=True, budget=Budget(240, inputs=16),
-            exhausted=Go("reconcile"),
-            probe_pages=("solo_result", "rewards", "triple_offer", "offer", "loot_hub"),
-            next_probes={
-                "solo_result": ("rewards", "triple_offer", "offer", "loot_hub"),
-                "rewards": ("triple_offer", "offer", "loot_hub"),
-                "triple_offer": ("loot_hub",),
-                "offer": ("loot_hub",),
-                "receipt": ("loot_hub",),
-            },
+            probe_pages=_LOOT_SETTLE, next_probes=_LOOT_NEXT,
         ),
         State(
-            "reconcile",
+            "reconcile", probe_pages=_LOOT_SETTLE,
             on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
                     **{p: go("settle") for p in _LOOT_RESULTS}, **{p: returned for p in _LOOT_RETURN_MENUS}),
             exits=F({"drive", "settle"}), budget=Budget(120), frames=4,

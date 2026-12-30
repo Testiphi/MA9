@@ -48,6 +48,55 @@ from . import event_runtime as events
 from .mp_flow import Drive
 from .recovery import game_day
 
+
+def advance_credit_roster(run, balance, read_balances):
+    """Only move from a verified dry column, retaining a measurable overlap."""
+    from ..car_slots import displacement, stationary
+    from ..garage_reset import verify_list_risk
+    from ..viewport import snapshot_canvas
+
+    verify_list_risk(run)
+    before = snapshot_canvas(run.frame)
+    run.swipe(run._pt((957, 344), "center", "center"), run._pt((414, 344), "center", "center"))
+    run.safe()
+    verify_list_risk(run)
+    if not run.car_list() or read_balances(run.frame, run.rows) != balance:
+        raise RuntimeError("金币赛翻页后列表或余额变化")
+    delta = displacement(before, run.frame)
+    if delta == 0 and stationary(before, run.frame):
+        return 0
+    if not delta or delta < 35:
+        raise RuntimeError("金币赛翻页位移不明，不降档")
+    return delta
+
+
+def empty_pool_result(picked, policy, memory, event_key):
+    """Estimate one unit only for cars that would qualify with fuel restored."""
+    from .car_picker.column_memory import _MINUTES
+
+    if picked.status is not PickerStatus.EMPTY or not picked.summary or picked.reason not in ("", "no_car_with_fuel"):
+        return picked
+    now = int(time.time())
+    rows = memory.events.get(event_key, ())
+    eligible = replace(policy, drained_ids=frozenset())
+    times = []
+    for car in picked.summary.candidates_seen:
+        if (car.reason not in ("no_fuel", "empty", "fuel_temporarily_skipped", "")
+                or car.fuel != 0 and car.reason != "fuel_temporarily_skipped"
+                or policy.slot_order and car.slot not in policy.slot_order
+                or not eligible.is_eligible(replace(car, playable=True, fuel=1))):
+            continue
+        keys = candidate_keys(car)
+        row = next((r for r in rows if not r["fuel_remaining"] and keys.intersection(r["car_keys"])), {})
+        grade = row.get("grade") or car.tier
+        delay = 60 * _MINUTES.get(grade, 5)
+        ready = int(row.get("updated_at", now)) + delay
+        times.append(ready if now < ready <= now + delay else now + delay)
+    if not times:
+        return replace(picked, reason="no_eligible_car")
+    return replace(picked, facts=dict(picked.facts, next_fuel_ready_at=min(times)))
+
+
 if TYPE_CHECKING:
     from .host import Host
 
@@ -240,6 +289,7 @@ class LootHost:
         if run.memo.garage_arrival is None or run.memo.garage_arrival.page != "loot_garage":
             self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)
+        picked = empty_pool_result(picked, policy, self._column_memory, "daily.loot")
         self._last_car_facts = dict(picked.facts)
         if picked.status is PickerStatus.READY:
             if not slot_order and not picker.at_bound:

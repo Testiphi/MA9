@@ -92,6 +92,10 @@ def gallery_approach(state, targets):
                 target = targets.intersection(now.read.controls)
                 if target:
                     recovery.stalls = 0
+                    port = memo.port
+                    sweep = getattr(port, "_sweep", None)
+                    if isinstance(sweep, GallerySweep) and getattr(port, "host", None):
+                        sweep.observe(port.host, now, port if hasattr(port, "cup_grade") else None)
                 escape = recovery.leaving or not target and (recovery.stalls >= 3 or recovery.poster_moves >= 16)
                 poster = now.risk.level == Risk.OFFER and not target
                 if (escape or poster) and (getattr(run, "launched", False) or getattr(run, "permit", None)):
@@ -138,7 +142,9 @@ def gallery_search(search, targets):
         facts = getattr(seen, "facts", None) or {}
         if "blue_tokens" in facts or "coins" in facts:
             host.gateway.purse.read(facts)
-        sweep.direction, sweep.directed = 1, True
+        sweep.observe(host, seen, port if hasattr(port, "cup_grade") else None)
+        if not sweep.edges and not sweep.directed:
+            sweep.direction = 1
         sweep.pending_art = None
         moved = sweep.scroll(host, seen, 480, poster=True)
         if sweep.blocked and sweep.blocked != "gallery_uncertain":
@@ -153,7 +159,13 @@ def _kind(text):
     for grade in GRADES:
         if grade+"级杯" in text:
             return grade
-    if "车辆战利品" in text:
+    if "金币争夺战" in text or "金币赛" in text:
+        return "credits"
+    if "热带天堂" in text:
+        return "tropical"
+    if "促销" in text or "限时特惠" in text:
+        return "poster"
+    if "战利品" in text:
         return "loot"
     if "寻车" in text:
         return "hunt"
@@ -213,14 +225,33 @@ class GalleryOrder:
         group, offset = origin or (object(), 0)
         self.positions.update({k: (group, offset+x) for k, x in unique.items()})
         width = seen.obs.frame.shape[1]
-        for target in targets:
-            if target in marks:
-                return (group, offset), 0
-            if target in self.positions and self.positions[target][0] is group:
-                x = self.positions[target][1] - offset
-                if x < 0 or x > width:
-                    return (group, offset), 1 if x > width else -1
-        return (group, offset), 0
+        if marks.keys() & set(targets):
+            return (group, offset), 0
+
+        def nearest(keys):
+            xs = [pos-offset for k, (g, pos) in self.positions.items() if g is group and k in keys]
+            if xs:
+                x = min(xs, key=lambda x: abs(x-width/2))
+                return -1 if x < 0 else 1 if x > width else 0
+
+        hint = nearest(targets)
+        if hint is not None:
+            return (group, offset), hint
+        left = {"loot", "condition"}
+        right = {"D", "C", "B", "A", "S", "cups", "credits", "tropical", "hunt"}
+        neighbours = left if left.intersection(targets) else right
+        hint = nearest(neighbours)
+        if not hint:
+            visible = set(marks) | {_kind(seen.obs.text)}
+            if seen.facts.get("cup_cards"):
+                visible.add("cups")
+            if "poster" in visible and min(marks.get("poster", [0])) < width/2:
+                hint = 1
+            elif neighbours is left and visible & right:
+                hint = -1
+            elif neighbours is right and visible & left:
+                hint = 1
+        return (group, offset), hint or 0
 
 
 def gallery_blocked(seen):
@@ -268,6 +299,22 @@ def _gallery_strip(frame: np.ndarray) -> np.ndarray | None:
     x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
     patch = frame[max(0, y0):min(frame.shape[0], y1), max(0, x0):min(frame.shape[1], x1)]
     return patch.copy() if patch.size else None
+
+
+def _same_cards(before, after):
+    """Confirm a wall through animated highlights only with stationary, textured card faces."""
+    from ..daily_event_screen import timed_centers
+    xs, ys = sorted(timed_centers(before)), sorted(timed_centers(after))
+    if len(xs) < 2 or len(xs) != len(ys):
+        return False
+    y = round(layout_of_frame(before).y_to_canvas(575, "bottom"))
+    for a, b in zip(xs, ys):
+        if abs(a-b) > 3 or min(a, b) < 48 or max(a, b)+48 > before.shape[1]:
+            return False
+        old, new = before[y-30:y+30, a-48:a+48], after[y-30:y+30, b-48:b+48]
+        if old.std(axis=(0, 1)).max() < 12 or cv2.absdiff(old, new).mean() >= 9:
+            return False
+    return True
 
 
 def _risk_band(seen) -> str:
@@ -326,7 +373,7 @@ class GallerySweep:
             space = vars(host)
         order = space.setdefault("_gallery_order", GalleryOrder())
         self.origin, hint = order.locate(seen, self.origin, self.targets)
-        if hint and not self.cup_search and not self.directed and not self.edges:
+        if hint and not self.directed and not self.edges:
             self.direction = hint
             self.directed = True
 
@@ -481,7 +528,9 @@ class GallerySweep:
             seen = host.gateway.look(force_full=True)
             if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
                 host.gateway.purse.read(seen.facts)
-        self.observe(host, seen)
+        # Direct drags keep the caller's bearing. Automatic searches locate before moving.
+        if stop_at or self.cup_search:
+            self.observe(host, seen)
         if seen.facts.get("guide") or (stop_at and stop_at(seen)):
             return True  # Hand the control back to the chart for independent confirmation.
         frame = seen.obs.frame
@@ -536,11 +585,12 @@ class GallerySweep:
                 width = before.shape[1] - abs(shift)
                 left, right = max(shift, 0), max(-shift, 0)
                 before, after = before[:, left:left+width], after[:, right:right+width]
-            if cv2.absdiff(before, after).mean() < (8 if stationary else 2.2):
-                if poster:
-                    return False
+            if cv2.absdiff(before, after).mean() < (8 if stationary else 2.2) or (
+                    comparable and (stationary or shift is None) and _same_cards(seen.obs.frame, frame)):
                 self.direction *= -1
                 self.edges += 1
+                if poster:
+                    return False
                 if self.edges >= 2:
                     self.complete = not self.unconfirmed
                     self.edges = 0
