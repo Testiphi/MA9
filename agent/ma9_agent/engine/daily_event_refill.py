@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from ..daily_event_screen import image_folder
 from .car_picker import PickerStatus, candidate_keys, canonical_car_key
 from .chart import Fail, Finish, Go, Run, Wait
+from .cups_rotation import ALL_CUP_GRADES
 from .evidence import Car, Observation, Risk, Sighting
 from .gateway import Stopped
 from .pass_free_refill import (MAX_FREE_TICKETS_PER_TASK, enabled, inspect_wallet, pure_button,
@@ -36,6 +37,26 @@ class RefillRequest:
     allow_pass_free_refill: bool = False
 
 
+def matches_daily_scope(service: EventRefiller, event_arg: str | None) -> bool:
+    """The route alias never changes the task grant or the event reported by its budget."""
+    from ..event_refill import EventRefiller
+
+    if not isinstance(service, EventRefiller):
+        return False
+    if event_arg == "cups":
+        return (service._budget.event == "cups_all"
+                and service.scope[:2] in (("daily_events", "cups_all"), ("daily_events", "cups")))
+    return service._budget.event == event_arg and service.scope[:2] == ("daily_events", event_arg)
+
+
+def _authorized(service: EventRefiller, route: str | None, event: str, identity: str) -> bool:
+    if not matches_daily_scope(service, route):
+        return False
+    if route == "cups":
+        return event in ALL_CUP_GRADES and identity == event
+    return event == route and event in (*ALL_CUP_GRADES, "hunt", "hunt_rank", "condition")
+
+
 def prepare_if_allowed(run: Run, now: Sighting, event: str, identity: str | None) -> bool:
     """A low meter permits checking the car, never a purchase or a race start."""
     memo = run.memo
@@ -43,16 +64,14 @@ def prepare_if_allowed(run: Run, now: Sighting, event: str, identity: str | None
     if (memo.preview or memo.refill_attempted or not callable(getattr(ref, "refill", None))
             or run.launched or run.race is not None or run.permit is not None
             or not isinstance(identity, str) or not identity.strip()
-            or event not in (*"DCBAS", "hunt", "hunt_rank", "condition") or event != getattr(memo.port, "event_arg", None)
+            or not _authorized(ref, getattr(memo.port, "event_arg", None), event, identity)
             or not now.complete or now.obs.ocr_reused or now.obs.reused_from is not None
             or now.read.provisional or now.risk.level > Risk.GLYPH):
         return False
     use_pass = enabled(memo.port)
     if use_pass:
-        from ..event_refill import EventRefiller
         inspect_wallet(run.purse, run.purse.known, now.obs.frame, now.obs.rows, now.facts)
-        if (not isinstance(ref, EventRefiller) or ref.scope[:2] != ("daily_events", event)
-                or ref.scope[3] != "free" or ref.report()["free_used"] >= MAX_FREE_TICKETS_PER_TASK
+        if (ref.scope[3] != "free" or ref.report()["free_used"] >= MAX_FREE_TICKETS_PER_TASK
                 or not task_policy(memo.port, allow_pass_free_refill=True).available() or run.purse.blue_dropped):
             return False
     cost, left = now.facts.get("ticket_cost"), now.facts.get("tickets")
@@ -157,13 +176,14 @@ def post_refill_guard(run: Run, now: Sighting) -> Fail | Wait | None:
 
 def _pass_refill(host, run, req, before, **callbacks):
     """Reuse the guarded ticket entry, durable free-only intent and independent return vote."""
-    from ..event_refill import EventRefiller, TicketRefillError, _Screen
+    from ..event_refill import TicketRefillError, _Screen
     from ..event_ticket_panel import read_ticket_panel
 
     service = req.service
+    route = getattr(run.memo.port, "event_arg", req.event)
     policy = task_policy(run.memo.port, allow_pass_free_refill=req.allow_pass_free_refill)
-    if (not policy.available() or not isinstance(service, EventRefiller)
-            or service.scope[:2] != ("daily_events", req.event) or service.scope[3] != "free"
+    if (not policy.available() or not _authorized(service, route, req.event, req.identity)
+            or service.scope[3] != "free"
             or service.report()["free_used"] >= MAX_FREE_TICKETS_PER_TASK
             or not service._budget.can_use("free_full", None)):
         return None
@@ -228,7 +248,8 @@ def _invoke(host: Host, run: Run, req: RefillRequest, before: TicketHome) -> Tic
                 or run.day != game_day(run.clock.wall()) or run.elapsed >= 120
                 or enabled(run.memo.port) != req.allow_pass_free_refill
                 or run.memo.preview or run.memo.port.ticket_refiller is not req.service
-                or run.memo.event_identity != req.identity or run.memo.port.event_arg != req.event):
+                or run.memo.event_identity != req.identity
+                or not _authorized(req.service, run.memo.port.event_arg, req.event, req.identity)):
             raise TicketRefillError("补票授权失效，已停止")
 
     def capture():

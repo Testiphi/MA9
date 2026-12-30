@@ -176,10 +176,9 @@ class DailyEventHost:
             raise ValueError("state engine daily events never buy or refill tickets")
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
         if self.ticket_refiller is not None:
-            from ..event_refill import EventRefiller
+            from .daily_event_refill import matches_daily_scope
 
-            if (not isinstance(self.ticket_refiller, EventRefiller)
-                    or self.ticket_refiller.scope[:2] != ("daily_events", self.event_arg)):
+            if not matches_daily_scope(self.ticket_refiller, self.event_arg):
                 raise ValueError("补票授权与当前每日赛事不符")
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
