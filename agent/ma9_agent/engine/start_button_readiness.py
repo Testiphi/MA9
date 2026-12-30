@@ -52,7 +52,9 @@ def _lit_since(run, now):
         if (s.facts.get("start_lit") and s.facts.get("playable") and not s.read.provisional
                 and s.facts.get("price", "unknown") in (None, 0) and not s.facts.get("cost_unconfirmed")
                 and s.complete and not s.obs.ocr_reused and s.obs.reused_from is None):
-            return s.read.controls.get("发车")
+            button = s.read.controls.get("发车")
+            if button and start_lit(s.obs, button):
+                return button
     since, seq = now.obs.at, now.obs.seq
     for seen in engine.gateway.tracker.agreeing(lit, strict=True):
         if seen.obs.seq != seq or seen.obs.at < run.entered:
@@ -80,17 +82,11 @@ def stable_start(handler):
         if not now.facts.get("playable") or memo.selection is None:
             return handler(run, now)  # Identity and dry-car recovery must remain available.
         obs, button = now.obs, now.read.controls.get("发车")
-        # Symbolic screens declare availability by their named control. Pixel readers and
-        # explicit light sequences always have to supply their own brightness evidence.
-        symbolic = not hasattr(obs.frame, "dtype") and (obs.frame is None or getattr(obs.frame, "page", None) == now.page)
-        preview = symbolic and memo.preview and "start_lit" not in getattr(obs.frame, "facts", now.facts)
-        if (not button or not now.facts.get("start_lit", preview)
-                or now.facts.get("price", None if symbolic else "unknown") not in (None, 0)
+        if (not button or not now.facts.get("start_lit") or not start_lit(obs, button)
+                or now.facts.get("price", "unknown") not in (None, 0)
                 or now.facts.get("cost_unconfirmed") or now.read.provisional or now.risk.level != Risk.CLEAR
                 or not now.complete or obs.ocr_reused or obs.reused_from is not None):
             return Wait("start_not_lit")
-        if preview:
-            return handler(run, now)
         key = (now.key, run.arrived, run.entered, memo.selection.car)
         if (not prior or key != prior.key or obs.seq != prior.seq + 1 or not prior.button.same(button)):
             prior = LitWindow(_lit_since(run, now), obs.seq, key, button)

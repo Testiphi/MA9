@@ -7,11 +7,15 @@ import sys
 from tempfile import TemporaryDirectory
 from zlib import crc32
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ma9_agent.engine.evidence import Control, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Gateway, Observer
 from ma9_agent.engine.ledger import StartLedger
+from ma9_agent.engine.start_button_readiness import start_lit
+from ma9_agent.mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P
 
 EPOCH = 1_798_000_000.0  # 2026-12-23 12:26:40 in China.
 
@@ -59,8 +63,23 @@ def car(balance, *words, page="detail", buttons=(), **facts):
                                   playable=True), **facts), buttons, words)
 
 
+class DetailFrame(np.ndarray):
+    """Keep scripted metadata while providing actual button pixels for multiplayer."""
+    x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
+    start = x+w//2, y+h//2
+
+    def __new__(cls, screen):
+        frame = np.full(screen.shape, 60, np.uint8).view(cls)
+        frame.script = screen
+        frame.__dict__.update(vars(screen))
+        x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
+        frame[y:y+h, x:x+w] = (18, 250, 195) if screen.facts.get("start_lit", True) else (12, 165, 128)
+        return frame
+
+
 def differing(before, after):
     """Like the comparison of two pictures. Every other screen differs in a place of its own."""
+    before, after = getattr(before, "script", before), getattr(after, "script", after)
     if before is not after and replace(before, glow=after.glow) == after:
         return frozenset({(12, 0)}) if before.glow != after.glow else frozenset()
     place = crc32(repr(after).encode())
@@ -93,6 +112,10 @@ def spec(name, *, explains=(), unless=(), **options) -> PageSpec:
         for i, (label, key) in enumerate(b.split("#") if "#" in b else (b, b) for b in screen.buttons):
             controls[key] = Control(label, (100 + 10 * i, 100), navigates=key == "选车")
         facts = {**(dict(figures=FIGURES) if screen.facts.get("playable") else {}), **screen.facts}
+        if isinstance(screen, DetailFrame) and "发车" in controls:
+            controls["发车"] = replace(controls["发车"], point=screen.start)
+            facts.setdefault("price", 0)
+            facts["start_lit"] = start_lit(obs, controls["发车"])
         return PageRead(tuple(sorted(facts.items())), facts, controls,
                         tuple(r for r in obs.rows if r["text"] in explains and not {*unless} & {*screen.words}))
     return PageSpec(name, read, **options)
@@ -126,6 +149,8 @@ class Rig:
     def _capture(self):
         self.clock.now += .12
         self.shown = self.screen()
+        if isinstance(self.shown, Screen) and self.shown.page == "detail" and "开始#发车" in self.shown.buttons:
+            return DetailFrame(self.shown)
         return self.shown
 
     def _read(self, screen):
@@ -139,7 +164,8 @@ class Rig:
 
     def _press(self, x, y):
         # The point belongs to the frame the gateway just checked, not to whatever is shown now.
-        self.taps.append(self.shown.buttons[(x - 100) // 10])
+        index = self.shown.buttons.index("开始#发车") if (x, y) == DetailFrame.start else (x - 100) // 10
+        self.taps.append(self.shown.buttons[index])
         return self.tap(x, y)
 
     def journal(self, event, **fields):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 import time
@@ -26,11 +27,13 @@ from ma9_agent.mp_continuation import exclusive
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--adb", help="Path to adb.exe (auto-detected if omitted)")
-    p.add_argument("--address", default="127.0.0.1:16384")
+    p.add_argument("--address", default=os.getenv("MA9_ADB_ADDRESS"))
     p.add_argument("--mode", choices=["inspect", "race"], default="inspect")
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--keyword", default=None, help="Optional Chinese event title keyword (e.g. 冬至庆典)")
     args = p.parse_args()
+    if not (args.address or "").strip():
+        p.error("pass --address or set MA9_ADB_ADDRESS")
 
     ctrl = desktop_controller(args.adb, args.address)
     if not ctrl.post_connection().wait().succeeded:

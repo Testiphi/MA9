@@ -5,7 +5,7 @@ import re
 
 from .gauntlet_guard import compact, merged
 from .gauntlet_controls import credible, history_headers
-from .viewport import layout_of_frame
+from .viewport import action_layout, layout_of_frame
 
 _DEFENSE = ("未能提升", "已提升")
 _OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED|" + "|".join(_DEFENSE)
@@ -135,9 +135,11 @@ def winning_prefix(frame, index):
     """Read only fully won prefixes on the centred, numbered finish panel."""
     import cv2
     import numpy as np
-    if index not in (2, 3) or frame is None or frame.shape != (720, 1280, 3):
+    layout = action_layout(frame)
+    if index not in (2, 3) or not layout:
         return False
-    b, g, r = cv2.split(frame[625:685, 428:852])
+    x, y = layout.point_to_canvas((428, 625), "center", "bottom")
+    b, g, r = cv2.split(frame[y:y+60, x:x+424])
     ink = ((g > 200) & (r > 140) & (b < 105)).astype(np.uint8)
     mask = np.zeros((41, 41), np.uint8)
     cv2.fillConvexPoly(mask, np.array([[0,20],[20,0],[40,20],[20,40]]), 1)

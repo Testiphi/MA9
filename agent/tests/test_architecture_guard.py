@@ -54,7 +54,6 @@ ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = ROOT / "agent"
 MA9_PACKAGE_DIR = AGENT_DIR / "ma9_agent"
 ENGINE_DIR = MA9_PACKAGE_DIR / "engine"
-DEFAULT_WIN_PY310 = Path(r"E:\Software\AndroidBuild\python310\python.exe")
 
 FORBIDDEN_PY311_PLUS_MODULES: frozenset[str] = frozenset({
     "annotationlib",
@@ -379,7 +378,6 @@ FROZEN_NON_ENGINE_SWIPE_CALLS: dict[str, int] = {
 def _resolve_py310_executable(
     *,
     env: dict[str, str] | None = None,
-    win_default: Path = DEFAULT_WIN_PY310,
     which_fn=shutil.which,
     cur_version: tuple[int, int] | None = None,
     cur_executable: str | None = None,
@@ -394,8 +392,6 @@ def _resolve_py310_executable(
         if resolved:
             return Path(resolved)
         raise FileNotFoundError(f"MA9_PY310_EXE points to missing interpreter: {explicit!r}")
-    if win_default.is_file():
-        return win_default
     found = which_fn("python3.10")
     if found:
         return Path(found)
@@ -403,6 +399,11 @@ def _resolve_py310_executable(
     exe = sys.executable if cur_executable is None else cur_executable
     if ver == (3, 10) and exe:
         return Path(exe)
+    if os.name == "nt" and (launcher := which_fn("py")):
+        result = subprocess.run([launcher, "-3.10", "-I", "-c", "import sys; print(sys.executable)"],
+                                capture_output=True, text=True)
+        if not result.returncode and Path(result.stdout.strip()).is_file():
+            return Path(result.stdout.strip())
     return None
 
 
@@ -528,8 +529,7 @@ class ArchitectureGuardTests(unittest.TestCase):
             if require_py310:
                 self.fail(
                     "MA9_REQUIRE_PY310=1 requires a Python 3.10 interpreter, but none was found "
-                    "(checked MA9_PY310_EXE, E:\\Software\\AndroidBuild\\python310\\python.exe, "
-                    "shutil.which('python3.10'), and sys.version_info[:2] == (3, 10))."
+                    "(checked MA9_PY310_EXE, python3.10, the running interpreter and py -3.10)."
                 )
         else:
             probe_py310 = (
@@ -596,31 +596,20 @@ class ArchitectureGuardTests(unittest.TestCase):
             self.assertTrue(any("TryStar" in item for item in found_star), found_star)
 
         # Verify Python 3.10 discovery priority & MA9_REQUIRE_PY310=1 hard-fail contract.
-        missing = ROOT / "__nonexistent_py310__.exe"
         self.assertEqual(
             _resolve_py310_executable(
                 env={"MA9_PY310_EXE": __file__},
-                win_default=missing,
                 which_fn=lambda _name: "/usr/bin/python3.10",
                 cur_version=(3, 10),
                 cur_executable="/opt/py310",
             ),
             Path(__file__),
         )
+        with self.assertRaisesRegex(FileNotFoundError, "MA9_PY310_EXE"):
+            _resolve_py310_executable(env={"MA9_PY310_EXE": "__nonexistent_py310__.exe"}, which_fn=lambda _: None)
         self.assertEqual(
             _resolve_py310_executable(
                 env={},
-                win_default=Path(__file__),
-                which_fn=lambda _name: "/usr/bin/python3.10",
-                cur_version=(3, 10),
-                cur_executable="/opt/py310",
-            ),
-            Path(__file__),
-        )
-        self.assertEqual(
-            _resolve_py310_executable(
-                env={},
-                win_default=missing,
                 which_fn=lambda name: "/usr/bin/python3.10" if name == "python3.10" else None,
                 cur_version=(3, 12),
                 cur_executable="/usr/bin/python3.12",
@@ -630,7 +619,6 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(
             _resolve_py310_executable(
                 env={},
-                win_default=missing,
                 which_fn=lambda _name: None,
                 cur_version=(3, 10),
                 cur_executable="/opt/hostedtoolcache/Python/3.10.15/x64/bin/python",
@@ -640,7 +628,6 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertIsNone(
             _resolve_py310_executable(
                 env={},
-                win_default=missing,
                 which_fn=lambda _name: None,
                 cur_version=(3, 12),
                 cur_executable="/usr/bin/python3.12",

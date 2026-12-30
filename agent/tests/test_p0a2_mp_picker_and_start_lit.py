@@ -106,16 +106,18 @@ class GarageAndLaunch(TestCase):
                 play(frame, layout, (12, 165, 128))
                 self.assertFalse(start_lit(obs, control))
 
-    def test_one_symbolic_preview_but_timed_light_requires_continuity(self):
+    def test_preview_requires_pixels_and_continuous_light(self):
         facts = dict(playable=True, price=0, fuel=2, score=1000, tank=2)
         memo = Round(Mock(), Goal(), preview=True, selection=Selection(Choice.READY, car=Car.of(facts)))
         run = SimpleNamespace(memo=memo, purse=Mock(), arrived=0., entered=0., permit=None, launched=False)
         check = STATES["launch"].on["detail"]
-        def probe(seq, at, frame=None, **extra):
-            page = PageRead(facts=dict(facts, **extra), controls={"发车": Control("开始", (20, 20))})
-            return check(run, Sighting(Observation(seq, at, frame), "detail", page))
-        self.assertEqual(probe(1, 0.).result, "preview")
-        self.assertIsInstance(probe(2, .2, np.zeros((20, 20, 3), np.uint8)), Wait)
+        def probe(seq, at, start_lit=True):
+            frame, layout = capture_canvas(np.zeros((720, 1280, 3), np.uint8))
+            button = play(frame, layout, (18, 250, 195) if start_lit else (10, 140, 105))
+            page = PageRead(facts=dict(facts, start_lit=start_lit), controls={"发车": button})
+            return check(run, Sighting(Observation(seq, at, frame, (word("开始", *button.point),)), "detail", page))
+        self.assertIsInstance(probe(1, 0.), Wait)
+        self.assertIsInstance(probe(2, .2, False), Wait)
         for seq, time, lit in ((3, .3, True), (4, .42, False), (5, .5, True), (6, .649, True)):
             self.assertIsInstance(probe(seq, time, start_lit=lit), Wait)
         self.assertEqual(probe(7, .651, start_lit=True).result, "preview")

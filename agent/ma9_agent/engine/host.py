@@ -324,7 +324,7 @@ class SeriesHost(RaceHost):
         row: dict[str, Any] = {}
         session.slot_root = self.host.data_root
         try:
-            ready = self._prepare(session, row)
+            ready, verified = self._prepare(session, row)
         except Halt as exc:
             reason = str(exc)
             if exc.status == "stopped" or self.host.stopping():
@@ -348,9 +348,9 @@ class SeriesHost(RaceHost):
             access=access, rating=car.score,
             lobby_dict=lobby_to_dict() if callable(lobby_to_dict) else None,
             weak_fallback=bool(row.get("weak_fallback")),
-        ))
+        ), verified=verified)
 
-    def _prepare(self, session, row) -> bool:
+    def _prepare(self, session, row):
         from ..gauntlet_guard import Halt
 
         host, balances = self.host, []
@@ -359,13 +359,12 @@ class SeriesHost(RaceHost):
         try:
             if session.prepare(host.context, row, stats, note, lambda line: None, capture_fn=host.capture,
                                ocr_fn=host.read_area, sleep=host.clock.sleep) is None:
-                return False
+                return False, None
         except Halt as exc:
             if str(exc) != "event_detail_unverified" or not self._switch_touchdrive_on():
                 raise
             session.verify()
-        session.before_start()
-        return True
+        return True, session.before_start()
 
     def _switch_touchdrive_on(self) -> bool:
         return switch_detail_touchdrive_on(self.host)

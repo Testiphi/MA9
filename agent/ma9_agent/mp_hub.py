@@ -7,7 +7,7 @@ import re
 from .engine.semantic_catalog import catalog, home_neighbor_count
 from .mp_event_pool import Event, TRIAL_SUBTITLES, TRIAL_TITLES, UPPER_TITLES
 from .screen_evidence import Evidence, Word, only
-from .viewport import ViewportLayout, action_layout
+from .viewport import ViewportLayout, action_layout, snapshot_canvas
 
 _CLOCK = re.compile(r"(?:(\d{1,2})天(\d{1,2})小时|(\d{1,2})小时(\d{1,2})分(?:钟)?)")
 
@@ -38,10 +38,11 @@ def _hub_sweep(frame):
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_closed import _gold_button, _pulsing_closed_badge
     layout = action_layout(frame)
-    if not layout or layout.canvas_width != 1280 or layout.canvas_height not in (720,802):
+    if not layout:
         return None
     # Keep this cheap outside the hub. No price, text or control is edited.
-    band = frame[-118:-109,694:835,:3]
+    dx = round(layout.x_to_canvas(0, "center"))
+    band = frame[-118:-109,694+dx:835+dx,:3]
     if not band.size:
         return None
     b,g,r = band.transpose(2,0,1)
@@ -55,7 +56,7 @@ def _hub_sweep(frame):
         # The selected tab can fade through cream before becoming white.
         # Discard this frame only. Never count it as a selected tab or use
         # its colours to reinterpret a currency glyph or authorize a tap.
-        b, g, r = frame[-90:-35,690:810,:3].transpose(2,0,1)
+        b, g, r = frame[-90:-35,690+dx:810+dx,:3].transpose(2,0,1)
         pale = (r >= 248) & (g >= 235) & (b >= 190) & (b < 220)
         if club <= .35 and pale.mean() >= .80 and _pulsing_closed_badge(frame,point):
             return True
@@ -68,7 +69,7 @@ def _hub_sweep(frame):
     # sign. Wait for a different phase before reading the whole screen.
     # Neither a price read nor a tap is ever cleared by these pixels.
     from .screen_risk import trial_star_tops
-    if trial_star_tops(frame, 640, layout.extra_height // 2) == (6, 6):
+    if trial_star_tops(frame, 640+dx, layout.extra_height // 2) == (6, 6):
         return True
     return bool(tab < .88 or club > .35 or not _gold_button(frame,point))
 
@@ -101,11 +102,12 @@ def settled_hub_capture(frame, capture, wait):
             ready = None
             continue
         if ready is not None and fresh.shape == ready.shape:
-            h = fresh.shape[0]
-            regions = ((h-118,690,147,85),(501+(h-720)//2,797,256,52))
+            layout = action_layout(fresh)
+            dx, dy = layout.point_to_canvas((0, 0), "center", "center")
+            regions = ((layout.canvas_height-118, 690+dx, 147, 85), (501+dy, 797+dx, 256, 52))
             if all(stable_control((ready,fresh),rect) for rect in regions):
                 return fresh
-        ready = fresh.copy()
+        ready = snapshot_canvas(fresh)
     return None
 
 

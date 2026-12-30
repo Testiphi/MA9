@@ -7,12 +7,14 @@ import time
 import unicodedata
 
 import cv2
+import numpy as np
 
 from .car_slots import SlotOrder, series_positions, stationary_with_wallet
 from .common_popups import CommonPopupKind, classify_common_popup
 from .gauntlet_guard import DailyGuard, Halt, require_clear
 from .mp_control import touch_swipe
-from .viewport import action_layout, layout_of_frame, snapshot_canvas
+from .mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, _lime_pixel_fraction
+from .viewport import action_layout, capture_overlay, layout_of_frame, snapshot_canvas
 from .vision import changed_fraction, control_pixels
 from .mp_event_pool import Event, order_eligible
 from .mp_event_rewards import (
@@ -140,8 +142,7 @@ def _merge_view(pool, excluded, seen, pending=None):
             if pending.setdefault(key, state) != state:
                 raise Halt("event_listing_changed")
         if pending is not None and missing:
-            # The current page cannot authorize this car. A subsequent overlapping
-            # page must prove it from scratch, followed by _inspect's fresh checks.
+            # An overlapping page must prove the car again.
             pool.pop(key, None)
             continue
         if info.get("shield_missing") or info["reason"] in {
@@ -168,22 +169,27 @@ class EventSession:
         self.catalog = catalog_for_events(root)
         self.slot_root, self.car_slots = root, {}
         self.number_fn = number_fn
-        self.lobby = self.listing = self.car = None
-        self.title = None
-        self.last_score = None
+        self.lobby = self.listing = self.car = self._detail = None
+        self.title = self.last_score = None
         self.mode = "mp_" + event.name.lower()
-        self.observations = []
-        self.amounts = None
+        self.observations, self.amounts = [], None
 
     def _note(self, stage, **facts):
         if len(self.observations) < 24:
             self.observations.append(dict(at=stage, **facts))
 
-    def _read(self, stage, *, frame=None):
-        s = self.guard.read(stage) if frame is None else self.guard.read(stage, frame=frame)
-        return self._checked(s)
+    @staticmethod
+    def _identical(saved, fresh):
+        layout = action_layout(saved)
+        return (layout is not None and layout == action_layout(fresh)
+                and capture_overlay(saved) == capture_overlay(fresh) and np.array_equal(saved, fresh))
 
-    def _checked(self, s):
+    def _read(self, stage, *, frame=None, prior=None):
+        frame = self.guard.capture(stage) if prior is not None else frame
+        if prior is not None and self._identical(prior.frame, frame):
+            s = self.guard.observe(frame, prior.words, stage)
+        else:
+            s = self.guard.read(stage) if frame is None else self.guard.read(stage, frame=frame)
         require_clear(s)
         self._balances(s)
         return s
@@ -196,18 +202,19 @@ class EventSession:
             raise Halt("event_balance_changed")
         self.amounts = pair
 
-    def _list_sample(self, stage):
+    def _list_sample(self, stage, frame=None):
         def snapshot(sample):
             if PRICE_OR_CONFIRMATION.search(merged(sample.words)):
                 raise Halt("spend_or_refill_prompt")
             return replace(sample, frame=_snapshot(sample.frame))
 
-        sample = snapshot(self.guard.read(stage))
+        sample = snapshot(self.guard.read(stage) if frame is None else self.guard.read(stage, frame=frame))
         pending = ListObservation.unresolved(sample, self.event)
         if not pending:
-            return self._checked(sample)
-        # Ambiguous artwork can request observations only. Neither the original
-        # words nor the frame may be used by a selector, swipe or tap.
+            require_clear(sample)
+            self._balances(sample)
+            return sample
+        # Ambiguous artwork only permits fresh observations.
         self._balances(sample)
         self._note(stage, uncertain_artwork=pending.emblem, confidence=pending.confidence)
         for _ in range(2):
@@ -323,9 +330,7 @@ class EventSession:
         from .reward_controls import EarnedReveal
         from .screen_risk import spend_text, store_grid
 
-        reveal = EarnedReveal()
-        deadline = time.monotonic() + 10
-        delay = .65
+        reveal, deadline, delay = EarnedReveal(), time.monotonic() + 10, .65
         for index in range(36):
             self.guard.wait(delay)
             sample = self.guard.read("event_promotion_receipt")
@@ -474,8 +479,20 @@ class EventSession:
         row.update(event_last_continue=key, event_last_layout=layout)
         return True
 
+    def _transition(self, ready):
+        # Motion probes never authorize input. The next read runs the full guard.
+        for _ in range(12):
+            self.guard.wait(.17)
+            frame = self.guard.capture("event_transition")
+            if layout := action_layout(frame):
+                if ready is None:
+                    x,y,w,h = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
+                    if _lime_pixel_fraction(frame[y:y+h,x:x+w]) >= .45 and not _intro_button(frame):
+                        break
+                elif ready(frame):
+                    break
+
     def _entry_read(self, stage):
-        # During the transition the top bar may appear later than the event title.
         for attempt in range(4):
             if attempt:
                 self.guard.wait(.35)
@@ -507,10 +524,9 @@ class EventSession:
 
     def _intro(self, *, allow_hub=True, require_hub=False):
         from .button_frames import retry_delay
-        from .mp_hub import reward_neighbor_pending, stable_neighbor_entry, selected_tab_fractions
-        from .mp_hub import COUNTDOWN_RECHECK_SECONDS, adjacent_countdown
-        opened = time.monotonic()
-        advanced = False
+        from .mp_hub import (COUNTDOWN_RECHECK_SECONDS, adjacent_countdown, reward_neighbor_pending,
+                             selected_tab_fractions, stable_neighbor_entry)
+        opened, advanced = time.monotonic(), False
         first = self._entry_read("event_entry")
         entry = locate_entry(first.words, self.event, frame=first.frame)
         pending = self.event == Event.TRIAL and reward_neighbor_pending(first.words, first.frame)
@@ -519,17 +535,14 @@ class EventSession:
         if entry or pending:
             if pending:
                 other = first
-                def tab_sample(image):
-                    return [round(v, 3) for v in selected_tab_fractions(image)]
-
-                samples = [tab_sample(first.frame)]
+                samples = [selected_tab_fractions(first.frame)]
 
                 def read_neighbor():
                     nonlocal other
                     # The white tab sweep can otherwise alias the OCR cadence.
                     self.guard.wait(retry_delay(len(samples)-1))
                     other = self._entry_read("event_hub_verify")
-                    samples.append(tab_sample(other.frame))
+                    samples.append(selected_tab_fractions(other.frame))
                     return other.frame, other.words
                 second = stable_neighbor_entry(
                     first.frame, first.words, read_neighbor,
@@ -559,11 +572,9 @@ class EventSession:
             entry = second
             self._unchanged(other.frame, second.panels)
             self.guard.tap(second.point, "event_hub")
-            self.guard.wait(2.1)
+            self._transition(_intro_button)
             first = self._entry_read("event_intro")
-        previous = None
-        anchor = None
-        consecutive = 0
+        previous, anchor, consecutive = None, None, 0
         for attempt in range(10 if self.idle_recovery else 8):
             if attempt:
                 self.guard.wait(retry_delay(attempt - 1) if attempt < 8 else 1.)
@@ -618,7 +629,7 @@ class EventSession:
                 if not _back_arrow(fresh) or not stationary_with_wallet(sample.frame, fresh):
                     raise Halt(failure)
                 self.guard.tap(layout_of_frame(fresh).point_to_canvas((40, 30), "left"), "event_list_back" if rejected else "empty_list_back")
-                self.guard.wait(2.1)
+                self._transition(_intro_button)
                 return
             previous = sample
         raise Halt(failure)
@@ -656,9 +667,7 @@ class EventSession:
             raise Halt("event_view_changed")
         start, end = (933, 470) if direction > 0 else (470, 933)
         if self.event is Event.TRIAL and layout.canvas_height > 730:
-            # One shield per column. At the head the second nameplate can be
-            # clipped by a few pixels. Recenter first, then advance one pitch
-            # while retaining a complete car as the overlap witness.
+            # Recenter the clipped second nameplate while preserving one overlap witness.
             boxes = detect_cards(sample.frame)
             if not boxes:
                 raise Halt("no_complete_cards")
@@ -678,15 +687,12 @@ class EventSession:
             else:
                 start, end = 268, 268 + pitch + 16
         if self.event is Event.WEEKEND:
-            # Correct measured drift, keeping two full cards and a readable
-            # timer at the right edge. Partial price text must still veto input.
             boxes = detect_cards(sample.frame)
             if not boxes:
                 raise Halt("no_complete_cards")
             left = round(layout.x_from_canvas(min(x for x, _, _, _ in boxes), "center"))
             if rewind:
-                # Re-entry often centres the last used car. Move at most two
-                # columns at a time until the named leading divider is visible.
+                # Rewind up to two columns to find the named divider.
                 start = 155
                 end = start + max(513, min(980, 188 + 2 * 463 + 19 - left))
             else:
@@ -732,10 +738,9 @@ class EventSession:
     def _survey(self, row):
         layout = layout_of_frame(getattr(self.guard, "frame", None))
         self.guard.tap(layout.point_to_canvas((1110, 650), "right", v_anchor="bottom"), "intro_to_list")
-        self.guard.wait(2.15)
-        pool, pages, excluded, observations = {}, [], set(), {}
-        row["event_pages"] = pages
-        previous = None
+        self._transition(detect_cards)
+        pool, excluded, observations, previous = {}, set(), {}, None
+        pages = row["event_pages"] = []
         initial = self._head(row)
         for index in range(40):
             sample, seen = self._page(first=index == 0, sample=initial if index == 0 else None)
@@ -754,8 +759,7 @@ class EventSession:
             pages.append([info for info, _ in seen])
             _merge_view(pool, excluded, seen, observations)
             if isinstance(self.car_slots, SlotOrder):
-                # No need to enumerate the rest of the pool when the first
-                # explicit slot is already proven and passes the performance gate.
+                # Stop at the first proven preferred slot above the performance floor.
                 positions = series_positions(pages, self.event is Event.TRIAL)
                 if not positions:
                     raise Halt("event_positions_unverified")
@@ -772,9 +776,17 @@ class EventSession:
         row["event_candidates"] = len(pool)
         return sample, seen, pool
 
-    def _inspect(self, listing, sample):
+    def _inspect(self, listing, sample, seen=None):
         """Only the car body is reachable. Never touch the blueprint, unlock or upgrade areas."""
-        again, seen = self._page()
+        probe = self.guard.capture("event_card_recheck") if seen is not None else None
+        if self._identical(sample.frame, probe):
+            again = self.guard.observe(probe, sample.words, "event_card_recheck")
+            require_clear(again)
+            self._balances(again)
+            again = sample  # Retain the immutable snapshot across the pre-tap capture.
+        else:
+            checked = self._list_sample("event_cards", probe) if probe is not None else None
+            again, seen = self._page(sample=checked)
         same = [c for _, c in seen if c and c.same(listing) and
                 abs(c.box[0] - listing.box[0]) <= 3 and c.box[1] == listing.box[1]]
         if len(same) != 1 or not _same_view(sample.frame, again.frame):
@@ -784,20 +796,15 @@ class EventSession:
                 or not _card_still_safe(again.frame, fresh, same[0])):
             raise Halt("event_view_changed")
         self.guard.tap(same[0].point, "event_car_body")
-        self.guard.wait(2.05)
-        self.listing = same[0]
-        self.car = None
-        self.detail_stars = []
+        self._transition(None)
+        self.listing, self.car, self.detail_stars = same[0], None, []
         self.verify()
         return self.car
 
     def _stable_detail_sample(self, stage):
         """Sample the marquee cheaply, then run the entire guard on the chosen frame."""
-        from .mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, _lime_pixel_fraction
         from .mp_detail_match import moving_nameplate, nameplate_area
-        # One complete Supra title scroll takes about 5.45 s on MuMu.
-        # Let the final trial check observe one period including a fresh
-        # stationary pair. No additional start attempt or OCR fallback.
+        # Include an entire title scroll for the final trial check.
         final_trial = self.event is Event.TRIAL and stage == "event_start_verify"
         limit = 52 if final_trial else 26
         end = time.monotonic() + (6.2 if final_trial else 3.6)
@@ -838,12 +845,9 @@ class EventSession:
     def verify(self, stage="event_detail"):
         """Recheck without side effects, including after the shared balance checkpoint."""
         from .button_frames import retry_delay
-        # The model marquee can be clipped through the entire lit phase.
-        # A matching fragment buys time only. Every read is independently guarded.
         from .mp_detail_match import moving_nameplate
-        moving = False
-        probes = 0
-        sample = None
+        prior, self._detail = self._detail, None
+        moving, probes, sample = False, 0, None
         for i in range(12):
             if i >= 5 and not moving:
                 break
@@ -855,7 +859,7 @@ class EventSession:
             else:
                 if i:
                     self.guard.wait(.57 if i in (5, 9) else retry_delay(i-1))
-                sample = self._read(stage)
+                sample = self._read(stage, prior=prior if not i and stage == "event_start_verify" else None)
             car = self._detail_evidence(sample, stage, proof)
             moving |= (proof.get("title_shift") is True or proof.get("plate") == "scroll" or
                        (proof.get("plate") == "full" and not proof.get("lit")))
@@ -863,7 +867,8 @@ class EventSession:
                 if self.car and self.car != car:
                     raise Halt("event_detail_changed")
                 self.car = car
-                # Diagnostic only. Never apply a star floor or substitute catalog stars.
+                if stage == "event_detail" and self.event is Event.WEEKEND:
+                    self._detail = replace(sample, frame=_snapshot(sample.frame))
                 from .mp_detail_match import detail_star_check
                 stars = detail_star_check(sample.frame, {})
                 self.detail_stars.append((stars["lit"], stars["total"])
@@ -884,7 +889,7 @@ class EventSession:
         if not self.car or not self.listing:
             raise Halt("event_no_selection")
         for _ in range(4):
-            _, frame, _ = self.verify("event_start_verify")
+            _, frame, words = self.verify("event_start_verify")
             frame = _snapshot(frame)
             fresh = self._unchanged(frame, [
                 _panel(frame, (107, 174, 189, 54), "left", "top"),
@@ -893,7 +898,7 @@ class EventSession:
                 _panel(frame, (600, 728, 156, 80) if layout_of_frame(frame).is_ultrawide else (610, 816, 144, 80), "right", "bottom")],
                 trial_title=self.event is Event.TRIAL)
             if fresh is not None and self._steady_start(frame, fresh):
-                return
+                return (frame, words) if self._identical(frame, fresh) else None
             self.guard.wait(.25)
         raise Halt("event_start_unstable")
 
@@ -928,15 +933,12 @@ class EventSession:
             x, y, previous = samples[0]
             h, w = previous.shape[:2]
             if changed_fraction(fresh[y:y+h,x:x+w], previous) > .05:
-                # A marquee can move during OCR. Independently check every other
-                # anchor and this frame's risks. Discard both frames on a retry.
+                # Check all other anchors and risks before retrying a moving title.
                 _compare_anchors(fresh, (layout, samples[1:]))
                 stage = "event_start_motion"
                 proof = {}
                 car = self._detail_evidence(self._read(stage, frame=fresh), stage, proof)
-                # The marquee and the button pulse have independent periods. A
-                # simultaneous transition discards BOTH frames. Only a fresh full
-                # name, live controls and a subsequent stationary pair can pass.
+                # Discard both frames on concurrent marquee and button motion.
                 if (car is None and proof.get("stage") == "controls" and proof.get("lit") is False
                         and proof.get("td") is True and proof.get("plate") in ("scroll", "full")
                         and self._button_in_motion(frame, fresh)):
@@ -976,7 +978,7 @@ class EventSession:
                 raise Halt("event_card_changed")
             current = next((c for _, c in seen if c and c.same(best)), None)
             if current:
-                return self._inspect(current, sample)
+                return self._inspect(current, sample, seen)
             self._slide(sample, -1)
             sample, seen = self._page()
         raise Halt("event_relocation_failed")
@@ -985,10 +987,10 @@ class EventSession:
         from .car_slots import interface_slots, read_slots, LeagueOrders
         slots = interface_slots(context, scope=self.event.name.lower())
         self.guard = DailyGuard(context, capture_fn, ocr_fn, sleep, None)
-        self.sleep = sleep
-        self.amounts = None
+        self.sleep, self.amounts, self._detail = sleep, None, None
         self.observations = row["event_observations"] = []
         self.lobby, sample = self._intro()
+        sample = replace(sample, frame=_snapshot(sample.frame))
         if slots is None:
             key = "trial." + (self.lobby.league or "未排名") if self.event is Event.TRIAL else "weekend"
             slots = read_slots(self.slot_root, key)
@@ -1017,17 +1019,15 @@ class EventSession:
         for attempt in range(4):
             if attempt:
                 self.guard.wait(.22)
-            again = self._read("event_before_list")
+            again = self._read("event_before_list", prior=None if attempt else sample)
             probe = read_event_lobby(again.words, again.frame, self.event)
             layout = layout_of_frame(again.frame)
             button = layout.bounds_ltrb_to_canvas((1010, 625, 1220, 684), "right", v_anchor="bottom")
             if not probe and not list(words_in(again.words, button, .6, frame=again.frame)):
-                # The button sweep may erase its text. No action until every
-                # anchor, currency and the original lobby are read together.
+                # A button sweep can erase text. Retry the whole guarded read.
                 continue
             if probe == self.lobby and _intro_button(again.frame):
-                # The showroom moves behind the translucent event title. Match
-                # the white series glyphs and the opaque countdown independently.
+                # Verify title glyphs independently of showroom motion.
                 again = replace(again, frame=_snapshot(again.frame))
                 fresh = self._unchanged(again.frame, [
                     _panel(again.frame, (630, 106, 670, 40) if layout.is_ultrawide else (630, 80, 670, 40), "left", "bottom"),
