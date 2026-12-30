@@ -1,5 +1,8 @@
 package com.ma9.host.runtime
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * Thread-safe live queue hot-sync coordinator for checked overlay queues.
  *
@@ -49,8 +52,26 @@ internal class QueueHotSync(
             return true
         }
 
-        private fun signature(items: List<OverlayConfigStore.QueuedTask>) =
-            items.map { Triple(taskKey(it), it.taskId, it.params.toString()) }
+        // Ignore only top-level presentation settings. Unknown task options and every
+        // field inside ticket_refill must still participate in the approval check.
+        private val presentationKeys = setOf(
+            "overlay_panel_alpha", "panel_alpha", "overlay_alpha", "overlay_opacity", "overlay_enabled",
+            "info_mode", "dock_mode", "run_collapse_mode", "overlay_ui_dock_mode",
+            "overlay_ui_run_collapse_mode", "overlay_ui_theme_mode", "overlay_ui_log_filter",
+        )
+
+        // Object key order is immaterial, but array order (e.g. car_order) is significant.
+        private fun valueSignature(value: Any): Any = when (value) {
+            is JSONObject -> value.keys().asSequence().associateWith { valueSignature(value.get(it)) }
+            is JSONArray -> List(value.length()) { valueSignature(value.get(it)) }
+            else -> value
+        }
+
+        private fun signature(item: OverlayConfigStore.QueuedTask) = Triple(
+            taskKey(item), item.taskId,
+            item.params.keys().asSequence().filterNot { it in presentationKeys }
+                .associateWith { valueSignature(item.params.get(it)) },
+        )
     }
 
     fun takeNext(): Pair<Int, OverlayConfigStore.QueuedTask>? = synchronized(lock) {
@@ -105,8 +126,7 @@ internal class QueueHotSync(
                 // Reordering or renaming an already admitted restricted item must neither
                 // drop it nor confer its approval on a changed payload.
                 val prior = existing[key]
-                if (prior != null && prior.taskId == candidate.taskId &&
-                    prior.params.toString() == candidate.params.toString()) {
+                if (prior != null && signature(prior) == signature(candidate)) {
                     seen.add(key)
                     filtered.add(prior.copy(displayName = candidate.displayName))
                     continue
@@ -117,7 +137,7 @@ internal class QueueHotSync(
             seen.add(key)
             filtered.add(candidate.snapshot())
         }
-        val changed = signature(filtered) != signature(pending.toList())
+        val changed = filtered.map(::signature) != pending.map(::signature)
         val titlesChanged = renamed !== current || pending.zip(filtered).any { (old, new) ->
             old.taskInstanceId == new.taskInstanceId && old.displayName != new.displayName
         }

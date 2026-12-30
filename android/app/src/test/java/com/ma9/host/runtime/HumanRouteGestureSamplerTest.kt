@@ -2,6 +2,7 @@ package com.ma9.host.runtime
 
 import com.ma9.host.input.GestureBuffer
 import com.ma9.host.input.ITouchInjectorService
+import com.ma9.host.input.SamplingFocusGuard
 import com.ma9.host.runtime.HumanRouteGestureSampler.Viewport
 import java.lang.reflect.Proxy
 import org.json.JSONArray
@@ -9,6 +10,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HumanRouteGestureSamplerTest {
+    @Test fun frequentDrainsCheckFocusOnlyOncePerSecondWithoutCatchingUp() {
+        val guard = SamplingFocusGuard("game", 0L)
+        val checks = mutableListOf<Long>()
+        fun drain(now: Long) = guard.inGame(now) { checks.add(now); "game" }
+        for (now in 40L..3_000L step 40L) assertTrue(drain(now))
+        assertTrue(drain(5_300))
+        assertTrue(drain(6_299))
+        assertTrue(drain(6_300))
+        assertEquals(listOf(1_000L, 2_000L, 3_000L, 5_300L, 6_300L), checks)
+    }
+
+    @Test fun focusMustMissTwiceInARowAndRecoveryClearsTheFirstMiss() {
+        val guard = SamplingFocusGuard("game", 0L)
+        assertTrue(guard.inGame(1_000) { null })
+        assertTrue(guard.inGame(2_000) { "game" })
+        assertTrue(guard.inGame(3_000) { "" })
+        assertTrue(guard.inGame(4_000) { "game" })
+        assertTrue(guard.inGame(5_000) { "other" })
+        assertTrue(guard.inGame(5_999) { "other" })
+        assertFalse(guard.inGame(6_000) { "other" })
+    }
+
     @Test fun finishNeedsFullProgressOrSustainedHudExitAt99() {
         val finish = HumanFinish()
         assertFalse(finish.reached(98, true, 100))

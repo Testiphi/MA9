@@ -42,6 +42,13 @@ import kotlin.math.abs
 
 internal fun overlayFontScale(scale: Float) = scale.coerceIn(0.85f, 1.15f)
 
+// Android 12+ checks the window's opacity even when every child is transparent.
+internal class OverlayWindowInput(stealth: Boolean, expanded: Boolean, focusableForIme: Boolean) {
+    private val hidden = stealth && !expanded
+    val flags = OverlayWindowTouchPolicy.windowFlags(focusableForIme, hidden)
+    val alpha = if (hidden) 0f else 1f
+}
+
 /**
  * MA9 Floating Console:
  *   1. Edge-snapping 40dp Dock Ball (unobtrusive translucent orb with semantic status ring)
@@ -522,8 +529,7 @@ class FloatingOverlayController(
         if (!stealth) rootFrame?.alpha = 1f
         if (stealth) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
         if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
-        applyCollapsedAlpha()
-        syncWindowTouchFlags()
+        syncWindowInput()
     }
 
     fun isCaptureStealth() = captureStealth && !isExpanded
@@ -628,16 +634,16 @@ class FloatingOverlayController(
             mode = OverlayMode.BALL
             expanded.visibility = View.GONE
 
+            val input = OverlayWindowInput(captureStealth, expanded = false, focusableForIme = false)
+            ball.root.alpha = input.alpha
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                OverlayWindowTouchPolicy.windowFlags(
-                    focusableForIme = false,
-                    captureStealthCollapsed = captureStealth,
-                ),
+                input.flags,
                 PixelFormat.TRANSLUCENT,
             ).apply {
+                alpha = input.alpha
                 gravity = Gravity.TOP or Gravity.START
                 applyBallLayout(this, ball, display)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1063,17 +1069,12 @@ class FloatingOverlayController(
             OverlayMode.BALL -> {
                 activeExpanded.visibility = View.GONE
                 ball.root.visibility = View.VISIBLE
-                applyCollapsedAlpha()
                 applyBallLayout(lp, ball, display)
             }
         }
 
-        lp.flags = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = isFocusableForIme,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
         lp.screenBrightness = hangupGuard.desiredWindowBrightness(currentState, isExpanded)
-        runCatching { windowManager.updateViewLayout(root, lp) }
+        syncWindowInput()
         renderAllStates()
     }
 
@@ -1111,11 +1112,6 @@ class FloatingOverlayController(
         fresh.visibility = if (visible) View.VISIBLE else View.GONE
         root.addView(fresh, FrameLayout.LayoutParams(rect.width, rect.height))
         expandedContainer = fresh
-    }
-
-    private fun applyCollapsedAlpha() {
-        val alpha = if (captureStealth && !isExpanded) 0f else 1f
-        dockBall?.root?.alpha = alpha
     }
 
     private fun applyWindowBrightness() {
@@ -1928,21 +1924,20 @@ class FloatingOverlayController(
     // -------------------------------------------------------------------------
     // Window / IME Focus & Clamped Magnetic Dragging
     // -------------------------------------------------------------------------
-    private fun syncWindowTouchFlags() {
+    private fun syncWindowInput() {
         val root = rootFrame ?: return
         val lp = layoutParams ?: return
-        val desired = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = isFocusableForIme,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
+        val input = OverlayWindowInput(captureStealth, isExpanded, isFocusableForIme)
+        dockBall?.root?.alpha = input.alpha
+        lp.alpha = input.alpha
+        lp.flags = input.flags
         // Re-submit even when a previous update changed LayoutParams but failed in WindowManager.
-        lp.flags = desired
         runCatching { windowManager.updateViewLayout(root, lp) }
     }
 
     private fun setImeFocusable(focusable: Boolean, targetInput: View? = null) {
         val root = rootFrame ?: return
-        val lp = layoutParams ?: return
+        if (layoutParams == null) return
         if (focusable == isFocusableForIme) {
             if (focusable && targetInput != null) {
                 targetInput.requestFocus()
@@ -1953,11 +1948,7 @@ class FloatingOverlayController(
         }
         isFocusableForIme = focusable
         resetInspectionTimer()
-        lp.flags = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = focusable,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
-        runCatching { windowManager.updateViewLayout(root, lp) }
+        syncWindowInput()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (focusable && targetInput != null) {
             targetInput.post {

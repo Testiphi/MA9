@@ -383,7 +383,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         val lease = sampling ?: return null
         if (!privilegedUid(Process.myUid()) || Binder.getCallingUid() != lease.owner) return null
         val rows = lease.drain()
-        val valid = rows != null && lease.inGame(rows.isNotEmpty(), ::foregroundGame)
+        val valid = rows != null && lease.focus.inGame(SystemClock.uptimeMillis(), ::foregroundGame)
         if (stop || !valid) {
             sampling = null
             lease.close()
@@ -392,22 +392,28 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     }
 }
 
+/** Checked on the serialized drain path. Opening the lease already verified the game. */
+internal class SamplingFocusGuard(private val game: String, private var checkedAt: Long) {
+    private var misses = 0
+
+    fun inGame(now: Long, current: () -> String?): Boolean {
+        if (now - checkedAt >= 1_000L) {
+            checkedAt = now
+            misses = if (runCatching(current).getOrNull() == game) 0 else misses + 1
+        }
+        return misses < 2
+    }
+}
+
 /** All monitor state lives on its own looper. A dead or idle client loses its lease. */
-private class GestureLease(val owner: Int, val game: String) {
+private class GestureLease(val owner: Int, game: String) {
+    val focus = SamplingFocusGuard(game, SystemClock.uptimeMillis())
     private val thread = HandlerThread("ma9-race-samples").apply { start() }
     private val handler = Handler(thread.looper)
     private val rows = GestureBuffer()
     private var monitor: Any? = null
     private var receiver: Any? = null
     private val expire = Runnable { dispose() }
-    private var checkedAt = SystemClock.uptimeMillis()
-
-    fun inGame(hasData: Boolean, current: () -> String?): Boolean {
-        val now = SystemClock.uptimeMillis()
-        if (!hasData && now - checkedAt < 500) return true
-        checkedAt = now
-        return runCatching { current() == game }.getOrDefault(false)
-    }
 
     private fun <T> onLooper(block: () -> T): T? = runCatching {
         val task = FutureTask { block() }

@@ -1,5 +1,6 @@
 package com.ma9.host.runtime
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueHotSyncTest {
+    @Test fun appearanceChangesKeepApprovedRefillAndDoNotChangePendingQueue() {
+        val active = task("free_rewards")
+        val paid = task("daily_events", "event" to "hunt", "overlay_panel_alpha" to .9,
+            "ticket_refill" to JSONObject().put("mode", "blue").put("limit", 2))
+        val loot = task("daily_loot", "rounds" to 1)
+        val hot = QueueHotSync(listOf(active, paid, loot), true)
+        hot.takeNext()
+        val edited = paid.snapshot().apply {
+            params.put("overlay_panel_alpha", .6).put("info_mode", 2)
+            params.put("ticket_refill", JSONObject().put("limit", 2).put("mode", "blue"))
+        }
+        val result = hot.syncFromCheckedQueue(listOf(active, edited,
+            loot.snapshot().apply { params.put("overlay_enabled", false) }))
+        assertFalse(result.changed)
+        assertEquals(0, result.skippedPaid)
+        assertEquals(2, result.remainingCount)
+        val next = hot.takeNext()!!.second
+        assertEquals(paid.taskInstanceId, next.taskInstanceId)
+        assertEquals(2, next.params.getJSONObject("ticket_refill").getInt("limit"))
+        assertFalse(next.params.has("info_mode"))
+    }
+
+    @Test fun appearanceChangesCannotMaskChangesToPaidTaskExecution() {
+        val active = task("free_rewards")
+        val paid = task("daily_events", "event" to "hunt", "rounds" to 1,
+            "car_order" to JSONArray("[1,2]"),
+            "ticket_refill" to JSONObject().put("mode", "blue").put("limit", 1))
+        for (edit in listOf("rounds" to 5, "car_order" to JSONArray("[2,1]"), "event" to "condition")) {
+            val hot = QueueHotSync(listOf(active, paid), true)
+            hot.takeNext()
+            val changed = paid.snapshot().apply { params.put("panel_alpha", .7).put(edit.first, edit.second) }
+            assertEquals(1, hot.syncFromCheckedQueue(listOf(active, changed)).skippedPaid)
+            assertNull(hot.takeNext())
+        }
+    }
+
     @Test fun renameKeepsAnApprovedPendingItemButCannotIncreaseItsSpend() {
         val a = task("free_rewards")
         fun paid(limit: Int) = task("daily_events", "ticket_refill" to
