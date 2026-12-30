@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayDisplayGeometryTest {
+    @Test fun telemetryFitsBothSafeZonesAtEveryDensity() {
+        for ((w, h) in listOf(1280 to 802, 1920 to 1080, 3040 to 1904, 2800 to 1260)) {
+            for (dpi in listOf(160, 320, 560)) {
+                val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi, safeLeft = 90)
+                val menu = OverlayDisplayGeometry.telemetry(display, false)
+                assertTrue(menu.x >= .24 * w && menu.x + menu.width <= .49 * w)
+                assertTrue(menu.y >= .015 * h && menu.y + menu.height <= .08 * h)
+                val race = OverlayDisplayGeometry.telemetry(display, true)
+                assertTrue(race.x >= .015 * w && race.x + race.width <= .32 * w)
+                assertTrue(race.y >= .80 * h && race.y + race.height <= .96 * h)
+                assertTrue(race.width > 0 && menu.height > 0)
+            }
+        }
+    }
+
+    @Test fun efficiencyExcludesSuspensionAndCountsOnlyThisRun() {
+        val info = RunInfo("多人游戏", 6, 1000)
+        info.races = 2
+        info.coins = 4200
+        assertEquals("第2/6局", info.round())
+        assertEquals("+4200 · 2100/分 · 02:00", info.totals(30000, 151000))
+    }
+
     @Test fun actionRowsUseMeasuredWidthsIncludingGapsAtLargeFontAndDisplaySizes() {
         for (density in listOf(3.5f, 4f, 5f)) {
             val gap = (6 * density).toInt()

@@ -40,6 +40,7 @@ class DualInputRouter(
     private val preNitroReleaseGapMs: Long = 40L,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
 ) : InputBackend {
+    internal fun humanInput() = (shizuku as? ShizukuInputBackend)?.humanInput()
 
     companion object {
         private const val TAG = "DualInputRouter"

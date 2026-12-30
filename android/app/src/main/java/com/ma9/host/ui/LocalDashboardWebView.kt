@@ -25,14 +25,30 @@ internal object LocalDashboardWebView {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun create(context: Context, heightDp: Float = 720f): WebView =
-        WebView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                OverlayTheme.dp(context, heightDp),
-            )
+    fun create(context: Context): WebView =
+        object : WebView(context) {
+            @Suppress("DEPRECATION")
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                val needed = kotlin.math.ceil(contentHeight * scale.toDouble()).toInt()
+                setMeasuredDimension(measuredWidth, maxOf(minimumHeight, needed, measuredHeight))
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
+            minimumHeight = OverlayTheme.dp(context, 240f)
             setBackgroundColor(Color.TRANSPARENT)
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            isNestedScrollingEnabled = false
+            // WebView reports contentHeight in CSS px. Re-measure after asynchronous card updates.
+            var previous = 0
+            viewTreeObserver.addOnPreDrawListener {
+                if (contentHeight != previous) {
+                    previous = contentHeight
+                    post { requestLayout() }
+                }
+                true
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -56,6 +72,17 @@ internal object LocalDashboardWebView {
             else -> "system"
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                if (!isAllowedLoopback(Uri.parse(url), port)) return
+                // The outer ScrollView owns vertical scrolling, including the event timeline.
+                view.evaluateJavascript("""
+                    document.body.style.minHeight = '0';
+                    document.querySelectorAll('.timeline').forEach(el => {
+                        el.style.maxHeight = 'none'; el.style.overflowY = 'visible';
+                    });
+                """.trimIndent()) { view.requestLayout() }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 return !isAllowedLoopback(request?.url, port)
             }

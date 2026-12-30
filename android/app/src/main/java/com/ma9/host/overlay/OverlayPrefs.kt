@@ -67,6 +67,9 @@ internal class OverlayPrefs internal constructor(
     }
 
     val dockMode: String get() = DOCK_BALL
+    var infoMode: Int
+        get() = prefs.getInt("info_mode", 0).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt("info_mode", value).apply()
     val runCollapseMode: String get() = DOCK_BALL
 
     var dimScreenOnRun: Boolean

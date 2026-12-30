@@ -9,6 +9,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HumanRouteGestureSamplerTest {
+    @Test fun finishNeedsFullProgressOrSustainedHudExitAt99() {
+        val finish = HumanFinish()
+        assertFalse(finish.reached(98, true, 100))
+        assertFalse(finish.reached(-1, false, 200))
+        assertFalse(finish.reached(-1, false, 950))
+        assertFalse(finish.reached(99, true, 1000))
+        assertFalse(finish.reached(-1, false, 1800))
+        assertFalse(finish.reached(-1, true, 1900))
+        assertFalse(finish.reached(-1, false, 2000))
+        assertFalse(finish.reached(-1, false, 2699))
+        assertTrue(finish.reached(-1, false, 2700))
+        assertEquals(1000L, finish.lastHud)
+        assertTrue(HumanFinish().reached(100, true, 3000))
+    }
+
     private class Channel : LightweightRouteRecorder.HumanInput {
         var allowed = true
         var closed = false

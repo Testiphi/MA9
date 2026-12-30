@@ -601,6 +601,19 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     fun remoteUid(): Int = remoteUidValue
 
+    internal fun humanInput(): com.ma9.host.runtime.LightweightRouteRecorder.HumanInput? {
+        val lease = session.get()?.takeIf { enabled && privilegedUid(it.uid) } ?: return null
+        return object : com.ma9.host.runtime.LightweightRouteRecorder.HumanInput {
+            private fun current() = session.get() === lease && enabled && EmergencyStopBus.captureEpoch() >= 0
+            override fun open() = startupCall(3000) {
+                current() && privilegedUid(Shizuku.getUid()) &&
+                    Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && lease.remote.startHumanSampling()
+            } == true
+            override fun drain() = if (current()) startupCall(1200) { lease.remote.drainHumanSamples() } else null
+            override fun close() = checkNotNull(startupCall(1200) { lease.remote.stopHumanSampling() })
+        }
+    }
+
     // Don't reconcile binders, wait for a service or touch the input session just to decide a retry.
     internal fun allowStartup(mode: InputMode): Boolean = enabled && allowStartup(mode) {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&

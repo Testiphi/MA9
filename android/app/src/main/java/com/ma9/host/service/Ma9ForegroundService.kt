@@ -109,7 +109,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             private set
         fun inputReadyForTask(): Boolean = activeInput?.isCurrentlyReady() ?: Ma9Application.inputRouter.isReady()
 
-        internal val routeRecorder = LightweightRouteRecorder()
+        @Volatile internal var routeRecorder = LightweightRouteRecorder()
+            private set
 
         @Volatile
         private var pendingUncleanExitNotice: RunningMarker.UncleanExitNotice? = null
@@ -447,7 +448,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         overlayController.setRaceInFlight(raceInFlight)
     }
 
-    private val stateBusListener: (HostRunState, String?) -> Unit = { newState, detail ->
+    private val stateBusListener: (HostRunState, String?) -> Unit = state@{ newState, detail ->
+        if (activeTaskId == "human_record" && newState in setOf(HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+            EmergencyStopBus.triggerStop("录制中断")
+            return@state
+        }
         if (newState == HostRunState.STOPPING || newState == HostRunState.STOPPED || newState == HostRunState.IDLE) {
             updateRaceInFlight(false)
         }
@@ -488,7 +493,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 captureManager.cancelPendingCapture()
-                runCatching { inputBackend.releaseAll() }
+                if (activeTaskId != "human_record") runCatching { inputBackend.releaseAll() }
                 val why = reasonLabelOf(detail)
                 val msg = "正在安全停止（$why）..."
                 publishState(HostRunState.STOPPING, msg)
@@ -588,6 +593,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             context = this,
             callbacks = object : FloatingOverlayController.HostCallbacks {
                 override fun onRunSingleTask(taskId: String, params: JSONObject) {
+                    if (taskId == "human_record") return startHumanRecording()
                     enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)), fromOverlay = true)
                 }
 
@@ -691,50 +697,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
 
-                override fun onImportRouteShareCode(
-                    code: String,
-                    callback: (Boolean, String, JSONObject?) -> Unit,
-                ) {
-                    configExecutor.execute {
-                        runCatching {
-                            if (!::sandbox.isInitialized) {
-                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
-                            }
-                            PythonBridge.importRouteShareCode(
-                                sandbox.bundleRoot.absolutePath,
-                                dataRootPath(),
-                                code,
-                            )
-                        }.onSuccess { res ->
-                            val ok = res.optBoolean("ok", false)
-                            val msg = userText(res.optString("message_zh", if (ok) "已导入路线" else "导入失败"))
-                            broadcastLog("[路线] $msg")
-                            callback(ok, msg, res.optJSONObject("status"))
-                        }.onFailure {
-                            val msg = "导入路线失败，请稍后重试"
-                            broadcastLog("[路线] $msg")
-                            callback(false, msg, null)
-                        }
-                    }
-                }
-
                 override fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {
-                    configExecutor.execute {
-                        runCatching {
-                            if (!::sandbox.isInitialized) {
-                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
-                            }
-                            PythonBridge.resetRouteShare(dataRootPath())
-                        }.onSuccess { res ->
-                            val ok = res.optBoolean("ok", false)
-                            val msg = userText(res.optString("message_zh", "已还原内置默认路线"))
-                            broadcastLog("[路线] $msg")
-                            callback(ok, msg, res.optJSONObject("status"))
-                        }.onFailure {
-                            val msg = "还原默认路线失败，请稍后重试"
-                            broadcastLog("[路线] $msg")
-                            callback(false, msg, null)
-                        }
+                    PythonBridge.routes(applicationContext, "reset", JSONObject(), 0) { res ->
+                        callback(res.optBoolean("ok"), res.optString("message_zh", "还原路线失败"), res.optJSONObject("status"))
                     }
                 }
 
@@ -807,8 +772,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         configExecutor.execute {
             val bundle = runCatching {
                 val data = File(dataRootPath())
-                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data, bounds)
-                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data, bounds)
+                if (withFrame) DiagnosticBundleExporter.createLocalBundleWithMaskedFrame(this, captureManager, data, bounds, getRecentLogs())
+                else DiagnosticBundleExporter.createLocalBundle(this, captureManager, data, bounds, getRecentLogs())
             }.getOrElse {
                 val message = if (withFrame) "无法导出画面，请先在横屏游戏中运行页面自检，或改用无图导出"
                     else "生成诊断包失败，请检查可用空间"
@@ -1010,7 +975,51 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }, fromOverlay = fromOverlay, fromTaskPicker = false)
     }
 
+    private fun startHumanRecording() {
+        val channel = Ma9Application.inputRouter.humanInput()
+        if (channel == null || !windowReady() || !runningFlag.compareAndSet(false, true)) {
+            Toast.makeText(this, if (channel == null) com.ma9.host.overlay.OverlayRouteShareUi.NEED_SHELL
+                else "请先结束其他任务并开启画面采集", Toast.LENGTH_LONG).show()
+            return
+        }
+        activeTaskId = "human_record"
+        isTaskRunning = true
+        EmergencyStopBus.resetForNewRun()
+        overlayController.prepareRun()
+        overlayController.beginTelemetry("录制", 1)
+        publishState(HostRunState.RUNNING, "等待加载页，请手动开跑")
+        worker.execute {
+            val recording = LightweightRouteRecorder(android.os.SystemClock::uptimeMillis)
+            val result = runCatching {
+                EmergencyStopBus.awaitComposition()
+                val game = Ma9Application.shizukuBackend.recoveryWindow(EmergencyStopBus.captureEpoch())
+                check(game in BoundGameClient.MAINLAND_CHANNELS)
+                PythonBridge(sandbox, captureManager, ocrEngine, inputBackend, boundGame = checkNotNull(game), requiresInput = false,
+                    observing = true, overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
+                    actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
+                    raceInFlightChanged = ::updateRaceInFlight, hudProgress = overlayController::hudProgress,
+                    onRaceStart = { _, track -> overlayController.raceTrack(track) }, onLogMessage = {})
+                    .recordHuman(recording, channel)
+            }.onFailure { diagnostic(it.javaClass.simpleName) }.getOrNull()?.takeIf {
+                it.optBoolean("ok") && !EmergencyStopBus.isStopping()
+            }
+            updateRaceInFlight(false)
+            activeTaskId = null
+            if (result != null) routeRecorder = recording
+            isTaskRunning = false
+            val message = if (result != null) "本局录制完成" else "录制已结束，未取得完整路线。请在加载前开启并保持游戏在前台"
+            EmergencyStopBus.markStopped(message)
+            runningFlag.set(false)
+            mainHandler.post {
+                if (activeInput !== inputSuspendController || runningFlag.get()) return@post
+                if (result != null) com.ma9.host.overlay.OverlayRouteShareUi.show(this, result)
+                else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun currentActiveLabel(): String {
+        if (activeTaskId == "human_record") return "实操录制本局"
         val base = activeHotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(activeTaskId, activeParams) }
         if (base.isEmpty()) return ""
         return if (activeQueueTotal > 1 && activeQueueIndex > 0) {
@@ -1274,6 +1283,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
+        overlayController.beginTelemetry(startLabel, queueCopy.first().params.optInt("rounds"))
         if (inputSuspendController.evaluateNow()) {
             publishState(HostRunState.RUNNING, "运行中：$startLabel")
         }
@@ -1434,6 +1444,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     activeTaskId = item.taskId
                     activeParams = item.params
                     val startStepLabel = currentActiveLabel()
+                    overlayController.telemetryTask(startStepLabel, item.params.optInt("rounds"))
                     RunningMarker.markRunning(
                         File(dataRootPath()),
                         item.taskId,
@@ -1486,8 +1497,13 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             loot?.confirmed(session, rounds, coins, rate)
                         },
                         raceInFlightChanged = ::updateRaceInFlight,
-                        onRaceStart = { city, track -> routeRecorder.start(city, track) },
+                        hudProgress = overlayController::hudProgress,
+                        onRaceStart = { city, track ->
+                            routeRecorder.start(city, track)
+                            overlayController.raceTrack(track)
+                        },
                         onRaceAction = { progress, action, durationMs ->
+                            overlayController.raceAction(progress, action)
                             routeRecorder.record(progress, action, durationMs.toLong())
                         },
                         onLogMessage = { raw ->

@@ -312,7 +312,7 @@ class MainActivity : AppCompatActivity() {
 
         val webSlot = findViewById<LinearLayout>(R.id.webDashboardSlot)
         runCatching {
-            val wv = LocalDashboardWebView.create(this, heightDp = 420f)
+            val wv = LocalDashboardWebView.create(this)
             webSlot.addView(wv)
             dashboardWebView = wv
         }
@@ -422,7 +422,12 @@ class MainActivity : AppCompatActivity() {
         btnMpTrialLive.setOnClickListener { launchHomeTask(HomePreset.TRIAL_ONE) }
         btnMpClassicLive.setOnClickListener { launchHomeTask(HomePreset.CLASSIC_ONE) }
 
-        // Rule Pack Dual-Channel Hot-Update Controls
+        findViewById<Button>(R.id.mirrorToggle).setOnClickListener {
+            showMirror(findViewById<View>(R.id.mirrorOptions).visibility != View.VISIBLE)
+        }
+        findViewById<Button>(R.id.routeManager).setOnClickListener {
+            com.ma9.host.overlay.OverlayRouteShareUi.show(this)
+        }
         findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener { button ->
             button.isEnabled = false
             val customUrl = etRuleMirrorUrl.text.toString().trim()
@@ -781,7 +786,7 @@ class MainActivity : AppCompatActivity() {
         }
         for (id in listOf(
             R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvEmergencyStopHint,
-            R.id.tvRulePackStatus, R.id.tvAppUpdateStatus,
+            R.id.tvRulePackStatus, R.id.tvAppUpdateStatus, R.id.ruleSourceInfo,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
         }
@@ -805,7 +810,7 @@ class MainActivity : AppCompatActivity() {
             R.id.btnToggleOverlayConsole, R.id.btnBackgroundGuide,
             R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
             R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
-            R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
+            R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental, R.id.routeManager, R.id.mirrorToggle,
         )) {
             findViewById<Button>(secId).apply {
                 backgroundTintList = idleTint
@@ -1082,6 +1087,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showMirror(open: Boolean) {
+        findViewById<View>(R.id.mirrorOptions).visibility = if (open) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.mirrorToggle).text = if (open) "自定义镜像源 ▴" else "自定义镜像源 ▾"
+    }
+
     private fun renderRulePackStatus(st: JSONObject?) {
         if (st == null) return
         val lbl = st.optString("label_zh", "内置默认规则")
@@ -1095,6 +1105,7 @@ class MainActivity : AppCompatActivity() {
         tvRulePackStatus.text = "当前规则：$lbl$suffix"
         if (etRuleMirrorUrl.text.isNullOrEmpty() && mirror.isNotEmpty()) {
             etRuleMirrorUrl.setText(mirror)
+            showMirror(true)
         }
     }
 

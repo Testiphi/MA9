@@ -66,7 +66,6 @@ class FloatingOverlayController(
         fun onLoadWebhook(callback: (JSONObject?) -> Unit)
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
         fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) {}
-        fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
@@ -124,7 +123,12 @@ class FloatingOverlayController(
     private var recoveryHint: String? = null
     private var recoveryView: TextView? = null
     private val banner = ActionBanner()
-    private var bannerView: TextView? = null
+    private var bannerView: LinearLayout? = null
+    private var info = RunInfo()
+    private var stage = "准备中"
+    private var track = "竞速中"
+    private var action = "行驶"
+    private var percent = 0
     private var bannerDisplay: OverlayDisplayGeometry.DisplayBounds? = null
     @Volatile private var bannerBounds: IntArray? = null
     private val bannerTimeout = Runnable { hideActionBanner(reset = false) }
@@ -245,12 +249,23 @@ class FloatingOverlayController(
     internal fun setRaceInFlight(inFlight: Boolean) {
         if (raceInFlight == inFlight) return
         raceInFlight = inFlight
-        mainHandler.post {
+        val change: () -> Unit = {
+            if (inFlight) {
+                info.races++
+                percent = 0
+                track = "竞速中"
+                action = "行驶"
+            }
+            if (prefs.infoMode == 0) renderInfo() else hideActionBanner()
             when {
                 raceInFlight && isExpanded -> collapse()
                 !raceInFlight && mode == OverlayMode.RACE_PEEK -> collapse()
             }
         }
+        // Let the lower-left mask leave the compositor before reading settlement coins.
+        if (!inFlight && bannerBounds != null && EmergencyStopBus.currentState() == HostRunState.RUNNING)
+            compose(change)
+        else mainHandler.post { change() }
     }
 
     // Reserve before waking the worker or enqueuing UI work.
@@ -297,6 +312,7 @@ class FloatingOverlayController(
             if (mode == OverlayMode.EXPANDED && activeTab == OverlayConsoleTabs.ConsoleTab.TASKS) {
                 consoleTabs?.refreshTasksUi()
             }
+            if (prefs.infoMode == 0) renderInfo()
             mainHandler.postDelayed(this, 1000L)
         }
     }
@@ -309,33 +325,101 @@ class FloatingOverlayController(
     // Published on the UI thread. Unlike the interactive root, this uses [left, top, right, bottom].
     fun getActionBannerBoundsInDisplay(): IntArray? = bannerBounds?.copyOf()
 
+    internal fun beginTelemetry(label: String, total: Int) {
+        info = RunInfo(label, total)
+        stage = "准备中"
+    }
+
+    internal fun telemetryTask(label: String, count: Int) {
+        mainHandler.post { info.task(label, count) }
+    }
+    internal fun raceTrack(name: String) { mainHandler.post { track = name.ifBlank { "竞速中" }; if (prefs.infoMode == 0) renderInfo() } }
+    internal fun hudProgress(value: Int) {
+        mainHandler.post {
+            if (raceInFlight && value in (percent + 1)..100) {
+                percent = value
+                if (prefs.infoMode == 0) renderInfo()
+            }
+        }
+    }
+    internal fun raceAction(value: Int, op: String) {
+        mainHandler.post {
+            action = when (op) {
+                "swipe_left" -> "左滑"
+                "swipe_right" -> "右滑"
+                "hold_drift" -> "漂移"
+                "double_tap_360" -> "旋转"
+                "tap" -> "点按"
+                else -> "氮气"
+            }
+        }
+        hudProgress(value)
+    }
+
     fun showActionBanner(message: String) {
         mainHandler.post {
-            if (rootFrame == null || hiddenForDialog || !banner.accept(message, currentState, isExpanded)) return@post
-            val view = bannerView ?: TextView(themedContext).apply {
-                isSingleLine = false
-                maxLines = 2
-                textSize = 11f
-                includeFontPadding = false
-                gravity = Gravity.CENTER
-                setTextColor(OverlayTheme.color("#FFFFFFFF"))
-                setPadding(dp(8f), 0, dp(8f), 0)
-                background = OverlayTheme.roundedBg(themedContext, "#FF141820", 12f, "#66859AB0", .7f)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            if (!banner.accept(message, currentState, isExpanded)) return@post
+            stage = message.substringAfter("] ").take(14)
+            renderInfo()
+            if (prefs.infoMode == 1) {
+                mainHandler.removeCallbacks(bannerTimeout)
+                mainHandler.postDelayed(bannerTimeout, ActionBanner.DURATION_MS)
             }
-            view.text = message
-            if (!placeActionBanner(view, readDisplayBounds())) return@post
-            mainHandler.removeCallbacks(bannerTimeout)
-            mainHandler.postDelayed(bannerTimeout, ActionBanner.DURATION_MS)
         }
     }
 
-    private fun placeActionBanner(view: TextView, display: OverlayDisplayGeometry.DisplayBounds): Boolean {
-        val rect = OverlayDisplayGeometry.actionBanner(display)
-        view.measure(View.MeasureSpec.makeMeasureSpec(rect.width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+    private fun renderInfo() {
+        val compact = prefs.infoMode == 0
+        if (rootFrame == null || hiddenForDialog || captureStealth || isExpanded ||
+            currentState != HostRunState.RUNNING || prefs.infoMode == 2) return hideActionBanner()
+        val view = bannerView ?: LinearLayout(themedContext).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(OverlayTheme.color("#CC141820"))
+                setStroke(1, OverlayTheme.color("#50677382"))
+                cornerRadius = dp(5f).toFloat()
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            fun line() = TextView(themedContext).apply {
+                typeface = Typeface.MONOSPACE
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                setTextColor(OverlayTheme.color("#FFF1F3F5"))
+                setAutoSizeTextTypeUniformWithConfiguration(4, 12, 1, android.util.TypedValue.COMPLEX_UNIT_DIP)
+            }
+            addView(line(), LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(View(themedContext).apply {
+                setBackgroundColor(OverlayTheme.color("#FF9FB8B6"))
+                pivotX = 0f
+            }, LinearLayout.LayoutParams(-1, dp(2f)))
+            addView(line(), LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        val race = raceInFlight
+        val totals = info.totals(EmergencyStopBus.totalSuspendedMillis())
+        val round = info.round()
+        (view.getChildAt(0) as TextView).text = if (!compact) stage else if (race) "$track  $percent%"
+            else "${info.mode} · $round · $stage"
+        view.getChildAt(1).apply {
+            visibility = if (compact && race) View.VISIBLE else View.GONE
+            scaleX = percent / 100f
+        }
+        (view.getChildAt(2) as TextView).apply {
+            visibility = if (compact) View.VISIBLE else View.GONE
+            text = if (race) "$round·$action · $totals" else "金币 $totals"
+        }
+        placeActionBanner(view, readDisplayBounds())
+    }
+
+    private fun placeActionBanner(view: LinearLayout, display: OverlayDisplayGeometry.DisplayBounds): Boolean {
+        val rect = OverlayDisplayGeometry.telemetry(display, raceInFlight)
+        if (!rect.isLandscape || rect.width <= 0 || rect.height <= 0) {
+            hideActionBanner()
+            return false
+        }
         val lp = WindowManager.LayoutParams(
-            rect.width, maxOf(rect.height, view.measuredHeight), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            rect.width, rect.height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             OverlayWindowTouchPolicy.BANNER_FLAGS,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -356,7 +440,9 @@ class FloatingOverlayController(
         bannerBounds = intArrayOf(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)
         try {
             if (bannerView == null) windowManager.addView(view, lp)
-            else if (bannerDisplay != display || view.layoutParams.height != lp.height) windowManager.updateViewLayout(view, lp)
+            else if (bannerDisplay != display || (view.layoutParams as WindowManager.LayoutParams).let {
+                    it.x != lp.x || it.y != lp.y || it.height != lp.height || it.width != lp.width
+                }) windowManager.updateViewLayout(view, lp)
             bannerView = view
             bannerDisplay = display
         } catch (_: RuntimeException) {
@@ -365,9 +451,12 @@ class FloatingOverlayController(
         }
         // Some OEMs further inset the window. Publish the actual position before any text is drawn.
         view.doOnPreDraw {
-            if (bannerView === view && view.visibility == View.VISIBLE) {
+            if (bannerView === view && view.visibility == View.VISIBLE &&
+                bannerBounds?.contentEquals(intArrayOf(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)) == true) {
                 val (x, y) = IntArray(2).also(view::getLocationOnScreen)
-                bannerBounds = intArrayOf(x, y, x + view.width, y + view.height)
+                if (x != lp.x || y != lp.y || view.width != rect.width || view.height != rect.height)
+                    hideActionBanner()
+                else bannerBounds = intArrayOf(x, y, x + view.width, y + view.height)
             }
         }
         return true
@@ -412,6 +501,7 @@ class FloatingOverlayController(
      */
     private val stealthControl = OverlayCaptureStealth(::compose) { stealth ->
         captureStealth = stealth
+        if (stealth) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
         if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
         applyCollapsedAlpha()
         syncWindowTouchFlags()
@@ -620,6 +710,7 @@ class FloatingOverlayController(
                     collapse()
                 }
             }
+            if (state != HostRunState.RUNNING) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
             applyWindowBrightness()
             renderAllStates()
         }
@@ -635,6 +726,7 @@ class FloatingOverlayController(
     fun recordLootProgress(rounds: Int, coins: Int, rate: Int) {
         mainHandler.post {
             stats.recordLootProgress(rounds, coins, rate)
+            info.coins += coins
             if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
@@ -650,6 +742,7 @@ class FloatingOverlayController(
         val delta = result?.opt("rating_delta") as? Int
         mainHandler.post {
             stats.recordCompetitiveResult(taskId, session, coins, delta)
+            if (info.sessions.add("$taskId:$session")) info.coins += coins
             if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
@@ -662,6 +755,7 @@ class FloatingOverlayController(
         val used = settlement.opt("tickets_used") as? Int ?: return
         mainHandler.post {
             stats.recordTicketResult(taskId, session, coins, used)
+            if (info.sessions.add("$taskId:$session")) info.coins += coins ?: 0
             if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
@@ -1055,8 +1149,6 @@ class FloatingOverlayController(
             override fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) =
                 callbacks.onLoadRouteShareStatus(callback)
 
-            override fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) =
-                callbacks.onImportRouteShareCode(code, callback)
 
             override fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) =
                 callbacks.onResetRouteShare(callback)
