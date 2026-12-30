@@ -191,18 +191,18 @@ class SeasonSpecialUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "阶段门槛"):
             required_conditions([_row(520,500,18,24,"2"), _row(602,505,18,24,"5")], 412, frame=im)
 
-    def test_fresh_stage_cropped_by_three_pixels_cannot_receive_a_tap(self):
+    def test_stage_cropped_by_three_pixels_cannot_receive_a_tap(self):
         s = object.__new__(SpecialEventSession)
         s.frame = np.full((802, 1280, 3), 25, np.uint8)
         s.done, s.total = 24, 366
         s.overview = lambda: [24, 366]
         s.save, s.tap, s.record = MagicMock(), MagicMock(), MagicMock()
-        s.rows = [_row(1018, 250, 72, 31, "阶段2")]
-        s.read = lambda delay: setattr(s, "rows", [_row(1021, 250, 72, 31, "阶段2")])
+        s.rows = [_row(1021, 250, 72, 31, "阶段2")]
+        s.read = MagicMock()
         s.swipe = MagicMock(side_effect=RuntimeError("应滚动"))
         with self.assertRaisesRegex(RuntimeError, "应滚动"):
             s.enter(2)
-        s.record.assert_any_call("gate_recheck", stage=2)
+        s.read.assert_not_called()
         s.tap.assert_not_called()
 
     def test_clipped_stage_number_cannot_authorize_a_card(self):

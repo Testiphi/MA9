@@ -22,7 +22,7 @@ F = frozenset
 
 
 class _NavTracker:
-    """Per-state-visit history of confirmed sent hops to abort stalls and A->B->A oscillations."""
+    """Count completed returns separately from consecutive attempts on a stalled page."""
 
     def __init__(self, key: tuple[str, int]):
         self.key = key
@@ -43,8 +43,14 @@ class _NavTracker:
                 break
         if stalls >= max_stalls:
             return f"nav_no_progress:{node_id}->{control}"
-        for idx, (h_node, _) in enumerate(self.sent_hops):
-            if h_node == node_id and any(other != node_id for other, _ in self.sent_hops[idx + 1:]):
+        route = []
+        for node, _ in self.sent_hops:
+            if not route or node != route[-1]:
+                route.append(node)
+        if route and route[-1] == node_id:
+            route.pop()
+        for period in range(2, len(route) // 2 + 1):
+            if route[-period] == node_id and route[-2*period:-period] == route[-period:]:
                 return f"nav_oscillation:{node_id}->{control}"
         return None
 
@@ -79,7 +85,12 @@ def menu_exit_wait(run, now: Sighting, *, multiplayer=False, daily=False, node=N
     # State entry resets last_input_at; last_press also includes cross-state and interrupt taps.
     previous = getattr(run, "last_press", None)
     last_input = max(run.last_input_at, previous[1]) if previous else run.last_input_at
-    if (run.streak < 4 or run.watched < 1.6 or run.clock.monotonic() - last_input < 2.2
+    # The just-opened card's own title can arrive before the lobby controls.
+    if forward and previous and run.watched < 1.1:
+        key = previous[0]
+        if isinstance(key, tuple) and len(key) == 3 and key[2] is Effect.OPEN and key[1] in text:
+            return Wait("confirm_generic_menu")
+    if (run.streak < 2 or run.watched < .8 or run.clock.monotonic() - last_input < .8
             or not obs.complete or obs.ocr_reused or obs.reused_from is not None):
         return Wait("confirm_generic_menu")
     return None
@@ -166,6 +177,9 @@ def make_navigate_state(
         first = route[0]
         if (node_id in PORTALS.values() or first.control == "对决"
                 or first.effect is Effect.BACK and node_id.startswith(("daily.", "loot."))):
+            if (node_id == "shop.packs" and (first.effect is not Effect.BACK or first.control not in {"主页", "返回"}
+                    or now.obs.reused_from is not None)):
+                return Wait("portal_unverified")
             if (not now.complete or now.obs.ocr_reused or now.read.provisional or now.risk.level != Risk.CLEAR
                     or navigation_risk(now, controls[first.control]).level != Risk.CLEAR):
                 return Wait("portal_unverified")
@@ -203,7 +217,7 @@ def reset_portal(host, *, duel=False):
         return False
     seen = gateway.look(force_ocr=True, force_full=True)
     # A verified shelf can lack a usable exit during a transition. Never act on that frame.
-    if (duel and seen.page == "purchase" and seen.facts.get("reason") == "store_product_grid"
+    if (seen.page == "purchase" and seen.facts.get("reason") == "store_product_grid"
             and not seen.read.controls and seen.obs.once(portal_node) == "shop.packs"):
         seen = gateway.look(force_ocr=True, force_full=True)
         if gateway.ledger.in_flight or seen.page != "shop_packs" or seen.read.provisional:

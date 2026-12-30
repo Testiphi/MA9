@@ -23,24 +23,22 @@ class MenuTransitionTests(TestCase):
             with self.subTest(name=name):
                 read = PageRead(facts={"subpage": "menu.subpage"}, controls={name: Control(name, point)})
                 view = Sighting(Observation(4, 2.1), "menu", read)
-                run = NS(watched=1.6, streak=3, inputs=1, last_input_at=0., clock=NS(monotonic=lambda: 2.2))
+                run = NS(watched=.8, streak=1, inputs=1, last_input_at=0., clock=NS(monotonic=lambda: .8))
                 self.assertEqual(step(run, view), Wait("confirm_generic_menu"))
-                run.streak, run.watched = 4, 1.599
+                run.streak, run.watched = 2, .799
                 self.assertEqual(step(run, view), Wait("confirm_generic_menu"))
-                run.watched, run.last_input_at = 1.6, .001
+                run.watched, run.last_input_at = .8, .001
                 self.assertEqual(step(run, view), Wait("confirm_generic_menu"))
                 run.last_input_at = 0.
                 self.assertEqual(step(run, view), Press(name, Effect.BACK))
 
     def test_lobby_uses_capture_span_and_preserves_confirmed_garage_transition(self):
-        run = NS(watched=1.6, streak=2, inputs=0, memo=NS(lobby=None),
-                 clock=NS(monotonic=lambda: 2.2), last_input_at=0.)
-        self.assertIsInstance(at_lobby_menu(run, menu(1.5)), Wait)
-        run.streak = 3
-        self.assertEqual(at_lobby_menu(run, menu(1.6)), Wait("confirm_generic_menu"))
-        run.streak, run.watched = 4, 1.599
+        run = NS(watched=.8, streak=1, inputs=0, memo=NS(lobby=None),
+                 clock=NS(monotonic=lambda: .8), last_input_at=0.)
+        self.assertIsInstance(at_lobby_menu(run, menu(.8)), Wait)
+        run.streak, run.watched = 2, .799
         self.assertEqual(at_lobby_menu(run, menu(1.59, ocr_done=5.)), Wait("confirm_generic_menu"))
-        run.watched = 1.6
+        run.watched = .8
         run.last_input_at = .001
         self.assertEqual(at_lobby_menu(run, menu(1.6)), Wait("confirm_generic_menu"))
         run.last_input_at = 0.
@@ -55,14 +53,13 @@ class MenuTransitionTests(TestCase):
                                       ("daily.gallery", "精选奖励", "menu.subpage")):
             with self.subTest(target=target):
                 step = make_navigate_state("approach", target, on_target=Wait("arrived")).on["menu"]
-                run = NS(watched=1.6, streak=2, inputs=1, last_input_at=0., clock=NS(monotonic=lambda: 2.))
+                run = NS(watched=.8, streak=1, inputs=1, last_input_at=0., clock=NS(monotonic=lambda: .79))
                 self.assertIsInstance(step(run, menu(.5, "免费包!", "shop.packs")), Wait)
                 self.assertEqual(step(run, menu(.5, "传奇商店", "shop.packs")), Press("返回", Effect.BACK))
-                run.streak = 3
                 self.assertIsInstance(step(run, menu(1., hint, subpage)), Wait)
-                run.streak = 4
+                run.streak = 2
                 self.assertIsInstance(step(run, menu(2., hint, subpage)), Wait)
-                run.clock.monotonic = lambda: 2.2
+                run.clock.monotonic = lambda: .8
                 self.assertEqual(step(run, menu(2.5, hint, subpage)), Press("返回", Effect.BACK))
 
     def test_three_partial_frames_after_entering_series_do_not_send_home_or_back(self):
@@ -95,4 +92,5 @@ class MenuTransitionTests(TestCase):
         self.addCleanup(rig.close)
         outcome = run_navigate_to(rig, "mp.hub")
         self.assertEqual((outcome.result, rig.taps), ("arrived", ["返回"]))
-        self.assertEqual(len(attempts), 8)
+        self.assertGreaterEqual(attempts[-1] - attempts[3], .8)
+        self.assertLess(len(attempts), 8)

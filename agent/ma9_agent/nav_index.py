@@ -1,19 +1,7 @@
-"""Unified Game Navigation Graph & Random-Walk Discovery Index for MA9.
-
-Provides:
-1. Canonical screen taxonomy (``CANONICAL_NODES``) and multi-cue, occlusion-tolerant,
-   ultrawide-aware screen identification (``identify_screen``).
-2. Capability-aware shortest-path route planner (``NavGraph.plan_route``) over strictly
-   zero-spend navigation edges (bottom tabs, top-bar icons, Home/Back buttons, verified
-   modal pink-X dismissals, and dynamic sidebar/gallery locators).
-3. Persistent discovery catalog (``NavIndexStore`` -> ``debug/nav_index/latest_index.json``)
-   recording open rotating events (Season sidebar cards, Daily gallery cards, Shop free-pack
-   yellow-badge tabs, Club status) and verified transition latencies without personal data.
-4. Bounded, zero-spend guided/random game explorer (``NavExplorer``) that walks the UI
-   safely with two-frame stationary confirmation and local purchase checks.
-"""
+"""Zero-spend navigation graph, screen discovery and two-frame control verification."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 import heapq
@@ -39,7 +27,7 @@ from .screen_evidence import Evidence, back_arrow_point, center, compact, confid
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
 from .season_entry import is_mp_weekend_showdown, match_catalog_car
 from .td_hud_reader import is_race_hud_alive
-from .viewport import ViewportLayout, action_layout, capture_overlay, layout_of_frame, to_height_720p
+from .viewport import ViewportLayout, action_layout, bind_capture, capture_overlay, layout_of_frame, to_height_720p
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +267,9 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
         if top_bar or bottom_tab:
             return True
         if shop_exit:
+            from .popup_vision import modal_close_evidence
+            if store_grid(rows, frame=frame) and modal_close_evidence(frame).candidate:
+                return False
             # Veto a paid control directly below this corner, never the opposite end of the bar.
             return not any(re.search(money, compact(r.get("text"))) and (
                 (pt := _box_center(r.get("box"), frame)) is None
@@ -330,8 +321,32 @@ def _bottom_tab_anchors(rows: list[dict], canvas_height: int = 720, canvas_width
     return out
 
 
-def _bottom_tab_hits(rows: list[dict], canvas_height: int = 720, canvas_width: int = 1280) -> set[str]:
-    return set(_bottom_tab_anchors(rows, canvas_height=canvas_height, canvas_width=canvas_width).keys())
+_reading_frame = ContextVar("reading_frame", default=False)
+
+
+def read_fresh(read, sleep, stopping, *, image=None, capture=None):
+    """The outer reader owns retries, including any nested capture or OCR calls."""
+    if _reading_frame.get():
+        return read()
+    token = _reading_frame.set(True)
+    try:
+        for attempt in range(3):
+            try:
+                if attempt and image is not None:
+                    fresh = capture()
+                    if fresh.shape != image.shape or not image.flags.writeable:
+                        raise RuntimeError("暂停后画面已变化，请重新进入任务")
+                    np.copyto(image, fresh)
+                    bind_capture(image, layout=layout_of_frame(fresh), overlay=capture_overlay(fresh))
+                return read()
+            except Exception as exc:
+                if "capture_stale" not in str(exc):
+                    raise
+                if attempt == 2 or stopping():
+                    raise RuntimeError("暂停后未能取得新画面，已停止操作") from exc
+                sleep(.06)
+    finally:
+        _reading_frame.reset(token)
 
 
 # Canonical CN Asphalt 9 Shop left-sidebar category labels (excluding Home bottom tabs)
@@ -854,8 +869,7 @@ def identify_screen(
     right_dx = right - 1280
     dx = round(layout.x_to_canvas(0, "center"))
 
-    def bounds(rect, anchor="left"):
-        return layout.bounds_ltrb_to_canvas(rect, anchor)
+    bounds = layout.bounds_ltrb_to_canvas
 
     ch_cur, cw_cur = int(canvas.shape[0]), int(canvas.shape[1])
     eh_cur = max(0, ch_cur - 720)
@@ -935,7 +949,7 @@ def identify_screen(
 
     # 1. Pack / reward reveal screen (including Trade Coins red-coin conversion reveal across split OCR lines)
     if (
-        any(s in text for s in ("获得了这些奖励", "点击任意位置跳过", "点击任意位置继续", "点按任意位置继续"))
+        any(s in text for s in ("获得了这些奖励", "获得了以下卡牌", "点击任意位置跳过", "点击任意位置继续", "点按任意位置继续"))
         or (
             not has_top_bar
             and (
@@ -1709,17 +1723,8 @@ class NavExplorer:
     """Safe, two-frame-confirmed, zero-spend random/guided navigation walker."""
 
     SAFE_WALK_TARGETS: tuple[str, ...] = (
-        "home.season",
-        "home.daily",
-        "daily.gallery",
-        "home.multiplayer",
-        "home.club",
-        "home.single",
-        "home.pass",
-        "pass.rewards",
-        "missions.daily_goals",
-        "shop.packs",
-        "garage.list",
+        "home.season", "home.daily", "daily.gallery", "home.multiplayer", "home.club",
+        "home.single", "home.pass", "pass.rewards", "missions.daily_goals", "shop.packs", "garage.list",
     )
 
     def __init__(
@@ -1783,12 +1788,15 @@ class NavExplorer:
             ):
                 return c_frame, c_rows, c_obs
 
-        # Preserve both sides of Expand frames. Pixels, OCR and detected centres
-        # share this canvas through to the device adapter's single inverse resize.
+        self.invalidate_observation_cache()
+        return read_fresh(self._observe, self.sleep, self.stop_check)
+
+    def _observe(self):
         try:
             frame, _ = to_height_720p(self.port.capture())
-        except ValueError:
-            self._last_obs_cache = None
+        except ValueError as exc:
+            if "capture_stale" in str(exc):
+                raise
             return np.zeros((720, 1280, 3), dtype=np.uint8), [], ScreenObservation("unknown")
         rows = self.ocr_fn(frame)
         obs = identify_screen(frame, rows, root=self.bundle_root, vehicles=self.vehicles,
@@ -1843,14 +1851,14 @@ class NavExplorer:
     def tap_canvas(self, x, y):
         """Live target in the full observation. The adapter owns conversion to device pixels."""
         if self.stop_check():
-            raise RuntimeError("stopped")
+            raise RuntimeError("已停止导航")
         self.invalidate_observation_cache()
         if self.port.tap(round(x), round(y), anchor=None, v_anchor="top") is False:
             raise RuntimeError("nav_tap_failed")
 
     def execute_edge(self, edge: NavEdge) -> ScreenObservation:
         if self.stop_check():
-            raise RuntimeError("stopped")
+            raise RuntimeError("已停止导航")
         def candidate(frame, rows, obs):
             if CRITICAL.search(merged(rows)) or CRITICAL.search(spend_text(rows, frame=frame)):
                 raise RuntimeError("critical_popup_blocked")
@@ -1902,22 +1910,20 @@ class NavExplorer:
         t0 = time.monotonic()
         self.invalidate_observation_cache()
         if self.stop_check():
-            raise RuntimeError("stopped")
+            raise RuntimeError("已停止导航")
         if self.port.tap(tx, ty, anchor=anchor, v_anchor=v_anchor) is False:
             raise RuntimeError("nav_tap_failed")
-        self.sleep(1.05)
-        obs_after = obs2
         for poll in range(6):
+            self.sleep(.35)
+            if self.stop_check():
+                raise RuntimeError("已停止导航")
             frame_after, _rows_after, obs_after = self.observe()
-            if frame_after.mean() > 12 and obs_after.node_id != "unknown":
-                # Exit immediately once we genuinely transitioned off obs2, or after 2 polls if unchanged
-                if obs_after.node_id != obs2.node_id or poll >= 1:
-                    break
-            self.sleep(0.45)
+            if (frame_after.mean() > 12 and obs_after.node_id != "unknown"
+                    and (obs_after.node_id != obs2.node_id or poll >= 3)):
+                break
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
         self.total_edges_executed += 1
         self.store.record_transition(obs2.node_id, edge.edge_id, obs_after.node_id, elapsed_ms)
-        self.store.save()
         return obs_after
 
     def navigate_to(self, target_node: str, *, max_hops: int = 5) -> ScreenObservation:
@@ -1926,64 +1932,65 @@ class NavExplorer:
         hop_counts: dict[tuple[str, str], int] = {}
         node_history: list[str] = []
         no_op_streak = 0
-        for _ in range(max_hops):
-            if self.stop_check():
-                raise RuntimeError("stopped")
-            if self.total_edges_executed >= self.max_total_edges:
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = "session_edge_budget_exceeded"
-                self.emit_log("已达本次会话导航步数上限，安全终止")
-                break
-            _f, _r, obs = self.observe(reuse_if_unchanged=True)
-            if obs.node_id == target_node or (target_node == "home.*" and obs.is_home):
-                self.store.save()
-                return obs
-            if not node_history or node_history[-1] != obs.node_id:
-                node_history.append(obs.node_id)
-
-            if (
-                obs.node_id in ("modal.promo", "shop.pack_detail")
-                and target_node != obs.node_id
-                and obs.modal_close_x is not None
-            ):
-                edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
-            else:
-                plan = self.graph.plan_route(obs, target_node)
-                if not plan:
+        try:
+            for _ in range(max_hops):
+                if self.stop_check():
+                    raise RuntimeError("已停止导航")
+                if self.total_edges_executed >= self.max_total_edges:
                     self.last_nav_aborted = True
-                    self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
+                    self.last_nav_abort_reason = "session_edge_budget_exceeded"
+                    self.emit_log("已达本次会话导航步数上限，安全终止")
                     break
-                edge = plan[0]
+                _f, _r, obs = self.observe(reuse_if_unchanged=True)
+                if obs.node_id == target_node or (target_node == "home.*" and obs.is_home):
+                    return obs
+                if not node_history or node_history[-1] != obs.node_id:
+                    node_history.append(obs.node_id)
 
-            # 1. Immediate 2-cycle oscillation breaker (e.g. A -> B -> A repeating same hop)
-            key = (obs.node_id, edge.edge_id)
-            prev_attempts = hop_counts.get(key, 0)
-            if len(node_history) >= 3 and node_history[-3] == obs.node_id and prev_attempts >= 1:
-                other = node_history[-2]
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = f"oscillation:{obs.node_id}<->{other}"
-                self.emit_log(f"检测到页面往返循环（{obs.node_id} ↔ {other}），终止当前跳转")
-                break
-            hop_counts[key] = prev_attempts + 1
-            if hop_counts[key] > 2:
-                self.last_nav_aborted = True
-                self.last_nav_abort_reason = f"repeat_hop:{obs.node_id}:{edge.edge_id}"
-                self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
-                break
+                if (
+                    obs.node_id in ("modal.promo", "shop.pack_detail")
+                    and target_node != obs.node_id
+                    and obs.modal_close_x is not None
+                ):
+                    edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
+                else:
+                    plan = self.graph.plan_route(obs, target_node)
+                    if not plan:
+                        self.last_nav_aborted = True
+                        self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
+                        break
+                    edge = plan[0]
 
-            obs_after = self.execute_edge(edge)
-            if obs_after.node_id == obs.node_id:
-                no_op_streak += 1
-                if no_op_streak >= 2:
+                # Allow one round trip before stopping a repeated route.
+                key = (obs.node_id, edge.edge_id)
+                prev_attempts = hop_counts.get(key, 0)
+                if len(node_history) >= 5 and node_history[-5] == node_history[-3] == obs.node_id and prev_attempts >= 2:
+                    other = node_history[-2]
                     self.last_nav_aborted = True
-                    self.last_nav_abort_reason = f"stuck:{obs.node_id}"
-                    self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
+                    self.last_nav_abort_reason = f"oscillation:{obs.node_id}<->{other}"
+                    self.emit_log(f"检测到页面往返循环（{obs.node_id} ↔ {other}），终止当前跳转")
                     break
-            else:
-                no_op_streak = 0
-        _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
-        self.store.save()
-        return final_obs
+                hop_counts[key] = prev_attempts + 1
+                if hop_counts[key] > 2:
+                    self.last_nav_aborted = True
+                    self.last_nav_abort_reason = f"repeat_hop:{obs.node_id}:{edge.edge_id}"
+                    self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
+                    break
+
+                obs_after = self.execute_edge(edge)
+                if obs_after.node_id == obs.node_id:
+                    no_op_streak += 1
+                    if no_op_streak >= 2:
+                        self.last_nav_aborted = True
+                        self.last_nav_abort_reason = f"stuck:{obs.node_id}"
+                        self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
+                        break
+                else:
+                    no_op_streak = 0
+            _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
+            return final_obs
+        finally:
+            self.store.save()
 
     def random_walk(self, *, steps: int = 6, seed: int | None = None) -> dict[str, Any]:
         """Perform a bounded, zero-spend random walk prioritizing unvisited canonical screens."""

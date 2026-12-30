@@ -5,11 +5,11 @@ from functools import lru_cache, partial
 import re
 
 from ..popup_vision import modal_close_evidence
-from ..screen_evidence import compact, only
-from ..screen_risk import store_grid
+from ..screen_evidence import center, compact, home_icon_point, only
+from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, capture_overlay
 from .common_pages import _back, _home, _tabs, _wallet
-from .evidence import Control, PageRead, PageSpec, Risk, assess_risk
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 
@@ -85,41 +85,76 @@ def _shop_titles(obs):
             and re.fullmatch("商城|(?:传奇)?商店|卡牌?包(?:详情)?", s)]
 
 
+_CATEGORIES = {"高级通行证", "新手专属", "限时钜惠", "热销", "每日超能包", "限时商品包", "卡牌包",
+               "多人游戏", "特殊赛事", "狂飙寻宝", "车手联会", "对决", "专享特惠", "传奇商店",
+               "外观自定义", "货币", "每日特惠", "免费福利", "精选特惠", "超值特惠", "点券", "车库包", "特惠包"}
+
+
+def _category_shelf(obs):
+    """Require a real category rail and independent product evidence outside it."""
+    layout = action_layout(obs.frame)
+    h, left, width = layout.canvas_height, layout.active_left, layout.active_width
+    rail = {w.text for w in obs.evidence.words if w.score >= .75 and w.text in _CATEGORIES
+            and left < w.x < left+.21*width and w.y > .10*h}
+    if not rail or len(rail) < 2 and not obs.once(_shop_titles):
+        return False
+    return any(x > left+.22*width and y > .10*h and re.search(
+        r"购买商品包|观看广告|免费福利|购买限制|多种货币|限时商品包|免费组合包|礼包|[¥￥$€]|蓝币|售价", s)
+        for s, x, y in obs.once(_labels))
+
+
+def _shelf_rows(obs):
+    """An isolated price in the central dialog area is not evidence of a product column."""
+    h, w = obs.frame.shape[:2]
+    body = []
+    for row in obs.rows:
+        p = center(row.get("box"), max_width=w, max_height=h)
+        if not p or p[1] <= .10*h:
+            continue
+        if (.38*w < p[0] < .62*w and .26*h < p[1] < .72*h
+                and SPEND.search(compact(row.get("text")))):
+            return None
+        body.append(row)
+    return tuple(body)
+
+
 def _shop_surface(obs):
-    """Return only the explained navigation rail, or None if the shop is not safe to exit."""
+    """Explain shelf rows only for a verified exit-only shop surface."""
     from .overlay_pages import purchase
 
     layout = action_layout(obs.frame)
     h, left, width = layout.canvas_height, layout.active_left, layout.active_width
     labels = obs.once(_labels)
     grid = obs.once(_store_grid)
-    # A gallery description can mention both a limited offer and a pack in one sentence.
-    titles = obs.once(_shop_titles)
-    if not titles and not (grid and obs.once(_pack_columns)):
+    cues = obs.text + "|" + spend_text(obs.rows, frame=obs.frame)
+    if (CRITICAL.search(cues) or re.search(
+            "确认|确定|是否|取消|付款|支付|花费|消耗|不足|收银台|掉落几率|此包内可能包含|CONFIRM|CANCEL", cues)
+            or "MA9" in cues and "日志" in cues):
         return None
-    below = .6*h if grid else min(titles)+.08*h
-    if not any(x > left+.22*width and y > below and re.match("免费包|免费组合包|立刻获取|限时商品包|热销", s)
-               for s, x, y in labels):
-        return None
+    category = obs.once(_category_shelf)
+    if not category:
+        titles = obs.once(_shop_titles)
+        if not titles and not (grid and obs.once(_pack_columns)):
+            return None
+        below = .6*h if grid else min(titles)+.08*h
+        if not any(x > left+.22*width and y > below and re.match("免费包|免费组合包|立刻获取|限时商品包|热销", s)
+                   for s, x, y in labels):
+            return None
     popup = obs.once(purchase)
     if popup and (not grid or popup.facts.get("reason") != "store_product_grid" or popup.controls):
         return None
     if obs.once(positive_spend_modal) or modal_close_evidence(obs.frame).candidate:
         return None
-    explained = ()
-    if grid:
-        rail = {"限时商品包", "卡牌包", "外观自定义", "传奇商店", "每日超能包",
-                "限时钜惠", "专享特惠", "新手专属", "热销", "货币"}
-        explained = tuple(r for r in obs.rows if compact(r.get("text")) in rail
-                          and r.get("box") and r["box"][0] < left + .32*width)
-    # A rail warning may be refined, but any remaining price, token or offer keeps its original priority.
+    explained = _shelf_rows(obs) if grid or category else ()
+    if explained is None:
+        return None
     return explained if assess_risk(obs.rows, obs.frame, explained=explained).level == Risk.CLEAR else None
 
 
 def portal_node(obs):
     if not action_layout(obs.frame) or obs.once(_tabs) >= 3 or _BLOCKED.search(obs.text):
         return None
-    if obs.once(_store_grid):
+    if obs.once(_store_grid) or obs.once(_category_shelf):
         return "shop.packs" if obs.once(_shop_surface) is not None else None
     if not re.search("擂|决|赛区|防守|卡|商|通行|传奇|俱乐|声望|里程碑|成员", obs.text):
         return None
@@ -143,7 +178,16 @@ def portal_node(obs):
 def _read(node, obs, *, root):
     if obs.once(portal_node) != node or obs.once(positive_spend_modal):
         return None
-    icons = {**_back(obs), **_home(obs, root)}
+    # A static, partial or recycled reading cannot clear a cash offer. Only the
+    # live observer supplies capture/OCR timing and repeats the exit through Gateway.
+    if (node == "shop.packs" and re.search(r"[¥￥$€£]|\d[元円]", obs.text)
+            and (not obs.complete or obs.ocr_reused or obs.reused_from is not None
+                 or obs.done is None or obs.ocr_done is None or obs.ocr_done < obs.done)):
+        return None
+    return _exit_read(node, obs, {**_back(obs), **_home(obs, root)})
+
+
+def _exit_read(node, obs, icons):
     controls = {k: c for k, c in icons.items()
                 if not button_risk(obs, c.point, size=c.size, label=c.label)}
     if not controls:
@@ -154,10 +198,29 @@ def _read(node, obs, *, root):
         layout = action_layout(obs.frame)
         h, left, right = layout.canvas_height, layout.active_left, layout.active_right
         cover = capture_overlay(obs.frame)
-        if (len(icons) != len(controls) or not obs.once(_shop_titles) or not obs.once(_pack_columns)
+        corroborated = obs.once(_category_shelf) or obs.once(_shop_titles) and obs.once(_pack_columns)
+        if (len(icons) != len(controls) or not corroborated
                 or cover and cover[1] < .10*h and (cover[0] < left+.16*h or cover[2] > right-.16*h)):
             return None
     return PageRead((node,), dict(obs.once(_wallet), nav_node=node, subpage=node), controls, explained)
+
+
+def shop_exit(frame, rows, home):
+    """Use the same shelf and contact checks in legacy navigation, without fallback points."""
+    obs = Observation(0, 0., frame, tuple(rows))
+    if not action_layout(frame) or not (obs.once(_store_grid) or obs.once(_category_shelf)):
+        return None
+    if obs.once(portal_node) != "shop.packs":
+        return None
+    icons = _back(obs)
+    if point := home_icon_point(frame, home):
+        icons["主页"] = Control("主页", point)
+    read = _exit_read("shop.packs", obs, icons)
+    if read:
+        for label, key in (("主页", "home"), ("返回", "back_menu")):
+            if label in read.controls:
+                return key, read.controls[label].point
+    return None
 
 
 @lru_cache(maxsize=8)

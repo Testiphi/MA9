@@ -532,13 +532,14 @@ class DailyEvents(Loot):
             return self.gallery() or (allow_hub and self.hub_button())
 
         from . import huawei_overlay as hms
-        if hms.LABEL in self.text and hms.candidate(self.frame):
-            from .navigation import recover_navigation
+        from .navigation import huawei_target, recover_navigation
+        if hms.LABEL in self.text and hms.candidate(self.frame) and (
+                huawei := huawei_target(self.ctx, getattr(self, "args", None))):
             self.check()
             require(hms.observe(self.frame, self.rows), "未核实华为推广页")
             trace = {}
             require(recover_navigation(self.ctx, self.bundle_root, "main", startup="stop",
-                                       huawei=True, interrupted=True, report=trace),
+                                       huawei=huawei, interrupted=True, report=trace),
                     trace.get("reason") or "未确认华为推广后的游戏主页")
             self.check()
             self.read()
@@ -564,7 +565,6 @@ class DailyEvents(Loot):
         if not allow_hub:
             raise SessionFault("未能安全返回每日赛事列表", "transient")
         if not self.button("可领取", self._bounds((390, 350, 880, 480), "center", "center")):
-            from .navigation import recover_navigation
             require(recover_navigation(self.ctx, self.bundle_root, "daily"), "无法确认每日赛事入口")
             self.read()
         for _ in range(9):

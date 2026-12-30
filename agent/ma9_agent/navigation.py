@@ -223,6 +223,10 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     if ad:
         return "huawei", ad
     popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+    from .engine.portal_pages import shop_exit
+    if not popup or popup.reason in ("store_product_grid", "unverified_spend", "forbidden_purchase_no_safe_dismiss"):
+        if exit_action := shop_exit(frame, words, home):
+            return exit_action
     if "现已解锁" in merged(words):
         from .common_popups import pass_toast
         if pass_toast(frame, words):
@@ -306,8 +310,6 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
         if popup.action == PopupActionKind.CLICK_TARGET and popup.target:
             return "event_unlock_later", popup.target
         return "animation", None
-    # Use navigation's three-frame control check. A generic "later" OCR
-    # detection or a fallback coordinate alone never grants this action.
     if goal == "main" and (close := _season_pack_close(frame, words, popup)):
         return "season_pack_close", close
     if later := _event_unlock_later(frame, words, popup):
@@ -319,8 +321,6 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     if popup:
         return None
 
-    # Plain menu navigation also needs the shared price veto when the
-    # overlay has no recognizable purchase dialog or currency symbol.
     text = merged(words)
     if PRICE_OR_CONFIRMATION.search(text) or re.search("放弃|退出挑战|AREYOUSURE", text):
         raise Halt("未确认的操作提示")
@@ -403,6 +403,23 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     return None
 
 
+def huawei_target(context, options):
+    """Resolve the requested game first, then inspect the foreground without launching it."""
+    from .game_client import CHANNEL_BY_PACKAGE, selected_channel, wake
+
+    for source in (options, context):
+        for key in ("target_package", "selected_package", "game_package", "package_name", "channel"):
+            value = source.get(key) if isinstance(source, dict) else getattr(source, key, None)
+            if isinstance(value, str) and value.strip() not in ("", "自动", "auto"):
+                value = value.strip()
+                return CHANNEL_BY_PACKAGE.get(value, value) == "华为"
+    channel = selected_channel(context, "自动")
+    if channel == "自动":
+        active = wake(context, channel, inspect_only=True)
+        return active.get("foreground") == "华为" or bool(active.get("huawei_overlay"))
+    return channel == "华为"
+
+
 def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sleep=time.sleep,
                        monotonic=time.monotonic, report=None, interrupted=False, startup=None, huawei=False,
                        checkpoint=None, menu_only=False, collect_ended=False):
@@ -451,10 +468,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     ads = []
     repeated_ad = 0
     price_rechecks = 0
-    price_reference = grid_review = None
-    season_reference = None
-    reward_reference = None
-    banner_wallet = None
+    price_reference = grid_review = season_reference = None
+    reward_reference = banner_wallet = None
     reveal_seconds = 0.
     last_reveal = None
     reported_clues = set()
@@ -711,7 +726,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 if interrupted and target == "lobby":
                     raise Halt("hms_main_not_confirmed")
                 if huawei:
-                    if target not in ("hub", "main_tabs"):
+                    if target not in ("hub", "main_tabs", "daily_tab"):
                         raise Halt("华为端未确认游戏主界面")
                     if ready_since is None:
                         ready_since = monotonic()
@@ -748,7 +763,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             identity = (key, str(target) if key == "dismiss" else "")
             if claims and key in ("league_claim", "rank_claim", "showcase"):
                 identity = key, f"{len(claims.collected)}:{claims.stage}"
-            menu = join is not None and key in ("home", "back_menu")
+            menu = key in ("home", "back") or key.startswith("back_")
+            free_nav = (menu or key in ("tab", "garage_tab")) and not (grid_review or reward_reference)
             if menu:
                 y_bot = int(round(layout_of_frame(frame).y_to_canvas(610, "bottom")))
                 sample = cv2.resize(frame[64:y_bot], (64, 28), interpolation=cv2.INTER_AREA)
@@ -756,7 +772,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                                 if changed_fraction(old, sample, 28) < .12),
                                len(menu_pages))
                 identity = key, str(page_id)
-                if (identity == last and key == "home" and unchanged >= 2
+                if (join and identity == last and key == "home" and unchanged >= 2
                         and _back_arrow(frame)):
                     key, target = "back_menu", _back_point(frame, (40, 30))
                     identity = key, str(page_id)
@@ -780,7 +796,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             frame = snapshot_canvas(frame)
             if frame is None:
                 raise Halt("导航画面尺寸无效")
-            if not agrees(previous) or action_layout(previous[2]) != action_layout(frame):
+            if not free_nav and (not agrees(previous) or action_layout(previous[2]) != action_layout(frame)):
                 previous = key, target, frame
                 continue
             fresh = navigation_frame("navigation_verify")
@@ -819,7 +835,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     box = (sy, sx, sw, sh)
                 if key in ("standings","rewards","skip_ad","showcase"):
                     verify_anchors(fresh, frame, [box], settlement=key)
-                if not _stable_control((previous[2], frame, fresh), box):
+                proofs = (frame, fresh) if free_nav else (previous[2], frame, fresh)
+                if not _stable_control(proofs, box):
                     previous = None
                     continue
                 check()

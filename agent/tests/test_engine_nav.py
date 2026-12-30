@@ -175,7 +175,7 @@ class DeclarativeNavTests(unittest.TestCase):
         )
 
         # 1b. Runtime oscillation breaker: when a valid monotonic route (home.season -> mp.hub -> mp.classic_lobby)
-        #     is bounced back by the client (A -> B -> A), _NavTracker aborts in 2 taps instead of 16 inputs.
+        #     allow the first bounce and stop after two complete round trips.
         osc_state = {"page": "season"}
         osc_screens = {
             "season": Screen("home", dict(wallet, active_tab="home.season"), buttons=("多人",)),
@@ -198,7 +198,7 @@ class DeclarativeNavTests(unittest.TestCase):
             (out_osc.kind, out_osc.fault, out_osc.result),
             ("failed", Fault.STUCK, "nav_oscillation:home.season->多人"),
         )
-        self.assertEqual(rig_osc.taps, ["多人", "经典系列赛"])
+        self.assertEqual(rig_osc.taps, ["多人", "经典系列赛"] * 2)
 
         # 2. Same-node resilience + stall breaker: 1 swallowed tap retries cleanly, 3 dead taps trip nav_no_progress.
         swallow_state = {"page": "hub", "attempts": 0}

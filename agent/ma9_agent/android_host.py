@@ -33,8 +33,8 @@ from .account_conflict import (
 )
 from .device_port import AndroidContextBridge, CallableDevicePort, StoragePaths, page_observation
 from .settlement_watch import stop_detail, stop_label
-from .free_rewards import FreeRewardsSession, finish_reward_handoff
-from .nav_index import NavExplorer, identify_screen
+from .free_rewards import FreeRewardsSession
+from .nav_index import NavExplorer, identify_screen, read_fresh
 from .treasure_hunt import SAFE_TREASURE_STATUSES, TreasureHuntSession, treasure_stop_reason
 from .viewport import template_scales
 from .webhook_notifier import (
@@ -1087,16 +1087,16 @@ class AndroidHostSession:
         mode, event = opts.get("mode", "preview"), opts.get("event", "classic")
         options = {"classic": ("多人上", "classic"), "trial": ("多人中", Event.TRIAL),
                    "weekend": ("多人右", Event.WEEKEND)}
-        forbidden = ("refill", "allow_weak", "refresh", "repeat", "idle_recovery",
-                     "upload_race_tape_enabled", "allow_rank_fallback")
+        if opts.get("refill"):
+            raise ValueError("多人游戏仅允许使用现有免费燃油")
         if (mode == "settle" and event == "classic" and type(opts.get("rounds")) is int
-                and opts["rounds"] == 0 and not any(opts.get(k) for k in forbidden)):
+                and opts["rounds"] == 0):
             return self._resume_classic_pack(opts, started)
         from .race_limits import android_round_limit
 
         limit = android_round_limit(opts)
-        if not isinstance(event, str) or event not in options or any(opts.get(k) for k in forbidden):
-            raise ValueError("多人游戏仅允许使用现有免费燃油")
+        if not isinstance(event, str) or event not in options:
+            raise ValueError("请选择支持的多人赛事")
         if (getattr(self.context, "basic_cycle", None) is not None
                 or opts.get("full_milestone_trial") is True) and limit != 1:
             raise ValueError("轮转与满分核验每次只处理一局")
@@ -1228,14 +1228,12 @@ class AndroidHostSession:
         season = tid == "season_events"
         mode = opts.get("mode", "preview")
         event = opts.get("event", "special" if season else "D")
+        if opts.get("refill"):
+            raise ValueError("赛事仅允许使用现有免费票油")
         if not season and (mode == "claim" or event == "rank_rewards"):
             from .engine.rank_claim_task import run_rank_claim
 
             return run_rank_claim(self, opts, started, AndroidTaskResult)
-        forbidden = ("refill", "claim_old", "retry_close", "wait_recovery", "auto", "backfill",
-                     "wait_minutes", "refresh", "allow_weak", "idle_recovery")
-        if any(opts.get(key) for key in forbidden):
-            raise ValueError("赛事仅允许使用现有免费票油")
         if "ticket_refill" in opts:
             ticket_refill_for(opts, tid, event, self.storage.data_root)
         if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
@@ -1283,8 +1281,11 @@ class AndroidHostSession:
         mode = str(opts.get("mode", "select")).strip().lower()
         if mode not in ("inspect", "select", "race"):
             mode = "select"
-        rounds = opts.get("rounds", 1)
-        if type(rounds) is not int or not (rounds == -1 or 1 <= rounds <= 20):
+        if opts.get("refill"):
+            raise ValueError("战利品仅允许使用现有免费燃油")
+        custom = opts.get("custom_rounds") if mode == "race" else None
+        rounds = opts.get("rounds", 1) if custom is None else custom
+        if type(rounds) is not int or not (custom is None and rounds == -1 or 1 <= rounds <= 999):
             raise ValueError("战利品局数无效")
         if mode == "select":
             # A saved continuous race limit must not turn a preview into range(-1).
@@ -1302,16 +1303,9 @@ class AndroidHostSession:
                 report={"mode": mode, "input_backend": self._input_backend_name, "supports_multitouch": False},
             )
 
-        required_assets = [
-            "data/generated/vehicle_catalog.json",
-        ]
+        required_assets = ["data/generated/vehicle_catalog.json"]
         if mode == "race":
-            required_assets.extend(
-                [
-                    "data/generated/td_progress_digits.npz",
-                    "data/generated/all_261_strategies_v2.json",
-                ]
-            )
+            required_assets.extend(["data/generated/td_progress_digits.npz", "data/generated/all_261_strategies_v2.json"])
         missing = [rel for rel in required_assets if not (self.storage.bundle_root / rel).is_file()]
         if not (
             (self.storage.bundle_root / "data/sources/cn_max_rank_catalog.csv").is_file()
@@ -1330,11 +1324,11 @@ class AndroidHostSession:
                 elapsed_s=time.monotonic() - started,
                 report={"mode": mode, "missing_assets": missing},
             )
-        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
+        from .engine.bridge import ANDROID_UI_OPTIONS, gray_engine_enabled, run_android_bridged_task
         if (mode in ("select", "race")
                 and gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_loot")):
             with _engine_progress(self, rounds, mode != "race"):
-                return run_android_bridged_task(self, "daily_loot", opts, started, AndroidTaskResult)
+                return run_android_bridged_task(self, "daily_loot", {**opts, "rounds": rounds}, started, AndroidTaskResult)
 
         cal_profile: dict[str, Any] | None = None
         cal_path = self.storage.data_root / LATENCY_CALIBRATION_REL
@@ -1380,6 +1374,8 @@ class AndroidHostSession:
             evidence=bool(opts.get("evidence", False)),
             require_milestones=False,
             restart_missing=False,
+            target_package=opts.get("target_package") or opts.get("selected_package"),
+            **{key: opts[key] for key in ANDROID_UI_OPTIONS if key in opts},
         )
         cycle = getattr(self.context, "basic_cycle", None)
         if cycle is not None and mode == "race" and cycle.duration:
@@ -1456,16 +1452,10 @@ class AndroidHostSession:
             max_total_edges=45,
         )
         session = FreeRewardsSession(explorer, mode=mode, targets=targets)
-        rep = session.run()
-        rep_status = str(getattr(rep, "status", "completed") or "completed")
-        if not self.port.stopping() and rep_status == "completed":
-            cur_obs = finish_reward_handoff(explorer, explorer.observe(reuse_if_unchanged=True)[2])
-            if cur_obs.node_id == "reward.reveal":
-                rep_status = rep.status = "nav_stalled"
-            elif not cur_obs.is_home:
-                explorer.navigate_to("home.*", max_hops=4)
+        rep = session.run_verified(max_hops=4)
+        rep_status = rep.status
         if mode == "inspect":
-            summary = f"只读巡检完成，未执行领取{hold_note}"
+            summary = f"只读巡检完成，未执行领取{hold_note}" if rep_status == "completed" else "未确认返回主页，已停止巡检"
         else:
             parts = [f"商店 {len(rep.shop_free_claimed)}", f"目标 {len(rep.daily_goals_claimed)}"]
             if "club" in targets:
@@ -1659,6 +1649,10 @@ def run_chaquopy_task(
     frame_decoder = RgbaFrameDecoder()
 
     def _capture() -> np.ndarray:
+        # A gateway capture has its own epoch, tracker and purse reset.
+        return _capture_once() if page_observation.get() else read_fresh(_capture_once, time.sleep, bridge_obj.isStopping)
+
+    def _capture_once():
         get_meta = getattr(bridge_obj, "capturePageFrameMeta", bridge_obj.captureFrameMeta) if page_observation.get() else bridge_obj.captureFrameMeta
         try:
             meta = get_meta()
@@ -1676,9 +1670,13 @@ def run_chaquopy_task(
         return bind_capture(frame, layout=layout, overlay=exclusion)
 
     def _read_ocr(image, roi, **options):
-        if engine is None:
-            return _bridge_ocr(bridge_obj, image, roi, **options)
-        return engine(image, roi, exclude=capture_overlay(image), **options)
+        def read():
+            if engine is None:
+                return _bridge_ocr(bridge_obj, image, roi, **options)
+            return engine(image, roi, exclude=capture_overlay(image), **options)
+        if task_id not in PHASE1_TASK_IDS or tuple(roi) != (0, 0, image.shape[1], image.shape[0]):
+            return read()
+        return read_fresh(read, time.sleep, bridge_obj.isStopping, image=image, capture=session.port.capture)
 
     touch_down_fn = (
         (lambda x, y, c: bool(bridge_obj.touchDown(int(x), int(y), int(c))))

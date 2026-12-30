@@ -263,7 +263,7 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.report["rounds_settled"], 2)
 
     def test_report_io_failure_halts_queue_and_invalid_rounds_do_not_start(self):
-        for rounds in (True, "3", 0, 21, -2):
+        for rounds in (True, "3", 0, 1000, -2):
             self.assertFalse(self.run_loot(rounds).ok)
         self.assertEqual(self.starts, [])
         with patch.object(self.session, "_save_run_report", return_value=None):

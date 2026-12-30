@@ -107,6 +107,66 @@ def recover_receipt_continue(obs, read_line):
     return replace(obs, rows=(*kept, dict(rows[0], box=(x+a, y+b, iw, ih))))
 
 
+def card_pack_continue(obs: Observation) -> tuple[int, int] | None:
+    """Verify only the isolated white exit. Adjacent repurchase buttons are never candidates."""
+    from ..popup_vision import modal_close_evidence
+    from ..screen_risk import CRITICAL, spend_text, store_grid
+    from .menu_evidence import button_risk, positive_spend_modal
+
+    frame = obs.frame
+    if (frame is None or not obs.has("获得了以下卡牌") or not obs.complete
+            or obs.ocr_reused or obs.reused_from is not None):
+        return None
+    h, w = frame.shape[:2]
+    labels = [word for word in obs.evidence.words if word.text == "继续"]
+    if len(labels) != 1 or labels[0].score < .84:
+        return None
+    x, y = labels[0].point
+    cues = obs.text + "|" + spend_text(obs.rows, frame=frame)
+    if (x < .76*w or y < .82*h or CRITICAL.search(cues)
+            or re.search(r"[¥￥$€£]|元|円|充值|支付|付款|确认|确定|取消|是否|广告|收银台|不足|CONFIRM|CANCEL", cues)
+            or obs.once(positive_spend_modal) or store_grid(obs.rows, frame=frame)
+            or modal_close_evidence(frame).candidate):
+        return None
+    # Only the left and middle footer can have separate repeat-purchase actions.
+    if any("购买" in word.text and (word.x >= .76*w or word.y < .82*h) for word in obs.evidence.words):
+        return None
+
+    top = round(.72*h)
+    strip = frame[top:]
+    white = cv2.inRange(strip, (205,)*3, (255,)*3)
+    # Join white regions separated by the ink, then measure the entire face, including both ends.
+    kernel = np.ones((round(.014*h) | 1, round(.065*w) | 1), np.uint8)
+    mask = cv2.morphologyEx(white, cv2.MORPH_CLOSE, kernel, borderType=cv2.BORDER_REPLICATE)
+    parts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for part in parts:
+        l, t, bw, bh = cv2.boundingRect(part)
+        t += top
+        if not (.095*w <= bw <= .30*w and .048*h <= bh <= .18*h
+                and abs(x-l-bw/2) < .17*bw and abs(y-t-bh/2) < .22*bh):
+            continue
+        face = frame[t:t+bh, l:l+bw]
+        ink = cv2.inRange(face, (0,)*3, (115,)*3)
+        if (np.mean(face.min(axis=2) >= 205) < .64
+                or np.mean(ink[bh//4:3*bh//4, bw//3:2*bw//3] > 0) < .025):
+            return None
+        dx, dy = round(.016*w), round(.018*h)
+        box = (l-dx, t-dy, bw+2*dx, bh+2*dy)
+        if (button_risk(obs, (x, y), button_rect=box)
+                or has_blue_token_pixels(frame, box, step_x=1, step_y=1)[0]):
+            return None
+        for row in obs.rows:
+            rect = row.get("box")
+            if not center(rect, max_width=w, max_height=h):
+                return None
+            a, b, rw, rh = rect
+            if (a < l+bw+dx and a+rw > l-dx and b < t+bh+dy and b+rh > t-dy
+                    and compact(row.get("text")) != "继续"):
+                return None
+        return x, y
+    return None
+
+
 def single_receipt_continue(obs: Observation, button: Control) -> bool:
     """Require a single white exit and no second action in the bottom action strip."""
     frame = obs.frame
