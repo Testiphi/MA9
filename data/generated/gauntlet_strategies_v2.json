@@ -22,8 +22,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              9,
+              13
+            ],
+            [
               21,
               28
+            ],
+            [
+              29,
+              33
+            ],
+            [
+              59,
+              63
             ],
             [
               64,
@@ -171,32 +183,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              28,
-              29
-            ],
-            [
-              55,
-              57
-            ],
-            [
-              89,
-              90
+              50,
+              54
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              28,
-              29
-            ],
-            [
-              55,
-              57
-            ],
-            [
-              89,
-              90
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -233,8 +224,9 @@
             "id": "ref_03_tap_nitro_p15",
             "progress_gte": 15,
             "not_after": 20,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(journeytothecenter) p=15->15 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(journeytothecenter) p=15->15 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_04_double_nitro_p26",
@@ -264,8 +256,9 @@
             "id": "ref_07_tap_nitro_p40",
             "progress_gte": 40,
             "not_after": 45,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(journeytothecenter) p=40->40 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(journeytothecenter) p=40->40 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_08_double_nitro_p48",
@@ -321,13 +314,6 @@
             "max_duration_ms": 1300,
             "exit_nitro": "orange",
             "note": "ma9_ref(journeytothecenter) p=89 hold_brake(1.0s) -> drift p89..p91 exit=orange"
-          },
-          {
-            "id": "ref_15_double_nitro_p90",
-            "progress_gte": 90,
-            "not_after": 95,
-            "action": "nitro_orange",
-            "note": "ma9_ref(journeytothecenter) p=90->90 double_nitro"
           }
         ],
         "notes": "[UPGRADED-FROM-MANUAL-REF via ma9_ref] Cherry-picked & translated from ma9_reference:journeytothecenter (13 pts -> 17 v2 closed-loop acts: 4 swipes, 3 drifts; spin360 stripped, sequential post-drift offset & deduped). Prev note: [MANUAL-REF approx, needs live check] Scouted offline from 普通的a9玩家 BV1Vt1pBaEwh@t=0 (1* Bugatti Bolide 39.330s, TOUCHDRIVE 关/manual, NORMAL FULL LAP - verified NOT a 跳图 map-skip glitch; race t=1.7-41.3s). 0.75s full-frame + progress crops: ",
@@ -352,15 +338,27 @@
           "sw_suppress_ranges": [
             [
               12,
-              31
+              35
             ],
             [
               44,
               60
             ],
             [
+              61,
+              65
+            ],
+            [
               66,
               71
+            ],
+            [
+              72,
+              76
+            ],
+            [
+              83,
+              87
             ]
           ],
           "blue_suppress_ranges": [
@@ -402,11 +400,26 @@
             "note": "p32-34 icons [L=flat ramp, C=icebreaker deck(sel), R=ramp]; REA subtitle '习惯全走左，先直飞' -> LEFT ramp at p33-34 (t=60.0s). Only icon group on this map. REA's optional aerial 360 off the ramp ('再离板360拉住') NOT scripted"
           },
           {
-            "id": "ramp_air_orange",
+            "id": "flat_ramp_360_p36",
             "progress_gte": 36,
-            "not_after": 42,
-            "action": "nitro_orange",
-            "note": "Airborne orange off the ship ramp (airtime 1.29 s @p40, 1.42 s @p47); REA subtitle '稍微需要控点气（空中极速停气）' - stop by p46 to keep bar for the next SW"
+            "not_after": 37,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "ramp_air_orange at p36: Airborne orange off the ship ramp (airtime 1.29 s @p40, 1.42 s @p47); REA subtitle '稍微需要控点气（空中极速停气）' - stop by p46 to keep bar for the next SW"
+          },
+          {
+            "id": "air_cut_p45",
+            "progress_gte": 45,
+            "not_after": 47,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p48",
+            "progress_gte": 48,
+            "not_after": 49,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           },
           {
             "id": "canyon_blue",
@@ -467,40 +480,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              17,
-              19
+              12,
+              16
             ],
             [
-              40,
-              43
-            ],
-            [
-              74,
-              75
-            ],
-            [
-              78,
-              79
+              35,
+              39
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              17,
-              19
-            ],
-            [
-              40,
-              43
-            ],
-            [
-              74,
-              75
-            ],
-            [
-              78,
-              79
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -630,13 +618,6 @@
             "note": "ma9_ref(throughthecenter) p=78 hold_brake(0.6s) -> drift p78..p80 exit=orange"
           },
           {
-            "id": "ref_15_double_nitro_p81",
-            "progress_gte": 81,
-            "not_after": 86,
-            "action": "nitro_orange",
-            "note": "ma9_ref(throughthecenter) p=81->81 double_nitro"
-          },
-          {
             "id": "ref_16_double_nitro_p97",
             "progress_gte": 97,
             "not_after": 99,
@@ -669,6 +650,10 @@
             [
               26,
               41
+            ],
+            [
+              56,
+              60
             ]
           ],
           "blue_suppress_ranges": [
@@ -788,40 +773,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              21,
-              23
+              22,
+              26
             ],
             [
-              27,
-              31
-            ],
-            [
-              52,
-              55
-            ],
-            [
-              82,
-              83
+              47,
+              51
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              21,
-              23
-            ],
-            [
-              27,
-              31
-            ],
-            [
-              52,
-              55
-            ],
-            [
-              82,
-              83
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -885,8 +845,9 @@
             "id": "ref_06_tap_nitro_p41",
             "progress_gte": 41,
             "not_after": 46,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(spireboundsurge) p=41->41 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(spireboundsurge) p=41->41 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_07_swipe_left_p46",
@@ -916,8 +877,9 @@
             "id": "ref_10_tap_nitro_p76",
             "progress_gte": 76,
             "not_after": 81,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(spireboundsurge) p=75->76 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(spireboundsurge) p=75->76 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_11_swipe_right_p79",
@@ -965,56 +927,23 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              10,
-              14
+              5,
+              9
             ],
             [
-              18,
-              19
+              38,
+              42
             ],
             [
-              43,
-              45
+              58,
+              62
             ],
             [
-              48,
-              49
-            ],
-            [
-              63,
-              66
-            ],
-            [
-              93,
-              95
+              88,
+              92
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              10,
-              14
-            ],
-            [
-              18,
-              19
-            ],
-            [
-              43,
-              45
-            ],
-            [
-              48,
-              49
-            ],
-            [
-              63,
-              66
-            ],
-            [
-              93,
-              95
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -1030,8 +959,9 @@
             "id": "ref_01_tap_nitro_p5",
             "progress_gte": 5,
             "not_after": 10,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(velocityhunt) p=4->5 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(velocityhunt) p=4->5 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_02_drift_p10",
@@ -1164,8 +1094,9 @@
             "id": "ref_18_tap_nitro_p85",
             "progress_gte": 85,
             "not_after": 90,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(velocityhunt) p=84->85 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(velocityhunt) p=84->85 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_19_drift_p93",
@@ -1208,6 +1139,10 @@
             [
               20,
               48
+            ],
+            [
+              77,
+              81
             ]
           ],
           "blue_suppress_ranges": [
@@ -1297,6 +1232,10 @@
             [
               15,
               43
+            ],
+            [
+              61,
+              65
             ]
           ],
           "blue_suppress_ranges": [
@@ -1449,11 +1388,23 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              18,
+              6,
+              10
+            ],
+            [
+              16,
               28
             ],
             [
-              77,
+              36,
+              40
+            ],
+            [
+              52,
+              56
+            ],
+            [
+              75,
               84
             ]
           ],
@@ -1623,18 +1574,8 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [
-            [
-              23,
-              28
-            ]
-          ],
-          "blue_suppress_ranges": [
-            [
-              23,
-              28
-            ]
-          ],
+          "sw_suppress_ranges": [],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -1652,7 +1593,7 @@
             "not_after": 31,
             "action": "hold_drift",
             "until_progress_gte": 29,
-            "max_duration_ms": 2500,
+            "max_duration_ms": 2200,
             "exit_nitro": "orange",
             "note": "ma9_ref(breadandcircuses) p=23 hold_brake(2.5s) -> drift p23..p29 exit=orange post_delay_ms=100 after=ref_02_swipe_left_p29",
             "post_delay_ms": 100
@@ -1683,8 +1624,9 @@
             "id": "ref_05_tap_nitro_p50",
             "progress_gte": 50,
             "not_after": 55,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(breadandcircuses) p=50->50 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(breadandcircuses) p=50->50 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_06_double_nitro_p69",
@@ -1993,12 +1935,16 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              16,
+              14,
               27
             ],
             [
-              34,
+              30,
               42
+            ],
+            [
+              43,
+              47
             ]
           ],
           "blue_suppress_ranges": [
@@ -2134,26 +2080,8 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [
-            [
-              30,
-              32
-            ],
-            [
-              89,
-              90
-            ]
-          ],
-          "blue_suppress_ranges": [
-            [
-              30,
-              32
-            ],
-            [
-              89,
-              90
-            ]
-          ],
+          "sw_suppress_ranges": [],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -2256,13 +2184,6 @@
             "exit_nitro": "orange",
             "note": "ma9_ref(waterside) p=89 hold_brake(0.4s) -> drift p89..p91 exit=orange post_delay_ms=100",
             "post_delay_ms": 100
-          },
-          {
-            "id": "ref_12_double_nitro_p91",
-            "progress_gte": 91,
-            "not_after": 96,
-            "action": "nitro_orange",
-            "note": "ma9_ref(waterside) p=91->91 double_nitro"
           }
         ],
         "notes": "[UPGRADED-FROM-DRAFT via ma9_ref] Cherry-picked & translated from ma9_reference:waterside (12 pts -> 14 v2 closed-loop acts: 5 swipes, 2 drifts; spin360 stripped, sequential post-drift offset & deduped). Prev note: Auto-generated from 3D road graph priors; refine with 1 live scout pass.",
@@ -2284,34 +2205,8 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [
-            [
-              20,
-              22
-            ],
-            [
-              58,
-              62
-            ],
-            [
-              74,
-              78
-            ]
-          ],
-          "blue_suppress_ranges": [
-            [
-              20,
-              22
-            ],
-            [
-              58,
-              62
-            ],
-            [
-              74,
-              78
-            ]
-          ],
+          "sw_suppress_ranges": [],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -2373,8 +2268,9 @@
             "id": "ref_06_tap_nitro_p46",
             "progress_gte": 46,
             "not_after": 51,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(thetunnel) p=45->46 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(thetunnel) p=45->46 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_07_drift_p58",
@@ -2450,8 +2346,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              5,
+              9
+            ],
+            [
               10,
               19
+            ],
+            [
+              56,
+              60
+            ],
+            [
+              84,
+              88
             ]
           ],
           "blue_suppress_ranges": [
@@ -2476,11 +2384,13 @@
             "note": "p3 icons [L=flat ramp, R=straight(sel)]; Neophyte swipes LEFT at p3-4 (t=9.5s) -> village ramp (air 1.35 s + aerial 360 x2 @p15). No earlier group"
           },
           {
-            "id": "ramp_air_orange",
+            "id": "flat_ramp_360_p10",
             "progress_gte": 10,
-            "not_after": 13,
-            "action": "nitro_orange",
-            "note": "Orange off the village ramp p11-14 (Neophyte bar orange, 243->353 km/h)"
+            "not_after": 11,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "ramp_air_orange at p10: Orange off the village ramp p11-14 (Neophyte bar orange, 243->353 km/h)"
           },
           {
             "id": "barrel_right",
@@ -2579,40 +2489,19 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              25,
-              26
+              41,
+              45
             ],
             [
-              46,
-              48
+              50,
+              54
             ],
             [
-              55,
-              58
-            ],
-            [
-              65,
-              66
+              60,
+              64
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              25,
-              26
-            ],
-            [
-              46,
-              48
-            ],
-            [
-              55,
-              58
-            ],
-            [
-              65,
-              66
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -2663,8 +2552,9 @@
             "id": "ref_05_tap_nitro_p15",
             "progress_gte": 15,
             "not_after": 20,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(flyingthroughcascades) p=15->15 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(flyingthroughcascades) p=15->15 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_06_swipe_right_p16",
@@ -2736,8 +2626,9 @@
             "id": "ref_15_tap_nitro_p41",
             "progress_gte": 41,
             "not_after": 46,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(flyingthroughcascades) p=41->41 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(flyingthroughcascades) p=41->41 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_16_drift_p46",
@@ -2753,8 +2644,9 @@
             "id": "ref_17_tap_nitro_p52",
             "progress_gte": 52,
             "not_after": 57,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(flyingthroughcascades) p=52->52 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(flyingthroughcascades) p=52->52 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_18_swipe_right_p55",
@@ -2769,7 +2661,7 @@
             "not_after": 61,
             "action": "hold_drift",
             "until_progress_gte": 59,
-            "max_duration_ms": 2900,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "ma9_ref(flyingthroughcascades) p=55 hold_brake(2.6s) -> drift p55..p59 exit=sw"
           },
@@ -2836,8 +2728,9 @@
             "id": "ref_28_tap_nitro_p81",
             "progress_gte": 81,
             "not_after": 86,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(flyingthroughcascades) p=81->81 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(flyingthroughcascades) p=81->81 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_29_double_nitro_p89",
@@ -2889,64 +2782,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              20,
-              21
-            ],
-            [
-              31,
-              32
-            ],
-            [
-              35,
-              36
-            ],
-            [
-              53,
-              54
-            ],
-            [
-              59,
-              60
-            ],
-            [
-              91,
-              92
-            ],
-            [
-              94,
-              95
+              15,
+              19
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              20,
-              21
-            ],
-            [
-              31,
-              32
-            ],
-            [
-              35,
-              36
-            ],
-            [
-              53,
-              54
-            ],
-            [
-              59,
-              60
-            ],
-            [
-              91,
-              92
-            ],
-            [
-              94,
-              95
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -3160,13 +3000,6 @@
             "max_duration_ms": 1200,
             "exit_nitro": "orange",
             "note": "ma9_ref(fieldsofvelocity) p=94 hold_brake(0.9s) -> drift p94..p96 exit=orange"
-          },
-          {
-            "id": "ref_27_double_nitro_p97",
-            "progress_gte": 97,
-            "not_after": 99,
-            "action": "nitro_orange",
-            "note": "ma9_ref(fieldsofvelocity) p=97->97 double_nitro"
           }
         ],
         "notes": "[UPGRADED-FROM-MANUAL-REF via ma9_ref] Cherry-picked & translated from ma9_reference:fieldsofvelocity (19 pts -> 28 v2 closed-loop acts: 9 swipes, 7 drifts; spin360 stripped, sequential post-drift offset & deduped). Prev note: [MANUAL-REF approx, needs live check] Scouted offline from GuzHenxiNgnIub BV1xruA65Eyc@t=0 (Koenigsegg Jesko Absolut 58.999s, TOUCHDRIVE 关/manual; race t=11.4-70.6s). 0.75s full-frame crops (4 passes) + 0.25-0.4s ramp zooms: canyon start (b",
@@ -3190,40 +3023,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              35,
-              40
+              30,
+              34
             ],
             [
-              44,
-              47
-            ],
-            [
-              56,
-              60
-            ],
-            [
-              90,
-              93
+              85,
+              89
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              35,
-              40
-            ],
-            [
-              44,
-              47
-            ],
-            [
-              56,
-              60
-            ],
-            [
-              90,
-              93
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -3246,8 +3054,9 @@
             "id": "ref_01_tap_nitro_p14",
             "progress_gte": 14,
             "not_after": 19,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(gravelgrooves) p=14->14 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(gravelgrooves) p=14->14 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_02_swipe_right_p20",
@@ -3294,8 +3103,9 @@
             "id": "ref_07_tap_nitro_p51",
             "progress_gte": 51,
             "not_after": 56,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(gravelgrooves) p=51->51 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(gravelgrooves) p=51->51 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_08_drift_p56",
@@ -3311,8 +3121,9 @@
             "id": "ref_09_tap_nitro_p71",
             "progress_gte": 71,
             "not_after": 76,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(gravelgrooves) p=71->71 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(gravelgrooves) p=71->71 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_10_swipe_right_p78",
@@ -3360,7 +3171,20 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [],
+          "sw_suppress_ranges": [
+            [
+              40,
+              44
+            ],
+            [
+              54,
+              58
+            ],
+            [
+              75,
+              79
+            ]
+          ],
           "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
@@ -3558,12 +3382,24 @@
               19
             ],
             [
+              22,
+              26
+            ],
+            [
+              45,
+              49
+            ],
+            [
               50,
               55
             ],
             [
               63,
               67
+            ],
+            [
+              70,
+              74
             ],
             [
               75,
@@ -3684,7 +3520,28 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [],
+          "sw_suppress_ranges": [
+            [
+              13,
+              17
+            ],
+            [
+              35,
+              39
+            ],
+            [
+              48,
+              52
+            ],
+            [
+              61,
+              65
+            ],
+            [
+              81,
+              85
+            ]
+          ],
           "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
@@ -3779,8 +3636,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              23,
+              27
+            ],
+            [
+              30,
+              34
+            ],
+            [
+              66,
+              70
+            ],
+            [
               74,
-              88
+              91
             ]
           ],
           "blue_suppress_ranges": [
@@ -3886,8 +3755,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              15,
+              19
+            ],
+            [
+              26,
+              30
+            ],
+            [
               50,
-              63
+              65
+            ],
+            [
+              80,
+              84
             ]
           ],
           "blue_suppress_ranges": [
@@ -3957,14 +3838,6 @@
             "note": "p71 icons [L=bottle(sel), C=straight, R=bottle]; REA swipes RIGHT at p72-73 (t=60.0s) -> blue bottle pickup p78. Hill groups gone by p63"
           },
           {
-            "id": "tunnel_sw_backup",
-            "progress_gte": 75,
-            "not_after": 78,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Backup Purple SW if drift exit did not fire (REA purple p75-77)"
-          },
-          {
             "id": "final_sw",
             "progress_gte": 85,
             "not_after": 90,
@@ -3993,8 +3866,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              3,
+              7
+            ],
+            [
+              17,
+              21
+            ],
+            [
               36,
-              48
+              49
+            ],
+            [
+              58,
+              62
             ]
           ],
           "blue_suppress_ranges": [
@@ -4100,12 +3985,28 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              6,
+              10
+            ],
+            [
+              14,
+              18
+            ],
+            [
+              35,
+              39
+            ],
+            [
               55,
               62
             ],
             [
               64,
               70
+            ],
+            [
+              85,
+              89
             ],
             [
               90,
@@ -4208,11 +4109,26 @@
             "note": "River-arch drift p71-76 (REA drift 175 m) -> Purple SW p77-82 (430->494 km/h)"
           },
           {
-            "id": "red_ramp_air_orange",
+            "id": "flat_ramp_360_p90",
             "progress_gte": 90,
+            "not_after": 91,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "red_ramp_air_orange at p90: Red ramp p89 -> final jump p90-96 (airtime 1.62 s, air 360 x3); REA bar orange p90-97 to finish"
+          },
+          {
+            "id": "air_cut_p93",
+            "progress_gte": 93,
             "not_after": 95,
-            "action": "nitro_orange",
-            "note": "Red ramp p89 -> final jump p90-96 (airtime 1.62 s, air 360 x3); REA bar orange p90-97 to finish"
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p96",
+            "progress_gte": 96,
+            "not_after": 97,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           }
         ],
         "notes": "Scouted offline from REA1XD BV17epdeBEmB@t=0 (F5/Hennessey Venom F5 36.465s new best, TOUCHDRIVE 开 every frame; race t=5.9-42.4). Cross-checked list: also REA BV1RdNkzkEDA@124 (Jesko 36.9), dlf BV11AUaBnEBo@80 (Devel 34.5), Neophyte BV1StsE6AE2S@88 (Devel 34.559). 0.5s HUD crops: RIGHT x2 p7 -> SW p12, drift + LEFT curve p25 -> SW p28, LEFT x2 #2 p31, LEFT bottle p38 -> SW p41, castle jumps p55-58 / p64-70 (orange in air), arch drift -> SW p77, red ramp final jump p90-96 (orange in air). Zero ground 360s. Recommended live car: jesko_abs (6* 5368, REA ran 36.9 with Jesko); alt devel (1* 4185, Devel refs 34.5). Ref sheet reports/td_eval/ref_sheets/tuscany_castle_rea1xd.jpg",
@@ -4390,15 +4306,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              18,
+              15,
               27
             ],
             [
-              36,
+              32,
               43
             ],
             [
-              61,
+              57,
               72
             ]
           ],
@@ -4540,19 +4456,23 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              5,
+              1,
               11
             ],
             [
-              27,
+              23,
               33
             ],
             [
-              48,
+              44,
               53
             ],
             [
-              76,
+              62,
+              66
+            ],
+            [
+              72,
               82
             ]
           ],
@@ -4591,7 +4511,7 @@
             "not_after": 12,
             "action": "hold_drift",
             "until_progress_gte": 11,
-            "max_duration_ms": 2800,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Hold drift right to barrel roll #1 foot (p=11%) -> ignite SW/orange ON THE RAMP for airborne 540+ km/h"
           },
@@ -4615,7 +4535,7 @@
             "not_after": 35,
             "action": "hold_drift",
             "until_progress_gte": 33,
-            "max_duration_ms": 2800,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Hold drift through curve right to barrel roll #2 foot (p=33%) -> ignite SW/orange ON BARREL #2!"
           },
@@ -4639,7 +4559,7 @@
             "not_after": 56,
             "action": "hold_drift",
             "until_progress_gte": 54,
-            "max_duration_ms": 2500,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Drift right up to flat ramp foot (p=54%) -> Purple SW takeoff ON THE FLAT RAMP (55%..62%)"
           },
@@ -4673,7 +4593,7 @@
             "not_after": 86,
             "action": "hold_drift",
             "until_progress_gte": 83,
-            "max_duration_ms": 2800,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Hold drift right to barrel roll #3 foot (p=83%) -> Purple SW takeoff ON BARREL #3!"
           },
@@ -4743,7 +4663,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              36,
+              20,
+              24
+            ],
+            [
+              34,
               45
             ],
             [
@@ -4882,40 +4806,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              18,
-              23
-            ],
-            [
-              54,
-              55
-            ],
-            [
-              61,
-              62
-            ],
-            [
-              87,
-              88
+              13,
+              17
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              18,
-              23
-            ],
-            [
-              54,
-              55
-            ],
-            [
-              61,
-              62
-            ],
-            [
-              87,
-              88
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -4954,7 +4849,7 @@
             "not_after": 26,
             "action": "hold_drift",
             "until_progress_gte": 24,
-            "max_duration_ms": 2900,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "ma9_ref(airbornesurge) p=18 hold_brake(2.6s) -> drift p18..p24 exit=sw"
           },
@@ -5066,48 +4961,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              16,
-              21
-            ],
-            [
-              36,
-              37
-            ],
-            [
-              42,
-              44
-            ],
-            [
-              53,
-              56
-            ],
-            [
-              72,
-              74
+              11,
+              15
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              16,
-              21
-            ],
-            [
-              36,
-              37
-            ],
-            [
-              42,
-              44
-            ],
-            [
-              53,
-              56
-            ],
-            [
-              72,
-              74
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -5139,7 +4997,7 @@
             "not_after": 24,
             "action": "hold_drift",
             "until_progress_gte": 22,
-            "max_duration_ms": 2800,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "ma9_ref(windsofchange) p=16 hold_brake(2.5s) -> drift p16..p22 exit=sw"
           },
@@ -5254,22 +5112,22 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              8,
+              12
+            ],
+            [
               13,
               19
             ],
             [
-              55,
-              64
+              50,
+              54
             ]
           ],
           "blue_suppress_ranges": [
             [
               13,
               19
-            ],
-            [
-              55,
-              64
             ]
           ],
           "fallback_nitro_interval_ms": 4500,
@@ -5294,14 +5152,6 @@
             "note": "Wuyin subtitle '255起漂' - drift in the tube p14-19 (t=11.0-12.0, drift 29->83 m), bar full pink p19 -> '满气立即自紫喷' Purple SW p21"
           },
           {
-            "id": "tube_sw",
-            "progress_gte": 19,
-            "not_after": 24,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Ensure SW if the drift exit did not fire: purple p21-30 (257->407 km/h). require_sw so a resumed run never wastes nitro"
-          },
-          {
             "id": "obstacle360_orange",
             "progress_gte": 34,
             "not_after": 40,
@@ -5317,14 +5167,6 @@
             "max_duration_ms": 2500,
             "exit_nitro": "sw",
             "note": "Wuyin subtitle '为了攒紫360，正常紫喷上板冲线' - after obstacle hits p49-56, drift p57-65 (drift 31->99 m, 完美驾驶), bar full pink p59 kept for the ramp; exit SW at the ramp foot p65"
-          },
-          {
-            "id": "ramp_sw",
-            "progress_gte": 64,
-            "not_after": 69,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Ensure Purple SW onto the final ramp p65-68 (t=19.7, 349->557 km/h); air 0.78 s p75 + 1.72 s p79-87 then straight to the line"
           },
           {
             "id": "final_orange",
@@ -5355,6 +5197,10 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              35,
+              39
+            ],
+            [
               40,
               45
             ],
@@ -5363,7 +5209,7 @@
               63
             ],
             [
-              72,
+              70,
               81
             ]
           ],
@@ -5424,14 +5270,6 @@
             "note": "Drift p40-45 (drift 55->109 m, 完美驾驶), bar full pink p43 -> Purple SW p45-50 (t=21.0, 447->523 km/h)"
           },
           {
-            "id": "sw_ensure",
-            "progress_gte": 44,
-            "not_after": 49,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Ensure SW p45-49 if the drift exit did not fire"
-          },
-          {
             "id": "barrel_ramp_left",
             "progress_gte": 49,
             "not_after": 55,
@@ -5449,13 +5287,6 @@
             "note": "Long bend drift p55-63 (drift 72->184 m, '起漂时机也许早了点，但尽量贴内能更快过弯'), exit orange at the ramp foot (bar orange p62-70)"
           },
           {
-            "id": "barrel_air_orange",
-            "progress_gte": 63,
-            "not_after": 69,
-            "action": "nitro_orange",
-            "note": "Barrel-roll ramp p64-75 (air 0.45->2.49 s, 桶滚 x3) - orange in air (Wuyin 396->600 km/h p64-72)"
-          },
-          {
             "id": "x2_right",
             "progress_gte": 70,
             "not_after": 74,
@@ -5471,14 +5302,6 @@
             "max_duration_ms": 2000,
             "exit_nitro": "sw",
             "note": "Wuyin subtitle '落地漂移，蹭完墙之后立即紫喷提速' - landing drift p75-81 (drift 48->123 m) -> Purple SW p81 (t=29.5, 氮气爆发 445->549 km/h)"
-          },
-          {
-            "id": "wall_sw",
-            "progress_gte": 80,
-            "not_after": 85,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Ensure SW p81-85 if the drift exit did not fire (purple until p89)"
           },
           {
             "id": "final_air_orange",
@@ -5511,11 +5334,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              14,
+              10,
               31
             ],
             [
-              62,
+              58,
               88
             ]
           ],
@@ -5538,16 +5361,8 @@
             "action": "hold_drift",
             "until_progress_gte": 32,
             "max_duration_ms": 4500,
-            "exit_nitro": "none",
+            "exit_nitro": "sw",
             "note": "Source chains one long drift p15-32 (19 -> 241m) through the right-hand complex; SW is saved for the tunnel exit"
-          },
-          {
-            "id": "tunnel_exit_sw",
-            "progress_gte": 32,
-            "not_after": 36,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Purple SW p33-35 (big flash t=22.8s) into the jump section"
           },
           {
             "id": "jumps_air_orange",
@@ -5563,16 +5378,8 @@
             "action": "hold_drift",
             "until_progress_gte": 88,
             "max_duration_ms": 5500,
-            "exit_nitro": "none",
+            "exit_nitro": "sw",
             "note": "Second long drift chain p63-88 (4 -> 330m) through the park S-bends"
-          },
-          {
-            "id": "final_sw",
-            "progress_gte": 89,
-            "not_after": 93,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Purple SW p90-98 to the finish (source pink trails t=32.5-34s)"
           }
         ],
         "notes": "Scouted offline from 团团的棉 BV1tz421z781@t=0 (Fordzilla P1 21.398s vs ghost 24.909, TOUCHDRIVE 开 every frame; race t=13.6-35). Only one authoritative clip; this recording crops the top nitro bar so nitro colours were inferred from car trails + drift counter. Route has a single icon group (RIGHT curve p17); everything else is two long drift chains -> SW. 跳图 special route NOT used by source. Zero ground 360s. MANUAL CHECK: long 4-5s holds may need splitting live if the car scrubs speed. Recommended live car: 9x8 (6* 4172, user-confirmed fit for this track); alt jesko_abs. Ref sheet reports/td_eval/ref_sheets/osaka_namba_tuantuan.jpg",
@@ -5596,12 +5403,24 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              19,
+              23
+            ],
+            [
               24,
               31
             ],
             [
+              39,
+              43
+            ],
+            [
               44,
               49
+            ],
+            [
+              78,
+              82
             ]
           ],
           "blue_suppress_ranges": [
@@ -5728,7 +5547,7 @@
             "not_after": 90,
             "action": "hold_drift",
             "until_progress_gte": 88,
-            "max_duration_ms": 2600,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Final sweeping right hairpin drift p83-88 (Wuyin/Bbam/Jesko all drift here, bar full pink p87) -> Purple SW p88-93 out of hairpin. Skip 360"
           },
@@ -5763,6 +5582,10 @@
             [
               1,
               11
+            ],
+            [
+              35,
+              39
             ]
           ],
           "blue_suppress_ranges": [],
@@ -5857,7 +5680,19 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              79,
+              2,
+              6
+            ],
+            [
+              28,
+              32
+            ],
+            [
+              39,
+              43
+            ],
+            [
+              75,
               87
             ]
           ],
@@ -5874,11 +5709,13 @@
             "note": "p2-5 icons [L=straight(sel), R=flat ramp]; REA swipes RIGHT at p2-3 (t=46.2s). Ramp jump p7-11 (1.77s, REA air 360 x2 - not scripted)"
           },
           {
-            "id": "ramp1_air_orange",
+            "id": "flat_ramp_360_p7",
             "progress_gte": 7,
-            "not_after": 11,
-            "action": "nitro_orange",
-            "note": "Airborne orange over ramp #1 (REA bar orange p8-11)"
+            "not_after": 8,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "ramp1_air_orange at p7: Airborne orange over ramp #1 (REA bar orange p8-11)"
           },
           {
             "id": "ramp2_left",
@@ -5983,7 +5820,7 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              18,
+              15,
               26
             ]
           ],
@@ -6105,16 +5942,24 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              18,
+              14,
               24
             ],
             [
-              33,
-              39
+              29,
+              41
+            ],
+            [
+              47,
+              51
             ],
             [
               52,
               60
+            ],
+            [
+              66,
+              70
             ],
             [
               78,
@@ -6192,11 +6037,13 @@
             "note": "Charge SW onto flat ramp -> airborne boost (p=40%..48% 432 km/h)"
           },
           {
-            "id": "mid_ramp_air_orange",
+            "id": "flat_ramp_360_p42",
             "progress_gte": 42,
-            "not_after": 49,
-            "action": "nitro_orange",
-            "note": "Airborne orange/SW acceleration off flat ramp"
+            "not_after": 43,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "mid_ramp_air_orange at p42: Airborne orange/SW acceleration off flat ramp"
           },
           {
             "id": "subway_right_turn",
@@ -6281,11 +6128,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              19,
+              17,
               36
             ],
             [
-              78,
+              52,
+              56
+            ],
+            [
+              75,
               90
             ]
           ],
@@ -6408,11 +6259,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              10,
+              6,
               21
             ],
             [
-              67,
+              64,
               73
             ]
           ],
@@ -6550,11 +6401,40 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              1,
+              5
+            ],
+            [
+              13,
+              17
+            ],
+            [
+              22,
+              24
+            ],
+            [
               60,
               70
+            ],
+            [
+              74,
+              78
+            ],
+            [
+              86,
+              88
             ]
           ],
-          "blue_suppress_ranges": [],
+          "blue_suppress_ranges": [
+            [
+              22,
+              24
+            ],
+            [
+              86,
+              88
+            ]
+          ],
           "fallback_nitro_interval_ms": 4200,
           "min_nitro_for_fallback": 0.35
         },
@@ -6592,11 +6472,24 @@
           {
             "id": "bridge_ramp_360",
             "progress_gte": 18,
-            "not_after": 24,
+            "not_after": 21,
             "action": "double_tap_360",
             "post_nitro": "orange",
             "post_delay_ms": 320,
             "note": "Big bridge jump 360° -> charges full SW in mid-air"
+          },
+          {
+            "id": "air_cut_p22",
+            "progress_gte": 22,
+            "not_after": 24,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p25",
+            "progress_gte": 25,
+            "not_after": 26,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           },
           {
             "id": "mid_x2_gold_bottle",
@@ -6642,6 +6535,12 @@
             "post_nitro": "orange",
             "post_delay_ms": 280,
             "note": "Airborne 360° + orange off center shortcut ramp"
+          },
+          {
+            "id": "air_cut_p86",
+            "progress_gte": 86,
+            "not_after": 88,
+            "action": "nitro_cut"
           },
           {
             "id": "finish_sprint_blue",
@@ -6709,6 +6608,10 @@
           "auto_sw": true,
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
+            [
+              31,
+              35
+            ],
             [
               62,
               74
@@ -6888,11 +6791,11 @@
               25
             ],
             [
-              42,
+              39,
               49
             ],
             [
-              85,
+              82,
               91
             ]
           ],
@@ -7041,11 +6944,28 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              20,
+              24
+            ],
+            [
+              28,
+              30
+            ],
+            [
               44,
               52
+            ],
+            [
+              66,
+              70
             ]
           ],
-          "blue_suppress_ranges": [],
+          "blue_suppress_ranges": [
+            [
+              28,
+              30
+            ]
+          ],
           "fallback_nitro_interval_ms": 4200,
           "min_nitro_for_fallback": 0.35
         },
@@ -7074,11 +6994,24 @@
           {
             "id": "bridge_drop_360",
             "progress_gte": 25,
-            "not_after": 31,
+            "not_after": 27,
             "action": "double_tap_360",
             "post_nitro": "orange",
             "post_delay_ms": 280,
             "note": "Bridge downhill jump (~0.9s air) 360° nitro refill + airborne orange blast into right tunnel"
+          },
+          {
+            "id": "air_cut_p28",
+            "progress_gte": 28,
+            "not_after": 30,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p31",
+            "progress_gte": 31,
+            "not_after": 32,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           },
           {
             "id": "mid_tunnel_drift_charge",
@@ -7200,7 +7133,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              83,
+              25,
+              29
+            ],
+            [
+              80,
               92
             ]
           ],
@@ -7293,15 +7230,35 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              7,
+              11
+            ],
+            [
+              15,
+              17
+            ],
+            [
               42,
               52
             ],
             [
+              60,
+              64
+            ],
+            [
               74,
               80
+            ],
+            [
+              81,
+              85
             ]
           ],
           "blue_suppress_ranges": [
+            [
+              15,
+              17
+            ],
             [
               42,
               52
@@ -7321,9 +7278,22 @@
           {
             "id": "ramp1_air_orange",
             "progress_gte": 12,
-            "not_after": 16,
+            "not_after": 14,
             "action": "nitro_orange",
             "note": "Airborne orange over ramp #1 (REA bar orange p12-18)"
+          },
+          {
+            "id": "air_cut_p15",
+            "progress_gte": 15,
+            "not_after": 17,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p18",
+            "progress_gte": 18,
+            "not_after": 19,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           },
           {
             "id": "right_curve",
@@ -7406,7 +7376,20 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [],
+          "sw_suppress_ranges": [
+            [
+              12,
+              16
+            ],
+            [
+              30,
+              34
+            ],
+            [
+              71,
+              75
+            ]
+          ],
           "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4500,
           "min_nitro_for_fallback": 0.35
@@ -7489,6 +7472,10 @@
             [
               20,
               31
+            ],
+            [
+              45,
+              49
             ]
           ],
           "blue_suppress_ranges": [
@@ -7589,8 +7576,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              16,
+              13,
               32
+            ],
+            [
+              33,
+              37
+            ],
+            [
+              45,
+              47
+            ],
+            [
+              53,
+              57
             ],
             [
               58,
@@ -7601,6 +7600,10 @@
             [
               17,
               33
+            ],
+            [
+              45,
+              47
             ],
             [
               59,
@@ -7636,18 +7639,27 @@
             "note": "p19-24 icons [L=x2 bottle, C=straight(sel), R=ramp]; REA swipes RIGHT at p23-24 (t=50.4-50.6s). p7-14 group already gone by p15 -> no early consumption. Ramp takeoff ~p34 (air 2.25s, 360 x3 in air, perfect landing)"
           },
           {
-            "id": "ramp_air_orange",
+            "id": "flat_ramp_360_p38",
             "progress_gte": 38,
-            "not_after": 43,
-            "action": "nitro_orange",
-            "note": "Airborne boost over big valley jump (p34-47, 2.25s air)"
+            "not_after": 39,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "ramp_air_orange at p38: Airborne boost over big valley jump (p34-47, 2.25s air)"
+          },
+          {
+            "id": "air_cut_p45",
+            "progress_gte": 45,
+            "not_after": 47,
+            "action": "nitro_cut"
           },
           {
             "id": "landing_perfect_blue",
             "progress_gte": 48,
             "not_after": 54,
             "action": "nitro_blue",
-            "note": "Landing straight Perfect Blue (REA bar blue p48-55). p37-45 group [L=curve(sel), R=turn] default - no swipe"
+            "note": "Landing straight Perfect Blue (REA bar blue p48-55). p37-45 group [L=curve(sel), R=turn] default - no swipe",
+            "blue_fallback_ms": 650
           },
           {
             "id": "tunnel_drift_sw",
@@ -7832,11 +7844,19 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              20,
+              16,
               28
             ],
             [
-              66,
+              34,
+              38
+            ],
+            [
+              47,
+              49
+            ],
+            [
+              62,
               75
             ]
           ],
@@ -7848,6 +7868,10 @@
             [
               37,
               42
+            ],
+            [
+              47,
+              49
             ],
             [
               67,
@@ -7913,11 +7937,18 @@
             "note": "REA subtitle '\"板上\"360大概率两圈，再拉住车头喷下去': air 360 on the ramp lip p40 (1.23s air, 360 x2) then orange. RAMP 360 only (not a ground 360)"
           },
           {
+            "id": "air_cut_p47",
+            "progress_gte": 47,
+            "not_after": 49,
+            "action": "nitro_cut"
+          },
+          {
             "id": "descent_perfect_blue",
             "progress_gte": 50,
             "not_after": 55,
             "action": "nitro_blue",
-            "note": "REA '切蓝喷并选择滚筒' - Perfect Blue p51-60 down the straight"
+            "note": "REA '切蓝喷并选择滚筒' - Perfect Blue p51-60 down the straight",
+            "blue_fallback_ms": 650
           },
           {
             "id": "barrel2_right",
@@ -7981,12 +8012,28 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              23,
+              27
+            ],
+            [
               28,
               35
             ],
             [
+              47,
+              51
+            ],
+            [
+              54,
+              58
+            ],
+            [
               59,
               65
+            ],
+            [
+              81,
+              85
             ],
             [
               86,
@@ -8150,16 +8197,32 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              21,
+              25
+            ],
+            [
               26,
               36
+            ],
+            [
+              39,
+              43
             ],
             [
               44,
               51
             ],
             [
+              69,
+              73
+            ],
+            [
               74,
               79
+            ],
+            [
+              80,
+              84
             ],
             [
               85,
@@ -8292,16 +8355,32 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              3,
+              7
+            ],
+            [
               8,
               13
+            ],
+            [
+              25,
+              29
             ],
             [
               30,
               40
             ],
             [
+              52,
+              56
+            ],
+            [
               57,
               63
+            ],
+            [
+              75,
+              79
             ],
             [
               80,
@@ -8441,12 +8520,28 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              10,
+              14
+            ],
+            [
+              17,
+              21
+            ],
+            [
               22,
               27
             ],
             [
+              39,
+              43
+            ],
+            [
               44,
               50
+            ],
+            [
+              73,
+              77
             ],
             [
               78,
@@ -8588,8 +8683,24 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              9,
+              13
+            ],
+            [
+              32,
+              36
+            ],
+            [
+              51,
+              55
+            ],
+            [
               56,
               63
+            ],
+            [
+              71,
+              75
             ],
             [
               76,
@@ -8712,7 +8823,7 @@
               27
             ],
             [
-              50,
+              46,
               61
             ]
           ],
@@ -8764,16 +8875,8 @@
             "action": "hold_drift",
             "until_progress_gte": 61,
             "max_duration_ms": 3000,
-            "exit_nitro": "none",
+            "exit_nitro": "sw",
             "note": "Long right-hand drift p51-61 (-> 110m, 完美驾驶); bar full/pink from p57 but dlf keeps drifting"
-          },
-          {
-            "id": "turn_exit_sw",
-            "progress_gte": 62,
-            "not_after": 66,
-            "action": "nitro_sw",
-            "require_sw": true,
-            "note": "Purple SW at the turn exit p63-68 (dlf bar purple p66-68)"
           },
           {
             "id": "bottle_right",
@@ -8810,6 +8913,10 @@
           "auto_sw": true,
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
+            [
+              3,
+              7
+            ],
             [
               56,
               61
@@ -8877,7 +8984,7 @@
             "not_after": 61,
             "action": "hold_drift",
             "until_progress_gte": 60,
-            "max_duration_ms": 3000,
+            "max_duration_ms": 2200,
             "exit_nitro": "none",
             "note": "REA subtitle '再漂移...直到板前出紫' - drift p54-60 (22->136m, 完美驾驶); bar full/pink from p59. exit none so SW is saved for takeoff"
           },
@@ -8963,11 +9070,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              52,
+              49,
               64
             ],
             [
-              76,
+              72,
               81
             ]
           ],
@@ -9108,8 +9215,12 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              14,
+              13,
               22
+            ],
+            [
+              59,
+              61
             ]
           ],
           "blue_suppress_ranges": [
@@ -9178,11 +9289,18 @@
             "note": "Wuyin subtitle '红喷腾空': orange nitro at the mandatory Leap-of-Faith 3-lane ramp (p47-48) and through 2.5-2.7s air"
           },
           {
+            "id": "air_cut_p59",
+            "progress_gte": 59,
+            "not_after": 61,
+            "action": "nitro_cut"
+          },
+          {
             "id": "landing_blue",
             "progress_gte": 62,
             "not_after": 68,
             "action": "nitro_blue",
-            "note": "Wuyin subtitle '落地切气': re-fire (blue) right after landing (~p62)"
+            "note": "Wuyin subtitle '落地切气': re-fire (blue) right after landing (~p62)",
+            "blue_fallback_ms": 650
           },
           {
             "id": "corner_blue",
@@ -9245,24 +9363,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              12,
-              15
-            ],
-            [
-              55,
-              56
+              7,
+              11
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              12,
-              15
-            ],
-            [
-              55,
-              56
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -9302,8 +9407,9 @@
             "id": "ref_04_tap_nitro_p33",
             "progress_gte": 33,
             "not_after": 38,
-            "action": "nitro_yellow",
-            "note": "ma9_ref p=33->33 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref p=33->33 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_05_double_nitro_p46",
@@ -9363,13 +9469,6 @@
             "not_after": 96,
             "action": "nitro_orange",
             "note": "ma9_ref p=91->91 double_nitro"
-          },
-          {
-            "id": "ref_13_double_nitro_p92",
-            "progress_gte": 92,
-            "not_after": 97,
-            "action": "nitro_orange",
-            "note": "ma9_ref p=92->92 double_nitro"
           }
         ],
         "notes": "[LIVE-AB WINNER: ma9_reference:snowvault -> v2] Live A/B verified on MuMu (2026-12-11): jesko_abs 00:36.300 & 00:36.450 (0 wrecks, 14/14 fired, 0.15s spread) beat prior 1-swipe line (00:36.773) by -0.47s. 4 swipes (p16 L, p55 L, p78 R, p89 R) + 2 drifts, spin360 stripped.",
@@ -9442,24 +9541,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              46,
-              52
+              41,
+              45
             ],
             [
-              66,
-              75
+              61,
+              65
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              46,
-              52
-            ],
-            [
-              66,
-              75
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -9750,6 +9840,14 @@
               19
             ],
             [
+              28,
+              32
+            ],
+            [
+              39,
+              43
+            ],
+            [
               78,
               82
             ],
@@ -9881,6 +9979,14 @@
             [
               13,
               41
+            ],
+            [
+              48,
+              52
+            ],
+            [
+              72,
+              76
             ]
           ],
           "blue_suppress_ranges": [
@@ -9924,9 +10030,22 @@
           {
             "id": "barge3_air_orange",
             "progress_gte": 29,
-            "not_after": 37,
+            "not_after": 36,
             "action": "nitro_orange",
             "note": "Ref: board 3 p31-39 (air 1.03-1.17 s, 360 x4-x6), orange"
+          },
+          {
+            "id": "air_cut_p37",
+            "progress_gte": 37,
+            "not_after": 39,
+            "action": "nitro_cut"
+          },
+          {
+            "id": "land_blue_p40",
+            "progress_gte": 40,
+            "not_after": 41,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           },
           {
             "id": "drift_sw_1",
@@ -9991,7 +10110,7 @@
               21
             ],
             [
-              70,
+              68,
               84
             ]
           ],
@@ -10093,16 +10212,36 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              12,
+              16
+            ],
+            [
               17,
               24
+            ],
+            [
+              25,
+              29
+            ],
+            [
+              31,
+              35
             ],
             [
               36,
               44
             ],
             [
+              52,
+              56
+            ],
+            [
               57,
               64
+            ],
+            [
+              81,
+              85
             ],
             [
               86,
@@ -10269,7 +10408,7 @@
               26
             ],
             [
-              62,
+              58,
               72
             ],
             [
@@ -10412,12 +10551,24 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              24,
+              11,
+              15
+            ],
+            [
+              20,
               30
+            ],
+            [
+              46,
+              50
             ],
             [
               52,
               61
+            ],
+            [
+              72,
+              76
             ],
             [
               78,
@@ -10469,7 +10620,7 @@
             "not_after": 32,
             "action": "hold_drift",
             "until_progress_gte": 31,
-            "max_duration_ms": 2600,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Drift-charge from landing (p25) and release Purple SW at takeoff (REA SW at p32 t=19.0s)"
           },
@@ -10570,7 +10721,7 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              41,
+              38,
               48
             ]
           ],
@@ -10716,8 +10867,20 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              30,
+              26,
               35
+            ],
+            [
+              45,
+              49
+            ],
+            [
+              69,
+              73
+            ],
+            [
+              86,
+              90
             ]
           ],
           "blue_suppress_ranges": [
@@ -10807,11 +10970,13 @@
             "note": "Live-verified p84-89 icons [L=straight(sel), R=flat_ramp]; swipe RIGHT onto final flat ramp!"
           },
           {
-            "id": "final_orange",
+            "id": "flat_ramp_360_p91",
             "progress_gte": 91,
-            "not_after": 97,
-            "action": "nitro_orange",
-            "note": "Airborne / final canyon boost off flat ramp to finish"
+            "not_after": 92,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "final_orange at p91: Airborne / final canyon boost off flat ramp to finish"
           }
         ],
         "notes": "Scouted offline from REA1XD BV17nykYvE9U@t=26 (Bugatti Centodieci 25.255s, TOUCHDRIVE ON) cross-checked with REA1XD BV1kr42147b1 (Chiron 4716 25.929s). Swipes verified on 0.2s crops: RIGHT x2 p4-5, LEFT x2 p12-13, LEFT barrel ramp p31-32 (barrel x2 jump p36-47), RIGHT ramp p69 (jump chain p74-83), LEFT bottle p78, LEFT x2 p85. REA's flat-360 lane swipe at p55 skipped per policy. Recommended live car: bolide (6* 4730); alt nevera. Ref sheet reports/td_eval/ref_sheets/uswest_tornado_rea1xd.jpg",
@@ -10886,16 +11051,36 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              6,
+              10
+            ],
+            [
               11,
               17
+            ],
+            [
+              25,
+              29
             ],
             [
               30,
               35
             ],
             [
+              42,
+              46
+            ],
+            [
               56,
-              64
+              66
+            ],
+            [
+              72,
+              76
+            ],
+            [
+              82,
+              86
             ]
           ],
           "blue_suppress_ranges": [
@@ -11179,48 +11364,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              29,
-              34
-            ],
-            [
-              60,
-              61
-            ],
-            [
-              65,
-              67
-            ],
-            [
-              83,
-              86
-            ],
-            [
-              90,
-              94
+              85,
+              89
             ]
           ],
-          "blue_suppress_ranges": [
-            [
-              29,
-              34
-            ],
-            [
-              60,
-              61
-            ],
-            [
-              65,
-              67
-            ],
-            [
-              83,
-              86
-            ],
-            [
-              90,
-              94
-            ]
-          ],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -11243,8 +11391,9 @@
             "id": "ref_01_tap_nitro_p11",
             "progress_gte": 11,
             "not_after": 16,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(waterrun) p=11->11 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(waterrun) p=11->11 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_02_drift_p29",
@@ -11260,8 +11409,9 @@
             "id": "ref_03_tap_nitro_p45",
             "progress_gte": 45,
             "not_after": 50,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(waterrun) p=44->45 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(waterrun) p=44->45 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_04_drift_p60",
@@ -11332,7 +11482,11 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              25,
+              11,
+              15
+            ],
+            [
+              21,
               32
             ],
             [
@@ -11342,6 +11496,10 @@
             [
               52,
               56
+            ],
+            [
+              63,
+              67
             ],
             [
               68,
@@ -11413,11 +11571,13 @@
             "note": "p22-28 icons [L=spin-ramp(sel), R=straight]; ensure default LEFT ramp jump onto elevated highway. Group 1 gone at p14"
           },
           {
-            "id": "ramp1_air_orange",
+            "id": "flat_ramp_360_p26",
             "progress_gte": 26,
-            "not_after": 31,
-            "action": "nitro_orange",
-            "note": "Orange nitro through ramp #1 jump p26-31 (REA 384->539 km/h, airtime 2.13s)"
+            "not_after": 27,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "ramp1_air_orange at p26: Orange nitro through ramp #1 jump p26-31 (REA 384->539 km/h, airtime 2.13s)"
           },
           {
             "id": "overpass_drift_sw",
@@ -11468,11 +11628,13 @@
             "note": "p60-63 icons [L=flat-ramp(sel), C=straight, R=bottle]; ensure default LEFT flat ramp over plaza. Group 3 gone by p59 (verified 0.25s)"
           },
           {
-            "id": "flat_ramp_orange",
+            "id": "flat_ramp_360_p68",
             "progress_gte": 68,
-            "not_after": 73,
-            "action": "nitro_orange",
-            "note": "Orange nitro onto flat ramp jump over plaza p68-74 (REA 416->490 km/h, airtime 1.74s)"
+            "not_after": 69,
+            "action": "double_tap_360",
+            "post_nitro": "orange",
+            "post_delay_ms": 120,
+            "note": "flat_ramp_orange at p68: Orange nitro onto flat ramp jump over plaza p68-74 (REA 416->490 km/h, airtime 1.74s)"
           },
           {
             "id": "tunnel_drift_sw",
@@ -11480,7 +11642,7 @@
             "not_after": 84,
             "action": "hold_drift",
             "until_progress_gte": 82,
-            "max_duration_ms": 2600,
+            "max_duration_ms": 2200,
             "exit_nitro": "sw",
             "note": "Long sweeping drift into stadium tunnel p76-82 (REA drift 48->213m, bar full pink p82) -> Purple SW p83-90 (329->539 km/h) up barrel ramp"
           },
@@ -11520,34 +11682,8 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [
-            [
-              13,
-              14
-            ],
-            [
-              47,
-              48
-            ],
-            [
-              64,
-              67
-            ]
-          ],
-          "blue_suppress_ranges": [
-            [
-              13,
-              14
-            ],
-            [
-              47,
-              48
-            ],
-            [
-              64,
-              67
-            ]
-          ],
+          "sw_suppress_ranges": [],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -11570,8 +11706,9 @@
             "id": "ref_01_tap_nitro_p10",
             "progress_gte": 10,
             "not_after": 15,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(ghostships) p=8->10 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(ghostships) p=8->10 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_02_swipe_left_p13",
@@ -11594,8 +11731,9 @@
             "id": "ref_04_tap_nitro_p21",
             "progress_gte": 21,
             "not_after": 26,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(ghostships) p=20->21 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(ghostships) p=20->21 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_05_swipe_right_p24",
@@ -11615,8 +11753,9 @@
             "id": "ref_07_tap_nitro_p34",
             "progress_gte": 34,
             "not_after": 39,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(ghostships) p=34->34 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(ghostships) p=34->34 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_08_drift_p47",
@@ -11695,11 +11834,15 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
+              2,
+              6
+            ],
+            [
               26,
               41
             ],
             [
-              69,
+              66,
               75
             ],
             [
@@ -11840,34 +11983,8 @@
         "nitro_policy": {
           "auto_sw": true,
           "auto_perfect_blue": true,
-          "sw_suppress_ranges": [
-            [
-              13,
-              17
-            ],
-            [
-              44,
-              45
-            ],
-            [
-              72,
-              73
-            ]
-          ],
-          "blue_suppress_ranges": [
-            [
-              13,
-              17
-            ],
-            [
-              44,
-              45
-            ],
-            [
-              72,
-              73
-            ]
-          ],
+          "sw_suppress_ranges": [],
+          "blue_suppress_ranges": [],
           "fallback_nitro_interval_ms": 4800,
           "min_nitro_for_fallback": 0.45
         },
@@ -11915,8 +12032,9 @@
             "id": "ref_04_tap_nitro_p33",
             "progress_gte": 33,
             "not_after": 38,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(rockyvalley) p=33->33 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(rockyvalley) p=33->33 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_05_swipe_left_p37",
@@ -11947,8 +12065,9 @@
             "id": "ref_08_tap_nitro_p55",
             "progress_gte": 55,
             "not_after": 60,
-            "action": "nitro_yellow",
-            "note": "ma9_ref(rockyvalley) p=54->55 tap_nitro"
+            "action": "nitro_blue",
+            "note": "ma9_ref(rockyvalley) p=54->55 tap_nitro",
+            "blue_fallback_ms": 650
           },
           {
             "id": "ref_09_drift_p72",
@@ -11997,11 +12116,27 @@
           "auto_perfect_blue": true,
           "sw_suppress_ranges": [
             [
-              32,
+              0,
+              3
+            ],
+            [
+              8,
+              12
+            ],
+            [
+              21,
+              25
+            ],
+            [
+              29,
               39
             ],
             [
-              82,
+              64,
+              68
+            ],
+            [
+              79,
               88
             ]
           ],
