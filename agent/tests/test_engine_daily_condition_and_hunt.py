@@ -14,13 +14,12 @@ from ma9_agent.engine.car_picker import CarCandidate, PickerResult, PickerStatus
 from ma9_agent.engine.daily_condition_parser import (
     CarTimedStopLoss,
     ConditionCard,
-    apply_perfect_nitro_policy,
+    adapt_condition_strategy,
     is_excluded_condition_title,
     parse_daily_condition_cards,
     parse_daily_counter,
     plan_condition_round,
     read_header_text,
-    record_condition_adaptation,
 )
 from ma9_agent.engine.daily_event_flow import (
     CONDITION_EVENT_CHART,
@@ -115,51 +114,32 @@ class PsDragonConditionParserTests(unittest.TestCase):
             _row("使用NIS", 1220, 524, 56, 24),
         ]
         cards = parse_daily_condition_cards(rows, frame, self.vehicles, IMG_DIR)
-        by_kind = {(c.kind, c.locked): c for c in cards}
-        self.assertIn(("car_timed", False), by_kind)
-        self.assertIn(("car_timed", True), by_kind)
-        self.assertIn(("perfect", False), by_kind)
         self.assertEqual(len(cards), 3)
-
-        unlocked_ps = by_kind[("car_timed", False)]
-        self.assertEqual((unlocked_ps.done, unlocked_ps.total, unlocked_ps.clock), (0, 10, "01:18"))
+        unlocked_ps, locked, general = cards
+        self.assertEqual((unlocked_ps.done, unlocked_ps.total, unlocked_ps.clock), (0, 10, None))
         self.assertIn("Bugatti", unlocked_ps.car or "")
-        self.assertTrue(by_kind[("car_timed", True)].locked)
-
-        # Perfect nitro policy & stop-loss adaptation
-        variant: dict = {"actions": [{"progress_gte": 10, "action": "tap_nitro"}]}
-        self.assertTrue(apply_perfect_nitro_policy(variant, {"perfect"}))
-        self.assertEqual(variant["nitro_policy"], {"auto_sw": False, "auto_perfect_blue": True, "blue_suppress_ranges": []})
-        self.assertFalse(apply_perfect_nitro_policy(dict(variant), {"perfect", "shockwave"}))
-
+        self.assertTrue(locked.locked)
+        self.assertEqual(locked.car, "Ferrari J50")
+        self.assertTrue(general.actionable)
+        self.assertIsNone(general.car)
+        doc = {"actions": [{"progress_gte": 10, "action": "tap_nitro"}]}
+        plan = plan_condition_round(cards)
+        self.assertFalse(plan.stunt_targets or plan.target_clock_by_car or plan.preserve_speed)
+        self.assertIs(adapt_condition_strategy(doc, plan), doc)
         stop_loss = CarTimedStopLoss(max_misses=2)
-        speed_only: set[str] = set()
-        # Miss #1 with stunts -> switches car to speed-only, does NOT count pure-speed stop-loss
-        sw1, st1 = record_condition_adaptation(
-            unlocked_ps.car,
-            had_stunts=True,
-            actual_ms=80_000,
-            target_ms=78_000,
-            before_cards=cards,
-            after_cards=cards,
-            speed_only_cars=speed_only,
-            stop_loss=stop_loss,
-        )
-        self.assertEqual((sw1, st1), (True, False))
-        self.assertIn(unlocked_ps.car, speed_only)
-        # Pure-speed misses #1 and #2 -> triggers stop-loss on #2 and removes car from priority_cars!
-        _, st2 = record_condition_adaptation(
-            unlocked_ps.car, had_stunts=False, actual_ms=79_000, target_ms=78_000,
-            before_cards=cards, after_cards=cards, speed_only_cars=speed_only, stop_loss=stop_loss,
-        )
-        _, st3 = record_condition_adaptation(
-            unlocked_ps.car, had_stunts=False, actual_ms=79_500, target_ms=78_000,
-            before_cards=cards, after_cards=cards, speed_only_cars=speed_only, stop_loss=stop_loss,
-        )
-        self.assertEqual((st2, st3), (False, True))
+        for expected in (False, True):
+            self.assertEqual(stop_loss.observe_race(unlocked_ps.car, before_cards=cards, after_cards=cards), expected)
         self.assertTrue(stop_loss.is_blocked(unlocked_ps.car))
-        plan = plan_condition_round(cards, stop_loss=stop_loss, speed_only_cars=speed_only)
-        self.assertNotIn(unlocked_ps.car, plan.priority_cars)
+        self.assertNotIn(unlocked_ps.car, plan_condition_round(cards, stop_loss=stop_loss).priority_cars)
+
+
+    def test_unknown_caption_and_duplicate_counters_survive(self):
+        rows = [_row("0/2", x, 468, 48, 24) for x in (199, 498, 797)]
+        rows.extend((_row("01:35秒", 175, 525, 100, 24), _row("未知连招完成后飞越", 440, 525, 170, 24)))
+        cards = parse_daily_condition_cards(rows, np.zeros((720, 1280, 3), np.uint8), self.vehicles, IMG_DIR)
+        self.assertEqual(len(cards), 3)
+        self.assertTrue(all(c.actionable and not c.clock and not c.car for c in cards))
+        self.assertEqual(plan_condition_round(cards).pending_unlocked, 3)
 
 
 class DeclarativeDailyPagePackTests(unittest.TestCase):
@@ -428,9 +408,9 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
         prev = ConditionEventJob(rig.gateway, rig.clock, Port(), preview=True, journal=rig.journal).run()
         self.assertEqual((prev.kind, prev.result, len(rig.ledger.entries)), ("finished", "preview", 0))
         self.assertEqual(seen_plans[0].priority_cars, (ps_car,))
-        self.assertIn("perfect", seen_plans[0].stunt_targets)
+        self.assertFalse(seen_plans[0].stunt_targets)
 
-        # 2) Live round books 1 round (+3500 coins), misses 01:18 with stunts -> switches car to speed_only_cars!
+        # 2) Live round books 1 round (+3500 coins), without rewriting the route or switching driving style.
         state["page"] = "condition_event_hub"
         speed_only: set[str] = set()
         stop_loss = CarTimedStopLoss(max_misses=2)
@@ -440,7 +420,7 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
         ).run()
         self.assertEqual((live.kind, live.result), ("finished", "round"), rig.events[-8:])
         self.assertEqual(rig.ledger.income(), {"daily.condition": (1, 3500)})
-        self.assertIn(ps_car, speed_only)
+        self.assertFalse(speed_only)
 
         # 3) A missing meter cannot suppress a valid start or the next result.
         self.assertIsNone(state["tickets"])

@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..screen_evidence import compact
 from ..viewport import action_layout
 from .hunt_sweep import _Incomplete, _Sweep, _clear_lane, _identity, _overlap, _plan
 from .ledger import BOOKED
@@ -25,33 +24,15 @@ def _positive(value):
 
 
 def _target(card):
-    """Immutable identity of a slot. A rolling locked key caption is never an active goal."""
-    if card.locked is True and card.reward in ("key", "unknown"):
-        if (card.kind == "car_timed" and isinstance(card.car, str) and card.car.strip()
-                and _positive(card.target_ms)):
-            return ("locked", card.kind, card.car, card.target_ms)
-        raise _Incomplete("unknown_lock")
-    if (card.locked is not False or card.reward not in ("blueprint", "pack", "key")
-            or card.kind not in ("car_timed", "car_finish", "timed", "finish", "spin", "drift")):
+    """Only stable reward structure identifies a slot across races."""
+    if card.locked:
+        return ("locked", card.car)
+    if card.reward not in ("blueprint", "pack", "key"):
         raise _Incomplete("unknown_target")
-    timed = card.kind in ("car_timed", "timed")
-    specific = card.kind in ("car_timed", "car_finish")
-    stunt = card.kind in ("spin", "drift")
-    valid_car = isinstance(card.car, str) and card.car.strip() if specific else card.car is None
-    valid_clock = _positive(card.target_ms) if timed else card.target_ms is None
-    valid_amount = _positive(card.amount) if stunt else card.amount is None
-    if not (valid_car and valid_clock and valid_amount):
-        raise _Incomplete("invalid_target")
-    if card.reward == "pack":
-        if (card.done is not None or card.total is not None
-                or (type(card.met) is not bool and not (timed and card.met is None))):
-            raise _Incomplete("pack_unreadable")
-    elif (not _positive(card.total) or type(card.done) is not int or not 0 <= card.done <= card.total
-          or card.met is not (card.done == card.total)):
+    if not card.repeat and (not _positive(card.total) or type(card.done) is not int
+                            or not 0 <= card.done <= card.total):
         raise _Incomplete("counter_unreadable")
-    # The parser represents both a win and a finish by the same kind.
-    label = compact(card.label) if card.kind in ("finish", "car_finish") else ""
-    return (card.reward, card.kind, card.car, card.target_ms, card.amount, card.total, label)
+    return (card.reward, card.car, card.total)
 
 
 def _targets(cards):

@@ -13,14 +13,12 @@ import time
 from ..daily_event_screen import catalog
 from ..event_refill_budget import pending_event_refill
 from .car_picker import canonical_car_key
-from .daily_condition_parser import clock_to_ms
 from .evidence import Risk
 from .hunt_objectives import read_hunt_objectives
 from .hunt_objectives_geometry import Panel, progress_tone
 from .ledger import FINISHED, UNCREDITED, Receipt
 from .purse import balance_of
 from .recovery import game_day
-from ..viewport import layout_of_frame
 
 
 def _require(test):
@@ -106,13 +104,7 @@ def _finished_goal(host, obs, card):
     tone = progress_tone(obs.frame, Panel(x, y, x+w, y+h))
     if tone not in ("green", "complete"):
         return False
-    if type(card.done) is int:
-        return type(card.total) is int and 0 < card.done <= card.total
-    roi = layout_of_frame(obs.frame).roi_xywh_to_canvas((45, 643, 199, 65), "left", v_anchor="bottom")
-    words = host.read_part(obs.frame, roi)
-    times = [clock_to_ms(str(r.get("text", "")).replace("：", ":"))
-             for r in words if r.get("confidence", 0) >= .9]
-    return sum(1 for value in times if value and value < card.target_ms) == 1
+    return type(card.done) is int and type(card.total) is int and 0 < card.done <= card.total
 
 
 def _observe_return(host, entry, meter):
@@ -132,15 +124,15 @@ def _observe_return(host, entry, meter):
             continue
         view = read_hunt_objectives(obs.frame, obs.rows, vehicles, expected_title=facts["event_identity"],
                                     read_line=host.read_line, read_part=host.read_part)
-        cards = [c for c in view.cards if not c.locked and c.reward == "blueprint" and c.kind == "car_timed"
+        cards = [c for c in view.cards if not c.locked and c.reward == "blueprint" and c.car
                  and canonical_car_key(c.car) == canonical_car_key(facts["vehicle_title"])
-                 and c.target_ms and _finished_goal(host, obs, c)] if view else []
+                 and _finished_goal(host, obs, c)] if view else []
         wallet, tickets = balance_of(row), row.get("tickets")
         if len(cards) != 1 or not wallet or type(tickets) is not int:
             prev, count = None, 0
             continue
         _require(meter <= tickets <= 10 and all(a >= b for a, b in zip(wallet, facts["before"])))
-        current = (wallet, tickets, cards[0].target_ms, cards[0].done, cards[0].total)
+        current = (wallet, tickets, cards[0].car, cards[0].done, cards[0].total)
         count = count+1 if current == prev else 1
         prev = current
         if count >= 3 and host.gateway.purse.read(row) == wallet:

@@ -8,8 +8,8 @@ from .car_picker import PickerStatus, canonical_car_key
 from .chart import Fail, Finish, Go, Outcome, Press, Wait
 from .daily_event_refill import prepare_if_allowed
 from .gateway import Effect
-from .hunt_efficiency import HuntEfficiency
-from .hunt_refresh import _check_receipt, _Refresh, refresh_hunt_board, remember_hunt_board
+from .hunt_efficiency import MAXED, NO_MORE, HuntEfficiency
+from .hunt_refresh import _check_receipt, refresh_hunt_board, remember_hunt_board
 from .hunt_sweep import _Incomplete, read_hunt_board
 from .recovery import Fault
 
@@ -25,7 +25,6 @@ class HuntSession:
     leader: bool = False
     entered: bool = False
     refreshable: bool = False
-    last_shortfall: str = ""
     stopped: str = ""
     report: dict = field(default_factory=dict)
     efficiency: HuntEfficiency = field(default_factory=HuntEfficiency)
@@ -34,16 +33,20 @@ class HuntSession:
     def event(self):
         return "hunt_rank" if self.ranked else "hunt"
 
-    def stop(self, reason, message):
+    def stop(self, reason, message=""):
         self.stopped = reason
-        if message and reason not in ("goal", "empty"):
+        self.report["hunt_stop_reason"] = reason
+        if message:
             self.report["hunt_advice"] = message
-        return Finish("goal" if reason == "goal" else "empty", {"reason": reason})
+        return Finish(self.terminal, {"reason": reason})
+
+    @property
+    def terminal(self):
+        return "goal" if self.stopped in ("", "goal", MAXED, NO_MORE) else "empty"
 
     def end_if_done(self):
         if self.stopped or self.ranked and self.entered:
-            return Outcome("finished", "empty" if self.stopped and self.stopped != "goal" else "goal", "done",
-                           facts={"reason": self.stopped or "ranking_attempted"})
+            return Outcome("finished", self.terminal, "done", facts={"reason": self.stopped or "ranking_attempted"})
         return None
 
     def prepare(self, port):
@@ -55,73 +58,87 @@ class HuntSession:
         port.host.journal("hunt_board", complete=complete, priority=len(self.plan.priority_cars),
                           targets=len(cards), reason=self.plan.reason)
         if not complete or self.plan.stop:
-            return self.stop(self.plan.reason, self.plan.message or "未能确认全部寻车条件，已停止用票")
+            return self.stop(self.plan.reason, self.plan.message)
         return Go("hub")
 
     def after_pick(self, picked):
         if picked.status is PickerStatus.READY:
             self.leader = picked.facts.get("hunt_fallback") is True
-        if picked.status is PickerStatus.EMPTY and self.plan:
-            end = self.efficiency.exhausted()
-            if end.message:
-                self.stop(end.reason, self.last_shortfall + end.message)
+        if picked.status is PickerStatus.EMPTY and picked.reason == "no_eligible_car":
+            self.stop(NO_MORE)
 
-    def _after_board(self, port):
-        active = [c for c in self.cards if not c.locked]
-        packs = [c for c in active if c.reward == "pack"]
-        if packs and all(c.reward == "pack" or (c.total and c.done == c.total) for c in active):
-            # Timed packs use this race's clock. Never carry a win or stunt badge across races.
-            board = getattr(port, "_hunt_refresh_board", None)
-            try:
-                if self.refreshable:
-                    _check_receipt(port, self.title, self.cards, board)
-                badges = {i: c for i, c in enumerate(self.cards) if c in packs and c.kind not in ("timed", "car_timed")}
-                fresh = {i: replace(c, met=True) for i, c in badges.items()
-                         if c.kind in ("finish", "car_finish") and "完成" in c.label and "赢得" not in c.label}
-                if badges.keys() - fresh.keys():
-                    if not self.refreshable:
-                        return read_hunt_board(port, self.title)
-                    task = _Refresh(port, board)
-                    _, view = task.settled()
-                    task._record(view, None)
-                    fresh.update(task.fresh)
-                if badges.keys() <= fresh.keys():
-                    cards = tuple(fresh.get(i, c) for i, c in enumerate(self.cards))
-                    if self.refreshable:
-                        port._hunt_refresh_board = replace(board, cards=cards, last_id=board.last_id+1,
-                                                           receipts=board.receipts+1)
-                    return cards, True
-            except _Incomplete:
-                return (), False
-        return (refresh_hunt_board(port, self.title, self.cards)
-                if self.refreshable else read_hunt_board(port, self.title))
-
-    def settled(self, port, facts, rec, actual_ms):
+    def settled(self, port, facts, rec):
         if self.ranked:
             self.entered = True
             self.report["ranking_recorded"] = facts.get("ranking_recorded") is True
+        if facts.get("hunt_blueprint_maxed"):
+            port.ticket_refiller = None
+            self.report["hunt_blueprint_maxed"] = True
+            self.stop(MAXED)
+            return
+        if self.ranked:
             return
         if not rec.ok or not self.title or not self.cards or not self.plan:
-            self.stop("hunt_unknown", "本局条件缺少可靠记录，已停止用票")
+            self.stop("hunt_unknown", "本局缺少可靠结算记录，已停止用票")
             return
-        cards, complete = self._after_board(port)
+        if all(c.locked or c.repeat or c.done == c.total for c in self.cards):
+            # No finite progress can change. A green repeat badge can persist across races.
+            if self.refreshable:
+                board = getattr(port, "_hunt_refresh_board", None)
+                try:
+                    _check_receipt(port, self.title, self.cards, board)
+                except _Incomplete:
+                    self.stop("hunt_unknown", "未能确认本轮结算，已停止用票")
+                    port.ticket_refiller = None
+                    return
+                port._hunt_refresh_board = replace(board, last_id=board.last_id+1, receipts=board.receipts+1)
+            cards, complete = self.cards, True
+        elif self.refreshable:
+            cards, complete = refresh_hunt_board(port, self.title, self.cards)
+        else:
+            cards, complete = read_hunt_board(port, self.title)
         car = (facts.get("selection") or {}).get("vehicle_title") or ""
-        score = (facts.get("detail") or {}).get("score")
-        result = self.efficiency.record(self.cards, cards, car=car, score=score, actual_ms=actual_ms,
-                                        top=self.leader, complete=complete)
+        dropped = facts.get("reward_drop_seen") is True
+        self.plan = self.efficiency.record(self.cards, cards, car=car, complete=complete, reward_drop_seen=dropped)
         self.cards = cards
-        row = dict(met=result.met, total=result.total, gap_ms=result.shortfall_ms,
-                   blueprint_progress=result.blueprint_progress, reason=result.reason)
-        port.host.journal("hunt_progress", **row, car=car, score=score, time_ms=actual_ms, top=self.leader)
+        row = dict(reward_drop_seen=dropped, zero_reward_streak=self.efficiency.zero_reward_streak,
+                   reason=self.plan.reason)
+        port.host.journal("hunt_progress", **row, car=car)
         self.report.setdefault("hunt_rounds", []).append(row)
-        self.last_shortfall = (f"上局预计满足 {result.met}/{result.total} 项车包条件。"
-                               if result.met is not None and result.total and result.met < result.total else "")
-        if result.stop or not complete:
-            self.stop(result.reason, result.message)
-            return
-        self.plan = self.efficiency.plan(cards, complete=True)
         if self.plan.stop:
+            port.ticket_refiller = None
             self.stop(self.plan.reason, self.plan.message)
+
+
+def reward_page(run, now):
+    """Observe a fresh award for the active start, without changing any input permissions."""
+    from . import receipt_trade
+    from .evidence import Risk
+
+    if (not run.race or not run.race.certain or not now.complete or now.read.provisional or now.obs.ocr_reused
+            or now.obs.reused_from is not None or now.risk.level > Risk.GLYPH):
+        return
+    memo, obs = run.memo, now.obs
+    memo.result["reward_drop_seen"] = True
+    if not getattr(memo.port, "hunt_session", None):
+        return
+    if now.page == "reveal":
+        converted = bool(receipt_trade.reveal_trade_pairs(obs))
+    else:
+        pairs = receipt_trade.passive_trade_pairs(obs, is_passive=True, button=now.read.controls.get("继续"))
+        converted = any(_blueprint_column(obs, row) for row in pairs)
+    if converted:
+        memo.result["hunt_blueprint_maxed"] = True
+        memo.port.ticket_refiller = None
+
+
+def _blueprint_column(obs, row):
+    if "交易" not in row["text"]:
+        return False
+    x, y, width, height = row["box"]
+    h = obs.frame.shape[0]
+    return any(w.text == "图纸" and w.score >= .7 and abs(w.x-x-width/2) < .14*h
+               and 0 < y+height/2-w.y < .55*h for w in obs.evidence.words)
 
 
 def scan_hunt(run):
@@ -152,7 +169,9 @@ def hunt_hub(run, now):
     cost, left = facts.get("ticket_cost"), facts.get("tickets")
     if state:
         if state.stopped:
-            return Finish("empty", dict(reason=state.stopped))
+            return Finish(state.terminal, dict(reason=state.stopped))
+        if facts.get("hunt_key_complete"):
+            return state.stop(MAXED)
         if state.ranked:
             if facts.get("rank_status") == "done" or state.entered:
                 return Finish("goal", dict(reason="already_ranked"))
@@ -167,8 +186,6 @@ def hunt_hub(run, now):
     elif facts.get("pending_count") == 0:
         return Finish("goal", dict(reason="hunt_packs_completed", car_title=car))
     if type(left) is int and (left == 0 or type(cost) is int and left < cost):
-        if state and state.last_shortfall:
-            return state.stop("hunt_stop_loss", state.last_shortfall + "已停止补票，请升级车辆或换车后再试。")
         pending = facts.get("pending_count")
         eligible = (state.ranked or bool(state.plan)) if state else type(pending) is int and pending > 0
         if not eligible or not prepare_if_allowed(run, now, event, car):

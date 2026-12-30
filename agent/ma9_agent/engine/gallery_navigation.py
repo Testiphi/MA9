@@ -169,7 +169,7 @@ def _kind(text):
         return "loot"
     if "寻车" in text:
         return "hunt"
-    if any(t in text for t in ("条件赛", "试驾赛事", "惊艳亮相")):
+    if any(t in text for t in ("条件赛", "独家赛事", "试驾赛事", "惊艳亮相")):
         return "condition"
 
 
@@ -272,9 +272,7 @@ def gallery_failure(seen, sweep):
         return "gallery_risk"
     if not _fresh_gallery(seen):
         return "gallery_search_unconfirmed"
-    if not sweep.confirm_preview(seen):
-        return "gallery_input_unconfirmed"
-    return None
+    return None if sweep.confirm_preview(seen) else "gallery_input_unconfirmed"
 
 
 def _preview_art(frame):
@@ -329,14 +327,9 @@ def _risk_band(seen) -> str:
         if len(box) != 4 or not any(word and word in str(row.get("text", "")) for word in seen.risk.words):
             continue
         y = box[1] + box[3] / 2
-        if y < layout.y_to_canvas(140, "top"):
-            bands.add("header")
-        elif y < layout.y_to_canvas(455, "bottom"):
-            bands.add("description")
-        elif y < layout.y_to_canvas(525, "bottom"):
-            bands.add("tile_timer")
-        else:
-            bands.add("tile_body")
+        limits = ((layout.y_to_canvas(140, "top"), "header"), (layout.y_to_canvas(455, "bottom"), "description"),
+                  (layout.y_to_canvas(525, "bottom"), "tile_timer"))
+        bands.add(next((name for end, name in limits if y < end), "tile_body"))
     return next(iter(bands)) if len(bands) == 1 else ("multiple" if bands else "unlocated")
 
 
@@ -348,6 +341,7 @@ class GallerySweep:
     complete: bool = False
     unconfirmed: bool = False
     pending_art: np.ndarray | None = None
+    preview_slots: list[tuple[int | None, str]] = field(default_factory=list)
     cup_slots: bool = False
     targets: tuple = ("loot",)
     origin: tuple | None = None
@@ -356,6 +350,10 @@ class GallerySweep:
     cup_search: bool = False
     cup_directory: Path | None = None
     cups_seen: bool = False
+
+    def can_preview(self, x, name=""):
+        return len(self.preview_slots) < 2 and all(
+            old is not None and abs(x-old) > 60 and (not name or name != key) for old, key in self.preview_slots)
 
     def observe(self, host, seen, port=None):
         if self.observed_seq == seen.obs.seq or not _fresh_gallery(seen) or not action_layout(seen.obs.frame):
@@ -379,11 +377,10 @@ class GallerySweep:
 
     def reset(self):
         self.origin, self.directed, self.observed_seq = None, False, -1
-        self.edges = 0
-        self.complete = self.unconfirmed = False
+        self.edges, self.complete, self.unconfirmed = 0, False, False
         self.pending_art = None
-        self.cup_slots = False
-        self.cups_seen = False
+        self.preview_slots.clear()
+        self.cup_slots = self.cups_seen = False
         if self.cup_search:
             self.direction = 1
         self.blocked = ""
@@ -410,8 +407,7 @@ class GallerySweep:
             self.origin = (group, offset + shift) if shift is not None else None
 
     def _reject(self, reason):
-        self.unconfirmed = True
-        self.blocked = reason
+        self.unconfirmed, self.blocked = True, reason
         return False
 
     def confirm_hub_return(self, seen):
@@ -468,20 +464,24 @@ class GallerySweep:
     def confirm_preview(self, seen):
         if self.pending_art is None:
             return True
+        # A confirmed unchanged slot stays excluded until the strip actually moves.
         previous, self.pending_art = self.pending_art, None
         if (not seen.complete or seen.obs.ocr_reused or seen.read.provisional
-                or cv2.absdiff(previous, _preview_art(seen.obs.frame)).mean() < 3.0):
+                or not self.preview_slots and cv2.absdiff(previous, _preview_art(seen.obs.frame)).mean() < 3.0):
             return self._reject("gallery_input_unconfirmed")
         return True
 
     def preview(self, port, seen, choice):
         from .menu_evidence import button_risk
         x, _, tile = choice
+        if not self.can_preview(x):
+            return False
         point = (int(x), round(layout_of_frame(seen.obs.frame).y_to_canvas(575, "bottom")))
         if (seen.page != "daily_gallery" or not seen.complete or seen.obs.ocr_reused
                 or gallery_blocked(seen) or button_risk(seen.obs, point, artwork=True)):
             port.last_error_facts = dict(phase="gallery_risk")
             return self._reject("gallery_risk")
+        self.preview_slots.append((x, ""))
         self.pending_art = _preview_art(seen.obs.frame)
         ok = bool(port.host.tap(*point))
         port.host.gateway.foreign_input()
@@ -528,17 +528,14 @@ class GallerySweep:
             seen = host.gateway.look(force_full=True)
             if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
                 host.gateway.purse.read(seen.facts)
-        # Direct drags keep the caller's bearing. Automatic searches locate before moving.
         if stop_at or self.cup_search:
             self.observe(host, seen)
         if seen.facts.get("guide") or (stop_at and stop_at(seen)):
             return True  # Hand the control back to the chart for independent confirmation.
-        frame = seen.obs.frame
-        layout = action_layout(frame)
+        frame, layout = seen.obs.frame, action_layout(seen.obs.frame)
         fast = self._fast_cups(seen)
         drag = self._drag(frame, layout, fast, duration_ms, poster)
         if not drag:
-            # Only an actual obstruction can exhaust the usable swipe lanes.
             self.blocked = "gallery_uncertain"
             host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
                          risk_band=_risk_band(seen), reason=self.blocked)
@@ -566,6 +563,7 @@ class GallerySweep:
             check = host.gateway.look(force_full=True)
             # Found the card during correction? Stop moving. The next chart visit rechecks it.
             if stop_at and stop_at(check):
+                self.preview_slots.clear()
                 self.observe(host, check)
                 return True
             if (not check.complete or check.obs.ocr_reused
@@ -587,12 +585,13 @@ class GallerySweep:
                 before, after = before[:, left:left+width], after[:, right:right+width]
             if cv2.absdiff(before, after).mean() < (8 if stationary else 2.2) or (
                     comparable and (stationary or shift is None) and _same_cards(seen.obs.frame, frame)):
-                self.direction *= -1
-                self.edges += 1
+                self.direction, self.edges = -self.direction, self.edges + 1
                 if poster:
                     return False
                 if self.edges >= 2:
                     self.complete = not self.unconfirmed
                     self.edges = 0
                     return False
+                return True
+            self.preview_slots.clear()
         return True

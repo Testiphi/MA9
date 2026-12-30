@@ -26,8 +26,6 @@ _TARGETS = {"战利品入口", "战利品卡片"}
 
 
 class LootPort(Protocol):
-    """Host activities for ``LOOT_CHART``. None of these may press Start."""
-
     event_context_verified: bool
 
     def seek_gallery(self) -> bool: ...
@@ -38,8 +36,6 @@ class LootPort(Protocol):
 
 @dataclass
 class LootRound:
-    """Working memory for one round of ``daily.loot``."""
-
     port: LootPort
     preview: bool = False
     before_launch: Callable[..., str | None] | None = None
@@ -104,7 +100,6 @@ class LootRound:
 
 def at_daily_gallery(run: Run, now) -> Any:
     memo = getattr(run, "memo", None)
-    # Bound the whole search across swipes and confirmed returns from rewards.
     if isinstance(memo, LootRound) and hasattr(run, "clock"):
         at = run.clock.monotonic()
         if memo.gallery_since is None:
@@ -119,7 +114,6 @@ def at_daily_gallery(run: Run, now) -> Any:
             if facts.get("cup_cards") or re.search(r"寻车|[DCBAS]级杯|热带天堂|金币赛", text):
                 memo.mid_right_entry = True
         revealed, memo.reveal_attempts, memo.reveal_sample = memo.reveal_attempts, 0, None
-        # Leave room for the next preview and entry after a reward overlay.
         if revealed and run.inputs + 4 > _APPROACH_BUDGET.inputs:
             return Go("approach")
     if "blue_tokens" in facts or "coins" in facts:
@@ -141,17 +135,17 @@ def at_daily_gallery(run: Run, now) -> Any:
         return gallery_entry(memo, controls["战利品入口"].label, facts.get("entry_state"))
     if facts.get("loot_selected"):
         return Wait("waiting_for_loot_title") if run.streak < 2 else Go("gallery_seek")
-    if getattr(run.memo, "preview_uncertain", False):
+    if getattr(memo, "preview_uncertain", False):
         at = run.clock.monotonic()
-        if getattr(run.memo, "preview_uncertain_at", None) is None:
-            run.memo.preview_uncertain_at = at
-        if run.streak < 3 and at - run.memo.preview_uncertain_at < 3.0:
+        if memo.preview_uncertain_at is None:
+            memo.preview_uncertain_at = at
+        if run.streak < 3 and at - memo.preview_uncertain_at < 3.0:
             return Wait("waiting_for_loot_title")
-        if run.memo.preview_retries >= 2:
+        if memo.preview_retries >= 2:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
-        run.memo.preview_retries += 1
-        run.memo.preview_uncertain = run.memo.preview_requested = False
-        run.memo.preview_uncertain_at = None
+        memo.preview_retries += 1
+        memo.preview_uncertain = memo.preview_requested = False
+        memo.preview_uncertain_at = None
     requested = getattr(run.memo, "preview_requested", False)
     if requested and not retry_unchanged_preview(run, now, card):
         if run.watched >= 9 and run.streak >= 3:
@@ -168,12 +162,20 @@ def at_daily_gallery(run: Run, now) -> Any:
         return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")
-    # Inspect other bodies on the return pass only.
-    if getattr(getattr(run.memo, "port", None), "searching_art", False) is True:
+    if getattr(getattr(memo, "port", None), "searching_art", False) is True:
         return Go("gallery_seek") if run.streak >= 2 else Wait("gallery_settling")
+    if (sweep := getattr(getattr(memo, "port", None), "_sweep", None)) and sweep.preview_slots:
+        choices = {k: c for k, c in controls.items() if k.startswith("预览赛事卡") and sweep.can_preview(c.point[0], k)}
+        if not choices:
+            return Go("gallery_seek")
+        now = replace(now, read=replace(now.read, controls=choices))
     if preview := next_preview(run, now):
         name, remember = preview
-        return Press(name, Effect.OPEN, on_dispatch=remember)
+        def dispatched(facts, sent):
+            if sweep:
+                sweep.preview_slots.append((controls[name].point[0], name))
+            remember(facts, sent)
+        return Press(name, Effect.OPEN, on_dispatch=dispatched)
     return Go("gallery_seek") if run.streak >= 3 else Wait("gallery_settling")
 
 
@@ -280,7 +282,6 @@ def at_loot_hub(run: Run, now) -> Any:
 
 
 def at_loot_reveal(run: Run, now: Sighting) -> Any:
-    """Wait for a stationary footer. Never infer a tap from the page name or the artwork."""
     memo = run.memo
     if memo.auto_claim_dispatched and not memo.auto_claim_done:
         memo.auto_claim_reward_seen = True
@@ -441,8 +442,7 @@ def _loot_offer(run, now):
 
 
 _LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
-_LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
-_LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
+_LOOT_ALL_MENUS = _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_PAGES = ("loot_hub", "daily_gallery", "loot_garage", "receipt", "reveal", "home")
 _LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub")
 

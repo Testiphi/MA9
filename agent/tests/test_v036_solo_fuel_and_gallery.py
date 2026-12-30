@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -10,8 +11,18 @@ from ma9_agent.android_host import AndroidTaskResult
 from ma9_agent.engine import daily_event_flow as daily, gallery_navigation as gallery
 from ma9_agent.engine.bridge import BridgeSummary
 from ma9_agent.engine.car_picker import CarCandidate, DailyEventCarPolicy, EventColumnMemory, PickerResult, PickerStatus, ScanSummary
-from ma9_agent.engine.daily_event_host import run_android_daily_event_task
-from ma9_agent.engine.chart import Outcome
+from ma9_agent.engine.daily_event_host import DailyEventHost, run_android_daily_event_task
+from ma9_agent.engine.daily_event_pages import HuntEntry
+from ma9_agent.engine.cups_rotation import pending_cup_cars
+from ma9_agent.engine.chart import Finish, Go, Outcome
+from ma9_agent.engine.condition_rotation import ConditionRotation, event_title
+from ma9_agent.engine.daily_condition_parser import CarTimedStopLoss, ConditionCard, plan_condition_round
+from ma9_agent.engine.evidence import Control, Observation, PageRead, Sighting
+from ma9_agent.engine.hunt_efficiency import HuntEfficiency
+from ma9_agent.engine.hunt_objectives import HuntObjective, _caption, gallery_blueprint_maxed
+from ma9_agent.engine.hunt_refresh import _target
+from ma9_agent.engine.hunt_session import HuntSession
+from ma9_agent.engine.loot_flow import LootRound, at_daily_gallery, seek_gallery
 from ma9_agent.engine.loot_cycle_bridge import condition_pool_result, format_android_loot_result
 from ma9_agent.engine.loot_flow import LOOT_STATES
 from ma9_agent.engine.loot_host import empty_pool_result
@@ -158,3 +169,213 @@ def test_post_input_roi_priorities(states, hub, garage):
     assert "receipt" in states["settle"].next_probes["rewards"]
     assert states["settle"].next_probes["receipt"][0] == hub
     assert hub in states["reconcile"].probe_pages
+
+
+PACK = HuntObjective(reward="pack", tone="green", met=True)
+ROMA = HuntObjective(reward="blueprint", car="Ferrari Roma", done=0, total=8)
+
+
+def test_hunt_slot_identity_ignores_caption_and_time():
+    cars = ({"title": "Ferrari Roma"},)
+    for caption in ("使用Ferrari Roma腾空超越对手", "使用Ferrari Roma打破01:35秒", "使用Ferrari Roma横向弹跳"):
+        slot = _caption(caption, cars)
+        assert slot.required_car == ROMA.car and slot.target_ms is None
+        assert _target(replace(slot, done=0, total=8, reward="blueprint")) == _target(ROMA)
+    for caption in ("三重腾空", "00:31.750", "34秒", ""):
+        slot = replace(_caption(caption, cars), reward="pack")
+        assert slot.repeat and _target(slot) == _target(PACK)
+        assert not HuntEfficiency().plan((slot,), complete=True).stop
+
+
+def test_hunt_finite_only_key_and_all_done_need_no_ticket():
+    done = replace(ROMA, done=8)
+    locked = replace(ROMA, locked=True)
+    key = HuntObjective(reward="key", tone="complete")
+    for cards, finite in [((ROMA, PACK, key), False), ((locked, done), False), ((PACK, done), True)]:
+        session = HuntSession(False)
+        session.efficiency.finite_only = finite
+        with patch("ma9_agent.engine.hunt_session.read_hunt_board", return_value=(cards, True)):
+            decision = session.prepare(NS(host=Mock()))
+        assert decision == Finish("goal", {"reason": "hunt_car_maxed"})
+    assert not HuntEfficiency().plan((done, PACK), complete=True).stop
+    assert not HuntEfficiency().plan((replace(key, locked=True), PACK), complete=True).stop
+
+
+def test_hunt_specific_skip_and_repeat_streak_uses_only_real_drops_and_deltas():
+    eff = HuntEfficiency()
+    board = (ROMA, replace(ROMA, car="Vencer Sarthe"), PACK)
+    plan = eff.record(board, board, car=ROMA.car, complete=True)
+    assert not plan.accepts(ROMA.car, 3500) and plan.priority_cars == ("Vencer Sarthe",)
+    after = (ROMA, replace(board[1], done=1), PACK)
+    assert not eff.record(board, after, car=board[1].car, complete=True).stop
+    assert eff.zero_reward_streak == 0
+    assert not eff.record(after, after, car=board[1].car, complete=True, reward_drop_seen=True).stop
+    assert eff.zero_reward_streak == 0 and eff.missed == {"ferrariroma"}
+
+
+def test_repeat_green_badge_alone_is_not_a_drop_and_receipt_resets_streak():
+    state = HuntSession(False, title="Miura", cards=(PACK,))
+    state.plan = state.efficiency.plan(state.cards, complete=True)
+    port = NS(host=Mock(), ticket_refiller=object())
+    for dropped in (False, True, False, False):
+        assert not state.end_if_done()
+        state.settled(port, dict(reward_drop_seen=dropped), NS(ok=True))
+    stop = state.end_if_done()
+    assert stop.result == "goal" and stop.facts["reason"] == "no_more_obtainable_rewards"
+    assert not run_task("hunt", 4, stop.facts["reason"], term=stop.result).report["fuel_exhausted"]
+    assert port.ticket_refiller is None
+
+
+def trade_scene(page, label="图纸"):
+    frame = np.full((720, 1280, 3), 24, np.uint8)
+    frame[490:515, 580:700] = (95, 15, 230)
+    frame[519:538, 595:620] = (95, 15, 230)
+    frame[519:538, 625:675] = (15, 195, 240)
+    frame[628:680, 1050:1220] = 255
+    rows = (word("恭喜", 610, 48), word("你获得了这些奖励", 640, 90), word(label, 724, 224),
+            word("交易价格：", 640, 504), word("F20", 640, 528), word("继续", 1130, 650))
+    return Sighting(Observation(8, 2., frame, rows), page,
+                    PageRead((page,), {}, {"继续": Control("继续", (1130, 650))}))
+
+
+@pytest.mark.parametrize("page", ["receipt", "reveal"])
+@pytest.mark.parametrize("ranked", [False, True])
+def test_real_trade_pair_stops_hunt_without_another_ticket(page, ranked):
+    state = HuntSession(ranked)
+    port = NS(hunt_session=state, ticket_refiller=object())
+    run = NS(memo=daily.HuntRound(port), race=NS(certain=True))
+    scene = trade_scene(page)
+    transition = daily.HUNT_EVENT_CHART.states["reconcile"].on[page]
+    assert transition(run, scene) == Go("settle")
+    daily.HUNT_EVENT_CHART.states["settle"].on[page](run, scene)
+    assert run.memo.result == {"reward_drop_seen": True, "hunt_blueprint_maxed": True}
+    assert port.ticket_refiller is None
+    state.settled(port, run.memo.result, NS(ok=True))
+    stop = state.end_if_done()
+    assert stop.result == "goal" and stop.facts["reason"] == "hunt_car_maxed"
+    assert not run_task("hunt", 1, stop.facts["reason"], term=stop.result).report["fuel_exhausted"]
+
+
+def test_unrelated_conversion_and_unconfirmed_start_are_not_maxed():
+    port = NS(hunt_session=HuntSession(False), ticket_refiller=object())
+    run = NS(memo=daily.HuntRound(port), race=NS(certain=False))
+    daily.reward_page(run, trade_scene("receipt"))
+    assert not run.memo.result
+    run.race.certain = True
+    daily.reward_page(run, trade_scene("receipt", "进口零件"))
+    assert run.memo.result == {"reward_drop_seen": True} and port.ticket_refiller
+
+
+def test_condition_two_empty_rounds_rotate_before_refill_and_end_non_fuel():
+    title = "独家赛事:REZVANIBEASTX4/4天"
+    cards = (ConditionCard("a", 0, 2, "general"), ConditionCard("b", 0, 2, "general"))
+    rot = ConditionRotation(set(), set())
+    port = NS(condition_rotation=rot, ticket_refiller=object(), _inspected_tiles=[], _sweep=gallery.GallerySweep())
+    memo = daily.ConditionRound(port)
+    run = NS(memo=memo, purse=Mock())
+    now = NS(facts=dict(cards=cards, title=title, tickets=0, event_kind="condition"))
+    loss = memo.stop_loss
+    for dropped in (False, True, False, False):
+        loss.observe_race(None, before_cards=cards, after_cards=cards, reward_drop_seen=dropped)
+    stop = daily.at_condition_hub(run, now)
+    assert stop == Finish("goal", {"reason": "no_more_obtainable_rewards"})
+    assert rot.advance(memo, Outcome("finished", stop.result, "hub", facts=stop.facts), Mock())
+    assert not rot.accepts(event_title("独家赛事:REZVANIBEASTX")) and rot.accepts("独家赛事:CADILLACCIEN")
+    port._sweep.complete = True
+    assert rot.exhausted_search(port).facts["reason"] == stop.facts["reason"]
+    assert not run_task("condition", 2, stop.facts["reason"], term="goal").report["fuel_exhausted"]
+
+
+def test_condition_specific_progress_and_drop_break_miss_sequence():
+    loss = CarTimedStopLoss()
+    car = ROMA.car
+    cards = (ConditionCard("a", 0, 2, "car", car=car),)
+    for delta, drop in ((0, False), (1, False), (0, False), (0, True), (0, False)):
+        loss.observe_race(car, before_cards=cards, after_cards=(replace(cards[0], done=delta),), reward_drop_seen=drop)
+        assert not loss.is_blocked(car)
+    loss.observe_race(car, before_cards=cards, after_cards=cards)
+    assert loss.is_blocked(car) and plan_condition_round(cards, stop_loss=loss).all_done
+
+
+def test_gallery_tick_requires_featured_blueprint_and_green_check():
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    rows = (word("精选奖励", 1170, 220), word("图纸", 1200, 270))
+    obs = Observation(1, 0., frame, rows)
+    cv2.circle(frame, (1240, 367), 22, (45, 230, 160), 2)
+    assert not gallery_blueprint_maxed(obs)
+    cv2.polylines(frame, [np.array([[1228, 367], [1237, 375], [1254, 356]])], False, (45, 230, 160), 4)
+    assert gallery_blueprint_maxed(obs)
+    assert not gallery_blueprint_maxed(replace(obs, rows=rows[:1]))
+    ctrl = HuntEntry("进入", (215, 665), title="Miura", ranked=False)
+    state = HuntSession(False)
+    host = Mock()
+    host.gateway.look.return_value = replace(landing(("寻车赛事", 190)), obs=obs)
+    port = NS(host=host, hunt_session=state, _match_gallery_entry=Mock(return_value=ctrl))
+    with patch("ma9_agent.engine.daily_event_host.button_risk", return_value=False):
+        assert DailyEventHost._tap_confirmed_gallery_entry(port, ctrl)
+    assert state.stopped == "hunt_car_maxed"
+    host.tap.assert_not_called()
+
+
+def exercise_stuck_gallery(seen):
+    sweep = gallery.GallerySweep(edges=1)
+    host = Mock(context=NS())
+    port = NS(_sweep=sweep, searching_art=False, seek_gallery=lambda: sweep.scroll(host, seen, 480))
+    run = NS(memo=LootRound(port), inputs=0, streak=3, purse=Mock())
+    controls = {f"预览赛事卡{i}": Control("预览赛事卡", (x, 574)) for i, x in [(2, 414), (3, 600), (4, 785)]}
+    now = replace(seen, read=replace(seen.read, controls=controls))
+    for index in (2, 3):
+        press = at_daily_gallery(run, now)
+        assert press.control == f"预览赛事卡{index}"
+        press.on_dispatch({}, True)
+        # Even if a selection highlight makes the thumbnail unrecognizable, the slot is spent.
+        run.memo.inspected.clear()
+    assert at_daily_gallery(run, now) == Go("gallery_seek")
+    frame = np.roll(seen.obs.frame, 190, axis=1)
+    with patch.object(gallery, "swipe_canvas", return_value=True) as swipe, patch.object(
+            gallery, "settled_frame", return_value=frame), patch.object(gallery, "correction", return_value=None):
+        assert seek_gallery(run) == Go("approach")
+        swipe.assert_called_once()
+    assert not sweep.preview_slots
+
+
+def test_unchanged_preview_never_repeats_and_two_misses_force_swipe():
+    seen = landing(("独家赛事:REZVANIBEASTX", 230), ("D级杯", 600))
+    seen.obs.frame[545:610, 440:510] = 180
+    exercise_stuck_gallery(seen)
+
+
+def test_direct_hunt_preview_no_change_blacklists_slot():
+    seen = landing(("D级杯", 260))
+    sweep = gallery.GallerySweep()
+    port = NS(host=Mock(), _inspected_tiles=[], last_error_facts={})
+    tile = np.zeros((30, 40, 3), np.uint8)
+    with patch("ma9_agent.engine.menu_evidence.button_risk", return_value=False):
+        assert sweep.preview(port, seen, (320, False, tile))
+        assert sweep.confirm_preview(seen)
+        assert not sweep.preview(port, seen, (323, False, tile))
+        assert sweep.preview(port, seen, (545, False, tile))
+        assert not sweep.preview(port, seen, (735, False, tile))
+        assert port.host.tap.call_count == 2
+
+
+def test_cup_skips_red_and_failed_cars_before_asking_for_tickets():
+    frame = np.full((720, 1280, 3), 25, np.uint8)
+    frame[456:510, 175:270] = (75, 5, 245)
+    goals = [NS(car="locked", pending=True), NS(car="miss", pending=True), NS(car="done", pending=False)]
+    pending = pending_cup_cars(Observation(1, 0., frame, ()), goals)
+    assert pending == ("miss",)
+    memo = daily.CupsRound(NS(), target_grade="D", skipped_cars={"miss"})
+    facts = dict(grade="D", tickets=0, goals=goals, pending_cars=pending)
+    decision = daily.at_cups_hub(NS(memo=memo, purse=Mock()), NS(facts=facts, read=None))
+    assert decision == Finish("goal", {"reason": "cup_goals_completed", "grade": "D"})
+
+
+def test_deferred_condition_delta_after_gallery_is_consumed_once():
+    loss = CarTimedStopLoss()
+    cards = (ConditionCard("a", 0, 2, "general"),)
+    loss.observe_race(None, before_cards=cards, after_cards=())
+    assert loss.zero_reward_streak == 0
+    loss.check_return(cards)
+    loss.check_return(cards)
+    assert loss.zero_reward_streak == 1

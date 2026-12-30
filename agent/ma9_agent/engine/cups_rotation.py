@@ -63,6 +63,17 @@ def cup_panels(obs):
     return panels[:3]
 
 
+def pending_cup_cars(obs, goals):
+    from .. import daily_event_screen as screen
+    from ..n74_cards import badge
+    from ..viewport import layout_of_frame
+
+    panels = obs.once(cup_panels)
+    layout = layout_of_frame(obs.frame)
+    centers = [p.cx for p in panels] or [screen.cup_column(layout, x)[0] for x in (224, 523, 822)]
+    return tuple(g.car for g, x in zip(goals, centers) if g.pending and badge(obs.frame, x) != "red")
+
+
 def cup_earned_card(obs, directory, panel):
     """Bind a paid-out token reward to its own tick, fraction and matching amount."""
     from .. import daily_event_screen as screen
