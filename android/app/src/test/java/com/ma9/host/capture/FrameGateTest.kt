@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FrameGateTest {
+    @Test fun timeoutStreakExcludesPausesFreshFramesAndEarlierEpochs() {
+        val streak = ScreenCaptureManager.TimeoutStreak()
+        repeat(2) { assertFalse(streak.record(1, true)) }
+        assertFalse(streak.record(1, false))
+        repeat(2) { assertFalse(streak.record(1, true)) }
+        repeat(2) { assertFalse(streak.record(2, true)) }
+        repeat(4) { assertFalse(streak.record(-1, true)) }
+        repeat(2) { assertFalse(streak.record(3, true)) }
+        assertTrue(streak.record(3, true))
+    }
+
     @Test
     fun rejectMalformedPlanesAndAllowMissingLastRowPadding() {
         assertNull(CaptureGeometry.planeError(100, 2, 4, 416, 816))

@@ -33,6 +33,8 @@ import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
+import com.ma9.host.runtime.QueueRunPolicy
+import com.ma9.host.ui.MainActivity
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
@@ -119,6 +121,8 @@ class FloatingOverlayController(
     internal val hostDisplayId get() = rootFrame?.display?.displayId
     private var layoutParams: WindowManager.LayoutParams? = null
     private var dockBall: DockBallView? = null
+    private var recoveryHint: String? = null
+    private var recoveryView: TextView? = null
     private val banner = ActionBanner()
     private var bannerView: TextView? = null
     private var bannerDisplay: OverlayDisplayGeometry.DisplayBounds? = null
@@ -475,6 +479,27 @@ class FloatingOverlayController(
                 touchListener = createBallTouchListener(),
                 onContinue = { if (Ma9ForegroundService.continueAvailable()) callbacks.onPauseOrResume() },
             )
+            recoveryView = TextView(themedContext).apply {
+                visibility = View.GONE
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+                background = OverlayTheme.roundedBg(themedContext, OverlayTheme.STATE_PAUSED_SOFT, 15f)
+                setTextColor(OverlayTheme.color(OverlayTheme.STATE_PAUSED_TEXT))
+                setOnClickListener {
+                    when (recoveryHint) {
+                        InputChannelSuspendController.PROJECTION_LOST -> {
+                            temporarilyHideForDialog()
+                            runCatching { MainActivity.reauthorize(context) }.onFailure { restoreAfterDialog() }
+                        }
+                        QueueRunPolicy.GESTURES_BLOCKED -> runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                        else -> openConsole()
+                    }
+                }
+                ball.root.addView(this)
+            }
             val tabs = createTabsController()
             consoleTabs = tabs
             val expanded = buildExpandedConsole(tabs, expandedRect.isLandscape, expandedRect.compactChrome)
@@ -554,6 +579,13 @@ class FloatingOverlayController(
             if ((state == HostRunState.RUNNING || state == HostRunState.WAITING_INPUT) &&
                 EmergencyStopBus.currentState() != state) return@post
             if (state == HostRunState.WAITING_INPUT && mode == OverlayMode.RACE_PEEK) setMode(OverlayMode.BALL)
+            val previousHint = recoveryHint
+            recoveryHint = detail?.takeIf { it == InputChannelSuspendController.PROJECTION_LOST ||
+                it == QueueRunPolicy.GESTURES_BLOCKED || it == InputChannelSuspendController.GAME_LOST }
+            if (recoveryHint != null && previousHint != recoveryHint) {
+                clearInspection()
+                setMode(OverlayMode.BALL)
+            }
             val prevState = currentState
             currentState = state
             if (detail != null) {
@@ -749,6 +781,7 @@ class FloatingOverlayController(
             rootFrame = null
             layoutParams = null
             dockBall = null
+            recoveryView = null
             expandedContainer = null
             consoleTabs = null
             navTabViews.clear()
@@ -969,7 +1002,19 @@ class FloatingOverlayController(
         display: OverlayDisplayGeometry.DisplayBounds,
     ) {
         val rect = OverlayDisplayGeometry.computeBallRect(display, prefs.ballOnRightEdge, prefs.ballYRatio)
-        ball.resize(display, rect.width, currentState == HostRunState.WAITING_INPUT && Ma9ForegroundService.continueAvailable())
+        ball.resize(display, rect.width, recoveryHint == null && currentState == HostRunState.WAITING_INPUT &&
+            Ma9ForegroundService.continueAvailable())
+        recoveryView?.apply {
+            visibility = if (recoveryHint == null) View.GONE else View.VISIBLE
+            text = recoveryHint
+            if (recoveryHint != null) {
+                maxWidth = minOf(dp(300f), display.widthPx - rect.width - display.safeLeft - display.safeRight)
+                minHeight = rect.width
+                measure(0, 0)
+                layoutParams = FrameLayout.LayoutParams(measuredWidth, measuredHeight).apply { marginStart = rect.width }
+                ball.root.layoutParams = FrameLayout.LayoutParams(rect.width + measuredWidth, measuredHeight)
+            }
+        }
         lp.width = ball.root.layoutParams.width
         lp.height = ball.root.layoutParams.height
         lp.x = if (prefs.ballOnRightEdge) rect.x + rect.width - lp.width else rect.x
@@ -1456,7 +1501,8 @@ class FloatingOverlayController(
 
         dockBall?.render(currentState, queueIndex, queueTotal)
         val ready = currentState == HostRunState.WAITING_INPUT && Ma9ForegroundService.continueAvailable()
-        if (mode == OverlayMode.BALL && dockBall?.showingContinue != ready) {
+        if (mode == OverlayMode.BALL && (dockBall?.showingContinue != ready ||
+                recoveryView?.text?.toString().orEmpty() != recoveryHint.orEmpty())) {
             val lp = layoutParams ?: return
             applyBallLayout(lp, dockBall ?: return, readDisplayBounds())
             rootFrame?.let { runCatching { windowManager.updateViewLayout(it, lp) } }

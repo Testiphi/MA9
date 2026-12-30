@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SwipeGeometryTest {
+    @Test fun statusBarBoundaryUsesCeilingAndPreservesHorizontalSteering() {
+        for (height in listOf(720, 802, 900, 1904)) {
+            val limit = kotlin.math.ceil(.04 * height).toInt()
+            assertEquals(limit, SwipeGeometry.tapY(height, 0))
+            assertEquals(limit + 1, SwipeGeometry.tapY(height, limit + 1))
+            assertTrue(SwipeGeometry.points(3040, height, 0, limit - 1, 700, limit, 100).isEmpty())
+            assertFalse(SwipeGeometry.pullsShade(height, limit, limit + 1))
+            assertFalse(SwipeGeometry.pullsShade(height, 3, 2))
+            assertFalse(SwipeGeometry.points(3040, height, 0, 1, 700, 1, 100).isEmpty())
+        }
+    }
+
     private fun distance(a: FloatArray, i: Int) =
         hypot(a[i] - a[i - 2], a[i + 1] - a[i - 1]).toDouble()
 

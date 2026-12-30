@@ -70,8 +70,17 @@ class MainActivity : AppCompatActivity() {
     companion object {
         internal const val PICK_CHANNEL = "com.ma9.host.action.PICK_CHANNEL"
         @Volatile internal var isForeground = false
-            private set
+        private set
         @Volatile private var startedActivity: WeakReference<MainActivity>? = null
+        private var pendingCapture: String? = null
+
+        internal fun reauthorize(context: Context) {
+            val ticket = java.util.UUID.randomUUID().toString()
+            pendingCapture = ticket
+            context.startActivity(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("capture_ticket", ticket))
+        }
 
         fun startExternalActivityIfForeground(intent: Intent): Boolean {
             val activity = startedActivity?.get() ?: return false
@@ -179,7 +188,10 @@ class MainActivity : AppCompatActivity() {
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null && requireTouch()) {
+        val recovering = Ma9ForegroundService.projectionLost
+        if (recovering) startService(Intent(this, Ma9ForegroundService::class.java)
+            .setAction(Ma9ForegroundService.ACTION_RESTORE_OVERLAY))
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && (recovering || requireTouch())) {
             val svc = Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_START_PROJECTION
                 putExtra(Ma9ForegroundService.EXTRA_RESULT_CODE, result.resultCode)
@@ -190,7 +202,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(svc)
             }
-            Toast.makeText(this, "悬浮台正在启动，就绪后可切回游戏点开始", Toast.LENGTH_LONG).show()
+            if (recovering) moveTaskToBack(true)
+            else Toast.makeText(this, "悬浮台正在启动，就绪后可切回游戏点开始", Toast.LENGTH_LONG).show()
         }
         refreshPermissions()
     }
@@ -687,6 +700,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        if (pendingCapture != null && pendingCapture == intent.getStringExtra("capture_ticket")) {
+            pendingCapture = null
+            intent.removeExtra("capture_ticket")
+            if (Ma9ForegroundService.projectionLost) {
+                requestScreenCapture()
+                return
+            }
+        }
         if (Ma9ForegroundService.isProjectionReady) {
             startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_RESTORE_OVERLAY
@@ -892,7 +913,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestScreenCapture() {
-        if (!requireTouch()) return
+        if (!Ma9ForegroundService.projectionLost && !requireTouch()) return
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projectionLauncher.launch(pm.createScreenCaptureIntent())
     }

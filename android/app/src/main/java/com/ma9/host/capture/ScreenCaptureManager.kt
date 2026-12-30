@@ -69,6 +69,23 @@ class ScreenCaptureManager(
     private var handler: Handler? = null
 
     private val frames = FrameGate<RgbaFrame>()
+    internal class FreshFrameTimeout(message: String) : IllegalStateException(message)
+    internal class TimeoutStreak {
+        private var epoch = -1L
+        private var count = 0
+        fun record(at: Long, timedOut: Boolean): Boolean {
+            if (epoch != at) count = 0
+            epoch = at
+            count = if (at >= 0 && timedOut) count + 1 else 0
+            return count >= 3
+        }
+    }
+    private val misses = TimeoutStreak()
+
+    private fun revoke() {
+        stop()
+        runCatching { onProjectionRevoked?.invoke() }
+    }
     @Volatile internal var frameGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
         private set
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
@@ -162,9 +179,8 @@ class ScreenCaptureManager(
             override fun onStop() {
                 synchronized(this@ScreenCaptureManager) {
                     if (projection !== mediaProjection) return
-                    stop()
+                    revoke()
                 }
-                runCatching { onProjectionRevoked?.invoke() }
             }
         }, bgHandler)
         projection = mediaProjection
@@ -240,6 +256,7 @@ class ScreenCaptureManager(
         val geometry: DisplayGeometryResolver.ResolvedDisplayGeometry
         val reader: ImageReader
         val first: FrameGate.Request<RgbaFrame>
+        val epoch = EmergencyStopBus.captureEpoch()
         synchronized(this) {
             geometry = readResolvedGeometry()
             if (frameGeometry != geometry && projection != null) {
@@ -255,7 +272,12 @@ class ScreenCaptureManager(
             if (!stopping()) displayPoke?.request(lastStamp, force)
             return frames.await(request, budget, onWait = {
                 displayPoke?.request(lastStamp, force = request.dropped == "capture_stale")
-            }, stopping = stopping)
+            }, stopping = stopping).also {
+                if (it == null && request.ready.count == 0L) synchronized(this) {
+                    // A cancelled latch is not a deadline. Let any concurrent revocation finish first.
+                    error("录屏等待已停止")
+                }
+            }
         }
         val firstFrame = await(first, firstTimeout, android.os.SystemClock.elapsedRealtime() - lastUpdateMs > 350L)
         val frame = firstFrame ?: if (onPokeDisplay != null && timeoutMs > firstTimeout && !stopping()) {
@@ -268,9 +290,18 @@ class ScreenCaptureManager(
             }
         } else {
             null
-        } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面" +
-            first.dropped?.let { " ($it)" }.orEmpty())
+        } ?: synchronized(this) {
+            check(reader === imageReader && !stopping()) { "录屏等待已停止" }
+            val message = "等待录屏新帧超时，未使用旧画面" + first.dropped?.let { " ($it)" }.orEmpty()
+            if (!EmergencyStopBus.inputStillCurrent(epoch)) error(message)
+            if (misses.record(epoch, true)) {
+                revoke()
+                error(message)
+            }
+            throw FreshFrameTimeout(message)
+        }
         synchronized(this) {
+            if (reader === imageReader) misses.record(epoch, false)
             val live = readResolvedGeometry()
             if (reader === imageReader && geometry != live) {
                 reconfigureVirtualDisplay(live)
@@ -315,6 +346,7 @@ class ScreenCaptureManager(
         val bg = handler ?: return
         frames.cancel()
         val oldReader = imageReader
+        misses.record(-1, false)
 
         val (newCapW, newCapH) = computeIsotropicCaptureSize(geometry.displayWidth, geometry.displayHeight)
         applyGeometry(geometry, newCapW, newCapH)
@@ -373,6 +405,7 @@ class ScreenCaptureManager(
 
     @Synchronized
     fun stop() {
+        misses.record(-1, false)
         val oldProjection = projection
         val oldReader = imageReader
         imageReader = null

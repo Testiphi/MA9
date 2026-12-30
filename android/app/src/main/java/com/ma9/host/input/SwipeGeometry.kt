@@ -9,8 +9,13 @@ internal object SwipeGeometry {
     private const val TAIL = .34
     private const val ARC_STEP = .80
 
+    fun tapY(height: Int, y: Int) = maxOf(y, (height + 24) / 25)
+    fun pullsShade(height: Int, from: Int, to: Int) = to > from && from < tapY(height, 0)
+
     fun points(width: Int, height: Int, x1: Int, y1: Int, x2: Int, y2: Int, duration: Long): FloatArray {
         if (width <= 1 || height <= 1) return floatArrayOf()
+        // Preserve clipping for synthetic out-of-display paths. Injection checks the raw start too.
+        if (y1 >= 0 && y2 < height && pullsShade(height, y1, y2)) return floatArrayOf()
         val x = x1.coerceIn(0, width - 1).toDouble()
         val y = y1.coerceIn(0, height - 1).toDouble()
         val endX = x2.coerceIn(0, width - 1).toDouble()

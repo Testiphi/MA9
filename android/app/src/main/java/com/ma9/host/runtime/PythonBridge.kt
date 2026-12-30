@@ -8,6 +8,7 @@ import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.DualInputRouter
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.SwipeGeometry
 import com.ma9.host.ocr.RapidOcrEngine
 import org.json.JSONObject
 
@@ -94,6 +95,8 @@ class PythonBridge(
                 val bannerAtRequest = actionBannerBoundsProvider()
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
+                } catch (_: ScreenCaptureManager.FreshFrameTimeout) {
+                    continue // Only retry fresh frame requests. No input or cached frame is replayed.
                 } catch (err: IllegalStateException) {
                     if (!EmergencyStopBus.isStopping() && !EmergencyStopBus.inputStillCurrent(epoch)) {
                         continue
@@ -166,12 +169,18 @@ class PythonBridge(
 
         fun inspectCurrentGame(): String = gameGate.inspectCurrentGame(boundGame)
 
+        // Park if suspension raced the dispatch. Return only the original verdict, never resend.
+        private fun Boolean.afterDispatch(): Boolean {
+            if (EmergencyStopBus.isWaitingForInput() && waitIfPausedOrStopping()) return false
+            return this
+        }
+
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (inputGeometry?.containsInput(x, y) != true) return false
             val backend = frameBackend() ?: return false
             val dx = captureManager.scaleXToDisplay(x)
             val dy = captureManager.scaleYToDisplay(y)
-            return backend.tap(dx, dy, contact)
+            return backend.tap(dx, SwipeGeometry.tapY(captureManager.displayHeight, dy), contact).afterDispatch()
         }
 
         fun swipe(
@@ -184,11 +193,13 @@ class PythonBridge(
         ): Boolean {
             if (inputGeometry?.containsInput(x1, y1) != true || inputGeometry?.containsInput(x2, y2) != true) return false
             val backend = frameBackend() ?: return false
+            if (SwipeGeometry.pullsShade(captureManager.captureHeight, y1, y2)) return false
             val dx1 = captureManager.scaleXToDisplay(x1)
             val dy1 = captureManager.scaleYToDisplay(y1)
             val dx2 = captureManager.scaleXToDisplay(x2)
             val dy2 = captureManager.scaleYToDisplay(y2)
-            return backend.swipe(dx1, dy1, dx2, dy2, durationMs, contact)
+            if (SwipeGeometry.pullsShade(captureManager.displayHeight, dy1, dy2)) return false
+            return backend.swipe(dx1, dy1, dx2, dy2, durationMs, contact).afterDispatch()
         }
 
         fun touchDown(x: Int, y: Int, contact: Int): Boolean {
@@ -198,7 +209,7 @@ class PythonBridge(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
                 contact,
-            )
+            ).afterDispatch()
         }
 
         fun touchMove(x: Int, y: Int, contact: Int): Boolean {
@@ -208,7 +219,7 @@ class PythonBridge(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
                 contact,
-            )
+            ).afterDispatch()
         }
 
         fun touchUp(contact: Int): Boolean = inputBackend.touchUp(contact)
