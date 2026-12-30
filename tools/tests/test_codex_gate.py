@@ -373,18 +373,21 @@ class Replay(Repository):
         self.gate()
         self.gate("--require-onnx", error="--onnx-cmd required")
 
-    def test_invalid_interpreter_even_if_output_mentions_myenv(self):
+    def test_invalid_interpreter_even_if_output_mentions_onnxruntime(self):
         self.write("agent/ma9_agent/viewport.py", "pass")
-        self.gate("--onnx-cmd", "echo myenv", error="must invoke Python")
-        cmd = self.command(self.interpreter("isolated"), "print('myenv onnxruntime')")
-        self.gate("--onnx-cmd", cmd, error="requires myenv")
+        self.gate("--onnx-cmd", "echo onnxruntime", error="must invoke Python")
+        os.environ.pop("PYTHONPATH", None)
+        cmd = self.command(self.interpreter("isolated"), "print('onnxruntime')")
+        self.gate("--onnx-cmd", cmd, error="requires importable onnxruntime")
 
     def test_real_subprocess_contract(self):
         # A disposable environment tests command execution, not model accuracy.
-        python = self.interpreter("myenv")
+        python = self.interpreter("replay")
+        os.environ["PYTHONPATH"] = str(self.write("deps/onnxruntime.py", "# import probe fixture").parent)
+        self.write("assets/resource/model/ocr/fixture", "")
         self.write("agent/ma9_agent/engine/observer.py", "pass")
-        code = ("import os; assert os.environ['PYTHONNOUSERSITE']=='1'; "
-                r"assert os.environ['MA9_OCR_MODELS']==r'E:\hzz\work\MA9\assets\resource\model\ocr'; "
+        code = ("import os, onnxruntime; "
+                "assert os.environ['MA9_OCR_MODELS']==os.path.abspath('assets/resource/model/ocr'); "
                 "assert os.path.exists('agent/a.py'); print('10 passed')")
         self.assertIn("10 passed", self.gate("--onnx-cmd", self.command(python, code)))
         for code in ("pass", "print('   ')", "print('OK'); exit(3)", "print('SKIPPED')",

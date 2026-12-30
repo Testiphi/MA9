@@ -187,6 +187,15 @@ def android(tmp_path, monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("key", ["event", "daily_event"])
+def test_host_dispatches_credits_with_queue_proof(android, tmp_path, key):
+    from ma9_agent.android_host import AndroidHostSession
+    host = AndroidHostSession(ROOT, tmp_path, supports_multitouch=True)
+    result = host.run_task("daily_events", {key: "credits", "mode": "race", "rounds": 1})
+    assert result.ok and result.status == "completed", result.summary
+    assert result.report["event"] == "credits" and result.report["rounds_settled"] == 1
+
+
 def test_android_credits_books_exactly_once_and_emits_queue_proof(android):
     ok, message = android.play()
     assert ok, message

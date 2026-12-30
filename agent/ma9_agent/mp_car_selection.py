@@ -1,6 +1,7 @@
 """Classic car-list navigation and verified selection."""
 from __future__ import annotations
 
+from contextlib import suppress
 import csv
 from pathlib import Path
 import time
@@ -8,7 +9,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from . import ocr_regions
+from . import car_thumb_cache as thumbs, ocr_regions
 from .detail_fuel_italic import detail_fuel_or_italic_rows
 from .engine.classic_detail_reader import (
     is_play_button_pulsing,
@@ -48,6 +49,26 @@ from .screen_evidence import back_arrow_point
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
 from .mp_car_policy import _fuel_rank
 from .mp_car_exclusions import CarExclusions, same_weak_detail
+
+
+def queue_car_thumb(storage, frame, card, vehicle_id=None):
+    """Keep only a detached, unobscured tile while the capture buffer is live."""
+    with suppress(Exception):
+        cid = vehicle_id or card.vehicle_id
+        root = thumbs._data_path(storage)
+        if root is None or not getattr(card, "fully_visible", True) or not thumbs._CAR_ID.fullmatch(cid or ""):
+            return
+        path = root / f"cache/car_thumbs/{cid}.webp"
+        with thumbs._lock:
+            if path in thumbs._hits or path in thumbs._pending or len(thumbs._pending) >= 12:
+                return
+            tile = thumbs._pixels(frame, card.box)
+            if tile is None:
+                return
+            h, w = tile.shape[:2]
+            future = thumbs._writer.submit(thumbs.maybe_cache_car_thumb, root, cid, tile.copy(), (0, 0, w, h))
+            thumbs._pending.add(path)
+        future.add_done_callback(lambda _: thumbs._pending.discard(path))
 
 
 def _same_weak_detail(frame, rows, model, rating, fuel):
@@ -446,9 +467,11 @@ def select_mp_car_smart(
         if rank_catalog:
             page["cards"] = [recheck_gold_card_rating(image, card, rank_catalog, line)
                              for card in page["cards"]]
+        for card in page["cards"]:
+            queue_car_thumb(root or context, image, card)
         return page
 
-    def count_cards(cards, league):
+    def count_cards(cards, league, *, observe_frame=None):
         card_counts["pages"] += 1
         for card in cards:
             if card.fully_visible:
@@ -464,9 +487,7 @@ def select_mp_car_smart(
                 else:
                     card_counts["fuel_unknown"] += 1
 
-    def observe(cards, league):
-        count_cards(cards, league)
-        if observations is None or not rank_catalog:
+        if observe_frame is None or observations is None or not rank_catalog:
             return
         for c in cards:
             if not c.fully_visible or c.is_event_free_try or not c.vehicle_title:
@@ -478,6 +499,14 @@ def select_mp_car_smart(
                     or not plausible(info)):
                 continue
             observations[model] = dict(rating=c.rating, source="list", owned=None)
+            # Classic OCR supplies names only. Never wait for the catalogue or guess on a collision.
+            with suppress(Exception):
+                if not c.vehicle_id and titles and titles.done():
+                    if model not in thumb_ids:
+                        key = _key(model)
+                        thumb_ids[model] = [cid for cid, name in titles.result().items() if name == key]
+                    if len(thumb_ids[model]) == 1:
+                        queue_car_thumb(root or context, observe_frame, c, thumb_ids[model][0])
 
     def plausible(info):
         rating, maximum = info["rating"], info["max_rank"]
@@ -745,6 +774,10 @@ def select_mp_car_smart(
 
     from .engine.car_picker.column_memory import EventColumnMemory
     root = getattr(getattr(capture_fn, "__self__", context), "data_root", None)
+    titles, thumb_ids = None, {}
+    with suppress(Exception):
+        from .mp_reward_options import _key, _titles
+        titles = thumbs._writer.submit(_titles, context.storage.bundle_root)
     positions = EventColumnMemory(data_root=root if not direct and strat.get("fuel_policy") != "rotate" else None)
     hint = None if direct else strat.get("_position_hint") or positions.classic(player_league.label)
     if hint and exclusions.excludes(player_league.label, hint["model"]):
@@ -762,7 +795,7 @@ def select_mp_car_smart(
             bgr=True,
         )
         cards0 = filter_cards_left_of_divider(vp0["cards"], vp0["dividers"])
-        observe(cards0, player_league.label)
+        count_cards(cards0, player_league.label, observe_frame=frame)
         fast_candidates = sorted(
             (c for c in cards0 if eligible_card(c, player_league.label, -1)
              and not is_rejected_card(c, rejected_keys)),
@@ -1130,7 +1163,7 @@ def select_mp_car_smart(
             if page == 0 and anchor.get("via_next_tab"):
                 cards = filter_cards_left_of_divider(cards, vp["dividers"])
 
-            observe(cards, target_league.label)
+            count_cards(cards, target_league.label, observe_frame=frame)
             oil_cards = sorted(
                 (
                     c for c in cards

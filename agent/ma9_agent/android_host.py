@@ -1227,7 +1227,8 @@ class AndroidHostSession:
 
         season = tid == "season_events"
         mode = opts.get("mode", "preview")
-        event = opts.get("event", "special" if season else "D")
+        daily_default = "credits" if opts.get("daily_event") == "credits" else "D"
+        event = opts.get("event", "special" if season else daily_default)
         if opts.get("refill"):
             raise ValueError("赛事仅允许使用现有免费票油")
         if not season and (mode == "claim" or event == "rank_rewards"):
@@ -1245,7 +1246,7 @@ class AndroidHostSession:
                     return recovered
             return self._resume_daily_reward(started, event)
         limit = android_round_limit(opts)
-        choices = ("special", "rampage") if season else (*"DCBAS", "cups_all", "cups", "hunt", "hunt_rank", "condition")
+        choices = ("special", "rampage") if season else (*"DCBAS", "cups_all", "cups", "hunt", "hunt_rank", "condition", "credits")
         if not isinstance(event, str) or event not in choices:
             raise ValueError("请选择支持的赛事")
         if event == "hunt_rank" and limit != 1:
@@ -1265,11 +1266,18 @@ class AndroidHostSession:
             raise RuntimeError("存在待核对的补票记录，未继续")
         if season:
             from .android_season import run_android_season
-
             return run_android_season(self, opts, started, AndroidTaskResult, _ticket_settlement)
         if not gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_events"):
             return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
                                      "engine_disabled", time.monotonic() - started)
+        if event == "credits":
+            from .daily_credits import run_android_daily_credits
+            log = self.storage.debug_dir / tid / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
+            options = dict(opts, event=event, mode=mode, rounds=limit if mode == "race" else 0)
+            ok, summary = run_android_daily_credits(self.context, self.storage.bundle_root, log, options=options)
+            report = json.loads(path.read_bytes()) if (path := log / "report.json").is_file() else {}
+            return AndroidTaskResult(ok, tid, report.get("status", "completed") if ok else "safety_stopped",
+                                     summary, None if ok else summary, time.monotonic() - started, report)
         with _engine_progress(self, limit, mode != "race"):
             return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
 

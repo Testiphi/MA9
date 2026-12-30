@@ -163,6 +163,8 @@ class CarPicker:
             return False
         if button_risk(fresh.obs, point, size=(90, 56), artwork=True):
             return False
+        from ...mp_car_selection import queue_car_thumb
+        queue_car_thumb(self.reader, fresh.obs.frame, same)
         ok = bool(self.tap_fn(*point))
         self.gateway.foreign_input()
         return ok
@@ -255,13 +257,8 @@ class CarPicker:
                 )
         tag = (f"page={last_diag.get('page')},streak={last_diag.get('streak')},td={last_diag.get('td')},"
                f"fuel={last_diag.get('fuel')}/{last_diag.get('tank')},fig={last_diag.get('has_figures')}")
-        return PickerResult(
-            PickerStatus.UNSURE,
-            f"detail_not_confirmed:{tag}",
-            candidate=candidate,
-            summary=summary,
-            facts=last_diag,
-        )
+        return PickerResult(PickerStatus.UNSURE, f"detail_not_confirmed:{tag}",
+                            candidate=candidate, summary=summary, facts=last_diag)
 
     def pick(self, run: Run | None = None, *, arrival: Sighting | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""
@@ -453,9 +450,12 @@ class CarPicker:
         return ()
 
     def _visible(self, seen):
+        from ...mp_car_selection import queue_car_thumb
         trial = isinstance(self.policy, TrialCarPolicy)
         cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
                                          read_line=self._trial_number if trial and self.read_line else self.read_line)
+        for card in cards:
+            queue_car_thumb(self.reader, seen.obs.frame, card)
         if isinstance(self.policy, LootCarPolicy) and not self.policy.slot_order:
             higher = ("B", "A", "S") if getattr(self.policy, "allow_cross_grade", False) else ("C", "B", "A", "S")
             return tuple(replace(c, playable=False, uncertain=False, reason="higher_grade")
