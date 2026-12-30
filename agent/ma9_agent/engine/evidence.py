@@ -17,7 +17,8 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple
 import re
 
 from ..screen_evidence import Evidence, compact, confidence, merged
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, price_near, spend_text, store_grid
+from ..screen_risk import (PRICE_OR_CONFIRMATION, SPEND, detect_system_shade_overlay,
+                           price_near, spend_text, store_grid)
 
 
 class Risk(IntEnum):
@@ -73,8 +74,10 @@ def purchase_visual(frame) -> bool:
 
 def assess_risk(rows, frame=None, *, explained=(), visual=None) -> RiskReport:
     """Grade negative evidence. ``explained`` are rows of this very frame whose meaning a page proved."""
+    rows = tuple(rows)
+    shade = detect_system_shade_overlay(rows)
     rows = [r for r in rows if isinstance(r, Mapping) and not any(r is e for e in explained)]
-    level, words = Risk.CLEAR, []
+    level, words = (Risk.DIALOG, ["system_shade_overlay"]) if shade else (Risk.CLEAR, [])
     cues = spend_text(rows, frame=frame)
     for hit in SPEND.finditer(cues):
         word = hit.group()
@@ -292,6 +295,10 @@ class PageCatalog:
                 raise ValueError(f"{page.name} covers unknown pages {sorted(unknown)}")
 
     def read(self, obs: Observation) -> Sighting:
+        if detect_system_shade_overlay(obs.rows):
+            self._settlement.reset()
+            risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
+            return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
         seen = self._classify(obs)
         if (seen.spec and seen.spec.vote_earnings and not seen.spec.rotating
                 and "coins_earned" in seen.facts and obs.seq > 0 and obs.ocr_done is not None):

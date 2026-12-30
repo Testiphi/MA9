@@ -8,7 +8,10 @@ import cv2
 import numpy as np
 
 from ma9_agent.account_conflict import account_conflict_from_ocr, verified_conflict_close_target, handle_account_conflict_reconnect
-from ma9_agent.engine.channel_login_overlay import ChannelReconnect, channel_login
+from ma9_agent.engine.channel_login_overlay import channel_login
+from ma9_agent.engine.chart_spec import Fail
+from ma9_agent.engine.recovery import Fault
+from ma9_agent.screen_risk import CHANNEL_CONSENT_PAUSE_PROMPT
 from ma9_agent.engine.evidence import Observation
 from ma9_agent.engine.mp_flow import MULTIPLAYER
 from ma9_agent.viewport import to_height_720p
@@ -73,6 +76,20 @@ class Arbitration(TestCase):
             self.assertEqual(review(network, "关闭"), Verdict.SENT)
             self.assertFalse(read(frame, [header, word("请稍候", 640, 360)]).read.controls)
 
+    def test_network_retry_remains_available_until_login_is_required(self):
+        frame = np.full_like(modal(), 24)
+        rows = [word("网络连接失败", 640, 350), word("重试", 640, 510, 120, 40)]
+        retry = read(frame, rows)
+        self.assertEqual(retry.page, "connection_error")
+        self.assertEqual(review(retry, "重试"), Verdict.SENT)
+        for extra in ("充值", "购买", "￥6", "50蓝币", "1,250", "验证码", "同意用户协议"):
+            unsafe = read(frame, rows + [dict(word(extra, 640, 410), confidence=.03)])
+            self.assertNotEqual(review(unsafe, "重试"), Verdict.SENT)
+        blocked = read(frame, rows + [word("请重新登录", 640, 410)])
+        self.assertFalse(blocked.read.controls)
+        self.assertEqual(MULTIPLAYER.interrupts["notice"].handle(None, blocked),
+                         Fail(Fault.INPUT, CHANNEL_CONSENT_PAUSE_PROMPT))
+
     def test_identical_dialogs_arbitrated_by_body(self):
         f = modal()
         for body, expected in (("该账号从另一台设备登录", "conflict"), ("网络波动", "notice"),
@@ -111,18 +128,9 @@ class Arbitration(TestCase):
                          word("Hennessey VENOM GT已恢复1个燃料槽", 625, 640, 390)]
                 seen = read(f, rows)
                 self.assertEqual(seen.page, "notice", seen.note)
-                expected = action if checked else "同意协议"
-                self.assertEqual(list(seen.read.controls), [expected], (checked, i))
-                self.assertEqual(seen.read.controls[expected].point, (640, 380) if checked else (352, 500))
-                run = SimpleNamespace(last_press=None)
-                request = MULTIPLAYER.interrupts["notice"].handle(run, seen)
-                self.assertEqual(request.reason, "channel_reconnect_required")
-                flow, taps = ChannelReconnect(), []
-                port = SimpleNamespace(tap=lambda x, y: taps.append((x, y)) or True, stopping=lambda: False)
-                flow.observe(port, f, rows)
-                self.assertFalse(taps)
-                flow.observe(port, f, rows)
-                self.assertEqual(taps, [seen.read.controls[expected].point])
+                self.assertFalse(seen.read.controls)
+                request = MULTIPLAYER.interrupts["notice"].handle(None, seen)
+                self.assertEqual(request, Fail(Fault.INPUT, CHANNEL_CONSENT_PAUSE_PROMPT))
                 self.assertTrue(seen.read.prefer_full_ocr)
                 self.assertFalse(channel_login(replace(seen.obs, complete=False)).controls)
                 self.assertFalse(channel_login(replace(seen.obs, ocr_reused=True)).controls)
@@ -140,21 +148,11 @@ class Arbitration(TestCase):
             f[480:520, 320:370] = 30
             self.assertFalse(read(f, rows).read.controls)
 
-    def test_reconnect_needs_two_fresh_frames_for_each_step_and_never_repeats(self):
-        taps = []
-        port = SimpleNamespace(tap=lambda x, y: taps.append((x, y)) or True, stopping=lambda: False)
-        flow = ChannelReconnect()
-        for state, expected in ((False, []), (False, [(352, 500)]), (False, [(352, 500)]),
-                                (True, [(352, 500)]), (True, [(352, 500), (640, 380)]),
-                                (True, [(352, 500), (640, 380)])):
-            self.assertEqual(flow.observe(port, *panel(state)), "wait")
-            self.assertEqual(taps, expected)
+    def test_checked_panel_never_exposes_controls_even_with_other_prompts(self):
+        f, rows = panel(True)
         for cue in ("确认支付", "充值", "另一台设备登录", "礼包", "1,250"):
-            flow, taps = ChannelReconnect(), []
-            f, rows = panel(True)
-            flow.observe(port, f, rows)
-            self.assertEqual(flow.observe(port, f, rows+[word(cue, 880, 335)]), "channel_unverified")
-            self.assertFalse(taps)
+            obs = Observation(0, 0., f, tuple(rows + [word(cue, 880, 335)]))
+            self.assertFalse(channel_login(obs).controls)
         f[355:370, 510:530] = (235, 102, 15)
         self.assertFalse(channel_login(Observation(0, 0., f, tuple(rows))).controls)
 
@@ -176,9 +174,9 @@ class Arbitration(TestCase):
             self.assertEqual(review(read(f, rows), "X"), Verdict.SENT)
             self.assertFalse(read(f, [rows[0], word(label, 650, 420)]).read.controls)
 
-    def test_account_reentry_channel_then_second_conflict_stops(self):
+    def test_account_reentry_stops_on_first_channel_frame(self):
         first = modal(), [word("检测到并行存取行为", 290, 245), word("该账号从另一台设备登录", 640, 390)]
-        sequence = iter([first, first, panel(), panel(), panel(True), panel(True), first])
+        sequence = iter([first, first, panel()])
         taps = []
         def capture():
             frame, port.rows = next(sequence)
@@ -187,9 +185,11 @@ class Arbitration(TestCase):
                                ocr=lambda *_: port.rows, tap=lambda x,y: taps.append((x,y)) or True)
         self.assertEqual(handle_account_conflict_reconnect(port, None, "stop")[1], "account_conflict_stopped")
         self.assertFalse(taps)
-        self.assertEqual(handle_account_conflict_reconnect(port, None, "immediate")[1], "re_kicked_during_reconnect")
-        self.assertEqual(len(taps), 3)
-        self.assertEqual(taps[1:], [(352, 500), (640, 380)])
+        messages = []
+        result = handle_account_conflict_reconnect(port, None, "immediate", log_fn=messages.append)
+        self.assertEqual(result, (False, CHANNEL_CONSENT_PAUSE_PROMPT))
+        self.assertEqual(messages[-1], CHANNEL_CONSENT_PAUSE_PROMPT)
+        self.assertEqual(len(taps), 1)  # Only the verified conflict X.
 
 
 class RecordedOverlay(TestCase):

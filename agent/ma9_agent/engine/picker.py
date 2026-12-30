@@ -73,7 +73,7 @@ def pick_car(memo):
         else:
             initial = memo.port.choose(league)
             if initial.choice is not Choice.UNSURE or initial.reason != "uncertain_cards_seen":
-                return with_preview(initial)
+                return initial if "preview_skip_summary" in initial.facts else with_preview(initial)
     key = canonical_car_key(memo.rejected_trial)
     if not host or (memo.rejected_trial and not key) or memo.selection is not None:
         return with_preview(Selection(Choice.UNSURE, "trial_retry_unverified"))

@@ -382,6 +382,8 @@ def navigation_risk(seen, target):
         return seen.risk
     if ((seen.page == "notice" and seen.facts.get("kind") == "continue_playing"
          and label in {"继续游戏", "继续游玩"} and target == seen.read.controls.get("关闭"))
+            or (seen.page == "connection_error" and seen.facts.get("network_retry") is True
+                and seen.raw.level == Risk.CLEAR and label == "重试" and target == seen.read.controls.get(label))
             or (seen.page == "server_error" and seen.facts.get("code") == "no_opponents"
                 and label == "确定" and target == seen.read.controls.get("X"))):
         # These readers verify the full dialog body. Ignore only their own safe CTA.

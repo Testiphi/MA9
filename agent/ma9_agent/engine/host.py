@@ -105,12 +105,12 @@ class Host:
         return self.shown
 
     def read(self, frame) -> list[dict]:
-        return ocr_roi(self.context, frame, full_frame_roi(frame))
+        return self.input_guard.check_screen(ocr_roi(self.context, frame, full_frame_roi(frame)))
 
     def read_area(self, _, frame, roi) -> list[dict]:
         if self.stopping():
             raise Stopped
-        return ocr_roi(self.context, frame, roi)
+        return self.input_guard.check_screen(ocr_roi(self.context, frame, roi))
 
     def read_part(self, frame, roi) -> list[dict]:
         return self.read_area(None, frame, roi)
@@ -118,10 +118,10 @@ class Host:
     def read_roi_batch(self, frame, rects) -> list[dict]:
         if self.stopping():
             raise Stopped
-        return read_roi_batch(self.read, frame, rects)
+        return self.input_guard.check_screen(read_roi_batch(self.read, frame, rects))
 
     def read_line(self, frame, roi, *, model: str = "") -> list[dict]:
-        return read_ocr_region(self.context, frame, roi, model=model, only_rec=True)
+        return self.input_guard.check_screen(read_ocr_region(self.context, frame, roi, model=model, only_rec=True))
 
     def tap(self, x: int, y: int) -> bool:
         self.input_guard.ensure_ready()
@@ -137,7 +137,7 @@ class Host:
         seen = None
         if verified is not None and verified[0] is not None and verified[1]:
             now = self.clock.monotonic()
-            obs = Observation(0, now, verified[0], tuple(verified[1]), done=now, ocr_done=now)
+            obs = Observation(0, now, verified[0], tuple(self.input_guard.check_screen(verified[1])), done=now, ocr_done=now)
             candidate = self.catalog.read(obs)
             if candidate.page == "detail" and candidate.facts.get("fuel"):
                 seen = candidate

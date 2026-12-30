@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from ..models import League
+from ..screen_risk import CHANNEL_CONSENT_PAUSE_PROMPT, SYSTEM_SHADE_PAUSE_PROMPT
 from ..mp_car_policy import FULL_AND_LEAGUE, _coerce_league
 from ..mp_control import stopping
 from ..mp_event_pool import Event
@@ -24,6 +25,11 @@ from .ledger import ARMED, StartWithheld
 from .mp_flow import Goal, Selection
 
 
+def _takeover_message(reason):
+    return next((prompt for prompt in (SYSTEM_SHADE_PAUSE_PROMPT, CHANNEL_CONSENT_PAUSE_PROMPT)
+                 if prompt in reason), None)
+
+
 def map_bridge_stop_code(report: Report, terminal: str, booked_rounds: int, *, preview: bool,
                          max_rounds: int | None) -> tuple[bool, str]:
     """Translate ``Campaign`` ``Report`` and job terminal tag into player stop codes."""
@@ -32,6 +38,8 @@ def map_bridge_stop_code(report: Report, terminal: str, booked_rounds: int, *, p
     if terminal == "league_out_of_scope":
         return False, "league_out_of_scope"
     if report.status == "halted":
+        if _takeover_message(report.reason):
+            return False, "stop_safety_blocked"
         low = report.reason.lower()
         if low.startswith("input:") or "input_channel" in low:
             return False, "input_channel_disconnected"
@@ -323,6 +331,8 @@ def _format_mp_preview(event: str, label: str, sid: str, facts: Mapping[str, Any
                        result_cls: Any) -> Any:
     """Format verified zero-start preview outcomes (including ``BasicCycle`` and ``_FullScorePreview``)."""
     lobby, sel = facts.get("lobby") or {}, facts.get("selection") or {}
+    detail = sel.get("preview_skip_summary")
+    suffix = f" · {detail}" if detail else ""
     row, st = _evidence_row_and_stats(event, lobby, sel, facts, facts.get("balance"))
     st["session_id"] = sid
     base.update(
@@ -343,8 +353,8 @@ def _format_mp_preview(event: str, label: str, sid: str, facts: Mapping[str, Any
         if unranked:
             base["phase"] = "unranked_preview"
             return result_cls(True, "multiplayer", "skipped",
-                              f"{label} · 预演完成，未排名跳过实车", None, elapsed, base)
-    return result_cls(True, "multiplayer", "completed", f"{label} · 状态机预演完成，未发车", None, elapsed, base)
+                              f"{label} · 预演完成，未排名跳过实车{suffix}", None, elapsed, base)
+    return result_cls(True, "multiplayer", "completed", f"{label} · 状态机预演完成，未发车{suffix}", None, elapsed, base)
 
 
 def _format_mp_settled(label: str, sid: str, summary: Any, facts: Mapping[str, Any],
@@ -428,7 +438,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
         base["guard_detail"] = guard
         session._task_guard = guard
-    _, message, _ = human_stop_advice(summary.status_code, reason)
+    message = _takeover_message(reason) or human_stop_advice(summary.status_code, reason)[1]
     session._emit_log(f"[{label}] {message}")
     return result_cls(False, "multiplayer", "safety_stopped", f"{label} · {message}", reason, elapsed, base)
 

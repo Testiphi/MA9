@@ -25,6 +25,7 @@ from .car_picker import (
 from .classic_selection import switch_detail_touchdrive_on
 from .menu_evidence import button_risk, navigation_blocked
 from .mp_flow import Choice, Selection
+from .mp_preview_explain import with_preview
 from .recovery import Fault
 
 
@@ -160,7 +161,7 @@ def choose_trial_car(
             tier=cand.tier,
             weak_fallback=weak,
         )
-        return Selection(Choice.READY, "selected_ready", score, facts, car=res.car), {}
+        return with_preview(Selection(Choice.READY, "selected_ready", score, facts, car=res.car), res), {}
 
     info = {"phase": res.reason, **dict(res.facts)}
     if res.status is PickerStatus.EMPTY:

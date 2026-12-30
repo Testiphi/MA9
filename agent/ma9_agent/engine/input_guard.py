@@ -13,6 +13,8 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from ..screen_risk import CHANNEL_CONSENT_PAUSE_PROMPT, SYSTEM_SHADE_PAUSE_PROMPT, detect_system_shade_overlay
+from .channel_login_overlay import needs_consent
 from .campaign import SystemClock
 from .gateway import Stopped
 from .recovery import Fault, FaultError
@@ -59,6 +61,22 @@ def make_host_clock(context: Any, stopping: Callable[[], bool], *, clock_cls: An
     )
 
 
+def takeover_prompt(rows):
+    if detect_system_shade_overlay(rows):
+        return SYSTEM_SHADE_PAUSE_PROMPT
+    if needs_consent(rows):
+        return CHANNEL_CONSENT_PAUSE_PROMPT
+
+
+def interrupt_contacts(port):
+    release = getattr(port, "interrupt_contacts", None)
+    if callable(release):
+        try:
+            release()
+        except Exception:
+            pass  # A transport failure must not turn the hard stop into a retry.
+
+
 class InputChannelGuard:
     """Cooperative suspend-on-disconnect barrier attached to ``Host``."""
 
@@ -75,6 +93,7 @@ class InputChannelGuard:
         wall_monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._context = context
+        self._takeover = None
         self._clock = clock
         self._journal = journal
         self._on_resume = on_resume
@@ -98,7 +117,18 @@ class InputChannelGuard:
         self._last_external_suspended = self._external_suspended()
 
     def is_ready(self) -> bool:
-        return True if self._ready_fn is None else bool(self._ready_fn())
+        return self._takeover is None and (self._ready_fn is None or bool(self._ready_fn()))
+
+    def check_screen(self, rows):
+        """Latch until a new run. Never deliver an action prepared before takeover."""
+        if not self._takeover and (prompt := takeover_prompt(rows)):
+            self._takeover = prompt
+            interrupt_contacts(getattr(self._context, "port", self._context))
+            self._emit_gui_log(prompt)
+            self._journal("input_suspended", reason="manual_takeover", message=prompt)
+        if self._takeover:
+            raise FaultError(Fault.INPUT, self._takeover)
+        return rows
 
     def _external_suspended(self) -> float:
         ext_fn = getattr(self._clock, "external_suspended", None)
@@ -130,6 +160,8 @@ class InputChannelGuard:
 
     def ensure_ready(self) -> bool:
         """Wait for the host to authorize input and invalidate pre-suspend page hints."""
+        if self._takeover:
+            raise FaultError(Fault.INPUT, self._takeover)
         if self._ready_fn is None or self._ready_fn():
             self._invalidate_after_suspend()
             return True

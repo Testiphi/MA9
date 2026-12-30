@@ -174,6 +174,8 @@ def correction(frame, start, end, actual):
 
 
 def swipe_canvas(host, start, end, duration_ms, *, end_hold_ms=0) -> bool:
+    if (guard := getattr(host, "input_guard", None)) is not None:
+        guard.ensure_ready()
     ctrl = getattr(getattr(host.context, "tasker", None), "controller", None)
     if getattr(ctrl, "supports_multitouch", True) is False and hasattr(ctrl, "post_swipe"):
         # CallableDevicePort accepts canvas coordinates and maps to raw at delivery.

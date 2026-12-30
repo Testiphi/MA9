@@ -9,7 +9,8 @@ from .currency_guard import is_forbidden_purchase_visual
 from .device_port import DevicePort, StoragePaths
 from .popup_vision import concurrent_login_title, find_modal_pink_close_x, is_modal_top_bar_dimmed
 from .screen_evidence import merged
-from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+from .screen_risk import (CHANNEL_CONSENT_PAUSE_PROMPT, PRICE_OR_CONFIRMATION, SPEND,
+                          SYSTEM_SHADE_PAUSE_PROMPT, spend_text, store_grid)
 from .td_hud_reader import is_race_hud_alive
 from .viewport import snapshot_canvas, try_to_height_720p
 from .vision import stable_control
@@ -153,11 +154,37 @@ def _online_menu(obs, frame, rows):
 
 
 def conflict_stop_message(policy: str, status: str) -> str:
+    if status in (CHANNEL_CONSENT_PAUSE_PROMPT, SYSTEM_SHADE_PAUSE_PROMPT):
+        return status
     if status in ("account_conflict_retry_limit", "re_kicked_during_reconnect"):
         return "再次检测到账号在其他设备登录，已停止，本轮不再重连"
     if status == "account_conflict_stopped":
         return "检测到账号在另一台设备登录，已保留现场并停止"
     return f"顶号处理（{conflict_policy_label_zh(policy)}）未能确认重连，已安全停止"
+
+
+def _wait_for_reconnect(port, cycle, wait_min, sleep_chunk_s, emit):
+    remaining = float(wait_min * 60)
+    last_announced_min = wait_min
+    step = max(0.05, float(sleep_chunk_s))
+    while remaining > 0:
+        if cycle is not None and cycle.expired():
+            emit("[顶号等待] 已到本轮截止时间，保留弹窗，不重连")
+            return False, "cycle_deadline"
+        if port.stopping():
+            return False, "stopped"
+        chunk = min(step, remaining)
+        port.sleep(chunk)
+        remaining -= chunk
+        if port.stopping():
+            return False, "stopped"
+        mins_left = int((remaining + 59.999) // 60)
+        if 0 < mins_left < last_announced_min:
+            last_announced_min = mins_left
+            emit(f"[顶号等待] 顶号剩{mins_left}分 · 倒计时结束后复核，点停止可取消")
+        elif 0 < remaining <= 15.0 and last_announced_min != 0:
+            last_announced_min = 0
+            emit(f"[顶号等待] 顶号剩{int(round(remaining))}秒 · 准备复核画面")
 
 
 def handle_account_conflict_reconnect(
@@ -174,10 +201,10 @@ def handle_account_conflict_reconnect(
 ) -> tuple[bool, str]:
     """Stop without input or perform bounded, cancellable recovery.
 
-    Verify stationary frame pairs before and after a wait, and for each channel
-    action. Only two consecutive clean lobby observations prove re-entry.
+    Never interact with an SDK panel. Only two clean lobby observations prove re-entry.
     """
-    from .engine.channel_login_overlay import ChannelReconnect, session_warning
+    from .engine.channel_login_overlay import session_warning
+    from .engine.input_guard import interrupt_contacts, takeover_prompt
     from .nav_index import identify_screen
 
     emit = log_fn or (lambda _msg: None)
@@ -206,6 +233,12 @@ def handle_account_conflict_reconnect(
         emit(f"[顶号处理] {state} · 已连续两次确认同一菜单，恢复任务")
         return True, status
 
+    def _takeover(rows):
+        if prompt := takeover_prompt(rows):
+            interrupt_contacts(port)
+            emit(prompt)
+            return False, prompt
+
     def _observe_canvas():
         canvas = port.capture()
         rows = port.ocr(canvas, (0, 0, int(canvas.shape[1]), int(canvas.shape[0])))
@@ -216,6 +249,8 @@ def handle_account_conflict_reconnect(
 
     # 1. Two-frame stationary confirmation of the concurrent-login popup
     c1, r1 = _observe_canvas()
+    if stop := _takeover(r1):
+        return stop
     t1 = verified_conflict_close_target(c1, r1)
     if t1 is None:
         emit("[顶号处理] 顶号弹窗首帧复核未通过，已放弃重连操作")
@@ -225,6 +260,8 @@ def handle_account_conflict_reconnect(
     if port.stopping():
         return False, "stopped"
     c2, r2 = _observe_canvas()
+    if stop := _takeover(r2):
+        return stop
     t2 = verified_conflict_close_target(c2, r2)
     if not _stationary_close(c1, t1, c2, t2):
         emit("[顶号处理] 顶号弹窗二次静止复核未通过，已放弃重连操作")
@@ -234,42 +271,26 @@ def handle_account_conflict_reconnect(
     del c1, c2, r1, r2
 
     # 2. Cancellable countdown for 30m / 60m policies (0s for immediate)
-    total_wait_s = int(wait_min * 60)
-    if total_wait_s > 0:
+    if wait_min > 0:
         emit(
             f"[顶号等待] 顶号剩{wait_min}分 · 检测到账号在另一设备登录（策略 {label_zh}，第 {attempt}/{max_reconnects} 次），"
             f"将在 {wait_min} 分钟后尝试重连（随时点停止可取消）"
         )
-        remaining = float(total_wait_s)
-        last_announced_min = wait_min
-        step = max(0.05, float(sleep_chunk_s))
-        while remaining > 0:
-            if cycle is not None and cycle.expired():
-                emit("[顶号等待] 已到本轮截止时间，保留弹窗，不重连")
-                return False, "cycle_deadline"
-            if port.stopping():
-                return False, "stopped"
-            chunk = min(step, remaining)
-            port.sleep(chunk)
-            remaining -= chunk
-            if port.stopping():
-                return False, "stopped"
-            mins_left = int((remaining + 59.999) // 60)
-            if 0 < mins_left < last_announced_min:
-                last_announced_min = mins_left
-                emit(f"[顶号等待] 顶号剩{mins_left}分 · 倒计时结束后复核，点停止可取消")
-            elif 0 < remaining <= 15.0 and last_announced_min != 0:
-                last_announced_min = 0
-                emit(f"[顶号等待] 顶号剩{int(round(remaining))}秒 · 准备复核画面")
+        if stop := _wait_for_reconnect(port, cycle, wait_min, sleep_chunk_s, emit):
+            return stop
 
         # Re-verify two fresh stationary frames after waiting!
         c3, r3 = _observe_canvas()
+        if stop := _takeover(r3):
+            return stop
         obs3 = identify_screen(c3, r3, root=storage.bundle_root)
         if _online_menu(obs3, c3, r3):
             port.sleep(0.35)
             if port.stopping():
                 return False, "stopped"
             fresh, words = _observe_canvas()
+            if stop := _takeover(words):
+                return stop
             online = identify_screen(fresh, words, root=storage.bundle_root)
             if not _online_menu(online, fresh, words) or online.node_id != obs3.node_id:
                 emit("[顶号处理] 等待结束后在线画面不稳定，已安全停机")
@@ -284,6 +305,8 @@ def handle_account_conflict_reconnect(
         if port.stopping():
             return False, "stopped"
         c4, r4 = _observe_canvas()
+        if stop := _takeover(r4):
+            return stop
         t4 = verified_conflict_close_target(c4, r4)
         if not _stationary_close(c3, t3, c4, t4):
             emit("[顶号处理] 等待结束后二次静止复核未通过，已安全停机")
@@ -302,7 +325,6 @@ def handle_account_conflict_reconnect(
         return False, "tap_failed"
     emit("[顶号处理] 已点击关闭顶号提示，正在等待重新连接回游戏大厅...")
 
-    channel = ChannelReconnect()
     previous_lobby = None
     if context is None:
         context = getattr(port, "context", None)
@@ -321,14 +343,11 @@ def handle_account_conflict_reconnect(
             if cf is None:
                 return False, "reconnect_offer_unverified"
             rf = port.ocr(cf, (0, 0, int(cf.shape[1]), int(cf.shape[0])))
+            if stop := _takeover(rf):
+                return stop
             if session_warning(rf) or account_conflict_from_ocr(rf)["detected"]:
                 emit("[顶号处理] 重连过程中再次检测到另一设备在线登录")
                 return False, "re_kicked_during_reconnect"
-            if step := channel.observe(port, cf, rf, cycle):
-                previous_lobby = promo_frame = pending_promo_pt = None
-                if step != "wait":
-                    return False, step
-                continue
             if overlay.hidden or "每日超能礼包" in merged(rf):
                 from .common_popups import DAILY_AD_CHECK, classify_common_popup, close_verified_daily_ad
 

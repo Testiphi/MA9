@@ -2,25 +2,20 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
-import cv2
-import numpy as np
 
 from ..popup_vision import find_modal_pink_close_x, white_crosses
 from ..screen_evidence import compact, confidence, only
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+from ..screen_risk import (CHANNEL_CONSENT_PAUSE_PROMPT, PRICE_OR_CONFIRMATION, SPEND,
+                           detect_channel_or_consent_gate, spend_text, store_grid)
 from ..td_hud_reader import is_race_hud_alive
 from ..viewport import action_layout
-from .evidence import Control, Observation, PageRead, purchase_visual
+from .evidence import Control, PageRead, purchase_visual
 from .menu_evidence import _button_face, _two_buttons, button_risk
 
 _DEVICE = re.compile(r"(?:另(?:一台|一部|一)|其他|其它|别的|新)(?:设备|手机|终端)")
 _CONFLICT = re.compile(r"异地登[录陆]|账号冲突|帐号冲突|顶号|被挤下线|被迫下线|LOGGEDINELSEWHERE")
 _SDK = re.compile(r"灵犀互娱|九游|华为游戏中心|小米游戏中心|OPPO游戏中心|VIVO游戏中心|应用宝")
-_LOGIN = re.compile(r"一键登录|重新登录|登录|进入游戏")
-_SALE = re.compile(r"价格|售价|充值|付费|支付|现金|消费|商城|商店|礼包|代币|蓝币|金币|购买|订阅|开通|兑换|票券|特惠|"
-                   r"不同意|拒绝|验证码|密码|切换账号|USD|CNY|RMB|EUR|PAY|[¥￥$€£₽₩]|[0-9０-９]")
-_NETWORK = re.compile(r"(?:网络(?:连接)?(?:异常|错误|超时|波动|中断|不稳定)|连接(?:超时|失败|中断)|"
+_NETWORK = re.compile(r"(?:网络(?:连接)?(?:异常|错误|超时|波动|中断|不稳定|失败)|连接(?:超时|失败|中断)|"
                       r"服务器(?:错误|异常|繁忙|连接超时)|无法连接服务器)(?:[,，。!！]?请(?:稍后)?(?:重试|重新连接))?[。.!！]?")
 _TITLES = {"提示", "系统提示", "系统错误", "网络错误", "连接错误", "服务器错误", "连接失败", "网络异常"}
 
@@ -106,6 +101,15 @@ def title_cross(obs, title=None):
     return Control("X", point, (44, 44))
 
 
+def pure_network_retry(obs):
+    """Only explain the interruption words for an independently verified retry button."""
+    title = obs.once(system_title)
+    body = joined(r for r in obs.rows if compact(r.get("text")) not in {"重试", "重新连接"})
+    if title:
+        body = body.removeprefix(title.text)
+    return bool(_NETWORK.fullmatch(body) and not _unsafe(obs))
+
+
 def network_notice(obs):
     message = obs.once(system_message)
     if not message or message[2]:
@@ -152,106 +156,14 @@ def close_only(obs):
     return PageRead((kind, ctrl and ctrl.point), dict(reason=kind), {"X": ctrl} if ctrl else {}, prefer_full_ocr=True)
 
 
-def _checkbox(frame, first):
-    """Find a unique square outline just before the agreement and inspect its interior."""
-    size = round(first.height)
-    x, y = round(first.x-first.width/2), round(first.y)
-    left, top = max(0, x-3*size), max(0, y-size)
-    if size < 8 or x <= left:
-        return None
-    gray = cv2.cvtColor(frame[top:y+size, left:x], cv2.COLOR_BGR2GRAY)
-    contours = cv2.findContours(cv2.Canny(gray, 45, 110), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
-    box = only((a, b, w, h) for a, b, w, h in map(cv2.boundingRect, contours)
-               if .5*size <= w <= 1.6*size and .85 < w/h < 1.18 and abs(top+b+h/2-y) < .45*size)
-    if not box:
-        return None
-    a, b, w, h = box
-    crop = gray[b:b+h, a:a+w]
-    inner = crop[h//4:3*h//4, w//4:3*w//4]
-    if np.ptp(inner) < 18 and abs(float(inner.mean())-float(np.median(gray))) < 18:
-        checked = False
-    else:
-        margin = max(2, round(.18*w))
-        fill = crop[margin:h-margin, margin:w-margin].astype(float)
-        yy, xx = np.where(abs(fill-np.median(fill)) > 55)
-        if not xx.size or np.ptp(xx) < .4*w or np.ptp(yy) < .25*h:
-            return None
-        left_arm, bend, right_arm = np.array_split(np.arange(fill.shape[1]), 3)
-        arms = [yy[np.isin(xx, part)] for part in (left_arm, bend, right_arm)]
-        if not all(a.size for a in arms) or not (arms[2].mean() < arms[0].mean() < arms[1].mean()-.05*h):
-            return None
-        checked = True
-    return (left+a+w//2, top+b+h//2), checked, w
+def needs_consent(rows):
+    if detect_channel_or_consent_gate(rows):
+        return True
+    # Some SDK panels expose only the provider and legal links to OCR.
+    raw = joined(rows)
+    return bool(_SDK.search(raw) and re.search("用户协议|隐私政策", raw))
 
 
 def channel_login(obs):
-    raw = joined(obs.rows)
-    if not _SDK.search(raw) or not re.search("用户协议|隐私政策", raw):
-        return None
-    blocked = PageRead(("channel_blocked",), dict(kind="channel_blocked"), prefer_full_ocr=True)
-    if not fresh(obs) or session_warning(obs.rows) or _unsafe(obs) or _SALE.search(raw):
-        return blocked
-    words = _lines(w for w in obs.evidence.words if w.score >= .8 and w.text != "M9"
-                   and not re.fullmatch(r"[A-Z0-9 .-]+已恢复\d+个燃料槽", w.text.upper()))
-    button = only(w for w in words if _LOGIN.fullmatch(w.text))
-    if not button or not _SDK.search(joined(obs.rows, .8)):
-        return blocked
-    parts = [w for w in words if w is not button and abs(w.y-button.y) < .45*obs.frame.shape[0]]
-    copy = "".join(w.text for w in parts)
-    match = re.search(r"(?:我)?(?:已)?(?:阅读并)?同意.{0,16}(?:用户协议|隐私政策)", copy)
-    if not match or _SALE.search(copy) or copy.count("同意") != 1:
-        return blocked
-    first = next(w for i, w in enumerate(parts) if sum(len(p.text) for p in parts[:i+1]) > match.start())
-    box, face = _checkbox(obs.frame, first), _button_face(obs.frame, *button.point)
-    if not box or not face or face[2] < button.width or face[3] < button.height:
-        return blocked
-    point, checked, width = box
-    local = replace(obs, rows=tuple(r for r in obs.rows if compact(r.get("text")) != button.text))
-    if (button_risk(obs, point, size=(width, width), compact_icon=True)
-            or button_risk(local, button.point, button_rect=face)
-            or abs(button.y-point[1]) < face[3]/2+width/2):
-        return blocked
-    action = button.text if checked else "同意协议"
-    ctrl = Control(action, button.point if checked else point, (round(button.width), round(button.height)) if checked else (width, width))
-    return PageRead(("channel_login", action, point, button.point), dict(kind="channel_login", action=action),
-                    {action: ctrl}, prefer_full_ocr=True)
-
-
-class ChannelReconnect:
-    """Bounded DevicePort recovery. A fresh pair must agree before each distinct step."""
-
-    def __init__(self):
-        self.pending = None
-        self.agreed = self.submitted = False
-
-    def observe(self, port, frame, rows, cycle=None):
-        from ..viewport import snapshot_canvas
-        from ..vision import stable_control
-
-        obs = Observation(0, 0., frame, tuple(rows))
-        page = channel_login(obs)
-        previous, self.pending = self.pending, None
-        if page is None:
-            return None
-        if not page.controls or session_warning(rows):
-            return "channel_unverified"
-        action = page.facts["action"]
-        if self.submitted or (action == "同意协议" and self.agreed):
-            return "wait"
-        self.pending = page.identity, snapshot_canvas(frame)
-        if not previous or previous[0] != page.identity or previous[1].shape != frame.shape:
-            return "wait"
-        for x, y in page.identity[2:]:
-            radius = min(x, y, frame.shape[1]-x, frame.shape[0]-y, round(frame.shape[0]*.025))
-            if radius <= 0 or not stable_control((previous[1], frame), (y-radius, x-radius, radius*2, radius*2)):
-                return "wait"
-        if port.stopping() or cycle is not None and cycle.expired():
-            return "stopped"
-        self.pending = None
-        if not port.tap(*page.controls[action].point):
-            return "tap_failed"
-        if action == "同意协议":
-            self.agreed = True
-        else:
-            self.submitted = True
-        return "wait"
+    if needs_consent(obs.rows):
+        return PageRead(("channel_blocked",), dict(kind="channel_blocked"), prefer_full_ocr=True)

@@ -96,7 +96,9 @@ def connection_error(obs: Observation):
     point = _explicit_control(obs.frame, obs.rows, Kind.CONNECTION_ERROR)
     if obs.once(channel.system_title) and not obs.once(channel.system_message):
         point = None
-    return PageRead((), {}, {"重试": _icon("重试", point, (140, 50))} if point else {}, prefer_full_ocr=True)
+    controls = {"重试": _icon("重试", point, (140, 50))} if point else {}
+    facts = {"network_retry": True} if point and channel.pure_network_retry(obs) else {}
+    return PageRead((), facts, controls, prefer_full_ocr=True)
 
 
 def _safe_close_point(frame, point, *, radius=34) -> bool:
@@ -490,13 +492,13 @@ def _task_has_remaining_goal(run) -> bool:
 
 def handle_notice(run, now):
     """Unified notice interrupt handler including task-aware '目前没有更多可获得奖励' branching."""
-    from .chart_spec import Finish, Press, Wait
+    from .chart_spec import Fail, Finish, Press, Wait
+    from .recovery import Fault
     from .gateway import Effect
 
     controls = now.read.controls if now.read is not None else {}
     if now.facts.get("kind") in {"channel_blocked", "channel_login"}:
-        # Agreement is not a dismissal. Only DevicePort recovery owns that transition.
-        return Wait("channel_reconnect_required")
+        return Fail(Fault.INPUT, channel.CHANNEL_CONSENT_PAUSE_PROMPT)
     if now.facts.get("kind") == "no_more_rewards":
         if _task_has_remaining_goal(run):
             return Press("仍然挑战", Effect.DISMISS) if "仍然挑战" in controls else Wait("no_more_rewards_unreadable")
