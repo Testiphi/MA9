@@ -14,40 +14,12 @@ import numpy as np
 from .ocr_regions import verified_lines
 from .vehicle_screen import normalize_vehicle_key as key
 from .vision import AmbiguousTemplate, best_template_peak
+from .engine.semantic_catalog import catalog as semantics, screen_attribute as __getattr__
 from .viewport import layout_of_frame, try_to_height_720p, template_scales
 
-
-GRADES = "DCBAS"
-HUNT_TITLES = ("寻车赛事", "史诗寻车")
-HUNT_PREFIX = "(?:" + "|".join(HUNT_TITLES) + ")"
+GRADES = semantics().grades
 MACH = "Ford Mustang Mach-E1400"
 GTR50 = "Nissan GTR-50 Italdesign"
-
-# The player's four rotations, D through S. Two independent vehicle names
-# identify a row. Nicknames and check marks are never used as car identities.
-ROTATIONS = (
-    (("地铁冲刺", "Glickenhaus 004C", "Lotus Emira", "Praga R1"),
-     ("铁塔飞跃", "Ford Shelby GR-1", "Ferrari Monza SP1", "Ferrari F50"),
-     ("都市艺术", "McLaren Elva", "McLaren Artura", "Bugatti EB110"),
-     ("大桥时速", "Raesr Tachyon Speed", "Chevrolet Corvette Grand Sport", "Ferrari FXX K"),
-     ("光明大道", "Ferrari F8 Tributo", "Bugatti Veyron 16.4 Grand Sport Vitesse", "Lamborghini SC20")),
-    (("急速之争", "Glickenhaus 004C", "Ginetta G60", "KTM X-Bow GTX"),
-     ("工业之旅", "Mercedes-Benz CLK-GTR", "Donkervoort D8 GTO Individual Series", "Arash AF10"),
-     ("樱花城堡", "McLaren 765LT", "Kepler Motion", "Lamborghini Diablo GT"),
-     ("崭露头角", "Porsche Carrera GT", "Ferrari 488 Challenge EVO", "Apollo IE"),
-     ("城市穿梭", "FV Frangivento Sorpasso GT3", "Lamborghini Egoista", "Jaguar XJ220S TWR")),
-    (("酒店大道", "Glickenhaus 004C", "Ginetta G60", "BMW i8 Roadster"),
-     ("桥墩压力", "Arash AF8 Falcon Edition", "Jaguar XE SV Project 8", "Ferrari F50"),
-     ("天堂度假村", "Nissan R390 GT1", "Renault R.S. 01", "Ferrari 488 GTB"),
-     ("酒店大道", "Citroën GT by Citroën", "Jaguar C-X75", "McLaren P1™"),
-     ("海滩登陆", "Naran Hyper Coupe", "Ferrari LaFerrari Aperta", "Jaguar XJ220S TWR")),
-    (("发夹弯冲刺", "Glickenhaus 004C", "Lotus Emira", "BMW i8 Roadster"),
-     ("沙漠狂奔", "Porsche Panamera Turbo S", "Nissan 370Z Nismo Neon Edition", "Bolwell MK X Nagari 500"),
-     # Two nicknames cannot be resolved uniquely from the reference.
-     ("长路漫漫", None, "Drako GTE", "Dodge Viper GTS"),
-     ("大坝克星", "Puritalia Berlinetta", None, "Lamborghini Aventador SV Coupe"),
-     ("蜿蜒之路", "Lamborghini Terzo Millennio", "McLaren 570S Spider", "Vanda Electrics Dendrobium")),
-)
 
 
 def compact(text):
@@ -124,10 +96,10 @@ def _hunt_heading_line(words):
         overlap = (a.x+a.width/2) - (b.x-b.width/2)
         # Two independently recognised boxes can both cover the first
         # Latin letter. No missing letter or partial car name is inferred.
-        if (re.fullmatch(HUNT_PREFIX + r":[A-Z]", a.text) and b.text.startswith(a.text[-1])
+        if (re.fullmatch(semantics().hunt_prefix + r":[A-Z]", a.text) and b.text.startswith(a.text[-1])
                 and not b.text.startswith(a.text[-1]*2) and min(a.score, b.score) >= .9
                 and .35*min(a.height, b.height) <= overlap <= min(a.height, b.height)):
-            return a.text[:-1] + "".join(w.text for w in words[1:])
+            return a.text.removesuffix(b.text[0]) + "".join(w.text for w in words[1:])
     return "".join(w.text for w in words)
 
 
@@ -139,7 +111,7 @@ def _single_hunt_line(rows, vehicles, frame, rect):
         return None
     if max(w.y for w in words)-min(w.y for w in words) > min(12, .4*min(w.height for w in words)):
         return None
-    match = re.fullmatch(HUNT_PREFIX + r":?([^\u3400-\u9fff]+)", _hunt_heading_line(words))
+    match = re.fullmatch(semantics().hunt_prefix + r":?([^\u3400-\u9fff]+)", _hunt_heading_line(words))
     return identify(match[1], vehicles) if match else None
 
 
@@ -166,7 +138,7 @@ def _wrapped_hunt(rows, vehicles, frame, rect, height):
             or any(w.score < .8 or not .7*head.height <= w.height <= 1.55*head.height for w in words)):
         return None
     first, second = map(_hunt_heading_line, lines)
-    match = re.fullmatch(HUNT_PREFIX + r":?((?:.*[A-Za-z0-9])?)", first)
+    match = re.fullmatch(semantics().hunt_prefix + r":?((?:.*[A-Za-z0-9])?)", first)
     if not match or re.search(r"[\u3400-\u9fff]", match[1]+second):
         return None
     return identify(match[1]+second, vehicles)
@@ -182,17 +154,18 @@ def event_title(rows, vehicles, gallery=False, *, frame=None):
     layout = layout_of_frame(frame)
     rect = event_heading_bounds(layout, gallery)
     title = text_in(rows, rect)
-    if re.fullmatch("[DCBAS]级杯", title):
+    rules = semantics()
+    if title in rules.cup_titles:
         return title[0]
-    if frame is not None and any(prefix in title for prefix in HUNT_TITLES):
+    if frame is not None and any(prefix in title for prefix in rules.hunt_titles):
         heading = _single_hunt_line(rows, vehicles, frame, rect)
         if heading:
             return heading
-    if gallery and (layout.canvas_height > 730 or layout.is_ultrawide or title.rstrip(":") in HUNT_TITLES):
+    if gallery and (layout.canvas_height > 730 or layout.is_ultrawide or title.rstrip(":") in rules.hunt_titles):
         wrapped = _wrapped_hunt(rows, vehicles, frame, rect, layout.canvas_height)
         if wrapped:
             return wrapped
-    match = re.fullmatch(HUNT_PREFIX + r":?(.+)", title)
+    match = re.fullmatch(rules.hunt_prefix + r":?(.+)", title)
     if not match or re.search(r"[\u3400-\u9fff]", match[1]):
         return None
     car = identify(match[1], vehicles)
@@ -226,7 +199,7 @@ def rotation(grade, goals):
     if grade not in tuple(GRADES) or len(goals) != 3:
         return None
     hits = []
-    for group in ROTATIONS:
+    for group in semantics().rotations:
         track, *models = group[GRADES.index(grade)]
         if sum(bool(model) for model in models) >= 2 and all(
                 not model or model == goal.car for model, goal in zip(models, goals)):
@@ -1145,7 +1118,7 @@ def _split_meter(canvas, layout, rows, rect, tokens, detail, reread):
         return None
     text = "".join(t for _, _, t in tokens)
     if not detail and len(tokens) == 1 and text.endswith("-") and _meter_plus(canvas, rows, rect, tokens[0]):
-        text = text[:-1]
+        text = text.removesuffix("-")
     meter = re.fullmatch(r"[A今令]?(10|[0-9])/10[+]?", text)
     return int(meter[1]) if meter else None
 
@@ -2196,7 +2169,7 @@ def hunt_pack_at(rows, x, y, *, size=(204, 62)):
     w, h = size
     left, top = x - w//2, y - h//2
     label = text_in(rows, (left, top, left+w, top+h))
-    return bool(re.fullmatch(HUNT_PREFIX + r"包[+十]?", label))
+    return bool(re.fullmatch(semantics().hunt_prefix + r"包[+十]?", label))
 
 
 def hunt_badges(frame, rows):

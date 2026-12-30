@@ -51,26 +51,14 @@ from .race_strategy_schema import validate_track_strategy_v2
 from .screen_risk import event_menu_warning
 from .season_entry import match_catalog_car
 from .season_special import DynamicSeasonBase
+from .engine.semantic_catalog import catalog as semantics, is_excluded_daily_title
 from .viewport import layout_of_frame, try_to_height_720p
 
 
-_OCR_BRAND_FIXES: tuple[tuple[str, str], ...] = (
-    ("auiumubili", "automobili"),
-    ("auiumiub", "automobili"),
-    ("lutomobili", "automobili"),
-    ("batista", "battista"),
-    ("eoizione", "edizione"),
-    ("ineninofarina", "edizionenino farina"),
-    ("nindfarina", "ninofarina"),
-    ("gtr50byitaldesign", "gtr50italdesign"),
-)
-
-
-def _norm_car_key(raw: str) -> str:
-    k = screen.key(raw).replace("0", "o")
+def _norm_car_key(raw: str, fixes=None) -> str:
     # Restore digits that belong to model codes after normalization via screen.vehicle_key
     base = screen.vehicle_key(raw).lower()
-    for wrong, right in _OCR_BRAND_FIXES:
+    for wrong, right in fixes or semantics().brand_fixes:
         base = base.replace(wrong, right)
     return re.sub(r"[^a-z0-9]", "", base)
 
@@ -87,7 +75,8 @@ def identify_condition_car(raw_name: str, vehicles: Iterable[dict]) -> str | Non
     if direct:
         return direct
 
-    norm = _norm_car_key(raw_name)
+    fixes = semantics().brand_fixes
+    norm = _norm_car_key(raw_name, fixes)
     if len(norm) < 4:
         return None
 
@@ -95,7 +84,7 @@ def identify_condition_car(raw_name: str, vehicles: Iterable[dict]) -> str | Non
     exact = [
         v["title"]
         for v in veh_list
-        if _norm_car_key(v["title"]).replace("o", "0") == norm.replace("o", "0")
+        if _norm_car_key(v["title"], fixes).replace("o", "0") == norm.replace("o", "0")
     ]
     if len(exact) == 1:
         return exact[0]
@@ -108,7 +97,7 @@ def identify_condition_car(raw_name: str, vehicles: Iterable[dict]) -> str | Non
         if ("lego" in title.lower()) != want_lego:
             continue
         _brand, _sep, model = title.partition(" ")
-        if model and _norm_car_key(model).replace("o", "0") == norm.replace("o", "0"):
+        if model and _norm_car_key(model, fixes).replace("o", "0") == norm.replace("o", "0"):
             model_hits.append(title)
     if len(model_hits) == 1:
         return model_hits[0]
@@ -120,7 +109,7 @@ def identify_condition_car(raw_name: str, vehicles: Iterable[dict]) -> str | Non
             title = v["title"]
             if ("lego" in title.lower()) != want_lego:
                 continue
-            cand = _norm_car_key(title)
+            cand = _norm_car_key(title, fixes)
             ratio = SequenceMatcher(None, norm, cand).ratio()
             if cand.startswith(norm) and len(norm) >= 16:
                 ratio = max(ratio, 0.90)
@@ -132,23 +121,6 @@ def identify_condition_car(raw_name: str, vehicles: Iterable[dict]) -> str | Non
         if len(scored) >= 2 and scored[0][0] >= 0.82 and (scored[0][0] - scored[1][0]) >= 0.06:
             return scored[0][1]
     return None
-
-
-def is_excluded_daily_title(title: str, desc: str = "") -> bool:
-    """Return True for built-in dedicated daily modes or paid recharge promos."""
-    t = screen.compact(title or "")
-    d = screen.compact(desc or "")
-    if not t:
-        return True
-    if any(k in t or k in d for k in ("充值", "购买", "特惠", "礼包商城")):
-        return True
-    if "车辆战利品" in t:
-        return True
-    if re.fullmatch(r"[DCBAS]级杯", t) or "周末杯赛" in t:
-        return True
-    if t.startswith((*screen.HUNT_TITLES, "寻车暴动", "巅峰赛事", "寻车竞赛", "周末爆冲", "狂飙寻宝", "新年登录礼")):
-        return True
-    return t.endswith("巅峰赛") or any(k in d for k in (*screen.HUNT_TITLES, "寻车竞赛", "专属排名赛事"))
 
 
 def _normalize_clock(raw_clock: str) -> str | None:
@@ -170,19 +142,7 @@ def _time_to_ms(clock_str: str | None) -> int | None:
     return (int(m.group(1)) * 60 + int(m.group(2))) * 1000 + int(m.group(3) or 0)
 
 
-def parse_daily_condition_cards(
-    rows: list[dict],
-    frame=None,
-    vehicles: Iterable[dict] = (),
-    directory: Path | None = None,
-) -> tuple[dict[str, list[int]], dict[str, dict[str, Any]]]:
-    """Parse condition cards on a Daily Condition Event hub.
-
-    Returns ``(goals, meta_by_goal)`` where:
-    - ``goals[label] = [done, total]``
-    - ``meta_by_goal[label] = {"locked": bool, "car": str | None, "clock": str | None, "kind": str}``
-    """
-    veh_tuple = tuple(vehicles)
+def _condition_pills(rows, frame):
     layout = layout_of_frame(frame)
     canvas_w = layout.canvas_width
     dy = int(round(layout.y_to_canvas(456, "center") - 456))
@@ -208,7 +168,15 @@ def parse_daily_condition_cards(
             merged_pills[-1] = ((prev_cx + cx) / 2.0, prev_txt + txt, (prev_cy + cy) / 2.0)
         else:
             merged_pills.append((cx, txt, cy))
+    return canvas_w, dy, merged_pills
 
+
+def parse_daily_condition_cards(
+    rows: list[dict], frame=None, vehicles: Iterable[dict] = (), directory: Path | None = None,
+) -> tuple[dict[str, list[int]], dict[str, dict[str, Any]]]:
+    """Return progress and per-goal lock, car, clock and condition metadata."""
+    veh_tuple = tuple(vehicles)
+    canvas_w, dy, merged_pills = _condition_pills(rows, frame)
     goals: dict[str, list[int]] = {}
     meta: dict[str, dict[str, Any]] = {}
 

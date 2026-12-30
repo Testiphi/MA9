@@ -160,6 +160,9 @@ def _validate_json_bytes(norm: str, data: bytes) -> None:
             raise ValueError("invalid multiplayer_tracks schema")
     elif name == "daily_loot_rules.json":
         _validate_loot_rules_schema(doc)
+    elif name.casefold() == "event_semantics.json":
+        from .semantic_catalog import validate_event_semantics_schema
+        validate_event_semantics_schema(doc)
     elif name == "live_events.json":
         from .live_events import validate_live_events_schema
         validate_live_events_schema(doc)
@@ -500,6 +503,8 @@ class ResourceResolver:
         return self.bundle_root / clean
 
     def builtin_path(self, norm: str) -> Path:
+        if norm == "data/sources/event_semantics.json" and not (self.bundle_root / norm).is_file():
+            return self.bundle_root / "agent/ma9_agent" / norm
         if norm.startswith("resource/image/"):
             direct = self.bundle_root / norm
             if direct.is_file():

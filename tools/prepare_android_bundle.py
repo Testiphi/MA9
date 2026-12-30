@@ -37,6 +37,8 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/vehicle_recognition.json", "sources/vehicle_recognition.json"),
     ("sources/daily_loot_rules.json", "sources/daily_loot_rules.json"),
     ("sources/live_events.json", "sources/live_events.json"),
+    # Shared with the portable Python package. Only the destination enters the APK data tree.
+    ("../agent/ma9_agent/data/sources/event_semantics.json", "sources/event_semantics.json"),
     ("sources/mp_reward_pools.json", "sources/mp_reward_pools.json"),
     # Also present in the standard rule manifest. Include the public metadata so
     # an identical online pack cannot shadow the built-in rules after an upgrade.
