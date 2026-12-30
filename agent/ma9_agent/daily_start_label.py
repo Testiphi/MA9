@@ -2,7 +2,7 @@
 
 Strips only the template-verified ticket cost digit (including a merged ! for 1) from the green Start button
 label — supporting both a single merged OCR box (e.g. ``开始今2``) and a tight
-same-row split pair (left ``开始[今令又A]?`` + right-adjacent single digit
+same-row split pair (left ``开始`` with an optional ticket glyph + right-adjacent single digit
 ``str(expected_cost)`` when ``expected_cost in (1, 2)``).
 
 Any other digit, multi-digit price, currency symbol, or spending keyword inside
@@ -16,7 +16,8 @@ from typing import Any, Mapping, Sequence
 from .screen_evidence import compact
 from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
 
-_START_MERGED = re.compile(r"开始[今令又A]?([012!！])?")
+TICKET_GLYPHS = "今令又AY🎫😂😄"
+_START_MERGED = re.compile(rf"开始[{TICKET_GLYPHS}]?([012!！])?")
 _CURRENCY_GLYPH = re.compile(r"[¥￥$€£]")
 _BTN_VETO = re.compile(
     r"跳过|升级|升星|解锁|补充|补油|补票|加油|兑换|购买|蓝币|点券|支付|付款|花费|消耗|"
@@ -121,4 +122,4 @@ def is_ticket_icon_noise(icon: tuple[int, int], fields, row: Mapping[str, Any], 
             and abs(by + h / 2.0 - y) <= 10 and w <= 32 and h <= 32)
 
 
-__all__ = ["is_ticket_icon_noise", "start_label_bounds", "verified_start_rows"]
+__all__ = ["TICKET_GLYPHS", "is_ticket_icon_noise", "start_label_bounds", "verified_start_rows"]

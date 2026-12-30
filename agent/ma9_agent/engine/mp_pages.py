@@ -9,7 +9,8 @@ import re
 from ..button_frames import play_pulse
 from ..currency_guard import has_blue_token_pixels
 from ..daily_event_screen import (_scaled_template, confirm_full_detail_meter, image_folder, match as art,
-                                  ticket_cost, tickets, verified_start_rows)
+                                  ticket_cost, tickets)
+from ..daily_start_label import TICKET_GLYPHS, verified_start_rows
 from ..detail_fuel_italic import (detail_fuel_glyph_proof as _detail_fuel_glyph_proof,
                                   detail_italic_fuel_rows as _italic_fuel_rows)
 from ..mp_classic_screen import (MP_DETAIL_PLAY_BTN_ROI_720P, detail_fuel_rows, read_mp_detail_status,
@@ -404,9 +405,8 @@ def _start(obs: Observation, images: Path | None, read_line=None):
             layout.bounds_ltrb_to_canvas(_START_AREA, **RIGHT_BOTTOM), 0)):
         return None, price, rows, False
     plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
-    printed = {f"开始{mark}{number}" for mark in ("", *"今令又A") for number in ("", price or "")}
-    control = plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM)
-    return control, price, rows, zero_verified
+    printed = {f"开始{mark}{number}" for mark in ("", *TICKET_GLYPHS) for number in ("", price or "")}
+    return plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows, zero_verified
 
 
 def _detail_button(obs, images, read_line, read_part, original):
@@ -425,11 +425,13 @@ def _detail_button(obs, images, read_line, read_part, original):
     roi = x, y, w, h = left + 20, top + 7, width - 50, height - 19
     blue, green, red = original.frame[y:y+h, x:x+w, :3].transpose(2, 0, 1)
     white = not zero and blue.size and ((green >= 235) & (red >= 215) & (blue >= 175)).mean() >= .15
-    retry = not start or (white and not price) or any(ch in old for ch in "!！")
+    noisy = any(ch in old for ch in "!！😂😄")
+    retry = not start or (white and not price) or noisy
     more = _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom") if retry else []
     fresh = label(more)
     blocked = None, price, obs.rows, False, False, "currency_guard:price_on_play_button"
-    if more and assess_risk(more, obs.frame).level is not Risk.CLEAR:
+    if (has_blue_token_pixels(original.frame, roi, step_x=1, step_y=1, min_hits=1)[0]
+            or more and assess_risk(more, obs.frame).level is not Risk.CLEAR):
         return blocked
     for text in (old.upper(), fresh.upper()):
         if (SPEND.search(text) or PRICE_OR_CONFIRMATION.search(text) or re.search(
@@ -438,15 +440,13 @@ def _detail_button(obs, images, read_line, read_part, original):
             return blocked
     outside = tuple(w for w in obs.rows if not inside(w)) if retry else obs.rows
     if fresh and (not re.search(r"\d", old) or re.search(r"\d", fresh)):
-        if (not re.fullmatch(r"(?:[开始比赛今令又AY012🎫😂!！😄\s]|PLAY)*", old)
-                or re.search(r"[!！😄]", old) and not re.fullmatch(r"开始[今令又A]?[12]", fresh)
+        if (not re.fullmatch(rf"(?:[开始比赛{TICKET_GLYPHS}012!！\s]|PLAY)*", old)
+                or noisy and not re.fullmatch(rf"开始[{TICKET_GLYPHS}]?[12]", fresh)
                 or re.search(r"\d", old) and re.findall(r"\d", old) != re.findall(r"\d", fresh)):
             return blocked
         start, price, rows, zero = _start(replace(obs, rows=outside + tuple(more)), images, read_line)
         old = fresh
-    if white and (not price or not start) and re.fullmatch(r"(?:开始[今令又AY🎫]?)+[12]", old):
-        if has_blue_token_pixels(original.frame, roi, step_x=1, step_y=1, min_hits=1)[0]:
-            return None, price, rows, False, False, "currency_guard:blue_token_on_play_button"
+    if white and (not price or not start) and re.fullmatch(rf"(?:开始[{TICKET_GLYPHS}]?)+[12]", old):
         if ((not price or old.endswith(str(price))) and _ticket_face_safe(original, layout, outside)
                 and ((green >= 215) & (red >= 170) & (green >= blue)).mean() >= .65):
             return None, price, outside, False, True, None
