@@ -120,7 +120,7 @@ def _shelf_rows(obs):
 
 def _shop_surface(obs):
     """Explain shelf rows only for a verified exit-only shop surface."""
-    from .overlay_pages import purchase
+    from .overlay_pages import _modal_white_close_x, purchase
 
     layout = action_layout(obs.frame)
     h, left, width = layout.canvas_height, layout.active_left, layout.active_width
@@ -143,7 +143,9 @@ def _shop_surface(obs):
     popup = obs.once(purchase)
     if popup and (not grid or popup.facts.get("reason") != "store_product_grid" or popup.controls):
         return None
-    if obs.once(positive_spend_modal) or modal_close_evidence(obs.frame).candidate:
+    if (obs.once(positive_spend_modal)
+            or modal_close_evidence(obs.frame).candidate
+            or obs.once(_modal_white_close_x)):
         return None
     explained = _shelf_rows(obs) if grid or category else ()
     if explained is None:
