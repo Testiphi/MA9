@@ -7,8 +7,10 @@ import re
 import cv2
 import numpy as np
 
+from .car_thumb_cache import queue_reward_thumb
 from .currency_guard import is_forbidden_purchase_visual
-from .mp_control import click, stopping
+from .mp_control import click, stopping, touch_swipe
+from .mp_reward_options import CatalogPicker, _key
 from .popup_model import CommonPopupKind, PopupActionKind
 from .screen_evidence import Evidence, compact, only
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, TRADE_CAPTION, risk_words, spend_text, store_grid
@@ -263,6 +265,32 @@ def read_panel(frame, words, det, storage, *, picked=None):
     return Panel(strip,tuple(cards),button.point,tuple(marks.items()),selected)
 
 
+def cache_visible_rewards(frame, strip, cards, storage, picker):
+    """Use the picker rules across the entire catalogue, independent of preferences."""
+    try:
+        if storage is None:
+            return
+        if not isinstance(picker, CatalogPicker):
+            picker = CatalogPicker(storage.bundle_root, {})
+        for card in cards:
+            label = _key(card.model)
+            if not label or not card.quantity:
+                continue
+            car_id = only(cid for cid in picker.titles if picker._matches(cid, label, card.maker))
+            if car_id is None:
+                continue
+            # measure_strip fits the 155-unit bright body, centred 2.5 units
+            # right of the tap point. End below the model, above the trade caption.
+            left = card.x - round(75 * strip.scale)
+            right = card.x + round(80 * strip.scale)
+            top = strip.y(-75)
+            box = (left, top, right - left, strip.y(136) - top)
+            queue_reward_thumb(storage, car_id, card.kind, frame, box)
+    except Exception:
+        # An optional cache must never turn a verified choice into a fallback.
+        pass
+
+
 def _selected(frame, point, button, scale):
     """An enabled button needs a unique ticked frame around the exact chosen card."""
     x,y = point
@@ -413,7 +441,6 @@ def confirm_dynamic(context, det, *, capture_fn, ocr_fn, sleep, dynamic_reward_p
                     receipt=None, storage=None):
     """At most one selection. Confirm only a freshly verified tick on that card."""
     from .common_popups import classify_common_popup
-    from .mp_control import touch_swipe
 
     picker = dynamic_reward_picker
     if not det or det.reason != CHOICE:
@@ -458,15 +485,16 @@ def confirm_dynamic(context, det, *, capture_fn, ocr_fn, sleep, dynamic_reward_p
                     return None
                 last = capture_fn(context)
                 if _steady_panel([saved,current,last],panel) and not stopping(context):
-                    if _same_panel(prior, panel):
-                        return panel
-                    # Only the lettering varied. Use the existing third view,
-                    # never an OCR alias or a re-read of an individual word.
-                    words, fresh = classify(last, picked)
-                    third = read_panel(last, words, fresh, storage, picked=picked)
-                    if third and (_same_panel(prior, third) or _same_panel(panel, third)):
-                        return third
-                    return None
+                    if not _same_panel(prior, panel):
+                        # Only the lettering varied. Require agreement with the third view.
+                        words, fresh = classify(last, picked)
+                        third = read_panel(last, words, fresh, storage, picked=picked)
+                        if not third or not (_same_panel(prior, third) or _same_panel(panel, third)):
+                            return None
+                        panel = third
+                    if picked is None:
+                        cache_visible_rewards(last, panel.strip, panel.cards, storage, picker)
+                    return panel
                 prior = saved = None
                 continue
             prior,saved = panel,snapshot_canvas(frame)
