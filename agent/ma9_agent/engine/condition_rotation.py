@@ -49,7 +49,7 @@ def _selectable(seen, control):
 
 @dataclass
 class ConditionRotation:
-    """One task's carousel and per-event adaptation. The active event may still have work."""
+    """One task's carousel and per-event reward tracking. The active event may still have work."""
     completed: set[str]
     exhausted: set[str]
     keyword: str = ""
@@ -82,8 +82,8 @@ class ConditionRotation:
             return Press("返回", Effect.BACK, then="approach")
         self.pending = ""
         if identity not in self.plans:
-            self.plans[identity] = (memo.stop_loss, memo.speed_only_cars) if not self.plans else (CarTimedStopLoss(), set())
-        memo.stop_loss, memo.speed_only_cars = self.plans[identity]
+            self.plans[identity] = memo.stop_loss if not self.plans else CarTimedStopLoss()
+        memo.stop_loss = self.plans[identity]
         self.current = memo.event_identity = identity
         return None
 
@@ -114,7 +114,9 @@ class ConditionRotation:
         {"goal": self.completed, "empty": self.exhausted, "closed": self.closed}[outcome.result].add(identity)
         self.parked = ""
         self.prefer_neighbour = True
-        return not self.keyword and (bool(siblings) or self.scanned)
+        if reason == "no_more_obtainable_rewards":
+            self.report["condition_stop_reason"] = reason
+        return not self.keyword and (bool(siblings) or self.scanned or outcome.result == "goal")
 
     def available(self, identity, cards):
         skipped = self.depleted.get(identity, set())
@@ -127,7 +129,7 @@ class ConditionRotation:
                            played_condition_events=sorted(self.played))
         if memo.event_identity:
             journal("condition_card", target=self.tag(memo.event_identity), result=outcome.result,
-                    style="stunt" if memo.plan and memo.plan.stunt_targets else "speed")
+                    zero_reward_streak=memo.stop_loss.zero_reward_streak)
         if more:
             memo.port._inspected_tiles.clear()
             memo.port._sweep.reset()
@@ -141,7 +143,7 @@ class ConditionRotation:
         title = event_title(raw, self.rules)
         if title:
             if (not self.accepts(title) or not self.keyword and not self.rules.is_known_identity(title)
-                    and not self.rules.has_condition_keyword(title)):
+                    and not self.rules.has_condition_keyword(title) and not title.startswith("独家赛事:")):
                 return None
         elif self.prefer_neighbour or not (self.rules.matches_gallery_prefix(raw) and "巅峰" not in obs.text
                   and "排名" not in obs.text and not is_excluded_condition_title(raw)):
@@ -165,7 +167,7 @@ class ConditionRotation:
         choices = []
         for x, trial, tile in screen.gallery_choices(frame, port._ev_dir, "condition", port._inspected_tiles,
                                                      allow_slots=port._sweep.edges > 0, rows=obs.rows):
-            if current and abs(x-current) < 100:
+            if not port._sweep.can_preview(x) or current and abs(x-current) < 100:
                 continue
             if not safe_card_body(obs, (x, y)) or button_risk(obs, (x, y), size=(86, 56), artwork=True):
                 port._sweep.unconfirmed = True
@@ -215,6 +217,7 @@ class ConditionRotation:
                 port.last_error_facts = {"phase": "gallery_input_unconfirmed"}
                 return False
             if image is not None:
+                port._sweep.preview_slots.append((control.point[0], ""))
                 port._inspected_tiles.append(image.copy())
                 self.prefer_neighbour = False
             else:
@@ -239,8 +242,10 @@ class ConditionRotation:
         if self.played - (self.completed | self.exhausted | self.closed):
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         if self.completed or self.exhausted:
-            return Finish("empty" if self.exhausted else "goal",
-                          {"completed_events": len(self.completed), "exhausted_events": len(self.exhausted)})
+            counts = {"completed_events": len(self.completed), "exhausted_events": len(self.exhausted)}
+            if not self.exhausted and "condition_stop_reason" in self.report:
+                counts["reason"] = self.report["condition_stop_reason"]
+            return Finish("empty" if self.exhausted else "goal", counts)
         return Finish("closed", {"reason": "condition_not_found"})
 
 
@@ -281,8 +286,8 @@ def inspect_condition_board(run):
                 return Go("hub")  # Re-enter the regular modal and account handlers.
             for card in port.condition_rotation.available(identity, seen.facts.get("cards", ())):
                 cards[card.label] = card
-            if any(c.actionable for c in cards.values()):
-                memo.surveyed = tuple(cards.values())
+            if any(c.actionable and not memo.stop_loss.is_blocked(c.car) for c in cards.values()):
+                memo.surveyed = port.condition_rotation.available(identity, seen.facts["cards"])
                 return Go("hub")
             if stationary >= 2:
                 break

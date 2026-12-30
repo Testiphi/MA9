@@ -12,7 +12,7 @@ from ..mp_classic_screen import selected_league
 from ..screen_risk import PRICE_OR_CONFIRMATION, auto_claim_footnote_rows, garage_logo_rows
 from ..viewport import layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
-from .cups_rotation import aligned_cup_goals, cup_earned_card, cup_panels, cup_pass_note, safe_cup_entry
+from .cups_rotation import aligned_cup_goals, cup_earned_card, cup_panels, cup_pass_note, pending_cup_cars, safe_cup_entry
 from .loot_wallet import page_wallet
 from .daily_condition_parser import (
     ConditionCard,
@@ -24,7 +24,7 @@ from .daily_condition_parser import (
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .gallery_semantics import footer_faces
 from .gallery_ticket import _TRIAL_INTRO
-from .hunt_objectives import read_hunt_title
+from .hunt_objectives import read_hunt_title, visible_badges
 from .hunt_ranking import hunt_gallery_title, hunt_rank_hub
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
@@ -222,7 +222,7 @@ def daily_hunt_hub(
             return None
         car_title = m.group(1).strip()
 
-    badges = {} if rank else screen.hunt_badges(obs.frame, list(obs.rows))
+    badges, key_complete = ({}, False) if rank else visible_badges(obs, veh)
     pass_locked, clean_rows = _non_footnote_pass_locked(obs)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play = None if pass_locked or (rank is not None and rank.status != "new") else _play_button(obs)
@@ -241,7 +241,7 @@ def daily_hunt_hub(
         event_kind="hunt_rank" if rank else "hunt",
         rank_status=rank.status if rank else None,
         car_title=car_title,
-        hunt_badges=badges,
+        hunt_badges=badges, hunt_key_complete=key_complete,
         pending_count=pending_count,
         tickets=tickets_left,
         ticket_cost=ticket_cost,
@@ -375,7 +375,7 @@ def daily_cups_hub(
                 explained_rows.append(row)
                 seen_ids.add(id(row))
 
-    pending_cars = tuple(g.car for g in goals if g.pending)
+    pending_cars = pending_cup_cars(obs, goals) if goals else ()
     goal_sig = tuple((g.car, g.done, g.total, g.tokens) for g in goals)
     facts = dict(
         page_wallet(obs, obs.once(_wallet), read_line),
@@ -394,7 +394,7 @@ def daily_cups_hub(
         ready=(not ranking_tab and play is not None and not pass_locked),
     )
     return PageRead(
-        ("cups_hub", grade, ranking_tab, goal_sig, tickets_left, ticket_cost, play is not None),
+        ("cups_hub", grade, ranking_tab, goal_sig, tickets_left, ticket_cost, play is not None, pending_cars),
         facts,
         controls,
         tuple(explained_rows),

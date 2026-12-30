@@ -1,7 +1,7 @@
 """Daily Condition, Hunt and Cup rounds. Only a verified ticket button can start a race."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, CarCandidate, ScanSummary
@@ -9,16 +9,16 @@ from ..screen_probe import DetailProbe, detail_vehicle
 from .menu_evidence import button_risk, navigation_blocked
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .condition_rotation import direct_condition_car, inspect_condition_board
-from .daily_condition_parser import (CarTimedStopLoss, ConditionCard, ConditionPlan,
-                                     parse_race_time_ms as _parse_race_time_ms, plan_condition_round,
-                                     record_condition_adaptation)
+from .daily_condition_parser import CarTimedStopLoss, ConditionCard, ConditionPlan, plan_condition_round
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car, Risk, Sighting
 from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home
 from .gateway import Effect, Gateway
 from .ledger import ARMED, PRESSED, REJECTED
+from .loot_cycle_bridge import condition_pool_result
+from .loot_flow import solo_transitions
 from .hunt_rank_detail import HuntRankDetail
-from .hunt_session import hunt_hub as at_hunt_hub, scan_hunt
+from .hunt_session import hunt_hub as at_hunt_hub, reward_page, scan_hunt
 from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_purchase,
                       dismiss_server_error, entered, go, loaded, press, reselect, result, returned)
 from .nav import make_navigate_state
@@ -62,7 +62,6 @@ class _DailyRoundBase:
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
     driven: bool = False
-    adapted: bool = False
     refill_request: RefillRequest | None = None
     refill_attempted: bool = False
     refill_home: Any = None
@@ -82,7 +81,6 @@ class _DailyRoundBase:
 class ConditionRound(_DailyRoundBase):
     target_keyword: str | None = None
     stop_loss: CarTimedStopLoss = field(default_factory=CarTimedStopLoss)
-    speed_only_cars: set[str] = field(default_factory=set)
     before_cards: tuple[ConditionCard, ...] = ()
     surveyed: tuple[ConditionCard, ...] | None = None
     board_visible: bool = False
@@ -132,10 +130,13 @@ def _seek_gallery(run: Run) -> Any:
     if memo.gallery_sweeps > (26 if isinstance(memo, HuntRound) else 20 if rotation or cups_rot else 10):
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     sweep = getattr(memo.port, "_sweep", None)
-    seen = memo.gallery_frame if isinstance(memo, CupsRound) else None
-    if seen is not None:
-        memo.gallery_frame = None
+    seen = None
+    if isinstance(memo, CupsRound):
+        seen, memo.gallery_frame = memo.gallery_frame, None
     moved = sweep.scan_cups(memo.port, seen) if seen is not None else memo.port.seek_gallery()
+    hunt = getattr(memo.port, "hunt_session", None)
+    if hunt and hunt.stopped:
+        return Finish(hunt.terminal, {"reason": hunt.stopped})
     if not moved:
         error = getattr(memo.port, "last_error_facts", None) or {}
         if error.get("phase") in ("gallery_risk", "gallery_input_unconfirmed"):
@@ -161,19 +162,22 @@ def at_condition_hub(run: Run, now: Any) -> Any:
         return Press("返回", Effect.BACK, then="approach")
     run.purse.monitor(facts)
     cards: tuple[ConditionCard, ...] = memo.surveyed or tuple(facts.get("cards") or ())
+    memo.stop_loss.check_return(cards)
     if rotation and facts.get("event_kind") == "condition":
         memo.board_visible = True
         cards = rotation.available(memo.event_identity, cards)
-        if memo.surveyed is None and not memo.hub_seen and not any(c.actionable for c in cards):
+        available = any(c.actionable and not memo.stop_loss.is_blocked(c.car) for c in cards)
+        if memo.surveyed is None and not memo.hub_seen and not available:
             return Go("condition_scan")
-    plan = plan_condition_round(cards, stop_loss=memo.stop_loss, speed_only_cars=memo.speed_only_cars)
+    plan = plan_condition_round(cards, stop_loss=memo.stop_loss)
     memo.before_cards, memo.plan = cards, plan
     if not rotation:
         memo.event_identity = facts.get("title")
-    if cards and plan.all_done:
-        if plan.pending_locked and all(c.locked for c in cards):
-            return Finish("closed", dict(reason="conditions_locked", pending_locked=plan.pending_locked))
-        return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
+    if plan.general_pending and memo.stop_loss.zero_reward_streak >= 2:
+        return Finish("goal", {"reason": "no_more_obtainable_rewards"})
+    if plan.all_done:
+        reason = "no_more_obtainable_rewards" if memo.stop_loss.blocked_cars else "conditions_completed"
+        return Finish("goal", dict(reason=reason, title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if not memo.event_identity or not cards:
         return Wait("condition_cards_unreadable")
@@ -225,16 +229,15 @@ def at_cups_hub(run: Run, now: Any) -> Any:
         return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
     tickets = facts.get("tickets")
     goals = tuple(facts.get("goals") or ())
-    pending = tuple(g.car for g in goals if g.pending and g.car not in memo.skipped_cars)
-    if goals and not any(g.pending for g in goals):
+    pending = tuple(g.car for g in goals if g.pending and not getattr(g, "locked", False)
+                    and g.car in facts.get("pending_cars", (g.car,)) and g.car not in memo.skipped_cars)
+    if goals and not pending:
         return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
     if type(tickets) is int and tickets < 1:
         if not pending or memo.target_grade != grade or not prepare_if_allowed(run, now, grade, grade):
             return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     if not goals:
         return Wait("cups_goals_unreadable")
-    if not pending:
-        return Fail(Fault.TRANSIENT, "uncertain_cards_seen")
     memo.event_identity = grade
     memo.grade, memo.before_goals, memo.pending_cars = grade, goals, pending
     memo.rotation_track, memo.ticket_cost = facts.get("rotation_track"), 1
@@ -258,10 +261,9 @@ def _choose_event(run: Run) -> Any:
     memo = run.memo
     if not memo.hub_seen:
         return Go("hub")
-    if isinstance(memo, CupsRound):
-        memo.selection = memo.port.choose(run, memo.grade or memo.target_grade or "D", memo.pending_cars)
-    else:
-        memo.selection = memo.port.choose(run, memo.plan or plan_condition_round(memo.before_cards))
+    args = ((memo.grade or memo.target_grade or "D", memo.pending_cars) if isinstance(memo, CupsRound)
+            else (memo.plan or plan_condition_round(memo.before_cards),))
+    memo.selection = memo.port.choose(run, *args)
     return _handle_picker_outcome(run, memo.selection)
 
 def _choose_hunt(run: Run) -> Any:
@@ -274,6 +276,8 @@ def _choose_hunt(run: Run) -> Any:
     memo.selection = memo.port.choose(run, memo.car_title)
     if state:
         state.after_pick(memo.selection)
+        if state.stopped:
+            return Finish(state.terminal, {"reason": state.stopped})
     return _handle_picker_outcome(run, memo.selection)
 
 def browse_details(picker, first):
@@ -326,7 +330,7 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
         extra = dict(picked.facts, reason=picked.reason or "no_car_with_fuel")
         if isinstance(run.memo, CupsRound) and run.memo.grade:
             extra.setdefault("grade", run.memo.grade)
-        return Finish("empty", extra)
+        return Finish("goal" if picked.reason == "no_eligible_car" else "empty", extra)
     if picked.reason in ("uncertain_cards_seen", "scan_not_at_end", "max_swipes_exceeded"):
         return Fail(Fault.TRANSIENT, picked.reason)
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
@@ -396,28 +400,27 @@ def _returned_condition(run: Run, now: Any) -> Any:
     if not record_ticket_return(run, now):
         return Wait("waiting_return_to_event")
     memo: ConditionRound = run.memo
-    if (not memo.adapted and now.page == "condition_event_hub"
-            and memo.before_cards and memo.selection is not None):
-        after_cards = tuple(now.facts.get("cards") or ())
-        if after_cards:
-            memo.adapted = True
-            car_title = (memo.selection.facts or {}).get("vehicle_title") or (
-                memo.selection.candidate.title if memo.selection.candidate else None
-            )
-            plan = memo.plan
-            target_ms = plan.target_clock_by_car.get(car_title) if (plan and car_title) else None
-            actual_ms = _parse_race_time_ms(memo.result.get("race_time"))
-            switched, stopped = record_condition_adaptation(
-                car_title, had_stunts=bool(plan and plan.stunt_targets),
-                actual_ms=actual_ms, target_ms=target_ms,
-                before_cards=memo.before_cards, after_cards=after_cards,
-                speed_only_cars=memo.speed_only_cars, stop_loss=memo.stop_loss,
-            )
-            if switched:
-                run.log("switch_car_to_speed_only", car=car_title)
-            if stopped:
-                run.log("car_timed_stop_loss", car=car_title, misses=memo.stop_loss.misses_of(car_title))
-    return returned(run, now)
+    decision = returned(run, now)
+    if isinstance(decision, Finish) and decision.result == "round":
+        selected = decision.facts.get("selection") or {}
+        car = selected.get("vehicle_title") or getattr(getattr(memo.selection, "candidate", None), "title", None)
+        after = now.facts.get("cards", ()) if now.page == "condition_event_hub" else ()
+        memo.stop_loss.observe_race(car, before_cards=memo.before_cards, after_cards=after,
+                                    reward_drop_seen=memo.result.get("reward_drop_seen", False))
+        run.log("condition_rewards", zero_reward_streak=memo.stop_loss.zero_reward_streak,
+                car=car, blocked=memo.stop_loss.is_blocked(car))
+    return decision
+
+
+def _award(run, now):
+    reward_page(run, now)
+    return Wait("revealing_rewards") if now.page == "reveal" else RESULTS["receipt"](run, now)
+
+
+def _award_transition(run, now):
+    reward_page(run, now)
+    return Go("settle")
+
 
 def _returned_hunt(run: Run, now: Any) -> Any:
     if not record_ticket_return(run, now):
@@ -438,9 +441,7 @@ def _returned_cups(run: Run, now: Any) -> Any:
         memo.result["cup_grade"] = memo.grade or now.facts.get("grade")
         after_goals = tuple(now.facts.get("goals") or ())
         if memo.before_goals and after_goals and memo.selection is not None:
-            played_car = (memo.selection.facts or {}).get("vehicle_title") or (
-                memo.selection.candidate.title if memo.selection.candidate else None
-            )
+            played_car = (memo.selection.facts or {}).get("vehicle_title") or getattr(memo.selection.candidate, "title", None)
             before_map = {g.car: g for g in memo.before_goals}
             after_map = {g.car: g for g in after_goals}
             if played_car and played_car in before_map and played_car in after_map:
@@ -470,19 +471,21 @@ def _build_daily_event_chart(
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
     detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
     hub_exits = {"hunt_scan", "launch", "refill_check"} if hunt else {"launch", "condition_scan"} if condition else set()
+    pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")
+    transitions = solo_transitions(hub_page, "daily_event_garage")
+    settle = ("solo_result", "rewards", "triple_offer", "offer", *pages)
     states = {s.name: s for s in (
-        gallery_approach(make_navigate_state(
+        gallery_approach(replace(make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
             extra_on=dict(_EVENT_RESULTS, daily_gallery=_at_gallery,
                           **{hub_page: go("hub"), "daily_event_garage": press("返回", Effect.BACK),
                              "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"reveal", "matching", "loading", "race"}),
             exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS, budget=Budget(150, inputs=20),
-        ), _TARGETS),
+        ), probe_pages=("daily_gallery", hub_page, *pages[2:]), next_probes=transitions), _TARGETS),
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
-        State(
-            "hub", frames=1, poll=.20, single_frame_transition=True,
+        State("hub", frames=1, poll=.20, single_frame_transition=True, probe_pages=pages, next_probes=transitions,
             on={hub_page: hub_handler, "daily_event_garage": _at_event_garage, "loot_garage": _at_event_garage,
                 "detail": detail, "menu": _at_hub_menu, "home": _at_hub_menu},
             exits=F({"choose", "approach"} | hub_exits), effects=F({Effect.OPEN, Effect.BACK}),
@@ -497,15 +500,13 @@ def _build_daily_event_chart(
               exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
         State("drive", run=_run_drive, exits=F({"settle", "reconcile"})),
         State(
-            "settle", on=dict(_EVENT_RESULTS, **BUSY, **{p: return_handler for p in _EVENT_ALL_MENUS}),
-            waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS, frames=1, poll=.20,
+            "settle", on=dict(_EVENT_RESULTS, reveal=_award, receipt=_award, **BUSY, **{p: return_handler for p in _EVENT_ALL_MENUS}),
+            exits=F({"reconcile"}), effects=SETTLE_EFFECTS, frames=1, poll=.20,
             single_frame_transition=True, budget=Budget(240, inputs=16), exhausted=Go("reconcile"),
-            probe_pages=("solo_result", "rewards", "triple_offer", "offer"),
-            next_probes={"solo_result": ("rewards", "triple_offer", "offer"),
-                         "rewards": ("triple_offer", "offer"), "triple_offer": (), "offer": ()},
+            probe_pages=settle, next_probes=transitions,
         ),
-        State("reconcile", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
-                    **{p: go("settle") for p in _EVENT_RESULTS}, **{p: return_handler for p in _EVENT_ALL_MENUS}),
+        State("reconcile", probe_pages=settle, on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=_award_transition,
+                    **{p: _award_transition if p == "receipt" else go("settle") for p in _EVENT_RESULTS}, **{p: return_handler for p in _EVENT_ALL_MENUS}),
               exits=F({"drive", "settle"}), budget=Budget(120), exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4),
     )}
     if hunt:
@@ -517,10 +518,8 @@ def _build_daily_event_chart(
 
 CONDITION_EVENT_CHART = _build_daily_event_chart("daily_condition", "condition_event_hub", at_condition_hub,
                                                  _returned_condition)
-HUNT_EVENT_CHART = _build_daily_event_chart("daily_hunt_native", "daily_hunt_hub", at_hunt_hub,
-                                            _returned_hunt)
-CUPS_EVENT_CHART = _build_daily_event_chart("daily_cups", "daily_cups_hub", at_cups_hub,
-                                            _returned_cups)
+HUNT_EVENT_CHART = _build_daily_event_chart("daily_hunt_native", "daily_hunt_hub", at_hunt_hub, _returned_hunt)
+CUPS_EVENT_CHART = _build_daily_event_chart("daily_cups", "daily_cups_hub", at_cups_hub, _returned_cups)
 
 def _make_ticket_engine(chart: Chart, gateway: Gateway, clock: Any, *, preview: bool, journal: Callable[..., Any]) -> Engine:
     from .mode_plugin import ActionIntent
@@ -539,16 +538,15 @@ class ConditionEventJob:
         self.name, self.port, self.preview = name, port, preview
         self.target_keyword, self.on_settled = target_keyword, on_settled
         self.stop_loss = stop_loss if stop_loss is not None else CarTimedStopLoss()
-        self.speed_only_cars = speed_only_cars if speed_only_cars is not None else set()
+        self.cooling = {}
         self.engine = _make_ticket_engine(CONDITION_EVENT_CHART, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
         rotation = getattr(self.port, "condition_rotation", None)
         for _ in range(16):
             memo = ConditionRound(self.port, preview=self.preview, on_settled=self.on_settled,
-                                  target_keyword=self.target_keyword, stop_loss=self.stop_loss,
-                                  speed_only_cars=self.speed_only_cars)
-            outcome = self.engine.run(self.name, memo)
+                                  target_keyword=self.target_keyword, stop_loss=self.stop_loss)
+            outcome = condition_pool_result(self.engine.run(self.name, memo), memo.event_identity, self.cooling)
             if not rotation or not rotation.advance(memo, outcome, self.engine.journal):
                 break
         return outcome

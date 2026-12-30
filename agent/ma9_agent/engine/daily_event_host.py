@@ -1,7 +1,6 @@
 """Navigate, choose, drive and reconcile ticketed hunts, condition events and cups."""
 from __future__ import annotations
 
-from . import event_runtime as events
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +13,7 @@ import numpy as np
 from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
+from . import event_runtime as events
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import CARD_WAIT, GallerySweep, gallery_blocked, gallery_failure
 from .gallery_preview import preview_from_trial
@@ -22,24 +22,26 @@ from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
-                         GarageScrollDriver, PickerResult, canonical_car_key, parse_car_slot_spec)
+                         GarageScrollDriver, PickerResult, PickerStatus, ScanSummary, canonical_car_key, parse_car_slot_spec)
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
-from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
+from .daily_condition_parser import CarTimedStopLoss, ConditionCarPolicy, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
 from .cups_rotation import ALL_CUP_GRADES, CupsRotation, cup_preview
 from .live_events import BEIJING, load_live_events, skip_closed
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
-from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms, browse_details
+from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, browse_details
 from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
+from .hunt_objectives import gallery_blueprint_maxed
 from .evidence import Control
 from .menu_evidence import button_risk, navigation_blocked
 from ..screen_probe import complete_card, fresh_read
 from .car_picker.scroll_driver import main_card_point, carousel_distance
-from .car_picker import PickerStatus, ScanSummary
+from .loot_cycle_bridge import solo_fuel_report
+from .loot_host import empty_pool_result
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
 from .mp_flow import Drive
@@ -54,8 +56,6 @@ _EVENT_GARAGE_PAGES = frozenset({"daily_event_garage", "loot_garage"})
 
 @dataclass(frozen=True)
 class TicketReconciliation:
-    """Auditable single-round ticket debit and non-decreasing wallet reconciliation record."""
-
     mode: str
     ok: bool
     reason: str
@@ -86,7 +86,6 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     b1, c1 = _wallet_pair(out_facts.get("after")) or (None, None)
     b_delta = (b1 - b0) if (b0 is not None and b1 is not None) else None
     c_delta = (c1 - c0) if (c0 is not None and c1 is not None) else None
-
     detail = out_facts.get("detail") if isinstance(out_facts.get("detail"), Mapping) else {}
     t0 = out_facts.get("tickets_before")
     if type(t0) is not int:
@@ -145,7 +144,6 @@ class DailyEventHost:
     max_race_s: float = 195.0
     on_progress: Callable[..., Any] | None = None
     stop_loss: CarTimedStopLoss = field(default_factory=CarTimedStopLoss)
-    speed_only_cars: set[str] = field(default_factory=set)
     skipped_cup_cars: set[str] = field(default_factory=set)
     completed_cup_grades: set[str] = field(default_factory=set)
     completed_condition_events: set[str] = field(default_factory=set)
@@ -172,6 +170,8 @@ class DailyEventHost:
                               if self.mode_key == "daily.cups" and self.cup_grade == "cups" else None)
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
+        if self.hunt_session:
+            self.hunt_session.efficiency.finite_only = self.options.get("hunt_stop_on_finite_done") is True
         if self.options.get("refill"):
             raise ValueError("state engine daily events never buy or refill tickets")
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
@@ -220,16 +220,13 @@ class DailyEventHost:
 
     @property
     def hunt_car(self) -> str | None:
-        if self.mode_key not in ("daily.hunt", "daily.hunt_native"):
-            return None
-        raw = self.options.get("hunt_car") or self.options.get("car")
+        hunt = self.mode_key in ("daily.hunt", "daily.hunt_native")
+        raw = hunt and (self.options.get("hunt_car") or self.options.get("car"))
         return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
     @property
     def condition_keyword(self) -> str | None:
-        if self.mode_key != "daily.condition":
-            return None
-        raw = self.options.get("event_keyword") or self.options.get("keyword")
+        raw = self.mode_key == "daily.condition" and (self.options.get("event_keyword") or self.options.get("keyword"))
         return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
@@ -257,6 +254,9 @@ class DailyEventHost:
         again = self._match_gallery_entry(fresh.obs)
         if again is None or not ctrl.same(again) or button_risk(fresh.obs, again.point, label=again.label):
             return False
+        if self.hunt_session and gallery_blueprint_maxed(fresh.obs):
+            self.hunt_session.stop("hunt_car_maxed")
+            return True
         ok = bool(self.host.tap(*again.point))
         self.host.gateway.foreign_input()
         if ok:
@@ -282,8 +282,8 @@ class DailyEventHost:
             choice = cup_preview(seen.obs.frame, self._ev_dir, self.cup_grade, self._inspected_tiles, allow, rows)
         else:
             kind = "condition" if self.mode_key == "daily.condition" else "hunt"
-            choice = next(screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
-                                                 allow_slots=allow, rows=rows), None)
+            tiles = screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles, allow_slots=allow, rows=rows)
+            choice = next((tile for tile in tiles if self._sweep.can_preview(tile[0])), None)
         return choice is not None and self._sweep.preview(self, seen, choice)
 
     def seek_gallery(self) -> bool:
@@ -303,11 +303,10 @@ class DailyEventHost:
                 return True
             self.last_error_facts = dict(phase="gallery_risk" if risky else "gallery_input_unconfirmed")
             return False
-        if self._preview_unvisited_tile(seen):
-            return True
-        if self.last_error_facts:
-            return False
-        if preview_from_trial(self, seen):
+        if self._preview_unvisited_tile(seen) or self.last_error_facts:
+            return not self.last_error_facts
+        if not self._sweep.preview_slots and preview_from_trial(self, seen):
+            self._sweep.preview_slots.append((None, "trial"))
             return True
         moved = self._sweep.scroll(self.host, seen, 520)
         if self._sweep.blocked:
@@ -327,8 +326,9 @@ class DailyEventHost:
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
-            has_general = bool(getattr(plan, "general_pending", False) or getattr(plan, "stunt_targets", ()))
-            policy = DailyEventCarPolicy(priority, slots, drained, allow_any_fallback=has_general)
+            blocked = frozenset(map(canonical_car_key, getattr(plan, "excluded_cars", ())))
+            policy = ConditionCarPolicy(priority, slots, drained, excluded=blocked,
+                                        allow_any_fallback=bool(getattr(plan, "general_pending", False)))
             return policy, CardReader(self._catalog_root, event_grid=True)
         if self.hunt_session and self.hunt_session.plan:
             hp = hunt_policy(self.hunt_session.plan, drained)
@@ -371,6 +371,7 @@ class DailyEventHost:
         self.host.observer.invalidate_cache()
         mode = self.options.get("car_browse_mode", "swipe")
         picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run)
+        picked = empty_pool_result(picked, policy, self._column_memory, key)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
@@ -423,15 +424,12 @@ class DailyEventHost:
 
     def drive(self, entered: Callable[[], None], *, joining: bool, **kwargs: Any) -> Drive:
         grade = kwargs.get("grade")
-        plan = kwargs.get("plan")
         car_title = kwargs.get("car_title") or self._last_car_facts.get("vehicle_title")
         rating = self._last_car_facts.get("score")
         doc, _source = (None, "joining") if joining else self._bind_loading_strategy(entered, grade=grade)
         payload = events.route_payload(self.host, events.daily(self), doc, car_title, rating)
         if variant := events.strategy(doc, payload):
             doc, _source = variant, "event_playbook"
-        elif doc is not None and self.mode_key == "daily.condition":
-            doc = adapt_condition_strategy(doc, plan)
         record_event_route(self.host.journal, doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
                              detect_minimap=(doc is None))
@@ -478,7 +476,7 @@ class DailyEventHost:
             self.skipped_cup_cars.add(title)
         self._fuel_skipped.clear()
         if self.hunt_session:
-            self.hunt_session.settled(self, out_facts, rec, _parse_race_time_ms(out_facts.get("race_time")))
+            self.hunt_session.settled(self, out_facts, rec)
         if callable(self.on_progress):
             self.on_progress(rec, out_facts)
         return rec
@@ -498,7 +496,7 @@ def build_bridged_daily_event_job(
         job = HuntEventJob(host.gateway, host.clock, port, target_car=port.hunt_car, **common)
     elif mode_key == "daily.condition":
         job = ConditionEventJob(host.gateway, host.clock, port, target_keyword=port.condition_keyword,
-                                stop_loss=port.stop_loss, speed_only_cars=port.speed_only_cars, **common)
+                                stop_loss=port.stop_loss, **common)
     else:
         raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
     meta = {"mode": mode_key, "reconciliations": port.reconciliations}
@@ -520,7 +518,7 @@ def run_android_daily_event_task(
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
     limit = 1 if ev_arg == "hunt_rank" else limit
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword", "car_order", "car_slot_spec") if opts.get(k)}
-    for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill"):
+    for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill", "hunt_stop_on_finite_done"):
         if live and opts.get(flag) is True:
             d_opts[flag] = True
     refiller = None
@@ -528,6 +526,7 @@ def run_android_daily_event_task(
         from ..event_refill import ticket_refill_for
         refiller = d_opts["ticket_refiller"] = ticket_refill_for(opts, task_id, ev, session.storage.data_root)
     if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
+        skipped.report.update(completed_runs=0, fuel_exhausted=False)
         return skipped
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
@@ -553,11 +552,12 @@ def run_android_daily_event_task(
         payload.update(summary.loot_meta.get(meta_key) or {})
     if refiller is not None:
         payload["ticket_refill"] = refiller.report()
+    payload.update(solo_fuel_report(summary, payload, limit, session.context, live))
     if summary.report.status == "stopped":
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
-    if clean and summary.starts_sent == summary.booked_rounds == 0 and term in ("empty", "closed", "goal"):
+    if clean and summary.starts_sent == played == 0 and term in ("empty", "closed", "goal"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
                    "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",
                    "hunt_stop_loss": "寻车已止损", "no_open_cups": "当前暂无开放的级别杯赛",

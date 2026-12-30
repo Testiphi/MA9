@@ -9,7 +9,6 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from ..screen_evidence import compact
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, dialog_conflict, event_menu_warning
 from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, Tracker, assess_risk
@@ -33,7 +32,7 @@ def _recover_progress(obs, card, layout, read_line):
     from .hunt_objectives_geometry import Panel, progress_tone
 
     if (card.done is not None or card.total is not None or card.locked or not callable(read_line)
-            or card.reward not in ("blueprint", "key") or card.kind in ("other", "unknown")):
+            or card.reward not in ("blueprint", "key")):
         return card
     x, y, w, h = card.box
     if x < layout.active_left or x+w > layout.active_right:
@@ -107,14 +106,9 @@ def _strip_sighting(seen, view):
 
 def _identity(card):
     """Coordinates move. Progress cannot change during a read-only scan."""
-    if (card.locked is True and card.kind == "car_timed" and card.car and card.target_ms
-            and card.reward in ("key", "unknown")):
-        # A gated prize scrolls its own label behind the edge of the card.
-        # The red lock, exact car and target must match. It is never a goal.
-        return ("locked", card.kind, card.car, card.target_ms)
-    label = compact(card.label) if card.kind in ("other", "unknown") else ""
-    return (card.reward, card.kind, card.car, card.target_ms, card.amount, card.total, card.locked,
-            card.done, card.met, label)
+    if card.locked and card.reward in ("key", "unknown"):
+        return ("locked", card.car)
+    return (card.reward, card.car, card.total, card.locked, card.done, card.tone)
 
 
 def _keys(cards):
@@ -166,7 +160,7 @@ def _overlap(before, after, direction, layout):
     matches = []
     for count in range(1, min(len(old), len(new))+1):
         prior, current = old[-count:], new[:count]
-        if _keys(prior) != _keys(current) or all(c.locked or c.kind == "unknown" for c in prior):
+        if _keys(prior) != _keys(current) or all(c.locked or c.reward == "unknown" for c in prior):
             continue
         motion = [b.cx-a.cx for a, b in zip(prior, current)]
         shift = sum(motion)/len(motion)
@@ -214,7 +208,7 @@ def _lane_fractions(*cards):
 
 
 def _wide_lane(seen, cards, l, r, direction):
-    anchor = next((c for c in cards[::-direction] if not c.locked and c.kind != "unknown"), None)
+    anchor = next((c for c in cards[::-direction] if not c.locked and c.reward != "unknown"), None)
     if anchor is None:
         return None
     ax, _, aw, _ = anchor.box

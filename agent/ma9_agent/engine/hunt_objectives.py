@@ -8,7 +8,7 @@ from .. import daily_event_screen as screen
 from ..screen_evidence import Evidence, compact, confidence
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
 from ..viewport import action_layout, capture_overlay
-from .daily_condition_parser import clock_to_ms, normalize_clock, parse_daily_counter, read_header_text
+from .daily_condition_parser import parse_daily_counter, read_header_text, required_car
 from .hunt_objectives_geometry import Panel, locate_panels, progress_tone
 
 
@@ -16,9 +16,9 @@ from .hunt_objectives_geometry import Panel, locate_panels, progress_tone
 class HuntObjective:
     """A finite blueprint/key count and the last run's repeatable pack badge are distinct."""
 
-    kind: str
+    kind: str = "general"
     car: str | None = None
-    target_ms: int | None = None
+    target_ms: int | None = None  # Legacy constructor only. Never read from the card.
     done: int | None = None
     total: int | None = None
     label: str = ""
@@ -28,6 +28,16 @@ class HuntObjective:
     locked: bool = False
     amount: int | None = None
     box: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+    tone: str | None = None
+
+    @property
+    def repeat(self):
+        return self.reward == "pack"
+
+    @property
+    def required_car(self):
+        return self.car
 
 
 @dataclass(frozen=True)
@@ -41,10 +51,6 @@ class HuntView:
 
 _PASS = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通行证")
 _EXCLUDE = re.compile(r"精选奖励|车辆选择|TOUCHDRIVE|补充票券|补满票券|补充活动票|购买票券|活动规则|排名奖励")
-_TIME = r"(?:\d{1,2}:[0-5]\d(?:\.\d{3})?秒?|[1-9]\d{1,2}秒)"
-_CAR_TIME = re.compile(rf"使用(.+?)打破({_TIME})[纪记]录")
-_TIME_PACK = re.compile(rf"打破比赛用时[纪记]录:?({_TIME})")
-_FINISH = re.compile(r"(?:使用(.+?))?(完成比赛|赢得比赛|完成整场比赛)")
 _COUNTER = re.compile(r"[:/√✓✔Vv]?[0-9]{1,3}/[0-9]{1,3}")
 
 
@@ -92,39 +98,9 @@ def read_hunt_title(frame, rows, vehicles, *, expected_title=None, read_part=Non
     return title
 
 
-def _milliseconds(text: str) -> int | None:
-    if text.endswith("秒") and text[:-1].isdigit():
-        return int(text[:-1]) * 1000
-    return clock_to_ms(normalize_clock(text))
-
-
-def _caption(label: str, vehicles) -> HuntObjective:
-    """A broken suffix, unknown car or incomplete clock cannot confer an objective."""
-    unknown = HuntObjective("unknown", label=label)
-    if not label or SPEND.search(label.upper()) or PRICE_OR_CONFIRMATION.search(label):
-        return unknown
-    if match := _CAR_TIME.fullmatch(label):
-        car = screen.identify(match[1], vehicles)
-        ms = _milliseconds(match[2])
-        if car and ms:
-            return HuntObjective("car_timed", car=car, target_ms=ms, label=label)
-        return unknown
-    if match := _TIME_PACK.fullmatch(label):
-        ms = _milliseconds(match[1])
-        return HuntObjective("timed", target_ms=ms, label=label) if ms else unknown
-    if match := _FINISH.fullmatch(label):
-        if not match[1]:
-            return HuntObjective("finish", label=label)
-        car = screen.identify(match[1], vehicles)
-        return HuntObjective("car_finish", car=car, label=label) if car else unknown
-    for kind, pattern in (
-        ("spin", r"(?:累计)?(?:旋转360(?:度|°)|水平螺旋):?([1-9]\d{0,2})次?"),
-        ("drift", r"(?:累计)?漂移(?:米数|距离)?:?([1-9]\d{0,4})米?"),
-        ("other", r"(?:累计)?(?:氮气爆发|完美氮气|撞击|桶滚|腾空时间):?([1-9]\d{0,4})(?:次|秒)?"),
-    ):
-        if match := re.fullmatch(pattern, label):
-            return HuntObjective(kind, amount=int(match[1]), label=label)
-    return unknown
+def _caption(label, vehicles):
+    car = required_car(label, vehicles)
+    return HuntObjective("car" if car else "general", car=car, label=label)
 
 
 def _caption_text(rows, rect):
@@ -159,13 +135,13 @@ def _description(frame, rows, panel, vehicles, read_part):
         return _caption(text, vehicles)
 
     current = parse(rows)
-    if (current.kind != "unknown" or not read_part
+    if (current.label and ("使用" not in current.label or current.car) or not read_part
             or SPEND.search(current.label.upper()) or PRICE_OR_CONFIRMATION.search(current.label)):
         return current
     # The fast hunt ROI ends partway through some two-line captions. Re-read
     # only this card, never inherit a suffix from a neighbour.
     local = parse(_read(frame, rect, read_part))
-    return local if local.kind != "unknown" else current
+    return local if local.car else current
 
 
 def _reward(frame, rows, panel, read_part):
@@ -315,17 +291,20 @@ def _completed_print(frame, rows, panel, tone):
 def _objective(frame, rows, vehicles, panel: Panel, read_line, read_part):
     condition = _description(frame, rows, panel, vehicles, read_part)
     tone = progress_tone(frame, panel)
+    condition = replace(condition, tone=tone)
     reward = _reward(frame, rows, panel, read_part)
     done = total = met = None
     if (tone in ("complete", "green") and reward in ("unknown", "blueprint")
-            and condition.kind not in ("unknown", "other")
             and (count := _completed_print(frame, rows, panel, tone))):
         return replace(condition, reward="blueprint", done=count, total=count, met=True, cx=panel.cx,
                        locked=False, box=(panel.left, panel.top, panel.width, panel.height))
-    if reward == "pack":
-        if tone in ("green", "blue") and condition.kind not in ("unknown", "other"):
+    if reward == "key" and tone == "complete":
+        done = total = 1
+        met = True
+    elif reward == "pack":
+        if tone in ("green", "blue"):
             met = tone == "green"
-    elif reward in ("blueprint", "key") and condition.kind not in ("unknown", "other"):
+    elif reward in ("blueprint", "key"):
         pair = _counter(frame, rows, panel, tone, read_line, read_part)
         if pair:
             done, total = pair
@@ -355,3 +334,54 @@ def read_hunt_objectives(frame, rows, vehicles, *, expected_title=None, read_lin
     clean = auto_claim_footnote_rows(list(rows), frame)
     locked = bool(_PASS.search("".join(screen.compact(str(r.get("text", ""))) for r in clean)))
     return HuntView(title, cards, left, right, locked)
+
+
+def visible_badges(obs, vehicles):
+    """Partial hub reads cannot establish that all finite rewards have been taken."""
+    view = read_hunt_objectives(obs.frame, obs.rows, vehicles)
+    if view:
+        badges = {i: c.locked or not c.repeat and c.done is not None and c.done == c.total
+                  for i, c in enumerate(view.cards)}
+        return badges, any(c.reward == "key" and not c.locked and c.met for c in view.cards)
+    return {i: False for i, w in enumerate(obs.evidence.words)
+            if re.fullmatch(screen.HUNT_PREFIX + r"包[+十]?", w.text)}, False
+
+
+def gallery_blueprint_maxed(obs):
+    """Called only after two matching hunt titles. Bind the green check to the featured blueprint."""
+    import cv2
+    import numpy as np
+    h, w = obs.frame.shape[:2]
+    words = [t for t in obs.evidence.words if t.score >= .75 and t.x > .60*w and t.y < .65*h]
+    headers = [t for t in words if t.text == "精选奖励"]
+    prints = [t for t in words if t.text == "图纸" and any(a.y < t.y for a in headers)]
+    if len(prints) != 1:
+        return False
+    p = prints[0]
+    crop = obs.frame[round(p.y-.04*h):round(p.y+.22*h), max(0, round(p.x-.11*h)):round(p.x+.11*h)]
+    if not crop.size:
+        return False
+    green = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (35, 90, 130), (90, 255, 255))
+    for contour in cv2.findContours(green, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, width, height = cv2.boundingRect(contour)
+        if not (.015*h < width < .09*h and .45*width < height < 1.2*width):
+            continue
+        ink = green[y:y+height, x:x+width]
+        if ink.mean() > 145:
+            ink = cv2.inRange(crop[y:y+height, x:x+width], (190, 190, 190), (255, 255, 255))
+        if .88 < width/height < 1.14:
+            # Remove the circular progress rim; only strokes inside it can form a check.
+            yy, xx = np.ogrid[:height, :width]
+            ink = ink * ((xx/width-.5)**2 + (yy/height-.5)**2 < .40**2)
+        rows, cols = ink.nonzero()
+        if len(rows) < .07*width*height:
+            continue
+        cols = cols-cols.min()
+        width, height = cols.max()+1, rows.max()-rows.min()+1
+        if width < .015*h or height < .012*h:
+            continue
+        left, mid, right = (rows[(cols >= a*width) & (cols < b*width)]
+                            for a, b in ((.04, .23), (.27, .47), (.7, .94)))
+        if all(len(part) for part in (left, mid, right)) and mid.mean() > left.mean()+.08*height > right.mean()+.16*height:
+            return True
+    return False

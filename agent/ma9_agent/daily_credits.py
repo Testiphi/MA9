@@ -169,20 +169,37 @@ class DailyCredits(DailyEvents):
         self.await_list(balance, 1.15)
 
     def select_leader(self):
-        previous = None
-        for _ in range(8):
+        from .engine.loot_host import advance_credit_roster
+
+        previous = cursor = None
+        shifted = misses = 0
+        for _ in range(48):
             self.read(.37)
             self.safe()
             require(self.car_list() and read_balances(self.frame, self.rows) == self.base.balance,
                     "选车页面或余额有变化")
             leader = credits.highest_owned(self.frame, self.rows, self.vehicles,
-                                           lambda roi: self.reader.read(self.ctx, self.frame, roi))
+                                           lambda roi: self.reader.read(self.ctx, self.frame, roi),
+                                           self.base.goals, cursor=cursor, shifted=shifted)
             if not leader:
+                misses += 1
+                if misses >= 8:
+                    break
                 previous = None
                 continue
             x, y = leader.point
             if previous and previous[0] == leader and stable_control(
                     (previous[1], self.frame), (y-77, x-125, 368, 155)):
+                if isinstance(leader, credits.EmptyRoster):
+                    if leader.done:
+                        return leader
+                    delta = advance_credit_roster(self, self.base.balance, read_balances)
+                    if not delta:
+                        return leader
+                    misses = 0
+                    shifted += delta
+                    cursor, previous = leader, None
+                    continue
                 self.leader = leader
                 self.record("credits_leader", **asdict(leader))
                 if self.args.evidence:
@@ -191,7 +208,7 @@ class DailyCredits(DailyEvents):
                 self.read(2.3)
                 self._await_score_label(leader.name)
                 require(self.verify_car(leader.name) and self.ready.rating == leader.rating,
-                        "首车的列表与详情性能分不一致")
+                        "所选车辆的列表与详情性能分不一致")
                 return
             previous = leader, snapshot_canvas(self.frame)
         raise RuntimeError("最高性能分车辆、车序或余油未核实，不降档")
@@ -259,7 +276,16 @@ class DailyCredits(DailyEvents):
             return True
         self.open_garage(self.base)
         self.change_sort(self.base.balance, credits.HIGHEST_OWNED)
-        self.select_leader()
+        empty = self.select_leader()
+        if isinstance(empty, credits.EmptyRoster):
+            from .engine.car_picker.column_memory import _MINUTES
+
+            self.restore_list(self.base.balance)
+            self.back_to_hub(self.base.balance)
+            self.skip_reason = "no_fuel"
+            self.next_fuel_ready_at = int(time.time()) + 60 * _MINUTES.get(empty.grade, 15)
+            self.record("credits_skip", day=self.day, reason=self.skip_reason, threshold=empty.threshold)
+            return True
         if not self.racing:
             self.back_to_hub(self.base.balance)
             self.record("credits_preview", **asdict(self.ready))
@@ -284,6 +310,7 @@ class DailyCredits(DailyEvents):
                 and not getattr(self.ctx, "event_start_attempted", False) and self.empty_record and not self.best_time
                 and self.ready and self.base and self.leader and self.base == self.original_hub
                 and self.ready.car == self.leader.name and self.ready.rating == self.leader.rating
+                and self.ready.rating >= (self.leader.threshold or self.base.goals[0].rating)
                 and self.ready.fuel > 0 and self.base.title == self.event, "金币赛发车核验未通过")
         self.check()
         from .engine.ledger import StartLedger
@@ -379,13 +406,17 @@ def _write_report(run, status):
     sent = bool(run.start_entry and run.start_entry.facts.get("delivered"))
     report = dict(session=run.session, event="credits", mode=run.args.mode, status=status,
                   starts_sent=int(sent), suspected_start=bool(run.start_entry and not sent),
-                  rounds_settled=len(run.receipts),
+                  rounds_settled=len(run.receipts), completed_runs=len(run.receipts),
+                  fuel_exhausted=status == "skipped" and run.skip_reason == "no_fuel",
                   race_in_flight=bool(run.ledger and run.ledger.in_flight),
                   ticket_reconciliations=receipt.get("ticket_reconciliations", []),
                   coins_earned=receipt.get("coins", 0), coins_known=not run.start_entry or run.result_verified,
                   unknown_coin_rounds=int(bool(run.start_entry) and not run.result_verified))
     if run.skip_reason:
-        report["reason"] = run.skip_reason
+        report["reason"] = report["skip_reason"] = run.skip_reason
+    if report["fuel_exhausted"]:
+        report.update(status_code="selection_failed:no_playable_car_found",
+                      next_fuel_ready_at=run.next_fuel_ready_at)
     (run.log / "report.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
     run.record("credits_report", report=report)
 
@@ -411,7 +442,8 @@ def run_android_daily_credits(context, bundle_root, log_dir, options=None) -> tu
             require(not run.ledger.in_flight, "有未核账的发车，禁止重复参加")
         require(run.play(), "金币赛未完成")
         if run.skip_reason:
-            message = "活动票不足，跳过金币赛" if run.skip_reason == "no_tickets" else DONE
+            message = {"no_tickets": "活动票不足，跳过金币赛",
+                       "no_fuel": "当前奖励档车辆油量不足，回油后再参加金币赛"}.get(run.skip_reason, DONE)
             _write_report(run, "skipped")
             return True, message
         message = "每日金币赛预演完成"

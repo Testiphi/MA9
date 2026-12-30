@@ -1,18 +1,4 @@
-"""Pure declarative dual-condition card parser & adaptation policy for ``engine/``.
-
-Implements the PS Dragon dual-condition card rules (from ``1583cd8``) inside
-``agent/ma9_agent/engine/`` with zero ``maa`` imports and zero dependencies on
-legacy ``daily_*.py`` runners:
-1. Visual-row left-to-right clustering (``sort_ocr_lines``) and extended ``x=980``
-   header reading (``read_header_text``) so long titles like
-   ``LEGO TECHNIC BUGATTI CHIRON PUR SPORT: 试驾赛事 / 惊艳亮相`` never clip or invert.
-2. Repeat-arrow prefix normalization (``2``/``3``/``5``/``6``) gated on zero spend
-   words and verified ``blue``/``red`` pill chroma (``parse_daily_counter``).
-3. Widened multi-line caption parsing (``y in [495+dy, 618+dy]``) separating
-   ``car_timed``, ``car_finish``, ``timed``, ``shockwave``, ``spin``, ``drift``,
-   ``perfect``, and ``finish`` cards with physical locked-pill state.
-4. Post-race adaptation: ``apply_perfect_nitro_policy`` and ``CarTimedStopLoss``.
-"""
+"""Read reward counters and optional vehicle bindings without interpreting driving instructions."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -27,6 +13,7 @@ from ..race_strategy_schema import validate_track_strategy_v2
 from ..n74_cards import badge, condition_count
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import layout_of_frame
+from .car_picker.policy import DailyEventCarPolicy, canonical_car_key
 
 _REPEAT_ARROW_PREFIXES = ("2", "3", "5", "6")
 _OCR_BRAND_FIXES: tuple[tuple[str, str], ...] = (
@@ -39,12 +26,12 @@ _OCR_BRAND_FIXES: tuple[tuple[str, str], ...] = (
     ("nindfarina", "ninofarina"),
     ("gtr50byitaldesign", "gtr50italdesign"),
 )
-_STUNT_KINDS = frozenset({"shockwave", "spin", "drift", "perfect"})
 
 
 def condition_header(text: str) -> str:
     """Drop a neighbouring refill timer label, never the event suffix."""
     raw = re.sub(r"^补充[:：]?", "", screen.compact(text or ""))
+    raw = re.sub(r"\d+/\d+天$", "", raw)
     from .live_events import DEFAULT_LIVE_EVENTS
     for ev in DEFAULT_LIVE_EVENTS.active_events():
         if ev.prefix and ev.suffix and ev.identity.endswith(":" + ev.suffix):
@@ -79,10 +66,6 @@ class ConditionCard:
     def actionable(self) -> bool:
         return self.pending and not self.locked
 
-    @property
-    def target_ms(self) -> int | None:
-        return clock_to_ms(self.clock)
-
 
 @dataclass(frozen=True)
 class ConditionPlan:
@@ -96,6 +79,7 @@ class ConditionPlan:
     pending_locked: int
     target_clock_by_car: Mapping[str, int]
     general_pending: bool = False
+    excluded_cars: frozenset[str] = frozenset()
 
 
 def sort_ocr_lines(
@@ -234,16 +218,6 @@ def is_excluded_condition_title(title: str, desc: str = "") -> bool:
     return t.endswith("巅峰赛") or any(s in d for s in (*screen.HUNT_TITLES, "寻车竞赛", "专属排名赛事"))
 
 
-def normalize_clock(raw_clock: str) -> str | None:
-    c = raw_clock.strip().removesuffix("秒")
-    if re.fullmatch(r"[1-5]\d", c):
-        return f"00:{c}"
-    if re.fullmatch(r"\d{1,2}:[0-5]\d(?:\.\d{3})?", c):
-        mins, rest = c.split(":", 1)
-        return f"{int(mins):02d}:{rest}"
-    return None
-
-
 def clock_to_ms(clock_str: str | None) -> int | None:
     if not clock_str:
         return None
@@ -261,40 +235,10 @@ def parse_race_time_ms(raw: Any) -> int | None:
     return clock_to_ms(text)
 
 
-def _classify_caption(
-    caption: str,
-    veh_tuple: tuple[Mapping[str, Any], ...],
-) -> tuple[str, str, str | None, str | None] | None:
-    """Return ``(label, kind, car, clock)`` or ``None`` for clipped/unparseable captions."""
-    m_car_time = re.fullmatch(r"使用(.+?)打破(\d{1,2}:[0-5]\d(?:\.\d{3})?|[1-5]\d)秒?纪录", caption)
-    if m_car_time:
-        car = identify_condition_car(m_car_time.group(1), veh_tuple)
-        clock = normalize_clock(m_car_time.group(2))
-        return (f"使用{car}打破{clock}纪录", "car_timed", car, clock) if (car and clock) else None
-    m_car_fin = re.fullmatch(r"使用(.+?)(完成比赛|赢得比赛)", caption)
-    if m_car_fin:
-        car = identify_condition_car(m_car_fin.group(1), veh_tuple)
-        return (f"使用{car}{m_car_fin.group(2)}", "car_finish", car, None) if car else None
-    if "使用" in caption or ("打破" in caption and not caption.startswith("打破比赛用时纪录")):
-        return None
-    if "用时" in caption or "纪录" in caption:
-        m_gen = re.fullmatch(r"打破比赛用时纪录[:：]?(\d{1,2}:[0-5]\d(?:\.\d{3})?|[1-5]\d)秒?", caption)
-        clock = normalize_clock(m_gen.group(1)) if m_gen else None
-        return (f"打破比赛用时纪录:{clock}", "timed", None, clock) if clock else None
-    norm_label = caption.replace("：", ":")
-    if "氮气爆发" in norm_label:
-        kind = "shockwave"
-    elif re.search(r"360|水平螺旋", norm_label):
-        kind = "spin"
-    elif "漂移" in norm_label:
-        kind = "drift"
-    elif "完美氮气" in norm_label:
-        kind = "perfect"
-    elif norm_label in ("完成比赛", "赢得比赛"):
-        kind = "finish"
-    else:
-        kind = "other"
-    return norm_label, kind, None, None
+def required_car(caption, vehicles):
+    """Only 使用 followed by a catalog name can constrain the garage."""
+    match = re.search(r"使用([^\u3400-\u9fff]+)", screen.compact(caption))
+    return identify_condition_car(match[1].strip(":：,，"), vehicles) if match else None
 
 
 def parse_daily_condition_cards(
@@ -331,7 +275,7 @@ def parse_daily_condition_cards(
         else:
             merged_pills.append((cx, txt, cy))
 
-    cards: dict[str, ConditionCard] = {}
+    cards = []
     for mid, raw_counter, counter_y in merged_pills:
         if not (135 <= mid <= canvas_w - 45):
             continue
@@ -343,19 +287,12 @@ def parse_daily_condition_cards(
         half = min(166, round(148 * layout.canvas_height / 720))
         words = screen.region(row_list, (max(18, mid - half), max(495 + dy, round(counter_y+15)),
                                          min(canvas_w - 4, mid + half), 618 + dy), 0.55)
-        if not words:
-            continue
-        caption = "".join(t for _, _, t in sort_ocr_lines(words))
-        if not caption or caption.endswith(":"):
-            continue
-        classified = _classify_caption(caption, veh_tuple)
-        if classified is None:
-            continue
-        label, kind, car, clock = classified
-        pill_color = badge(frame, round(mid), counter_y=counter_y) if frame is not None else None
-        locked = bool(frame is not None and pair[0] == 0 and pill_color != "blue")
-        cards[label] = ConditionCard(label, pair[0], pair[1], kind, locked, car, clock, mid, counter_y, pill_color)
-    return tuple(cards.values())
+        car = required_car("".join(t for _, _, t in sort_ocr_lines(words)), veh_tuple)
+        color = badge(frame, round(mid), counter_y=counter_y) if frame is not None else None
+        label = f"{car or 'general'}:{pair[1]}:{round(mid)}"
+        cards.append(ConditionCard(label, *pair, "car" if car else "general", color == "red", car,
+                                   cx=mid, cy=counter_y, pill_color=color))
+    return tuple(cards)
 
 
 def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) -> list[int]:
@@ -377,7 +314,7 @@ def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) ->
 
 
 def adapt_condition_strategy(doc: Mapping[str, Any] | None, plan: ConditionPlan | None) -> Any:
-    """Adapt a track strategy purely inside ``engine/`` for condition stunts & speed targets."""
+    """Compatibility for explicit legacy requests only. The event host never adapts a route."""
     if not doc or plan is None or not plan.stunt_targets:
         return doc
     targets = set(plan.stunt_targets)
@@ -425,140 +362,67 @@ def apply_perfect_nitro_policy(variant: dict[str, Any], targets: Iterable[str]) 
 
 
 class CarTimedStopLoss:
-    """Track consecutive pure-speed misses on unlocked ``car_timed`` goals per car."""
+    """One event's verified counter changes and receipt streak, independent of driving style."""
 
     def __init__(self, max_misses: int = 2) -> None:
         if type(max_misses) is not int or max_misses < 1:
             raise ValueError("max_misses must be a positive integer")
-        self.max_misses = max_misses
+        self.max_misses = min(2, max_misses)
         self._misses: dict[str, int] = {}
         self.blocked_cars: set[str] = set()
+        self.zero_reward_streak = 0
+        self.deferred = None
 
-    def reset(self) -> None:
-        self._misses.clear()
-        self.blocked_cars.clear()
+    def check_return(self, cards):
+        if self.deferred and cards:
+            car, before = self.deferred
+            self.observe_race(car, before_cards=before, after_cards=cards)
 
-    def is_blocked(self, car: str | None) -> bool:
-        return bool(car and car in self.blocked_cars)
+    def is_blocked(self, car):
+        return car in self.blocked_cars
 
-    def misses_of(self, car: str | None) -> int:
-        return self._misses.get(car, 0) if car else 0
+    def misses_of(self, car):
+        return self._misses.get(car, 0)
 
-    def observe_race(
-        self,
-        car: str | None,
-        *,
-        pure_speed: bool,
-        before_cards: Iterable[ConditionCard],
-        after_cards: Iterable[ConditionCard],
-    ) -> bool:
-        """Record one settled race. Returns True when ``car`` newly triggers stop-loss."""
-        if not car or not pure_speed:
+    def observe_race(self, car, *, before_cards, after_cards, reward_drop_seen=False):
+        def counters(cards):
+            return sorted((c.car or "", c.total, c.done) for c in cards if not c.locked)
+
+        self.deferred = None
+        if not after_cards and not reward_drop_seen:
+            # A booked race can return via the gallery. Compare only when this event opens again.
+            self.deferred = car, before_cards
             return False
-        before_map = {c.label: c for c in before_cards}
-        after_map = {c.label: c for c in after_cards}
-        pending_own = [
-            c for c in before_map.values()
-            if c.actionable and c.kind == "car_timed" and c.car == car
-        ]
-        if not pending_own:
+        before, after = counters(before_cards), counters(after_cards)
+        comparable = before and [c[:2] for c in before] == [c[:2] for c in after]
+        if reward_drop_seen or not comparable or any(b < a for a, b in zip(before, after)):
+            self.zero_reward_streak = 0
+            self._misses.pop(car, None)
             return False
-        advanced_own = any(
-            (after_map.get(c.label) is not None and after_map[c.label].done > c.done)
-            for c in pending_own
-        )
-        if advanced_own:
-            self._misses[car] = 0
+        gained = {a[0] for a, b in zip(before, after) if b > a}
+        self.zero_reward_streak = 0 if gained else self.zero_reward_streak + 1
+        if not car or car in gained or not any(c == car and d < t for c, t, d in before):
+            self._misses.pop(car, None)
             return False
-        count = self._misses.get(car, 0) + 1
-        self._misses[car] = count
-        if count >= self.max_misses and car not in self.blocked_cars:
+        self._misses[car] = self.misses_of(car) + 1
+        if self._misses[car] >= self.max_misses and not self.is_blocked(car):
             self.blocked_cars.add(car)
             return True
         return False
 
 
-def plan_condition_round(
-    cards: Iterable[ConditionCard],
-    *,
-    stop_loss: CarTimedStopLoss | None = None,
-    speed_only_cars: Iterable[str] = (),
-) -> ConditionPlan:
-    """Derive priority cars, stunt targets, and speed-preservation mode from visible cards."""
-    card_list = tuple(cards)
-    speed_only = set(speed_only_cars)
-    pending_unlocked = [c for c in card_list if c.actionable]
-    pending_locked = [c for c in card_list if c.pending and c.locked]
-    priority_cars: list[str] = []
-    target_clock_by_car: dict[str, int] = {}
-    for c in pending_unlocked:
-        if c.car and (stop_loss is None or not stop_loss.is_blocked(c.car)):
-            if c.car not in priority_cars:
-                priority_cars.append(c.car)
-            if c.kind == "car_timed" and c.target_ms is not None:
-                prev = target_clock_by_car.get(c.car)
-                target_clock_by_car[c.car] = min(prev, c.target_ms) if prev is not None else c.target_ms
-    active_car = priority_cars[0] if priority_cars else None
-    raw_stunts = {c.kind for c in pending_unlocked if c.kind in _STUNT_KINDS}
-    stunts = frozenset() if (active_car and active_car in speed_only) else frozenset(raw_stunts)
-    preserve_speed = bool(
-        (active_car and active_car in target_clock_by_car)
-        or any(c.kind == "timed" for c in pending_unlocked)
-    )
-    all_done = bool(card_list) and not pending_unlocked
-    return ConditionPlan(
-        all_done=all_done,
-        priority_cars=tuple(priority_cars),
-        stunt_targets=stunts,
-        preserve_speed=preserve_speed,
-        pending_unlocked=len(pending_unlocked),
-        pending_locked=len(pending_locked),
-        target_clock_by_car=target_clock_by_car,
-        general_pending=any(not card.car for card in pending_unlocked),
-    )
+def plan_condition_round(cards, *, stop_loss=None, speed_only_cars=()) -> ConditionPlan:
+    cards = tuple(cards)
+    active = [c for c in cards if c.actionable and not (stop_loss and stop_loss.is_blocked(c.car))]
+    priority = tuple(dict.fromkeys(c.car for c in active if c.car))
+    return ConditionPlan(bool(cards) and not active, priority, frozenset(), False, len(active),
+                         sum(c.pending and c.locked for c in cards), {}, any(not c.car for c in active),
+                         frozenset(stop_loss.blocked_cars) if stop_loss else frozenset())
 
 
-def record_condition_adaptation(
-    car: str | None,
-    *,
-    had_stunts: bool,
-    actual_ms: int | None,
-    target_ms: int | None,
-    before_cards: Iterable[ConditionCard],
-    after_cards: Iterable[ConditionCard],
-    speed_only_cars: set[str],
-    stop_loss: CarTimedStopLoss,
-) -> tuple[bool, bool]:
-    """Update ``speed_only_cars`` & ``stop_loss`` after a settled race. Returns ``(switched_speed, stopped_loss)``."""
-    if not car:
-        return False, False
-    switched = False
-    if had_stunts and target_ms is not None and actual_ms is not None and actual_ms > target_ms:
-        if car not in speed_only_cars:
-            speed_only_cars.add(car)
-            switched = True
-    stopped = stop_loss.observe_race(
-        car,
-        pure_speed=not had_stunts,
-        before_cards=before_cards,
-        after_cards=after_cards,
-    )
-    return switched, stopped
+@dataclass(frozen=True)
+class ConditionCarPolicy(DailyEventCarPolicy):
+    excluded: frozenset[str] = frozenset()
 
-
-__all__ = [
-    "CarTimedStopLoss",
-    "ConditionCard",
-    "ConditionPlan",
-    "apply_perfect_nitro_policy",
-    "clock_to_ms",
-    "identify_condition_car",
-    "is_excluded_condition_title",
-    "normalize_clock",
-    "parse_daily_condition_cards",
-    "parse_daily_counter",
-    "plan_condition_round",
-    "read_header_text",
-    "record_condition_adaptation",
-    "sort_ocr_lines",
-]
+    def is_eligible(self, candidate):
+        return super().is_eligible(candidate) and canonical_car_key(candidate.title) not in self.excluded

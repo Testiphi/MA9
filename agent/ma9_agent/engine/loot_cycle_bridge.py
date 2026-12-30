@@ -5,6 +5,7 @@ without importing ``maa``, ``android_host``, ``basic_cycle``, or ``daily_loot``.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import time
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -12,6 +13,56 @@ from uuid import uuid4
 from .cycle_bridge import _cancel_expired_cycle_reservation
 from .ledger import StartWithheld
 from .recovery import Fault, FaultError
+
+
+_FUEL_REASONS = ("no_car_with_fuel", "no_fuel", "fuel_exhausted", "no_playable_car_found")
+
+
+def condition_pool_result(outcome, identity, cooling):
+    """Keep per-event evidence when the rotation replaces individual reasons with counts."""
+    if outcome.kind != "finished":
+        return outcome
+    facts = outcome.facts
+    if identity and outcome.result in ("goal", "closed", "round"):
+        cooling.pop(identity, None)
+    if outcome.result != "empty":
+        return outcome
+    if facts.get("reason") in _FUEL_REASONS:
+        cooling[identity] = facts.get("next_fuel_ready_at") or int(time.time()) + 300
+    if facts.get("exhausted_events") and not facts.get("reason"):
+        if not cooling:
+            return replace(outcome, facts=dict(facts, reason="no_eligible_car"))
+        facts = dict(facts, reason="no_car_with_fuel", next_fuel_ready_at=min(cooling.values()))
+        return replace(outcome, facts=facts)
+    return outcome
+
+
+def solo_fuel_report(summary, payload, limit, context, live):
+    """Only a clean, unfinished race request with an empty eligible pool can resume."""
+    from .car_picker.column_memory import _MINUTES
+
+    played = int(payload["rounds_settled"])
+    result = dict(completed_runs=played, fuel_exhausted=False)
+    facts = payload["facts"] or {}
+    reason = facts.get("reason")
+    implicit = reason in (None, "", "empty") and (
+        summary.status_code == "selection_failed:no_playable_car_found"
+        or played > 0 and summary.status_code in ("completed", "finished"))
+    if (not live or summary.report.status != "finished" or payload["race_in_flight"]
+            or summary.starts_sent > played or summary.terminal != "empty"
+            or limit not in (None, -1) and played >= limit
+            or reason not in _FUEL_REASONS and not implicit):
+        return result
+
+    now = int(time.time())
+    grade = facts.get("grade") or facts.get("tier") or payload.get("event")
+    for ready in (getattr(summary, "next_fuel_ready_at", None), facts.get("next_fuel_ready_at"),
+                  payload.get("next_fuel_ready_at"), getattr(context, "next_fuel_ready_at", None)):
+        if type(ready) in (int, float) and now + 1 <= ready < float("inf"):
+            break
+    else:
+        ready = now + 60 * _MINUTES.get(grade, 5)
+    return dict(result, fuel_exhausted=True, next_fuel_ready_at=int(ready))
 
 
 def _pair_list(raw: Any) -> list[int] | None:
@@ -258,6 +309,7 @@ def format_android_loot_result(
         "limit_reason": limit_reason,
         "last_route": dict(meta.get("last_route") or {}),
     }
+    payload.update(solo_fuel_report(summary, payload, rounds, getattr(session, "context", None), live))
     if not live:
         payload["loot_selection"] = _loot_selection_receipt(facts)
 
