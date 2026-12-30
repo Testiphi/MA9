@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
-from .screen_evidence import center, compact, confidence, merged
+from .screen_evidence import Evidence, center, compact, confidence, merged, only
 from .viewport import infer_row_bounds, layout_of_frame, try_to_height_720p
 
 
@@ -20,6 +21,34 @@ CRITICAL = re.compile(
     r"连接超时|连接失败|连接错误|连线(?:失败|中断|错误|超时)|重新连接|网络错误|服务器错误|断线|掉线|重连|"
     r"DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST|CONNECTIONERROR|RECONNECT"
 )
+
+SYSTEM_SHADE_PAUSE_PROMPT = "检测到系统通知栏或控制中心遮罩，为防误触系统设置已安全暂停，请收起通知栏后点击继续"
+CHANNEL_CONSENT_PAUSE_PROMPT = "检测到渠道登录或协议确认页，请手动确认后点击继续"
+_SHADE_CONTROLS = ("WLAN", "蓝牙", "飞行模式", "自动旋转|方向锁定", "位置信息|定位服务",
+                   "移动数据", "手电筒", "免打扰", "个人热点", "护眼模式")
+_CHANNEL = re.compile("渠道|第三方|SDK|灵犀互娱|九游|华为|小米|OPPO|VIVO|应用宝|微信|QQ|游戏中心|[账帐][号户]")
+
+
+def _overlay_text(source):
+    """Join OCR wraps, including unlocated text. Never filter the purchase evidence."""
+    source = getattr(source, "all_text", source)
+    if not isinstance(source, str):
+        rows = (source,) if isinstance(source, Mapping) else source or ()
+        source = "".join(compact(r.get("text") if isinstance(r, Mapping) else getattr(r, "text", r)) for r in rows)
+    return compact(source).upper().replace("M9", "")
+
+
+def detect_system_shade_overlay(texts_or_evidence) -> bool:
+    text = _overlay_text(texts_or_evidence)
+    return sum(bool(re.search(control, text)) for control in _SHADE_CONTROLS) >= 2
+
+
+def detect_channel_or_consent_gate(texts_or_evidence) -> bool:
+    text = _overlay_text(texts_or_evidence)
+    return bool((re.search("用户协议|隐私政策|个人信息保护", text) and re.search("同意|勾选", text))
+                or (_CHANNEL.search(text) and re.search("登[录陆](?!奖励|天数)|授权|重登|进入游戏", text)
+                    and not re.search("异地登录|其他设备|另一台设备|并行存取", text))
+                or re.search("重新登[录陆]|一键登录|授权登录|登录授权|登录方式|登录已?(?:失效|过期)|切换[账帐]号", text))
 
 
 def spend_text(rows, *, frame=None):
@@ -106,7 +135,6 @@ def _tab_glint_pair(rows, canvas, layout, *, follow_up=False):
     import numpy as np
     from .mp_closed import _right_card_layout
     from .mp_hub import _active_pair_labels, selected_tab_fractions
-    from .screen_evidence import Evidence
     from .vision import control_pixels
 
     tab, neighbor = selected_tab_fractions(canvas)
@@ -157,7 +185,6 @@ def _overlapping_crest_price(rows, frame, layout):
     """
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_screen import TRIAL_TIERS
-    from .screen_evidence import Evidence, only
 
     risks = risk_words(rows)
     if len(risks) != 1 or not re.fullmatch(r"\d[元円]", risks[0]):
@@ -200,14 +227,9 @@ def _overlapping_crest_price(rows, frame, layout):
 
 
 def reward_neighbor_reference(rows, frame, *, allow_glint=False):
-    """Read-only identity of the two live series beside an ended reward.
-
-    A single uncertain currency glyph may obscure the trial crest. No filtered
-    rows or target ever leave this helper. Actual inputs still require clean OCR.
-    """
+    """Read-only identity of two live series beside an ended reward. Input still requires clean OCR."""
     from .mp_hub import active_pair_before_reward
     from .mp_event_screen import TRIAL_TIERS
-    from .screen_evidence import Evidence
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return None
@@ -263,7 +285,6 @@ def _trial_badge_stars(rows, frame, token, hub):
 def _trial_stars_at(rows, canvas, token, cx, dy_mid, *, require_peer=False):
     """A risk on a star can only start an input-free review of this hub."""
     from .mp_event_screen import TRIAL_TIERS
-    from .screen_evidence import Evidence
 
     mw, mh = canvas.shape[1], canvas.shape[0]
     pt = center(token["box"], max_width=mw, max_height=mh)
@@ -358,7 +379,6 @@ def _trial_star_row(canvas, cx, dy_mid, count):
 def trial_star_tops(canvas, cx, dy_mid, *, single=False):
     """Vertical offsets for pre-OCR animation detection only."""
     return tuple(top for _, top in _trial_star_row(canvas, cx, dy_mid, 1 if single else 2))
-
 
 
 def hub_price_recheck(rows, frame, *, paired_only=False):
@@ -500,8 +520,9 @@ def risk_record(rows, action, target, *, frame=None):
     rows = list(rows)
     mw, mh = infer_row_bounds(rows, frame)
     text = spend_text(rows, frame=frame)
-    cues = SPEND.findall(text)
-    return dict(page=dict(cues=cues, store=store_grid(rows, frame=frame),
+    return dict(page=dict(cues=SPEND.findall(text), store=store_grid(rows, frame=frame),
+                          system_shade_overlay=detect_system_shade_overlay(rows),
+                          channel_or_consent_gate=detect_channel_or_consent_gate(rows),
                           price=bool(re.search(r"[¥$€£]\d|\d(?:元|円|[¥$€£])", text))),
                 proposed=dict(action=action, target=target,
                               nearby=[m for row in rows if target and (p := center(row.get("box"), max_width=mw, max_height=mh))
@@ -519,7 +540,6 @@ def filter_brand_art(rows, frame, *, bgr=True):
     """
     from hashlib import sha256
     from .currency_guard import PURCHASE_MODAL_ROIS_720P
-    from .screen_evidence import Evidence
 
     if getattr(frame, "shape", ()) != (720, 1280, 3):
         return False
@@ -593,7 +613,9 @@ def vehicle_art(rows, frame, *, bgr=True):
 def risk_words(rows):
     """Return the matched cues, without persisting account identifiers or OCR lines."""
     rows = list(rows)
-    return tuple(CRITICAL.findall(merged(rows)) + SPEND.findall(spend_text(rows)))
+    text = merged(rows)
+    cues = CRITICAL.findall(text) + SPEND.findall(spend_text(rows))
+    return (*cues, "system_shade_overlay") if detect_system_shade_overlay(text) else tuple(cues)
 
 
 _DIALOG = re.compile(
@@ -635,13 +657,7 @@ def receipt_control_veto(rows, frame, *, decline_ad=False):
 
 
 def reward_prompt_veto(rows, frame, target):
-    """A card or tier title cannot legitimize a second, unrelated dialog.
-
-    This only checks competing prompts. A trade caption is still subject to
-    the dedicated earned-card verifier and never grants a generic click.
-    """
-    from .screen_evidence import Evidence
-
+    """Veto competing prompts. Trade captions still require the earned-card verifier."""
     rows = list(rows)
     ev = Evidence.for_frame(rows, frame)
     if _has_choice(rows):
@@ -659,7 +675,6 @@ def reward_prompt_veto(rows, frame, target):
 
 def dialog_conflict(rows, frame):
     """Even one weak prompt fragment blocks gallery recovery and receipt handling."""
-    from .screen_evidence import Evidence
     return reminder_conflict(Evidence.for_frame(rows, frame))
 
 
@@ -810,7 +825,6 @@ def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_screen import _back_arrow
     from .mp_stats import parse_top_bar_currencies
-    from .screen_evidence import Evidence
     if (is_forbidden_purchase_visual(bgr_canvas, bgr=True)
             or not _back_arrow(bgr_canvas)):
         return rows
@@ -849,7 +863,6 @@ def auto_claim_footnote_rows(rows, frame, *, bgr=True):
     bgr_canvas = canvas if bgr else canvas[:, :, ::-1]
     from .engine.menu_evidence import positive_spend_modal
     from .engine.evidence import Observation
-    from .screen_evidence import Evidence
 
     if positive_spend_modal(Observation(0, 0., bgr_canvas, tuple(rows))):
         return rows
