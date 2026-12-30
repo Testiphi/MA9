@@ -95,23 +95,6 @@ internal class OverlayToolsHelper(
             textSize = 11f
             layoutParams = OverlayWidgets.vMargin(context, topDp = 5f, bottomDp = 8f)
         })
-        if (BuildConfig.DEBUG) {
-            diagCard.addView(
-                OverlayWidgets.makeButton(
-                    context, label = "零发车预演",
-                    bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                    fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 34f,
-                    strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
-                    onClick = {
-                        actions.onRunSingleTask(
-                            "engine_preview",
-                            JSONObject().put("preview", true).put("hours", 0.25)
-                                .put("conflict", config.accountConflictPolicy),
-                        )
-                    },
-                ).apply { layoutParams = OverlayWidgets.vMargin(context, bottomDp = 6f) },
-            )
-        }
         val sampleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

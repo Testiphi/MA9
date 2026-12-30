@@ -9,6 +9,31 @@ import org.junit.Test
 
 class OverlayTouchGuardTest {
 
+    @Test fun stealthRestoresWindowOpacityAndTouchTogetherOnExitOrWatchdog() {
+        lateinit var watchdog: Runnable
+        lateinit var input: OverlayWindowInput
+        val control = OverlayCaptureStealth(
+            compose = { it() },
+            schedule = { task, _ -> watchdog = task },
+        ) { input = OverlayWindowInput(it, expanded = false, focusableForIme = false) }
+        fun assertWindow(hidden: Boolean) {
+            assertEquals(if (hidden) 0f else 1f, input.alpha, 0f)
+            assertEquals(hidden, input.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        }
+        control.setCaptureStealth(true)
+        assertWindow(true)
+        control.setCaptureStealth(false)
+        assertWindow(false)
+        control.setCaptureStealth(true)
+        assertWindow(true)
+        watchdog.run()
+        assertWindow(false)
+
+        input = OverlayWindowInput(stealth = true, expanded = true, focusableForIme = true)
+        assertWindow(false)
+        assertEquals(0, input.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+    }
+
     @Test
     fun outsideTransparentAreaNeverBlocksTouchesAndStealthCollapsedIsFullyPassThrough() {
         val normal = OverlayWindowTouchPolicy.windowFlags(

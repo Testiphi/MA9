@@ -29,7 +29,7 @@ class HuntRankEntryTest {
         store.selectRaceRounds(task, -1)
         store.selectTicketRefill(task, "hunt", -1)
         store.selectRaceEvent(task, "hunt_rank")
-        assertEquals("preview", store.raceMode(task))
+        assertEquals("race", store.raceMode(task))
         assertFalse(store.isTaskChecked(task))
         assertTrue(store.buildCheckedQueue().none { it.taskId == task })
         pick("hunt_rank")

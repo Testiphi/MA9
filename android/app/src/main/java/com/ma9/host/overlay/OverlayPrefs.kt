@@ -76,15 +76,17 @@ internal class OverlayPrefs internal constructor(
         get() = prefs.getBoolean(KEY_DIM_ON_RUN, false)
         set(value) = prefs.edit().putBoolean(KEY_DIM_ON_RUN, value).apply()
 
-    /** 0 = disabled, otherwise 20 / 30 / 40 (%). */
+    var restSeconds: Int
+        get() = prefs.getInt("rest_seconds", 0).coerceIn(0, 300)
+        set(value) = prefs.edit().putInt("rest_seconds", value.coerceIn(0, 300)).apply()
+
     var lowBatteryStopPct: Int
-        get() = prefs.getInt(KEY_LOW_BATTERY_PCT, 0)
+        get() = prefs.getInt(KEY_LOW_BATTERY_PCT, 0).takeIf { it in 10..60 } ?: 0
         set(value) {
-            val clean = if (value in setOf(0, 20, 30, 40)) value else 0
+            val clean = if (value in 10..60) value else 0
             prefs.edit().putInt(KEY_LOW_BATTERY_PCT, clean).apply()
         }
 
-    /** "stop" (不顶) | "immediate" (立刻) | "30m" (30分钟) | "60m" (60分钟). */
     var accountConflictPolicy: String
         get() = taskConfig.accountConflictPolicy
         set(value) { taskConfig.accountConflictPolicy = value }

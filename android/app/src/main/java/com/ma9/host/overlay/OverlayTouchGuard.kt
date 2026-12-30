@@ -33,14 +33,28 @@ internal object OverlayWindowTouchPolicy {
 /** Reserve one composition barrier for both restoring interaction and collapsing the console. */
 internal class OverlayCaptureStealth(
     private val compose: (() -> Unit) -> Unit,
+    private val schedule: (Runnable, Long) -> Unit = { _, _ -> },
+    private val cancel: (Runnable) -> Unit = {},
     private val render: (Boolean) -> Unit,
 ) {
-    @Volatile private var requested = false
+    private var requested = false
+    private var expiry: Runnable? = null
 
     fun prepareRun(collapse: () -> Unit) = setCaptureStealth(false, collapse)
 
     @Synchronized
     fun setCaptureStealth(stealth: Boolean, prepare: (() -> Unit)? = null) {
+        expiry?.let(cancel)
+        expiry = null
+        if (stealth) {
+            val watchdog = object : Runnable {
+                override fun run() = synchronized(this@OverlayCaptureStealth) {
+                    if (expiry === this) setCaptureStealth(false)
+                }
+            }
+            expiry = watchdog
+            schedule(watchdog, 12_000L)
+        }
         // An interrupted run can leave the window out of sync with the cached request.
         if (requested == stealth && prepare == null) return
         requested = stealth
@@ -50,7 +64,11 @@ internal class OverlayCaptureStealth(
         }
     }
 
-    fun onDismiss() { requested = false }
+    @Synchronized fun onDismiss() {
+        expiry?.let(cancel)
+        expiry = null
+        requested = false
+    }
 }
 
 /**

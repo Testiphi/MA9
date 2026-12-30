@@ -22,6 +22,7 @@ internal class MpCarListPanel(
     private val setImeFocusable: (Boolean, View?) -> Unit,
 ) {
     private val clipboard = rawContext.getSystemService(ClipboardManager::class.java)
+    private val dataRoot = java.io.File(rawContext.filesDir, "ma9_data")
     private val store = MpCarListStore(rawContext)
     private val slotStore = MpLeagueSlotStore(rawContext)
     private lateinit var lists: MpCarLists
@@ -166,6 +167,7 @@ internal class MpCarListPanel(
         for ((index, name) in preferred.withIndex()) {
             val label = store.catalog.displayLabel(name, league)
             val row = line()
+            row.addThumb(store.catalog.car(name, league))
             row.addView(note("${index + 1}. $label", strong = true), remainder())
             if (index > 0) {
                 val up = button("↑") { save(lists.move(league, index, index - 1)) }
@@ -181,7 +183,8 @@ internal class MpCarListPanel(
                 down.contentDescription = "$label 下移"
                 row.addView(down)
             }
-            row.addView(button("禁用") { save(lists.disable(league, name, store.catalog)) })
+            row.addView(button("禁") { save(lists.disable(league, name, store.catalog)) }
+                .apply { contentDescription = "禁用 $label" })
             order.addView(row)
         }
         val disabled = lists.excluded(league)
@@ -189,6 +192,7 @@ internal class MpCarListPanel(
         for (name in disabled) {
             val label = store.catalog.displayLabel(name, league)
             order.addView(line().apply {
+                addThumb(store.catalog.car(name, league))
                 addView(note(label), remainder())
                 addView(button("恢复") { save(lists.restore(league, name, store.catalog)) })
             })
@@ -207,6 +211,7 @@ internal class MpCarListPanel(
         if (results.isEmpty()) suggestions.addView(note("没有可加入的匹配车辆"))
         for (car in results.take(10)) {
             suggestions.addView(line().apply {
+                addThumb(car)
                 addView(note("${store.catalog.displayCar(car)} · ${car.league}", strong = true), remainder())
                 addView(button("加入") {
                     setImeFocusable(false, null)
@@ -357,13 +362,23 @@ internal class MpCarListPanel(
         status.setTextColor(OverlayTheme.color(if (error) OverlayTheme.STATE_STOPPED_TEXT else OverlayTheme.TEXT_MUTED))
     }
 
+    private fun LinearLayout.addThumb(car: MpCar?) {
+        val thumb = android.widget.ImageView(context).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            background = OverlayTheme.roundedBg(context, OverlayTheme.BTN_SECONDARY, 4f)
+            clipToOutline = true
+        }
+        addView(thumb, LinearLayout.LayoutParams(dp(48), dp(28)).apply { marginEnd = dp(4) })
+        RewardThumbnailLoader.bindCarThumb(thumb, context, dataRoot, car?.id.orEmpty(), car?.grade ?: "?")
+    }
+
     private fun button(label: String, selected: Boolean = false, click: () -> Unit): View =
         OverlayWidgets.makeButton(
             context, label,
             bgHex = if (selected) OverlayTheme.ACCENT_PRIMARY else OverlayTheme.BTN_SECONDARY,
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             fgHex = if (selected) "#FFFFFFFF" else OverlayTheme.TEXT_PRIMARY,
-            heightDp = 36f, hPadDp = 6f, textSizeSp = 11f,
+            heightDp = 36f, hPadDp = if (label.length == 1) 4f else 6f, textSizeSp = 11f,
             onClick = click,
         )
 

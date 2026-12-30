@@ -16,6 +16,10 @@ import com.ma9.host.runtime.QueueRunPolicy
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+// Preserve ordinary pipeline latency so pre-composition frames still fail the floor check.
+internal fun frameTimeNs(stamp: Long, received: Long): Long =
+    if (stamp <= 0L || stamp > received || received - stamp > 1_000_000_000L) received else stamp
+
 /**
  * High-efficiency on-demand MediaProjection capture:
  *   1. GPU-downscales VirtualDisplay directly to an isotropic 720p-class canvas
@@ -291,7 +295,7 @@ class ScreenCaptureManager(
                         request.dropped = "capture_format"
                         return@setOnImageAvailableListener
                     }
-                    val stamp = img.timestamp
+                    val stamp = frameTimeNs(img.timestamp, System.nanoTime())
                     if (!EmergencyStopBus.acceptsFrame(stamp) || (stamp > 0L && stamp <= previousTimestamp)) {
                         request.dropped = "capture_stale"
                         return@setOnImageAvailableListener

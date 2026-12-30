@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
  * A+B Hybrid Zero-Jank Reward Thumbnail Pipeline:
  *
  * Lookup priority:
- *   1. Bounded `2 MB` in-memory `LruCache<String, Bitmap>` (0 ms synchronous hit)
+ *   1. Bounded `3 MB` in-memory `LruCache<String, Bitmap>` (0 ms synchronous hit)
  *   2. Layer-B hot-update / local cache override:
  *      - `<dataRoot>/rule_overrides/ui/rewards/<id>_<kind>.webp`
  *      - `<dataRoot>/overrides/resource/image/ui/rewards/<id>_<kind>.png`
@@ -42,7 +42,7 @@ import java.util.concurrent.Executors
  *   strictly suspended so active racing / OCR never suffers frame drops or GC jitter.
  */
 internal object RewardThumbnailLoader {
-    const val MAX_CACHE_BYTES = 2 * 1024 * 1024
+    const val MAX_CACHE_BYTES = 3 * 1024 * 1024
     const val MAX_REMOTE_THUMB_BYTES = 64 * 1024
     const val DEFAULT_REMOTE_BASE_URL = "https://racepick.cn/ma9-rules/ui/rewards"
     private const val TARGET_W = 112
@@ -96,6 +96,15 @@ internal object RewardThumbnailLoader {
 
     fun cacheKey(carId: String, kind: String): String = "${carId}_${kind}"
 
+    fun bindCarThumb(imageView: ImageView, context: Context, dataRoot: File, carId: String, grade: String) =
+        bind(imageView, context, dataRoot, carId, grade, "car")
+
+    internal fun carSources(dataRoot: File, carId: String): List<File> {
+        if (!CAR_ID_RE.matches(carId)) return emptyList()
+        return listOf(File(dataRoot, "cache/car_thumbs/$carId.webp"),
+            File(dataRoot, "reward_thumbs/${carId}_blueprint.webp"))
+    }
+
     fun bind(
         imageView: ImageView,
         context: Context,
@@ -116,13 +125,14 @@ internal object RewardThumbnailLoader {
         // Always paint instant 0ms Canvas vector grade badge immediately (zero blank flash).
         imageView.setImageDrawable(GradeBadgeDrawable(grade, kind))
 
+        if (!CAR_ID_RE.matches(carId) || kind !in VALID_KINDS && kind != "car") return
         // Iron rule: NEVER touch disk decode or network while a race/task is running!
         if (!shouldAllowBackgroundWork(isTaskRunningProvider())) return
 
         val appCtx = context.applicationContext
         ioExecutor.execute {
             if (!shouldAllowBackgroundWork(isTaskRunningProvider())) return@execute
-            val bmp = decodeLocalLayers(appCtx, dataRoot, carId, kind)
+            val bmp = cache.get(key) ?: decodeLocalLayers(appCtx, dataRoot, carId, kind)
                 ?: if (allowRemoteIdleFetch && shouldAllowBackgroundWork(isTaskRunningProvider())) {
                     fetchRemoteOverrideToCache(dataRoot, carId, kind, isTaskRunningProvider)
                 } else {
@@ -140,15 +150,17 @@ internal object RewardThumbnailLoader {
     }
 
     private fun decodeLocalLayers(context: Context, dataRoot: File?, carId: String, kind: String): Bitmap? {
-        resolveDiskOverrideFile(dataRoot, carId, kind)?.let { file ->
-            val bytes = runCatching { file.readBytes() }.getOrNull()
-            if (bytes != null && isValidWebpOrPng(bytes)) {
-                decodeBounded(bytes)?.let { return it }
-            }
+        val files = if (kind == "car" && dataRoot != null) carSources(dataRoot, carId)
+            else listOfNotNull(resolveDiskOverrideFile(dataRoot, carId, kind))
+        for (file in files) {
+            if (!file.isFile || file.length() !in 16L..(MAX_REMOTE_THUMB_BYTES * 4L)) continue
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+            if (isValidWebpOrPng(bytes)) decodeBounded(bytes)?.let { return it }
         }
+        val name = cacheKey(carId, if (kind == "car") "blueprint" else kind)
         val assetPaths = listOf(
-            "ma9_bundle/assets/resource/image/ui/rewards/${carId}_${kind}.webp",
-            "ma9_bundle/ui/rewards/${carId}_${kind}.webp",
+            "ma9_bundle/assets/resource/image/ui/rewards/$name.webp",
+            "ma9_bundle/ui/rewards/$name.webp",
         )
         for (path in assetPaths) {
             val bytes = runCatching { context.assets.open(path).use { it.readBytes() } }.getOrNull() ?: continue
@@ -169,7 +181,7 @@ internal object RewardThumbnailLoader {
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
     }
@@ -261,7 +273,7 @@ internal object RewardThumbnailLoader {
 
             textPaint.color = Color.WHITE
             textPaint.textSize = h * 0.30f
-            val tag = "${grade.uppercase().take(1)} · ${if (kind == "decal") "贴" else "图"}"
+            val tag = if (kind == "car") grade.take(1) else "${grade.uppercase().take(1)} · ${if (kind == "decal") "贴" else "图"}"
             canvas.drawText(tag, rect.centerX(), rect.top + h * 0.36f, textPaint)
         }
 

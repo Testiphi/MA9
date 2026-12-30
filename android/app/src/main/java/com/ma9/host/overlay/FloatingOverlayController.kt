@@ -42,6 +42,13 @@ import kotlin.math.abs
 
 internal fun overlayFontScale(scale: Float) = scale.coerceIn(0.85f, 1.15f)
 
+// Android 12+ checks the window's opacity even when every child is transparent.
+internal class OverlayWindowInput(stealth: Boolean, expanded: Boolean, focusableForIme: Boolean) {
+    private val hidden = stealth && !expanded
+    val flags = OverlayWindowTouchPolicy.windowFlags(focusableForIme, hidden)
+    val alpha = if (hidden) 0f else 1f
+}
+
 /**
  * MA9 Floating Console:
  *   1. Edge-snapping 40dp Dock Ball (unobtrusive translucent orb with semantic status ring)
@@ -83,6 +90,10 @@ class FloatingOverlayController(
 
         @Volatile
         private var activeInstance: FloatingOverlayController? = null
+
+        internal fun runTotals() = activeInstance?.let {
+            it.finalTotals ?: it.info.totals(EmergencyStopBus.totalSuspendedMillis())
+        }
 
         /** Controlled direct-cycle trigger from MainActivity while the overlay session is active. */
         internal fun dispatchInteractiveBasicCycle(params: JSONObject): Boolean {
@@ -129,6 +140,7 @@ class FloatingOverlayController(
     private val banner = ActionBanner()
     private var bannerView: LinearLayout? = null
     private var info = RunInfo()
+    private var finalTotals: String? = "+0 · 测算中 · 00:00"
     private var stage = "准备中"
     private var track = "竞速中"
     private var action = "行驶"
@@ -334,6 +346,7 @@ class FloatingOverlayController(
 
     internal fun beginTelemetry(label: String, total: Int) {
         info = RunInfo(label, total)
+        finalTotals = null
         stage = "准备中"
     }
 
@@ -344,8 +357,9 @@ class FloatingOverlayController(
     internal fun hudProgress(value: Int) {
         mainHandler.post {
             if (raceInFlight && value in (percent + 1)..100) {
+                val leaving = percent < 97 && value >= 97
                 percent = value
-                if (prefs.infoMode == 0) renderInfo()
+                if (prefs.infoMode == 0 || leaving && bannerBounds != null) renderInfo()
             }
         }
     }
@@ -366,7 +380,7 @@ class FloatingOverlayController(
     fun showActionBanner(message: String) {
         mainHandler.post {
             if (!banner.accept(message, currentState, isExpanded)) return@post
-            stage = message.substringAfter("] ").take(14)
+            stage = RunInfo.stage(message)
             renderInfo()
             if (prefs.infoMode == 1) {
                 mainHandler.removeCallbacks(bannerTimeout)
@@ -403,24 +417,24 @@ class FloatingOverlayController(
             }, LinearLayout.LayoutParams(-1, dp(2f)))
             addView(line(), LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        val race = raceInFlight
-        val totals = info.totals(EmergencyStopBus.totalSuspendedMillis())
+        val race = OverlayDisplayGeometry.driving(raceInFlight, percent)
+        val paused = EmergencyStopBus.totalSuspendedMillis()
         val round = info.round()
-        (view.getChildAt(0) as TextView).text = if (!compact) stage else if (race) "$track  $percent%"
-            else "${info.mode} · $round · $stage"
+        (view.getChildAt(0) as TextView).text = if (!compact) stage.ifBlank { round } else if (race) "$track  $percent%"
+            else listOf(round, stage.ifBlank { info.mode }, info.hourly(paused)).joinToString(" · ")
         view.getChildAt(1).apply {
             visibility = if (compact && race) View.VISIBLE else View.GONE
             scaleX = percent / 100f
         }
         (view.getChildAt(2) as TextView).apply {
-            visibility = if (compact) View.VISIBLE else View.GONE
-            text = if (race) "$round·$action · $totals" else "金币 $totals"
+            visibility = if (compact && race) View.VISIBLE else View.GONE
+            if (race) text = "$round·$action · ${info.totals(paused)}"
         }
         placeActionBanner(view, readDisplayBounds())
     }
 
     private fun placeActionBanner(view: LinearLayout, display: OverlayDisplayGeometry.DisplayBounds): Boolean {
-        val rect = OverlayDisplayGeometry.telemetry(display, raceInFlight)
+        val rect = OverlayDisplayGeometry.telemetry(display, OverlayDisplayGeometry.driving(raceInFlight, percent))
         if (!rect.isLandscape || rect.width <= 0 || rect.height <= 0) {
             hideActionBanner()
             return false
@@ -506,15 +520,25 @@ class FloatingOverlayController(
      * Zero-flicker transparent stealth used during post-race settlement / pack reveal where
      * top-center banners span the upper band; keeps window VISIBLE so emergency stop stays alive.
      */
-    private val stealthControl = OverlayCaptureStealth(::compose) { stealth ->
+    private val stealthControl = OverlayCaptureStealth(::compose,
+        schedule = { task, delay -> mainHandler.postDelayed(task, delay) },
+        cancel = { mainHandler.removeCallbacks(it) },
+    ) { stealth ->
         captureStealth = stealth
+        bannerView?.alpha = if (stealth) 0f else 1f
+        if (!stealth) rootFrame?.alpha = 1f
         if (stealth) hideActionBanner() else if (prefs.infoMode == 0) renderInfo()
         if (stealth && mode == OverlayMode.RACE_PEEK) collapse()
-        applyCollapsedAlpha()
-        syncWindowTouchFlags()
+        syncWindowInput()
     }
 
-    fun setCaptureStealth(stealth: Boolean) = stealthControl.setCaptureStealth(stealth)
+    fun isCaptureStealth() = captureStealth && !isExpanded
+
+    fun setCaptureStealth(stealth: Boolean) {
+        stealthControl.setCaptureStealth(stealth && EmergencyStopBus.currentState() == HostRunState.RUNNING)
+        // A pause can win the race between reading RUNNING and scheduling the lease.
+        if (stealth && EmergencyStopBus.currentState() != HostRunState.RUNNING) stealthControl.setCaptureStealth(false)
+    }
 
     /**
      * Trigger a visually imperceptible 1/255 alpha nudge on the attached overlay window so
@@ -527,6 +551,7 @@ class FloatingOverlayController(
             val current = view.alpha
             if (current <= 0.05f) return@post
             view.alpha = if (current >= 0.998f) 0.994f else 1.0f
+            layoutParams?.let { runCatching { windowManager.updateViewLayout(view, it) } }
             view.invalidate()
         }
     }
@@ -609,16 +634,16 @@ class FloatingOverlayController(
             mode = OverlayMode.BALL
             expanded.visibility = View.GONE
 
+            val input = OverlayWindowInput(captureStealth, expanded = false, focusableForIme = false)
+            ball.root.alpha = input.alpha
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                OverlayWindowTouchPolicy.windowFlags(
-                    focusableForIme = false,
-                    captureStealthCollapsed = captureStealth,
-                ),
+                input.flags,
                 PixelFormat.TRANSLUCENT,
             ).apply {
+                alpha = input.alpha
                 gravity = Gravity.TOP or Gravity.START
                 applyBallLayout(this, ball, display)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -713,6 +738,7 @@ class FloatingOverlayController(
                 setMode(OverlayMode.BALL)
             }
             if (state == HostRunState.STOPPED || state == HostRunState.IDLE) {
+                if (finalTotals == null) finalTotals = info.totals(EmergencyStopBus.totalSuspendedMillis())
                 raceInFlight = false
                 hideActionBanner()
                 if (mode != OverlayMode.BALL && prevState != HostRunState.IDLE && prevState != HostRunState.STOPPED) {
@@ -734,8 +760,9 @@ class FloatingOverlayController(
 
     fun recordLootProgress(rounds: Int, coins: Int, rate: Int) {
         mainHandler.post {
-            stats.recordLootProgress(rounds, coins, rate)
-            info.coins += coins
+            if (rounds <= 0 || coins < 0 || coins > 20000L * rounds || rate < 0) return@post
+            settle(coins.toLong())
+            stats.recordLootProgress(rounds, coins, info.smoothedHourlyRate.toInt())
             if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
@@ -744,27 +771,35 @@ class FloatingOverlayController(
         mainHandler.post { stats.recordLootComplete() }
     }
 
-    fun recordCompetitiveResult(taskId: String, report: JSONObject) {
-        val session = report.opt("session") as? String ?: return
-        val result = report.optJSONObject("stats")
-        val coins = if (taskId == "multiplayer") result?.opt("coins_earned") as? Int ?: return else 0
-        val delta = result?.opt("rating_delta") as? Int
-        mainHandler.post {
-            stats.recordCompetitiveResult(taskId, session, coins, delta)
-            if (info.sessions.add("$taskId:$session")) info.coins += coins
-            if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
-        }
+    private fun settle(delta: Long) {
+        info.settle(delta, EmergencyStopBus.totalSuspendedMillis())
+        if (delta > 0 && prefs.infoMode == 0) renderInfo()
     }
 
-    fun recordTicketResult(taskId: String, report: JSONObject) {
-        val settlement = report.optJSONObject("settlement") ?: return
-        val session = report.opt("session") as? String ?: return
-        val coins = if (taskId == "daily_events" && settlement.opt("coins_known") == false &&
-            settlement.has("coins") && settlement.isNull("coins")) null else settlement.opt("coins") as? Int ?: return
-        val used = settlement.opt("tickets_used") as? Int ?: return
+    // One engine receipt can deliver several rounds together. They share one elapsed-time anchor.
+    fun recordResults(taskId: String, reports: List<JSONObject>, cardId: String = taskId) {
         mainHandler.post {
-            stats.recordTicketResult(taskId, session, coins, used)
-            if (info.sessions.add("$taskId:$session")) info.coins += coins ?: 0
+            var delta = 0L
+            for (report in reports) {
+                val session = report.opt("session") as? String ?: continue
+                if (session.isBlank() || !info.sessions.add("$taskId:$session")) continue
+                if (taskId == "daily_events" || taskId == "season_events") {
+                    val settlement = report.optJSONObject("settlement") ?: continue
+                    val coins = if (taskId == "daily_events" && settlement.opt("coins_known") == false &&
+                        settlement.has("coins") && settlement.isNull("coins")) null else settlement.opt("coins") as? Int ?: continue
+                    val used = settlement.opt("tickets_used") as? Int ?: continue
+                    if (used !in 0..2 || (coins ?: 0) < 0) continue
+                    stats.recordTicketResult(taskId, session, coins, used, cardId)
+                    delta += coins ?: 0
+                } else {
+                    val result = report.optJSONObject("stats")
+                    val coins = if (taskId == "multiplayer") result?.opt("coins_earned") as? Int ?: continue else 0
+                    if (coins < 0) continue
+                    stats.recordCompetitiveResult(taskId, session, coins, result?.opt("rating_delta") as? Int)
+                    delta += coins
+                }
+            }
+            settle(delta)
             if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
@@ -1034,17 +1069,12 @@ class FloatingOverlayController(
             OverlayMode.BALL -> {
                 activeExpanded.visibility = View.GONE
                 ball.root.visibility = View.VISIBLE
-                applyCollapsedAlpha()
                 applyBallLayout(lp, ball, display)
             }
         }
 
-        lp.flags = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = isFocusableForIme,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
         lp.screenBrightness = hangupGuard.desiredWindowBrightness(currentState, isExpanded)
-        runCatching { windowManager.updateViewLayout(root, lp) }
+        syncWindowInput()
         renderAllStates()
     }
 
@@ -1082,11 +1112,6 @@ class FloatingOverlayController(
         fresh.visibility = if (visible) View.VISIBLE else View.GONE
         root.addView(fresh, FrameLayout.LayoutParams(rect.width, rect.height))
         expandedContainer = fresh
-    }
-
-    private fun applyCollapsedAlpha() {
-        val alpha = if (captureStealth && !isExpanded) 0f else 1f
-        dockBall?.root?.alpha = alpha
     }
 
     private fun applyWindowBrightness() {
@@ -1899,21 +1924,20 @@ class FloatingOverlayController(
     // -------------------------------------------------------------------------
     // Window / IME Focus & Clamped Magnetic Dragging
     // -------------------------------------------------------------------------
-    private fun syncWindowTouchFlags() {
+    private fun syncWindowInput() {
         val root = rootFrame ?: return
         val lp = layoutParams ?: return
-        val desired = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = isFocusableForIme,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
+        val input = OverlayWindowInput(captureStealth, isExpanded, isFocusableForIme)
+        dockBall?.root?.alpha = input.alpha
+        lp.alpha = input.alpha
+        lp.flags = input.flags
         // Re-submit even when a previous update changed LayoutParams but failed in WindowManager.
-        lp.flags = desired
         runCatching { windowManager.updateViewLayout(root, lp) }
     }
 
     private fun setImeFocusable(focusable: Boolean, targetInput: View? = null) {
         val root = rootFrame ?: return
-        val lp = layoutParams ?: return
+        if (layoutParams == null) return
         if (focusable == isFocusableForIme) {
             if (focusable && targetInput != null) {
                 targetInput.requestFocus()
@@ -1924,11 +1948,7 @@ class FloatingOverlayController(
         }
         isFocusableForIme = focusable
         resetInspectionTimer()
-        lp.flags = OverlayWindowTouchPolicy.windowFlags(
-            focusableForIme = focusable,
-            captureStealthCollapsed = captureStealth && !isExpanded,
-        )
-        runCatching { windowManager.updateViewLayout(root, lp) }
+        syncWindowInput()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (focusable && targetInput != null) {
             targetInput.post {

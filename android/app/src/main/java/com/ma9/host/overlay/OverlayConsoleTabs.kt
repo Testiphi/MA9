@@ -114,9 +114,7 @@ internal class OverlayConsoleTabs(
     private var tvA11yStatus: TextView? = null
     private var tvBatteryLive: TextView? = null
     private var themeSegmentHolder: LinearLayout? = null
-    private var batterySegmentHolder: LinearLayout? = null
     private var conflictSegmentHolder: LinearLayout? = null
-    private var alphaSegmentHolder: LinearLayout? = null
     private var settingsScrollInner: LinearLayout? = null
 
     // =========================================================================
@@ -293,11 +291,45 @@ internal class OverlayConsoleTabs(
 
         val slot = OverlayConfigStore.ALL_TASK_SLOTS.firstOrNull { it.taskId == config.selectedTaskId }
             ?: OverlayConfigStore.ALL_TASK_SLOTS.first()
-
+        val id = slot.taskId
+        fun updated() {
+            selectedSummary?.text = config.badgeSummaryFor(id)
+            actions.onConfigMutated()
+        }
+        fun carFilters() {
+            host.addView(OverlayWidgets.makeFieldLabel(context, "选车偏好 · 留空自动"))
+            val row = host.inlineRow()
+            row.field("优先车名关键词", config.option(id, "car_keyword"), actions, null) {
+                config.option(id, "car_keyword", it)
+                updated()
+            }
+            row.field("最低性能分", config.option(id, "min_rank"), actions) {
+                config.option(id, "min_rank", it)
+                updated()
+            }
+        }
+        fun customLimits(rounds: Int?, loot: Boolean = false) {
+            val unit = if (id == "gauntlet") "券数" else "局数"
+            host.addView(OverlayWidgets.makeFieldLabel(context,
+                (if (rounds != null) "$unit 1～999  /  " else "") + "时限（分钟，留空不限）"))
+            val row = host.inlineRow()
+            if (rounds != null) row.field(unit, if (rounds > 0) "$rounds" else "", actions, 999) {
+                val n = it.toIntOrNull()?.coerceIn(1, 999) ?: 1
+                if (loot) config.dailyLootRounds = n else config.selectRaceRounds(id, n)
+                updated()
+            }
+            val time = if (loot) config.lootBudgetMinutes.takeIf { it > 0 }?.toString().orEmpty()
+                else config.option(id, "budget_minutes")
+            row.field("分钟", time, actions) {
+                if (loot) config.lootBudgetMinutes = it.toIntOrNull() ?: 0 else config.option(id, "budget_minutes", it)
+                updated()
+            }
+        }
         val subtitle = when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
-            "season_events", "daily_events" -> when (config.raceEvent(slot.taskId)) {
+            "daily_credits" -> "每日 1 次自动选最高分有油车刷金币争夺战"
+            "season_events", in OverlayConfigStore.DAILY_TASK_IDS -> when (config.raceEvent(slot.taskId)) {
                 "cups_all" -> "自动巡检大厅全部开放的 D/C/B/A/S 杯赛并依次连刷，目标已满/油尽/未开放自动切换下一杯，0蓝币补油。"
                 "hunt" -> "建议从目标赛事详情页或奖励页启动。优先拿图纸，再刷无限包。需通行证时跳过。"
                 "hunt_rank" -> "建议从目标赛事详情页或奖励页启动。已有成绩或需通行证时跳过，否则只跑 1 局保底。"
@@ -426,6 +458,8 @@ internal class OverlayConsoleTabs(
             }
 
             in OverlayConfigStore.MP_TASK_TO_EVENT -> {
+                carFilters()
+                customLimits(null)
                 MpSeriesDetailControls.append(
                     context = context,
                     rawContext = rawContext,
@@ -444,21 +478,19 @@ internal class OverlayConsoleTabs(
                 )
             }
 
+            "daily_credits" -> host.addView(makeSecondarySingleRunRow("仅跑每日金币赛", id))
             in OverlayConfigStore.RACE_OPTIONS -> {
                 val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
                 val selected = config.raceEvent(slot.taskId)
-                val mode = config.raceMode(slot.taskId)
-                val live = if (slot.taskId == "gauntlet") "已进组进攻" else "实车比赛"
-                host.addView(OverlayWidgets.makeFieldLabel(context,
+                if (id != "daily_condition") host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
-                        else -> "选择赛事 · 切换后先预演"
+                        else -> "选择赛事"
                     }))
-                val eventRows = if (slot.taskId == "daily_events" && "cups_all" in events) {
+                val eventRows = if (id == "daily_cups") {
                     listOf(
                         listOf("cups_all" to events.getValue("cups_all")),
                         listOf("D", "C", "B", "A", "S").mapNotNull { k -> events[k]?.let { k to it } },
-                        events.entries.filter { it.key !in setOf("cups_all", "D", "C", "B", "A", "S") }.map { it.key to it.value },
                     ).filter { it.isNotEmpty() }
                 } else {
                     events.toList().chunked(5).filter { events.size > 1 }
@@ -470,11 +502,11 @@ internal class OverlayConsoleTabs(
                         actions.onConfigMutated()
                     })
                 }
-                addRaceTargetControls(host, config, slot.taskId, selected) {
+                addRaceTargetControls(host, config, slot.taskId, selected, actions) {
                     refreshTasksUi()
                     actions.onConfigMutated()
                 }
-                if (slot.taskId in setOf("daily_events", "season_events")) {
+                if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
                     addCarSlotSpecInput(
                         host = host,
                         label = "自定义选车顺位（支持 1-20 或 1-5,7，留空自动）",
@@ -486,33 +518,36 @@ internal class OverlayConsoleTabs(
                         },
                         maxSlot = if (slot.taskId == "season_events") 200 else 500,
                     )
+                    carFilters()
+                    if (selected == "hunt") {
+                        host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
+                            "" to "自动", "finite" to "图纸满即停", "repeat" to "继续刷重复包",
+                        ), config.option(id, "hunt_strategy")) {
+                            config.option(id, "hunt_strategy", it)
+                            refreshTasksUi()
+                            updated()
+                        })
+                    }
                 }
-                host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
-                host.addView(OverlayWidgets.makeSegmentedControl(context,
-                    listOf("preview" to "预演（不发车）", "race" to live), mode) { key ->
-                    config.selectRaceMode(slot.taskId, key, fromTaskPicker = true)
+                host.addView(OverlayWidgets.makeFieldLabel(context, if (id == "gauntlet") "进攻券数" else "比赛局数"))
+                val limits = config.roundOptions(slot.taskId)
+                host.addView(OverlayWidgets.makeSegmentedControl(
+                    context, limits.toList(), config.raceRounds(slot.taskId).toString(),
+                ) { key ->
+                    config.selectRaceRounds(slot.taskId, key.toInt())
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
-                if (mode == "race") {
-                    val limits = config.roundOptions(slot.taskId)
-                    host.addView(OverlayWidgets.makeSegmentedControl(
-                        context, limits.toList(), config.raceRounds(slot.taskId).toString(),
-                    ) { key ->
-                        config.selectRaceRounds(slot.taskId, key.toInt())
-                        refreshTasksUi()
-                        actions.onConfigMutated()
-                    })
-                    addTicketRefillControls(host, config, slot.taskId, selected, actions) { redraw ->
-                        if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
-                    }
+                if (selected != "hunt_rank") customLimits(config.raceRounds(id))
+                addTicketRefillControls(host, config, slot.taskId, selected, actions) { redraw ->
+                    if (redraw) refreshTasksUi() else selectedSummary?.text = config.badgeSummaryFor(slot.taskId)
                 }
                 val singleRunLabel = when {
-                    selected in setOf("hunt", "hunt_rank") -> (if (mode == "race") "仅跑" else "预演") + events.getValue(selected)
+                    selected in setOf("hunt", "hunt_rank") -> "仅跑" + events.getValue(selected)
                     else -> "仅跑「${config.displayTitleFor(slot.taskId)}」"
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
-                if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
+                if (id in OverlayConfigStore.DAILY_TASK_IDS && selected in setOf("hunt","D","C","B","A","S")) {
                     lane.orientation = LinearLayout.VERTICAL
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
@@ -522,7 +557,7 @@ internal class OverlayConsoleTabs(
                     ), 0)
                 }
                 host.addView(lane)
-                if (slot.taskId == "daily_events" && mode == "preview") {
+                if (id == "daily_hunt") {
                     host.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅领取已结束的排名奖励（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
@@ -538,7 +573,7 @@ internal class OverlayConsoleTabs(
                 host.addView(
                     OverlayWidgets.makeSegmentedControl(
                         context,
-                        listOf("inspect" to "只读观察", "select" to "选车预演", "race" to "0票实车"),
+                        listOf("inspect" to "只读观察", "race" to "0票实车"),
                         config.dailyLootMode,
                     ) { key ->
                         config.dailyLootMode = key
@@ -560,6 +595,7 @@ internal class OverlayConsoleTabs(
                             actions.onConfigMutated()
                         },
                     )
+                    customLimits(config.dailyLootRounds, loot = true)
                 }
 
                 host.addView(
@@ -585,16 +621,8 @@ internal class OverlayConsoleTabs(
                         actions.onConfigMutated()
                     },
                 )
-
+                carFilters()
                 if (config.dailyLootMode == "race") {
-                    host.addView(OverlayWidgets.makeFieldLabel(context, "发车时限（分钟）· 在途比赛照常结算"))
-                    host.addView(OverlayWidgets.makeSegmentedControl(context,
-                        listOf("0" to "不限", "15" to "15", "30" to "30", "60" to "60", "120" to "120"),
-                        config.lootBudgetMinutes.toString()) { value ->
-                        config.lootBudgetMinutes = value.toInt()
-                        refreshTasksUi()
-                        actions.onConfigMutated()
-                    })
                     if (config.dailyLootRounds == -1) {
                         host.addView(OverlayWidgets.makeSwitchRow(context, title = "耗尽后继续队列",
                             subtitle = "打开时耗尽即交给下一项，关闭时等自然回油", checked = config.skipLootCooldown) {
@@ -644,7 +672,7 @@ internal class OverlayConsoleTabs(
             bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 32f, hPadDp = 12f,
             strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f, textSizeSp = 11.5f,
-            onClick = { actions.onRunSingleTask(taskId, config.buildParamsFor(taskId)) },
+            onClick = { actions.onRunSingleTask(OverlayConfigStore.runtimeTaskId(taskId), config.buildParamsFor(taskId)) },
         ))
     }
 
@@ -712,9 +740,8 @@ internal class OverlayConsoleTabs(
         liveCard.addView(makeKeyValueLine("电池与低电保护", "$batText（阈值：${if (prefs.lowBatteryStopPct > 0) "${prefs.lowBatteryStopPct}%" else "未开启"}）", OverlayTheme.TEXT_SECONDARY))
         val conflictDesc = when (prefs.accountConflictPolicy) {
             OverlayPrefs.CONFLICT_IMMEDIATE -> "立刻重连续跑"
-            OverlayPrefs.CONFLICT_30M -> "等待 30 分钟后重连"
-            OverlayPrefs.CONFLICT_60M -> "等待 60 分钟后重连"
-            else -> "不顶（保留现场安全停机）"
+            OverlayPrefs.CONFLICT_STOP -> "不顶（保留现场安全停机）"
+            else -> "等待 ${prefs.accountConflictPolicy.dropLast(1)} 分钟后重连"
         }
         liveCard.addView(makeKeyValueLine("异地顶号处理", conflictDesc, OverlayTheme.TEXT_SECONDARY))
         body.addView(liveCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
@@ -738,7 +765,7 @@ internal class OverlayConsoleTabs(
                 context,
                 label = "战利品完赛",
                 value = "${snap.lootRaces} 局",
-                subLabel = if (snap.lootCoinsPerHour > 0) "约 ${snap.lootCoinsPerHour}/时" else "暂无实车记录",
+                subLabel = if (snap.lootCoinsPerHour > 0) RunInfo.formatHourly(snap.lootCoinsPerHour.toDouble()) else "测算中",
                 accentHex = OverlayTheme.STATE_PAUSED_TEXT,
             ),
             metricLp(startDp = 6f),
@@ -1244,10 +1271,18 @@ internal class OverlayConsoleTabs(
         batHeader.addView(batLive)
         guardCard.addView(batHeader, OverlayWidgets.vMargin(context, bottomDp = 5f))
 
-        val batHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        batterySegmentHolder = batHolder
-        rebuildBatterySegment()
-        guardCard.addView(batHolder, OverlayWidgets.vMargin(context, bottomDp = 10f))
+        var threshold = prefs.lowBatteryStopPct.takeIf { it > 0 } ?: 20
+        val battery = LinearLayout(context)
+        battery.visibility = if (prefs.lowBatteryStopPct > 0) View.VISIBLE else View.GONE
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "开启低电量保护", checked = prefs.lowBatteryStopPct > 0) {
+            prefs.lowBatteryStopPct = if (it) threshold else 0
+            battery.visibility = if (it) View.VISIBLE else View.GONE
+            actions.onConfigMutated()
+        })
+        battery.slider(10..60, threshold, "%") { threshold = it; prefs.lowBatteryStopPct = it }
+        guardCard.addView(battery)
+        guardCard.addView(OverlayWidgets.makeFieldLabel(context, "任务切换 / 单局间休息（0 秒连续运行）"))
+        guardCard.slider(0..300, prefs.restSeconds, " 秒") { prefs.restSeconds = it }
 
         guardCard.addView(
             TextView(context).apply {
@@ -1264,7 +1299,7 @@ internal class OverlayConsoleTabs(
             ),
             OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 5f),
         )
-        val confHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val confHolder = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         conflictSegmentHolder = confHolder
         rebuildConflictSegment()
         guardCard.addView(confHolder, OverlayWidgets.vMargin(context, bottomDp = 10f))
@@ -1292,10 +1327,10 @@ internal class OverlayConsoleTabs(
         uiCard.addView(tHolder, OverlayWidgets.vMargin(context, bottomDp = 6f))
 
         uiCard.addView(OverlayWidgets.makeFieldLabel(context, "展开面板不透明度"))
-        val aHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        alphaSegmentHolder = aHolder
-        rebuildAlphaSegment()
-        uiCard.addView(aHolder)
+        uiCard.slider(60..100, Math.round(config.panelAlpha * 100), "%") {
+            config.panelAlpha = it / 100f
+            actions.onAlphaChanged(config.panelAlpha)
+        }
 
         val actRow = OverlayWidgets.actionRow(context).apply {
             gravity = Gravity.CENTER_HORIZONTAL
@@ -1354,22 +1389,6 @@ internal class OverlayConsoleTabs(
         inner.addView(uiCard)
     }
 
-    private fun rebuildBatterySegment() {
-        val holder = batterySegmentHolder ?: return
-        holder.safeRemoveAllViews()
-        holder.addView(
-            OverlayWidgets.makeSegmentedControl(
-                context,
-                listOf("0" to "关闭", "20" to "20%", "30" to "30%", "40" to "40%"),
-                prefs.lowBatteryStopPct.toString(),
-            ) { key ->
-                prefs.lowBatteryStopPct = key.toIntOrNull() ?: 0
-                rebuildBatterySegment()
-                actions.onConfigMutated()
-            },
-        )
-    }
-
     private fun rebuildConflictSegment() {
         val holder = conflictSegmentHolder ?: return
         holder.safeRemoveAllViews()
@@ -1385,11 +1404,15 @@ internal class OverlayConsoleTabs(
                 prefs.accountConflictPolicy,
             ) { key ->
                 prefs.accountConflictPolicy = key
-                config.accountConflictPolicy = key
                 rebuildConflictSegment()
                 actions.onConfigMutated()
             },
         )
+        val value = prefs.accountConflictPolicy.takeIf { it.endsWith("m") }?.dropLast(1).orEmpty()
+        holder.inlineRow().field("等待分钟数 · 留空不顶", value, actions) {
+            prefs.accountConflictPolicy = if (it.isBlank()) "stop" else "${it}m"
+            actions.onConfigMutated()
+        }
     }
 
     private fun rebuildThemeSegment() {
@@ -1407,28 +1430,6 @@ internal class OverlayConsoleTabs(
             ) { key ->
                 prefs.themeMode = key
                 actions.onThemeChanged()
-            },
-        )
-    }
-
-    private fun rebuildAlphaSegment() {
-        val holder = alphaSegmentHolder ?: return
-        holder.safeRemoveAllViews()
-        val curKey = when {
-            config.panelAlpha < 0.84f -> "0.78"
-            config.panelAlpha < 0.94f -> "0.90"
-            else -> "0.97"
-        }
-        holder.addView(
-            OverlayWidgets.makeSegmentedControl(
-                context,
-                listOf("0.78" to "78%", "0.90" to "90%", "0.97" to "97%"),
-                curKey,
-            ) { key ->
-                val a = key.toFloatOrNull() ?: 0.94f
-                config.panelAlpha = a
-                actions.onAlphaChanged(a)
-                rebuildAlphaSegment()
             },
         )
     }

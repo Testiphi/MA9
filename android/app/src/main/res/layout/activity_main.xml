@@ -298,18 +298,16 @@
                 android:textSize="14.5sp"
                 android:textStyle="bold" />
 
-            <!-- Flagship 1: First Check & Zero-Start Dry Run -->
-            <Button
-                android:id="@+id/btnLootDryRun"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="42dp"
-                android:layout_marginTop="8dp"
-                android:text="首次体检与零发车预演"
-                android:singleLine="false"
-                android:textSize="13.5sp" />
-
             <!-- Flagship 2: Daily Car Loot -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <EditText android:id="@+id/lootRounds" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
+                    android:hint="局数 1～999（默认 5）" android:textSize="13sp" />
+                <EditText android:id="@+id/lootMinutes" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:minHeight="40dp" android:inputType="number"
+                    android:hint="时限（分钟，可选）" android:textSize="13sp" />
+            </LinearLayout>
             <Button
                 android:id="@+id/btnLootRaceOne"
                 android:layout_width="match_parent"
@@ -317,7 +315,7 @@
                 android:minHeight="48dp"
                 android:layout_marginTop="8dp"
                 android:backgroundTint="#0F6CBD"
-                android:text="每日车辆战利品（实车 1 局）"
+                android:text="每日车辆战利品（实车）"
                 android:textColor="#FFFFFF"
                 android:singleLine="false"
                 android:textSize="13.5sp" />
@@ -723,5 +721,14 @@
                 android:text="暂无日志"
                 android:textSize="11.5sp" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvRunTotals"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="本轮金币 +0 · 测算中 · 00:00"
+            android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

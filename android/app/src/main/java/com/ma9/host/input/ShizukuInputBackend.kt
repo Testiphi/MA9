@@ -67,11 +67,12 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
         private const val STELLAR_MANAGER_PACKAGE = "roro.stellar.manager"
 
-        internal fun leftTarget(target: String, window: String?, holding: Boolean): Boolean = when (window) {
-            null -> false
-            "" -> !holding // Only startupWindow distinguishes a known non-game from an unknown focus.
-            BoundGameClient.WINDOW_BLOCKED -> true
-            else -> window in BoundGameClient.MAINLAND_CHANNELS && target.isNotEmpty() && window != target
+        internal fun leftTarget(target: String, window: String?, holding: Boolean): Boolean = when {
+            BoundGameClient.session(target) != null -> window != target
+            window == null -> false
+            window.isEmpty() -> !holding
+            window == BoundGameClient.WINDOW_BLOCKED -> true
+            else -> target.isNotEmpty() && window != target
         }
 
         internal fun allowStartup(mode: InputMode, authorized: () -> Boolean): Boolean = when (mode) {
@@ -116,26 +117,29 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         private val focusedApp = Regex("""^\s*mFocusedApp=ActivityRecord\{""" + focusFields)
         private val currentWindow = Regex("""^\s*mCurrentFocus=Window\{""" + focusFields)
 
-        // Keep only a unique, user-0 game identity. Null is inconclusive, "" a known non-game.
-        internal fun focusedGame(lines: Sequence<String>): String? {
+        // Keep normal startup restricted to games. Only explicit session probes can return a container.
+        internal fun focusedGame(lines: Sequence<String>, session: Boolean = false): String? {
             val snapshot = lines.toList()
             val fields = snapshot.filter { "mFocusedApp=" in it || "mCurrentFocus=" in it }
             val pattern = if (fields.any { "mFocusedApp=" in it }) focusedApp else currentWindow
             val records = fields.filter(pattern::containsMatchIn)
             for (line in records) {
-                val (user, pkg) = pattern.find(line)!!.destructured
-                if (user == "0" && pkg in BoundGameClient.MAINLAND_CHANNELS &&
+                val pkg = pattern.find(line)!!.groupValues[2]
+                if ((session || BoundGameClient.known(pkg)) &&
                     BoundGameClient.unsafeWindow(snapshot, line, pkg)) return BoundGameClient.WINDOW_BLOCKED
             }
             val line = records.singleOrNull() ?: return null
             val (user, pkg, activity) = pattern.find(line)!!.destructured
-            if (user != "0") return null
+            val userId = user.toIntOrNull() ?: return null
             // A settings/permission window may hold focus over the last resumed activity.
             if (fields.any { field ->
                 val current = currentWindow.find(field) ?: return@any false
                 current.groupValues[1] != user || current.groupValues[2] != pkg
             }) return ""
-            return BoundGameClient.windowGame(pkg, activity)
+            if (session) return if (BoundGameClient.manualCandidate(pkg, BuildConfig.APPLICATION_ID, null))
+                BoundGameClient.SessionTarget(userId, pkg).key else ""
+            val game = BoundGameClient.windowGame(pkg, activity)
+            return if (game.isEmpty() || userId == 0) game else BoundGameClient.SessionTarget(userId, game).key
         }
     }
 
@@ -702,7 +706,7 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         remote: (ITouchInjectorService) -> T?, legacy: (IShizukuService) -> T?,
     ): T? {
         val epoch = EmergencyStopBus.captureEpoch()
-        if (!enabled || epoch < 0 || Process.myUserHandle() != android.os.UserHandle.getUserHandleForUid(0)) return null
+        if (!enabled || epoch < 0) return null
         if (!allowStartup(mode)) return null
         bindForStartup()
         val bound = session.get()
@@ -733,33 +737,36 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         } == true
     }
 
-    internal fun startupWindow(mode: InputMode): String? = startup(mode, { it.startupWindow() }) { server ->
-        val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
-        val process = server.newProcess(args, null, null) ?: return@startup null
-        try {
-            val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
-                .bufferedReader().useLines { focusedGame(it) }
-            if (process.waitFor() == 0) window else null
-        } finally {
-            runCatching { process.destroy() }
+    internal fun startupWindow(mode: InputMode, scoped: Boolean = false): String? =
+        startup(mode, { if (scoped) it.sessionWindow() else it.startupWindow() }) { server ->
+            val args = arrayOf("/system/bin/dumpsys", "-t", "1", "window", "displays")
+            val process = server.newProcess(args, null, null) ?: return@startup null
+            try {
+                val window = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+                    .bufferedReader().useLines { focusedGame(it, scoped) }
+                if (process.waitFor() == 0) window else null
+            } finally {
+                runCatching { process.destroy() }
+            }
         }
-    }
 
     // startupWindow is independent of the touch lock, unlike inspectCurrentGame.
     internal fun targetLost(target: String, epoch: Long): Boolean {
         val bound = session.get() ?: return false
         val holding = bound.holds.isNotEmpty()
-        val window = recoveryWindow(epoch)
+        val window = recoveryWindow(epoch, target)
         return session.get() === bound && leftTarget(target, window, holding || bound.holds.isNotEmpty())
     }
 
-    internal fun recoveryWindow(epoch: Long? = null): String? {
+    internal fun recoveryWindow(epoch: Long? = null, target: String? = null): String? {
         val bound = session.get() ?: return null
         fun current() = enabled && session.get() === bound &&
             (if (epoch == null) EmergencyStopBus.isWaitingForInput() else EmergencyStopBus.inputStillCurrent(epoch))
         return startupCall(2100) {
             if (current() && privilegedUid(bound.uid) && privilegedUid(Shizuku.getUid()) &&
-                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bound.remote.startupWindow()
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                if (BoundGameClient.session(target) != null) bound.remote.sessionWindow() else bound.remote.startupWindow()
+            }
             else null
         }?.takeIf { current() }
     }
@@ -768,6 +775,9 @@ class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
         val bound = session.get() ?: return ""
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L || !privilegedUid(bound.uid) || !enabled) return ""
+        if (BoundGameClient.session(boundGame) != null) {
+            return BoundGameClient.gameForWindow(recoveryWindow(epoch, boundGame).orEmpty(), boundGame)
+        }
         // A read timeout is not a failed gesture. Keep the stricter runtime check independent.
         return runCatching {
             BinderDeadline.call(1800L) {

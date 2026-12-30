@@ -21,6 +21,15 @@ class TicketRefillPolicyTest {
         assertEquals(1, TicketRefillPolicy.requests(listOf(one), true) { _, _ -> 1 }.single().limit)
         denied(listOf(one), false)
         denied(listOf(one, one))
+        denied(listOf(task(0)), false)
+        assertTrue(runCatching { TicketRefillPolicy.requests(listOf(task(0)), false) { _, _ -> 0 } }.isFailure)
+        assertFalse(TicketRefillPolicy.requests(listOf(task(0)), false, true) { _, _ -> 0 }.single().paid)
+        assertTrue(runCatching { TicketRefillPolicy.requests(listOf(task(0)), false, true) { _, _ -> 1 } }.isFailure)
+        for (limit in listOf(1, -1)) {
+            assertTrue(runCatching {
+                TicketRefillPolicy.requests(listOf(task(limit)), false, true) { _, _ -> limit }
+            }.isFailure)
+        }
         denied(listOf(task(-1)))
         denied(listOf(one.copy(taskId = "daily_loot")))
         denied(listOf(one.copy(params = task(1).params.put("event", "condition"))))

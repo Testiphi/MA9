@@ -7,6 +7,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueResultProofTest {
+    @Test fun directCustomAndTimedRoundsRespectBothStartAndSettlementLimits() {
+        for ((task, event) in mapOf("daily_events" to "C", "multiplayer" to "classic", "season_events" to "special")) {
+            val p = JSONObject().put("mode", "race").put("event", event)
+            val report = JSONObject(p.toString()).put("session", "id").put("race_in_flight", false)
+            fun matches(starts: Int, settled: Int = starts) = QueueResultProof.matches(task, p,
+                report.put("starts_sent", starts).put("rounds_settled", settled), "completed")
+            for (n in listOf(1, 2, 7, 998, 999)) {
+                p.put("rounds", n)
+                assertTrue(matches(n))
+                assertFalse(matches(n + 1, n))
+                assertFalse(matches(n, n + 1))
+                p.put("custom_rounds", n)
+                assertFalse(matches(n))
+                p.put("rounds", -1)
+                assertTrue(matches(n))
+                assertFalse(matches(n + 1))
+                p.remove("custom_rounds")
+            }
+            for (bad in listOf(-2, 0, 1000, "7", 2.5)) {
+                p.put("rounds", bad)
+                assertFalse(matches(1))
+                p.put("rounds", -1).put("custom_rounds", bad)
+                assertFalse(matches(1))
+                p.remove("custom_rounds")
+            }
+            p.put("budget_minutes", 120)
+            assertTrue(matches(1001))
+            report.put("suspected_start", true)
+            assertFalse(matches(1))
+        }
+    }
     @Test
     fun ticketStageRequiresTheAuthorizedPriceButAllowsMissingReturnStats() {
         val params = JSONObject().put("event", "hunt").put("mode", "race").put("rounds", 5)

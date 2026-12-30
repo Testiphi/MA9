@@ -172,7 +172,7 @@ internal class OverlayStatsTracker(
     }
 
     // Only the accepted structured result counts. Console messages can be duplicated or shortened.
-    fun recordTicketResult(taskId: String, session: String, coins: Int?, used: Int) {
+    fun recordTicketResult(taskId: String, session: String, coins: Int?, used: Int, cardId: String) {
         val (raceKey, coinKey, ticketKey) = when (taskId) {
             "daily_events" -> Triple(KEY_DAILY_RACES, KEY_DAILY_COINS, KEY_DAILY_TICKETS)
             "season_events" -> Triple(KEY_SEASON_RACES, KEY_SEASON_COINS, KEY_SEASON_TICKETS)
@@ -191,7 +191,7 @@ internal class OverlayStatsTracker(
             .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
             .putString(KEY_LAST_NODE, "结算·返回赛事详情")
         recordReceiptKey(edit, receiptKey)
-        markTaskDone(taskId, edit)
+        markTaskDone(cardId, edit)
         edit.apply()
     }
 
@@ -419,7 +419,10 @@ internal class OverlayStatsTracker(
             s.contains("多人下") || s.contains("多人右") -> "mp_weekend"
             s.contains("多人游戏") -> "mp_classic"
             s.contains("赛季特赛") -> "season_events"
-            s.contains("每日赛事") -> "daily_events"
+            s.contains("寻车") -> "daily_hunt"
+            s.contains("条件赛事") -> "daily_condition"
+            s.contains("杯赛") || s.contains("杯蓝币") -> "daily_cups"
+            s.contains("金币赛") || s.contains("金币争夺战") -> "daily_credits"
             s.contains("战利品") -> "daily_loot"
             s.contains("延迟") -> "latency_probe"
             s.contains("自检") -> "screen_probe"
@@ -436,7 +439,7 @@ internal class OverlayStatsTracker(
         line.contains("[多人下]") || line.contains("[多人右]") -> "mp_weekend"
         line.contains("[多人游戏]") -> "mp_classic"
         line.contains("[赛季特赛]") -> "season_events"
-        line.contains("[每日赛事]") -> "daily_events"
+        line.contains("[每日赛事]") || line.contains("[金币争夺战]") -> inferTaskIdFromLabel(line)
         line.contains("[车辆战利品]") -> "daily_loot"
         line.contains("[延迟校准]") -> "latency_probe"
         line.contains("[页面自检]") -> "screen_probe"
@@ -520,9 +523,14 @@ internal object OverlayConfigCodec {
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
-            if (id in setOf("daily_events", "season_events")) {
+            if (id in OverlayConfigStore.DAILY_TASK_IDS) {
+                race.put("rounds", config.raceRounds(id))
+                if (id == "daily_condition") race.put("event_keyword", config.conditionTarget)
+                if (id == "daily_hunt") race.put("hunt_strategy", config.option(id, "hunt_strategy"))
+            }
+            if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
                 val spec = config.carSlotSpecFor(id)
-                if (spec.isNotEmpty()) race.put("car_slot_spec", spec)
+                if (spec.isNotEmpty() || id in OverlayConfigStore.DAILY_TASK_IDS) race.put("car_slot_spec", spec)
             }
             root.put(id, race)
         }
@@ -582,6 +590,19 @@ internal object OverlayConfigCodec {
         }
 
         val diffs = mutableListOf<String>()
+        val queue = obj.optJSONObject("queue")
+        val legacy = obj.optJSONObject("daily_events")
+        if (legacy != null && OverlayConfigStore.DAILY_TASK_IDS.none { obj.has(it) || queue?.has(it) == true }) {
+            OverlayConfigStore.dailyCard(legacy.optString("event"))?.let { card ->
+                obj.put(card, legacy)
+                queue?.put(card, queue.optBoolean("daily_events"))
+                for (key in listOf("task_order", "hidden_tasks")) {
+                    val ids = obj.optJSONArray(key) ?: continue
+                    for (i in 0 until ids.length()) if (ids.opt(i) == "daily_events") ids.put(i, card)
+                }
+                obj.optJSONObject("custom_titles")?.let { if (it.has("daily_events")) it.put(card, it.remove("daily_events")) }
+            }
+        }
 
         obj.optJSONObject("queue")?.let { q ->
             applyBool(diffs, "队列·免费福利", config.isTaskChecked("free_rewards"), q, "free_rewards") {
@@ -635,13 +656,6 @@ internal object OverlayConfigCodec {
                     }
                 }
                 obj.optJSONObject(mpId)?.let { mp ->
-                    if (mp.has("mode")) {
-                        val nextMode = if (mp.optString("mode") == "race") "race" else "preview"
-                        if (nextMode != config.mpMode(mpId)) {
-                            config.setMpMode(mpId, nextMode)
-                            diffs.add("$label：${if (nextMode == "race") "实车开赛" else "仅选车预演"}")
-                        }
-                    }
                     if (mp.has("rounds_mode")) {
                         val rm = mp.optString("rounds_mode", "1")
                         if (rm in OverlayConfigStore.MP_ROUND_MODES && rm != config.mpRoundsMode(mpId)) {
@@ -706,8 +720,6 @@ internal object OverlayConfigCodec {
             if (mapped != null) {
                 val checked = obj.optJSONObject("queue")?.optBoolean("multiplayer", false) == true
                 for (id in OverlayConfigStore.MP_SERIES_TASK_IDS) config.setTaskChecked(id, id == mapped && checked)
-                val mode = if (mp?.optString("mode") == "race") "race" else "preview"
-                config.setMpMode(mapped, mode)
                 if (mp?.has("allow_lower_league_fallback") == true) {
                     applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, mp, "allow_lower_league_fallback") {
                         config.mpAllowLowerLeagueFallback = it
@@ -726,11 +738,10 @@ internal object OverlayConfigCodec {
             val selected = event?.optString("event").orEmpty()
             val special = id == "season_events" && selected == "special"
             val target = if (special && event?.has("stage") == true) event.opt("stage") else 0
-            val valid = selected in options && target is Int && target in 0..25
+            val valid = selected in options && target is Int && target in 0..OverlayConfigStore.MAX_SPECIAL_STAGE
             if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
-            val oldMode = config.raceMode(id)
             val oldEvent = config.raceEvent(id)
-            val changedToRank = id == "daily_events" && selected == "hunt_rank" && selected != oldEvent
+            val changedToRank = id == "daily_hunt" && selected == "hunt_rank" && selected != oldEvent
             val checked = valid && !changedToRank && obj.optJSONObject("queue")?.optBoolean(id, false) == true
             if (config.isTaskChecked(id) != checked) {
                 config.setTaskChecked(id, checked)
@@ -745,18 +756,23 @@ internal object OverlayConfigCodec {
                 config.specialStage = target as Int
                 diffs.add("特殊赛事改为" + config.stageLabel())
             }
-            val changedEvent = valid && selected != oldEvent
-            val wantsRace = event?.optString("mode") == "race"
-            val mode = if (valid && !changedEvent && !changedStage && wantsRace) "race" else "preview"
-            if (wantsRace && (changedEvent || changedStage)) diffs.add(slot.title + "目标已变更，先预演")
-            if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
-            config.selectRaceMode(id, mode)
+            config.selectRaceMode(id, "race")
             if (id == "multiplayer" && event?.has("allow_lower_league_fallback") == true) {
                 applyBool(diffs, "多人上·允许降段选车", config.mpAllowLowerLeagueFallback, event, "allow_lower_league_fallback") {
                     config.mpAllowLowerLeagueFallback = it
                 }
             }
-            if (id in setOf("daily_events", "season_events") && event?.has("car_slot_spec") == true) {
+            if (valid && event != null && id in OverlayConfigStore.DAILY_TASK_IDS) {
+                val rounds = event.opt("rounds") as? Int
+                if (rounds != null && OverlayConfigStore.validRounds(rounds) && selected !in setOf("credits", "hunt_rank")) {
+                    config.selectRaceRounds(id, rounds)
+                }
+                if (id == "daily_condition" && event.has("event_keyword")) config.conditionTarget = event.optString("event_keyword")
+                if (id == "daily_hunt" && event.has("hunt_strategy")) {
+                    config.option(id, "hunt_strategy", event.optString("hunt_strategy"))
+                }
+            }
+            if ((id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") && event?.has("car_slot_spec") == true) {
                 val nextSpec = event.optString("car_slot_spec", "").trim().take(160)
                 if (nextSpec != config.carSlotSpecFor(id)) {
                     config.setCarSlotSpecFor(id, nextSpec)
@@ -781,7 +797,7 @@ internal object OverlayConfigCodec {
         obj.optJSONObject("daily_loot")?.let { dl ->
             if (dl.has("mode")) {
                 val rawMode = dl.optString("mode")
-                val next = if (rawMode in setOf("inspect", "select", "race")) rawMode else "select"
+                val next = if (rawMode == "inspect") "inspect" else "race"
                 if (next != config.dailyLootMode) {
                     diffs.add("战利品档位：${modeLabel(config.dailyLootMode)} → ${modeLabel(next)}")
                     config.dailyLootMode = next
@@ -789,14 +805,14 @@ internal object OverlayConfigCodec {
             }
             if (dl.has("rounds")) {
                 val r = dl.optInt("rounds", config.dailyLootRounds)
-                val clean = if (r == -1) -1 else r.coerceIn(1, 20)
+                val clean = if (r == -1) -1 else r.coerceIn(1, 999)
                 if (clean != config.dailyLootRounds) {
                     diffs.add("战利品局数：${roundsLabel(config.dailyLootRounds)} → ${roundsLabel(clean)}")
                     config.dailyLootRounds = clean
                 }
             }
             val budget = dl.optInt("budget_minutes", config.lootBudgetMinutes)
-            if (budget in setOf(0, 15, 30, 60, 120) && budget != config.lootBudgetMinutes) {
+            if (budget >= 0 && budget != config.lootBudgetMinutes) {
                 diffs.add("战利品发车时限改为 " + if (budget == 0) "不限" else "$budget 分钟")
                 config.lootBudgetMinutes = budget
             }
@@ -826,7 +842,7 @@ internal object OverlayConfigCodec {
             // Legacy dock_mode and run_collapse_mode values (including "pill")
             // are accepted but cannot override the single ball dock.
             if (ov.has("panel_alpha")) {
-                val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.70f, 1.0f)
+                val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.60f, 1.0f)
                 if (kotlin.math.abs(a - config.panelAlpha) >= 0.02f) {
                     diffs.add("面板透明度：${(config.panelAlpha * 100).toInt()}% → ${(a * 100).toInt()}%")
                     config.panelAlpha = a
@@ -837,7 +853,7 @@ internal object OverlayConfigCodec {
             }
             if (ov.has("low_battery_pct")) {
                 val rawPct = ov.optInt("low_battery_pct", 0)
-                val clean = if (rawPct in setOf(0, 20, 30, 40)) rawPct else 0
+                val clean = if (rawPct in 10..60) rawPct else 0
                 if (clean != prefs.lowBatteryStopPct) {
                     diffs.add("低电量停机：${batteryLabel(prefs.lowBatteryStopPct)} → ${batteryLabel(clean)}")
                     prefs.lowBatteryStopPct = clean
@@ -845,7 +861,7 @@ internal object OverlayConfigCodec {
             }
             if (ov.has("account_conflict_policy")) {
                 val rawPol = ov.optString("account_conflict_policy", OverlayPrefs.CONFLICT_STOP).trim()
-                val clean = if (rawPol in OverlayPrefs.VALID_CONFLICT_POLICIES) rawPol else OverlayPrefs.CONFLICT_STOP
+                val clean = if (OverlayConfigStore.validConflict(rawPol)) rawPol else OverlayPrefs.CONFLICT_STOP
                 if (clean != prefs.accountConflictPolicy) {
                     diffs.add("顶号处理：${conflictLabel(prefs.accountConflictPolicy)} → ${conflictLabel(clean)}")
                     prefs.accountConflictPolicy = clean
@@ -885,7 +901,6 @@ internal object OverlayConfigCodec {
         "claim" -> "一键领取"
         "run" -> "自动投币"
         "inspect" -> "只读巡检"
-        "select" -> "选车预演"
         "race" -> "0票实车"
         else -> mode
     }
@@ -896,8 +911,7 @@ internal object OverlayConfigCodec {
 
     private fun conflictLabel(policy: String): String = when (policy) {
         OverlayPrefs.CONFLICT_IMMEDIATE -> "立刻"
-        OverlayPrefs.CONFLICT_30M -> "30分钟"
-        OverlayPrefs.CONFLICT_60M -> "60分钟"
-        else -> "不顶"
+        OverlayPrefs.CONFLICT_STOP -> "不顶"
+        else -> "${policy.dropLast(1)}分钟"
     }
 }

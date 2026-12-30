@@ -19,5 +19,7 @@ interface ITouchInjectorService {
     boolean startHumanSampling() = 14;
     @nullable long[] drainHumanSamples() = 15;
     long[] stopHumanSampling() = 16;
+    // Opt-in foreground binding. Returns a user-scoped package only, never a window dump.
+    @nullable String sessionWindow() = 17;
     void destroy() = 16777114;
 }

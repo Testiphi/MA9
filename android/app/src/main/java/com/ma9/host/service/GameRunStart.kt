@@ -12,7 +12,16 @@ internal object GameRunStart {
 
     fun recoveryAllowed(target: String?, game: String?, displayId: Int?, blocked: Boolean, width: Int, height: Int) =
         !blocked && displayId == 0 && width > height && height > 0 && target != null &&
-            game in BoundGameClient.MAINLAND_CHANNELS && (target.isEmpty() || game == target)
+            if (BoundGameClient.session(target) != null) game == target
+            else BoundGameClient.known(game) && (target.isEmpty() || game == target)
+    const val MANUAL_HINT = "请切入分身内的横屏游戏，从悬浮窗点击开始"
+
+    fun bindSession(window: String?, selected: String, host: String, home: String?): String? {
+        val candidate = BoundGameClient.session(window) ?: return null
+        if (selected != BoundGameClient.MANUAL && candidate.packageName != selected) return null
+        return window.takeIf { BoundGameClient.manualCandidate(candidate.packageName, host, home) }
+    }
+
     const val LANDSCAPE_REQUIRED = "未进入横屏游戏，请手动打开目标游戏，横屏后从悬浮窗重新开始"
     private const val POLL_MS = 150L
     private const val STABLE_LANDSCAPE_MS = 750L
@@ -22,13 +31,14 @@ internal object GameRunStart {
         dataRoot: File, installed: List<String>, recentTarget: String? = null,
         foreground: String? = null, componentEnabled: (String) -> Boolean = { false },
     ): String {
-        val available = BoundGameClient.MAINLAND_CHANNELS.values.filter {
+        val available = BoundGameClient.channels.values.filter {
             it.pkg in installed || it.pkg == foreground || runCatching { componentEnabled(it.launcherComponent) }.getOrDefault(false)
         }.map { it.pkg }
         val config = File(dataRoot, "config/game_channel.json")
         val selected = if (!config.isFile) "" else runCatching {
             JSONObject(config.readText()).optString("selected_package", "").trim()
         }.getOrDefault("")
+        if (selected == BoundGameClient.MANUAL) return selected
         // Even the explicit ActivityInfo lookup can be filtered. Never guess an unselected package.
         if (available.isEmpty() && selected in BoundGameClient.MAINLAND_CHANNELS) return selected
         return selected.takeIf { it in available } ?: foreground?.takeIf { it in available }
@@ -36,7 +46,7 @@ internal object GameRunStart {
     }
 
     fun launchers(pkg: String, resolved: String?): List<String> {
-        val entry = BoundGameClient.MAINLAND_CHANNELS[pkg] ?: return emptyList()
+        val entry = BoundGameClient.channels[pkg] ?: return emptyList()
         val launcher = resolved?.takeIf { it.startsWith("$pkg/") && it.length > pkg.length + 1 }
         return listOfNotNull(launcher, entry.launcherComponent).distinct()
     }
@@ -49,8 +59,10 @@ internal object GameRunStart {
         val usesAccessibility = accessibilityOnly || autoAccessibility
 
         fun foreground(target: String, window: String?, shellWindow: () -> String?): Boolean? {
-            fun matches(pkg: String) = pkg in BoundGameClient.MAINLAND_CHANNELS &&
-                (target.isEmpty() || pkg == target)
+            fun matches(windowId: String): Boolean {
+                val pkg = BoundGameClient.session(windowId)?.packageName ?: windowId
+                return BoundGameClient.known(pkg) && (target.isEmpty() || pkg == target)
+            }
             return when {
                 !usesAccessibility -> shellWindow()?.let(::matches) ?: window?.takeIf(::matches)?.let { true }
                 window != null && matches(BoundGameClient.gameForWindow(window, target)) -> true
@@ -77,7 +89,9 @@ internal object GameRunStart {
     ): Boolean {
         if (stopping()) return false
         val fromHost = hostForeground()
-        val allowed = target in BoundGameClient.MAINLAND_CHANNELS
+        val manual = target == BoundGameClient.MANUAL
+        if (manual && (!fromOverlay || fromHost)) return false
+        val allowed = BoundGameClient.known(target)
         val started = nowMs()
         var observed = false
         var focusPending = false
@@ -99,7 +113,7 @@ internal object GameRunStart {
             val retryDue = !usesAccessibility && requested && !retried && !observed && elapsed >= retryAfter
             if (host || !wide) stableSince = null
             // Event-only reads are cheap. Keep Binder probes on their existing cadence.
-            if (!host && (usesAccessibility || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
+            if (!host && (!manual || wide) && (usesAccessibility || elapsed >= nextCheck || retryDue || (wide && !wasWide))) {
                 nextCheck = elapsed + 750L
                 val focused = gameForeground()
                 if (windowBlocked() || stopping() || nowMs() - started > TIMEOUT_MS) return false
@@ -120,7 +134,7 @@ internal object GameRunStart {
                     // A binder read may span a rotation. Revalidate before handing off capture.
                     if (wide && !hostForeground() && landscape()) {
                         // A launcher/settings event may arrive during geometry refresh.
-                        if (usesAccessibility && gameForeground() != true) conflictingWindow = true
+                        if ((usesAccessibility || manual) && gameForeground() != true) conflictingWindow = true
                         else return !windowBlocked() && !stopping()
                     }
                 }
@@ -129,7 +143,7 @@ internal object GameRunStart {
             // A window event can arrive after the first landscape sample, even with no visible packages.
             val waitForFocus = wide && !host && (target.isEmpty() ||
                 (focusPending && !usesAccessibility))
-            if (!observed && !retried && !waitForFocus) {
+            if (!manual && !observed && !retried && !waitForFocus) {
                 if (!allowed || stopping()) return false
                 if (!requested) {
                     requested = launch(target)

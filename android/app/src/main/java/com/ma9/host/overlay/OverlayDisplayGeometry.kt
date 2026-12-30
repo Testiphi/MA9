@@ -16,11 +16,49 @@ internal class RunInfo(label: String = "", private var total: Int = 0,
     val sessions = mutableSetOf<String>()
     var races = 0
     var coins = 0L
+        private set
+    var lastSettledElapsedMs = 0L
+        private set
+    var smoothedHourlyRate = 0.0
+        private set
+
+    fun settle(deltaCoins: Long, paused: Long, now: Long = android.os.SystemClock.uptimeMillis()) {
+        if (deltaCoins <= 0) return
+        val elapsed = (now - started - paused).coerceAtLeast(1L)
+        coins += deltaCoins
+        val interval = elapsed - lastSettledElapsedMs
+        smoothedHourlyRate = if (lastSettledElapsedMs == 0L || interval <= 0) {
+            coins * 3_600_000.0 / elapsed
+        } else {
+            val cycleHourly = deltaCoins * 3_600_000.0 / interval
+            .35 * cycleHourly + .65 * smoothedHourlyRate
+        }
+        lastSettledElapsedMs = elapsed
+    }
+
+    fun efficiency(elapsed: Long): String {
+        if (lastSettledElapsedMs == 0L || coins <= 0L) return "测算中"
+        val excess = elapsed - lastSettledElapsedMs - 300_000L
+        if (excess <= 0L) return formatHourly(smoothedHourlyRate)
+        val weight = 1.0 - kotlin.math.exp(-excess / 300_000.0)
+        return formatHourly(smoothedHourlyRate * (1 - weight) + weight * coins * 3_600_000.0 / elapsed)
+    }
+
+    companion object {
+        fun formatHourly(rate: Double) = if (rate >= 10_000)
+            String.format(java.util.Locale.ROOT, "%.1f万/时", rate / 10_000)
+        else "${rate.toLong()}/时"
+
+        private val leadingRound = Regex("^第\\s*\\d+(?:/\\d+)?\\s*局\\s*[·:：-]?\\s*")
+        fun stage(message: String): String = message.substringAfter("] ").trimStart().replace(leadingRound, "").take(14)
+    }
+
     fun round() = "第${max(1, races)}" + (if (total >= max(1, races)) "/$total" else "") + "局"
+    fun hourly(paused: Long, now: Long = android.os.SystemClock.uptimeMillis()) = efficiency(now - started - paused)
+
     fun totals(paused: Long, now: Long = android.os.SystemClock.uptimeMillis()): String {
         val elapsed = (now - started - paused).coerceAtLeast(0)
-        val rate = if (elapsed == 0L) 0L else coins * 60000L / elapsed
-        return String.format(java.util.Locale.ROOT, "%+d · %d/分 · %02d:%02d", coins, rate,
+        return String.format(java.util.Locale.ROOT, "%+d · %s · %02d:%02d", coins, efficiency(elapsed),
             elapsed / 60000, elapsed / 1000 % 60)
     }
 }
@@ -166,14 +204,16 @@ internal object OverlayDisplayGeometry {
         return x.coerceIn(display.horizontalRange(effectiveW, pad)) to y.coerceIn(pad, maxY)
     }
 
+    fun driving(inFlight: Boolean, progress: Int) = inFlight && progress < 97
+
     fun telemetry(display: DisplayBounds, race: Boolean): PanelRect {
         val w = display.widthPx
         val h = display.heightPx
-        val x = max(display.safeLeft, kotlin.math.ceil(w * (if (race) .015 else .24)).toInt())
-        val y = kotlin.math.ceil(h * (if (race) .80 else .015)).toInt()
-        val end = min(w - display.safeRight, (w * (if (race) .32 else .49)).toInt())
-        val bottom = (h * (if (race) .96 else .08)).toInt()
-        return PanelRect(x, y, end - x, min(bottom - y, display.dp(if (race) 44f else 36f)), display.isLandscape, true)
+        val x = max(display.safeLeft, kotlin.math.ceil(w * (if (race) .015 else .135)).toInt())
+        val y = kotlin.math.ceil(h * (if (race) .82 else .006)).toInt()
+        val end = min(w - display.safeRight, (w * (if (race) .28 else .315)).toInt())
+        val bottom = (h * (if (race) .95 else .044)).toInt()
+        return PanelRect(x, y, end - x, min(bottom - y, display.dp(if (race) 44f else 24f)), display.isLandscape, true)
     }
 
     fun actionBanner(display: DisplayBounds): PanelRect {

@@ -5,6 +5,10 @@ internal class BoundGameClient(
     private val hostPackage: String,
     private val query: (List<String>) -> String?,
 ) {
+    data class SessionTarget(val userId: Int, val packageName: String) {
+        val key get() = "u$userId:$packageName"
+    }
+
     internal data class ChannelSpec(
         val pkg: String,
         val labelZh: String,
@@ -22,6 +26,48 @@ internal class BoundGameClient(
     }
 
     companion object {
+        const val MANUAL = "@manual_foreground"
+        const val MANUAL_LABEL = "框架分身 / 手动前台（伏羲·双开·共存）"
+        private val packagePattern = Regex("""[A-Za-z][\w]*(?:\.[\w]+)+""")
+        private val sessionPattern = Regex("""u(\d+):([\w.]+)""")
+
+        fun session(key: String?): SessionTarget? {
+            val (user, pkg) = sessionPattern.matchEntire(key ?: return null)?.destructured ?: return null
+            if (!packagePattern.matches(pkg)) return null
+            return SessionTarget(user.toIntOrNull() ?: return null, pkg)
+        }
+
+        fun manualCandidate(pkg: String?, host: String, home: String?): Boolean {
+            if (pkg == null || !packagePattern.matches(pkg) || pkg == host || pkg == home) return false
+            val name = pkg.lowercase()
+            return !name.startsWith("com.ma9.host") && !name.startsWith("com.android.") &&
+                !name.startsWith("com.google.android.") && "gameloft" !in name &&
+                name !in setOf("com.tencent.mobileqq", "com.tencent.mm", "com.eg.android.alipaygphone") &&
+                !name.contains(".launcher") && !name.endsWith(".home") && !name.contains(".settings") &&
+                !transientWindow(pkg, null)
+        }
+
+        fun coexistPackage(pkg: String) = packagePattern.matches(pkg) && !pkg.contains("gameloft", true) &&
+            (pkg.contains("aligames.kuang", true) || pkg.contains("kybc", true))
+
+        @Volatile private var discovered = emptyMap<String, ChannelSpec>()
+        fun discover(pm: android.content.pm.PackageManager) {
+            val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            @Suppress("DEPRECATION")
+            val activities = pm.queryIntentActivities(intent, 0)
+            discovered = activities.mapNotNull { row ->
+                val info = row.activityInfo ?: return@mapNotNull null
+                val pkg = info.packageName
+                if (!info.enabled || !info.exported || !info.applicationInfo.enabled ||
+                    pkg in MAINLAND_CHANNELS || !coexistPackage(pkg)) return@mapNotNull null
+                pkg to ChannelSpec(pkg, "共存 · ${row.loadLabel(pm)}", info.name)
+            }.toMap()
+        }
+
+        val channels get() = MAINLAND_CHANNELS + discovered
+        fun known(pkg: String?) = pkg in MAINLAND_CHANNELS || pkg in discovered
+
         const val HUAWEI_GAME = "com.aligames.kuang.kybc.huawei"
         // A non-package result for startupWindow(). Never return raw platform output across IPC.
         const val WINDOW_BLOCKED = "!non_fullscreen"
@@ -80,12 +126,14 @@ internal class BoundGameClient(
         }
 
         fun gameForWindow(identity: String, boundGame: String): String = when {
-            identity in MAINLAND_CHANNELS -> identity
+            session(boundGame) != null -> if (identity == boundGame) session(boundGame)!!.packageName else ""
+            known(identity) -> identity
             boundGame == HUAWEI_GAME && identity in hmsCompanions -> HUAWEI_GAME
             else -> ""
         }
 
         fun windowGame(pkg: String?, activity: String?): String {
+            if (pkg in discovered && !activity.isNullOrBlank()) return pkg.orEmpty()
             val spec = MAINLAND_CHANNELS[pkg] ?: return ""
             if (activity.isNullOrBlank()) return ""
             return if (spec.fullComponent(activity) in spec.foregroundComponents) spec.pkg else ""
@@ -164,7 +212,7 @@ internal class BoundGameClient(
 
     private val supported: Map<String, ChannelSpec> = MAINLAND_CHANNELS
     private val main = listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
-    private val resolve = listOf("cmd", "package", "resolve-activity", "--brief", "--user", "0")
+    private val resolve = listOf("cmd", "package", "resolve-activity", "--brief", "--user")
     private val component = Regex("""([\w.]+)/([\w.$]+)""")
     private val top = Regex("""\b(?:topResumedActivity|mResumedActivity)\s*[:=]\s*ActivityRecord\{[^}\r\n]*?\bu(\d+)\s+([\w.]+/[\w.$]+)""")
 
@@ -173,50 +221,51 @@ internal class BoundGameClient(
         return pkg + "/" + (if (activity.startsWith(".")) pkg + activity else activity)
     }
 
-    private fun resolved(args: List<String>): String? =
-        query(resolve + args)?.lineSequence()?.mapNotNull { fullName(it.trim()) }?.singleOrNull()
+    private fun resolved(user: Int, args: List<String>): String? =
+        query(resolve + user.toString() + args)?.lineSequence()?.mapNotNull { fullName(it.trim()) }?.singleOrNull()
 
-    private fun foreground(): String? {
+    private fun foreground(): Pair<Int, String>? {
         val raw = query(listOf("dumpsys", "activity", "activities")) ?: return null
         val records = top.findAll(raw).toList()
-        if (records.isEmpty() || records.any { it.groupValues[1] != "0" }) return null
+        val user = records.map { it.groupValues[1] }.distinct().singleOrNull()?.toIntOrNull() ?: return null
         val lines = raw.lines()
         if (records.any { record ->
             val focus = lines.firstOrNull { record.value in it } ?: return@any true
             unsafeWindow(lines, focus, record.groupValues[2].substringBefore('/'))
         }) return null
-        return records.map { fullName(it.groupValues[2]) }.distinct().singleOrNull()
+        return records.map { fullName(it.groupValues[2]) }.distinct().singleOrNull()?.let { user to it }
     }
 
-    private fun uid(pkg: String): Int? {
-        val lines = query(listOf("cmd", "package", "list", "packages", "-U", "--user", "0", pkg)) ?: return null
+    private fun uid(pkg: String, user: Int): Int? {
+        val lines = query(listOf("cmd", "package", "list", "packages", "-U", "--user", user.toString(), pkg)) ?: return null
         val prefix = "package:$pkg uid:"
         return lines.lineSequence().map(String::trim).singleOrNull { it.startsWith(prefix) }
-            ?.removePrefix(prefix)?.toIntOrNull()?.takeIf { it in 10000..99999 }
+            ?.removePrefix(prefix)?.toIntOrNull()?.takeIf { it / 100000 == user && it % 100000 in 10000..99999 }
     }
 
     private fun ownerAllowed(owner: Int): Boolean =
-        owner in 10000..99999 && uid(hostPackage) == owner &&
-            query(listOf("cmd", "activity", "get-current-user"))?.trim() == "0"
+        owner % 100000 in 10000..99999 && uid(hostPackage, owner / 100000) == owner &&
+            query(listOf("cmd", "activity", "get-current-user"))?.trim()?.toIntOrNull() == owner / 100000
 
-    private fun verifiedInstall(spec: ChannelSpec): Boolean {
+    private fun verifiedInstall(spec: ChannelSpec, user: Int): Boolean {
         val pkg = spec.pkg
-        if (resolved(main + listOf("-p", pkg)) != spec.launcherComponent) return false
-        val home = resolved(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
+        if (resolved(user, main + listOf("-p", pkg)) != spec.launcherComponent) return false
+        val home = resolved(user, listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
             ?: return false
         if (home.substringBefore('/') in supported.keys + hostPackage + "android") return false
-        val paths = query(listOf("cmd", "package", "path", "--user", "0", pkg)) ?: return false
+        val paths = query(listOf("cmd", "package", "path", "--user", user.toString(), pkg)) ?: return false
         val base = paths.lineSequence().map(String::trim)
             .singleOrNull { it.startsWith("package:/data/app/") && it.endsWith("/base.apk") }
-        return base != null && uid(pkg) != null
+        return base != null && uid(pkg, user) != null
     }
 
     /** The peer cannot submit an application id or command. Always discover the focused game. */
     fun inspect(owner: Int): String {
         if (!ownerAllowed(owner)) return ""
-        val current = foreground() ?: return ""
+        val (user, current) = foreground() ?: return ""
         val identity = windowIdentity(current.substringBefore('/'), current.substringAfter('/'))
         val spec = supported[if (identity in hmsCompanions) HUAWEI_GAME else identity] ?: return ""
-        return if (verifiedInstall(spec)) identity else ""
+        if (!verifiedInstall(spec, user)) return ""
+        return if (user == 0) identity else SessionTarget(user, identity).key
     }
 }

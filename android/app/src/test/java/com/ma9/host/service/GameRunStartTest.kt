@@ -577,13 +577,13 @@ class GameRunStartTest {
         ) { elapsed += it })
     }
 
-    @Test fun windowFocusRejectsDesktopOtherUsersAndAmbiguousDisplays() {
+    @Test fun windowFocusPreservesUserAndRejectsDesktopAndAmbiguousDisplays() {
         fun read(vararg lines: String) = ShizukuInputBackend.focusedGame(lines.asSequence())
         val home = "mFocusedApp=ActivityRecord{150632174 u0 com.zui.launcher/.drawer.NormalLauncher t6, isEmbedded=false}"
         assertEquals("", read(home))
         assertNull(read("mFocusedApp=null"))
         assertNull(read(home, huaweiFocus))
-        assertNull(read(huaweiFocus.replace("u0 ", "u10 ")))
+        assertEquals("u10:$game", read(huaweiFocus.replace("u0 ", "u10 ")))
         assertEquals("", read(huaweiFocus.replace(".MainActivity", ".NotTheGame")))
         assertEquals(game, read(huaweiFocus.replace("/.MainActivity", "/$game.MainActivity")))
     }

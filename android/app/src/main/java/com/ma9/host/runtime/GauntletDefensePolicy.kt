@@ -11,7 +11,7 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.abs
 
-/** Manual defense tasks never come from the checked queue, an import or a restart. */
+/** Defense requires an overlay launch. Timed holds also require a fresh confirmation. */
 internal object GauntletDefensePolicy {
     const val PREPARE = "defense_prepare"
     const val HOLD = "defense_hold"

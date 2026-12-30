@@ -396,9 +396,11 @@ internal class RewardSelector(
                 }
                 val thumb = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = OverlayTheme.roundedBg(context, OverlayTheme.BTN_SECONDARY, 5f)
+                    clipToOutline = true
                     layoutParams = LinearLayout.LayoutParams(
-                        OverlayTheme.dp(context, 46f),
-                        OverlayTheme.dp(context, 28f),
+                        OverlayTheme.dp(context, 52f),
+                        OverlayTheme.dp(context, 34f),
                     )
                 }
                 RewardThumbnailLoader.bind(

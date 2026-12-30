@@ -41,12 +41,15 @@ class OverlayCycleHelperTest {
                 isDebug = false,
             ),
         )
-        assertTrue(
+        assertFalse(
             OverlayCycleHelper.isValidSpec(
                 BasicCycleSpec("preview", "check", "all", "30m"),
                 isDebug = false,
             ),
         )
+        assertTrue(runCatching {
+            OverlayCycleHelper.buildPayload(BasicCycleSpec("preview", "preview", "all", "30m"))
+        }.isFailure)
         // Debug-only kinds rejected in release mode
         assertFalse(
             OverlayCycleHelper.isValidSpec(
