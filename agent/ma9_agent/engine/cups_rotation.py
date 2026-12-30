@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
+import time
 from typing import Any, Callable, Mapping
 
+from .car_picker.column_memory import _MINUTES
 from .chart import Fail, Finish, Outcome
 from .recovery import Fault
 
@@ -184,6 +186,7 @@ class CupsRotation:
     report: dict[str, Any] = field(default_factory=dict)
 
     closed: set[str] = field(default_factory=set)
+    cooling: dict[str, int] = field(default_factory=dict)
 
     @property
     def retired(self) -> frozenset[str]:
@@ -214,6 +217,11 @@ class CupsRotation:
         if reason in ("all_open_cups_finished", "no_open_cups"):
             return False
         if grade in ALL_CUP_GRADES:
+            if outcome.result == "empty":
+                if reason != "no_car_with_fuel":
+                    return False
+                ready = facts.get("next_fuel_ready_at")
+                self.cooling[grade] = int(ready or time.time() + 60 * _MINUTES[grade])
             {"goal": self.completed, "closed": self.closed, "empty": self.exhausted}[outcome.result].add(grade)
             return len(self.retired) < len(ALL_CUP_GRADES)
         return False
@@ -268,6 +276,7 @@ class CupsRotation:
                 result,
                 {
                     "reason": "all_open_cups_finished",
+                    **({"next_fuel_ready_at": min(self.cooling.values())} if self.cooling else {}),
                     "completed_cup_grades": sorted(self.completed),
                     "exhausted_cup_grades": sorted(self.exhausted), "closed_cup_grades": sorted(self.closed),
                     "played_cup_grades": sorted(self.played),

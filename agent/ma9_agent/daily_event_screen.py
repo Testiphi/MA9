@@ -1336,23 +1336,17 @@ def cup_goals(frame, rows, directory, vehicles, grade, *, issues=None, reread=No
             issues.append(f"第 {column} 栏{reason}")
         return ()
 
+    from .engine.daily_condition_parser import sort_ocr_lines
     from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND
+    line_tol = 6 * layout.canvas_height / 720
     for column, ref_center in enumerate((224, 523, 822), 1):
         center, _, dy = cup_column(layout, ref_center)
         rect = (center-138, 508+dy, center+138, 582+dy)
         raw = text_in(rows, rect, 0).upper()
         if CRITICAL.search(raw) or PRICE_OR_CONFIRMATION.search(raw) or SPEND.search(raw):
             return reject(column, "发现价格、确认或异常提示，未继续")
-        desc = text_in(rows, rect)
-        if layout.canvas_height > 730:
-            # OCR may split the model off the same baseline a few pixels higher.
-            parts = region(rows, rect)
-            lines = []
-            for y, x, text in parts:
-                if not lines or y - lines[-1][0][0] > 6:
-                    lines.append([])
-                lines[-1].append((y, x, text))
-            desc = "".join(t for line in lines for _, _, t in sorted(line, key=lambda p: p[1]))
+        # The model may sit a fraction of a pixel higher than the rule on the same line.
+        desc = "".join(t for _, _, t in sort_ocr_lines(region(rows, rect), line_tol=line_tol))
         rule = re.fullmatch(r"使用该车辆赢得比赛[:：]?(.+)", desc)
         if not rule and callable(reread) and re.fullmatch(r"使该车辆赢得比赛[:：]?.+", desc):
             lx, ly, lr, lb = rect
@@ -1360,7 +1354,7 @@ def cup_goals(frame, rows, directory, vehicles, grade, *, issues=None, reread=No
             if not (CRITICAL.search(text_in(local_rows, rect, 0).upper())
                     or PRICE_OR_CONFIRMATION.search(text_in(local_rows, rect, 0).upper())
                     or SPEND.search(text_in(local_rows, rect, 0).upper())):
-                local_desc = text_in(local_rows, rect)
+                local_desc = "".join(t for _, _, t in sort_ocr_lines(region(local_rows, rect), line_tol=line_tol))
                 rule = re.fullmatch(r"使用该车辆赢得比赛[:：]?(.+)", local_desc)
                 if rule:
                     desc = local_desc

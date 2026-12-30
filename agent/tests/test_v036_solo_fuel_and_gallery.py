@@ -1,5 +1,7 @@
 """Spec-Solo v0.3.6 Android fuel receipts, gallery bearings and guarded probe transitions."""
 from dataclasses import replace
+import os
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -7,13 +9,15 @@ import cv2
 import numpy as np
 import pytest
 
+from ma9_agent import daily_event_screen as screen
 from ma9_agent.android_host import AndroidTaskResult
+from ma9_agent.daily_start_label import verified_start_rows
 from ma9_agent.engine import daily_event_flow as daily, gallery_navigation as gallery
 from ma9_agent.engine.bridge import BridgeSummary
 from ma9_agent.engine.car_picker import CarCandidate, DailyEventCarPolicy, EventColumnMemory, PickerResult, PickerStatus, ScanSummary
 from ma9_agent.engine.daily_event_host import DailyEventHost, run_android_daily_event_task
 from ma9_agent.engine.daily_event_pages import HuntEntry
-from ma9_agent.engine.cups_rotation import pending_cup_cars
+from ma9_agent.engine.cups_rotation import CupsRotation, pending_cup_cars
 from ma9_agent.engine.chart import Finish, Go, Outcome
 from ma9_agent.engine.condition_rotation import ConditionRotation, event_title
 from ma9_agent.engine.daily_condition_parser import CarTimedStopLoss, ConditionCard, plan_condition_round
@@ -26,6 +30,10 @@ from ma9_agent.engine.loot_flow import LootRound, at_daily_gallery, seek_gallery
 from ma9_agent.engine.loot_cycle_bridge import condition_pool_result, format_android_loot_result
 from ma9_agent.engine.loot_flow import LOOT_STATES
 from ma9_agent.engine.loot_host import empty_pool_result
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+from ma9_agent.engine.page_rois import PAGE_ROI_TABLE, DefaultRoiProvider, read_roi_batch
+from ma9_agent.viewport import capture_canvas, layout_of_frame
+from tools.replay_android_ocr import AndroidReplayOcr
 from test_daily_credits import word
 from test_v026_w4d_gallery_1584 import gallery as view
 
@@ -379,3 +387,98 @@ def test_deferred_condition_delta_after_gallery_is_consumed_once():
     loss.check_return(cards)
     loss.check_return(cards)
     assert loss.zero_reward_streak == 1
+
+
+@pytest.fixture(scope="module")
+def m124_replay():
+    root = Path(__file__).resolve().parents[2]
+    debug = root.parents[1] if root.parent.name == "worktrees" else root / "debug"
+    samples = debug / "codex_pipeline/runs/v036_wave1"
+    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", root / "assets/resource/model/ocr")))
+    catalog = DEFAULT_REGISTRY.catalog_for(
+        ("daily.cups",), root=root, read_part=ocr,
+        read_line=lambda f, r, *, model="": ocr(f, r, only_rec=True, model=model))
+    provider = DefaultRoiProvider(PAGE_ROI_TABLE)
+
+    def replay(name, page):
+        raw = cv2.imdecode(np.fromfile(samples / f"m124_{name}.png", np.uint8), cv2.IMREAD_COLOR)
+        frame, _ = capture_canvas(raw)
+        roi = read_roi_batch(ocr, frame, provider.rois_for(page, frame))
+        return (Observation(1, 0., frame, tuple(roi)), Observation(2, .2, frame, tuple(ocr(frame))))
+
+    return catalog, replay
+
+
+def test_m124_cup_split_baseline_opens_garage_and_missing_goals_request_full_ocr(m124_replay):
+    catalog, replay = m124_replay
+    roi, full = replay("hubstall", "daily_cups_hub")
+    for obs in (roi, full):
+        seen = catalog.read(obs)
+        assert seen.page == "daily_cups_hub" and not seen.read.prefer_full_ocr
+        assert [(g.car.upper(), g.done, g.total) for g in seen.facts["goals"]] == [
+            ("PORSCHE PANAMERA TURBO S", 0, 1),
+            ("NISSAN 370Z NISMO NEON EDITION", 0, 2),
+            ("BOLWELL MK X NAGARI 500", 1, 2),
+        ]
+        memo = daily.CupsRound(NS(), target_grade="cups")
+        run = NS(memo=memo, inputs=0, purse=Mock())
+        assert daily.at_cups_hub(run, seen).control == "选车"
+    incomplete = tuple(row for row in roi.rows if "NAGARI" not in screen.compact(row["text"]))
+    missing = catalog.read(replace(roi, rows=incomplete))
+    assert missing.page == "daily_cups_hub" and not missing.facts["goals"]
+    assert missing.read.prefer_full_ocr
+
+
+def test_m124_verified_one_ticket_detail_supports_both_read_modes(m124_replay):
+    catalog, replay = m124_replay
+    directory = screen.image_folder(Path(__file__).resolve().parents[2]) / "daily_events"
+    for obs in replay("priceguard", "detail"):
+        assert screen.ticket_cost(obs.frame, directory, True) == 1
+        seen = catalog.read(obs)
+        assert seen.page == "detail" and seen.facts["price"] == 1 and seen.facts["blocked"] is None
+        assert "票券发车" in seen.read.controls
+
+
+@pytest.mark.parametrize("label", ["开始今！", "开始!", "开始令!", "开始又！", "开始A!"])
+def test_start_exclamation_is_one_verified_digit_only(label):
+    layout = layout_of_frame(np.zeros((720, 1280, 3), np.uint8))
+    rows = [word(label, 1100, 648)]
+    assert verified_start_rows(layout, rows, 1) == [dict(rows[0], text="开始")]
+    for cost in (0, 2, None, True):
+        assert verified_start_rows(layout, rows, cost) is None
+    for extra in ("1", "11", "蓝币", "¥6", "购买", "补油"):
+        assert verified_start_rows(layout, rows + [word(extra, 1160, 648)], 1) is None
+    for cost in (0, 1, 2):
+        for bad in ("开始今11", "开始10", "开始!1", "开始1!", "开始!!"):
+            assert verified_start_rows(layout, [word(bad, 1100, 648)], cost) is None
+
+
+def test_cups_all_carries_earliest_recovery_across_completed_and_closed_cups():
+    rotation = CupsRotation()
+    with patch("time.time", return_value=1000):
+        for grade, ready in (("C", None), ("A", 1550), ("S", 8200)):
+            facts = dict(reason="no_car_with_fuel", next_fuel_ready_at=ready)
+            rotation.record(NS(grade=grade), Outcome("finished", "empty", "choose", facts=facts))
+            if grade == "C":
+                partial = rotation.exhausted_search(confirmed=True)
+                assert partial.facts["exhausted_cup_grades"] == ["C"]
+                report = run_task("cups_all", term=partial.result, **partial.facts).report
+                assert report["fuel_exhausted"] is True and report["next_fuel_ready_at"] == 1900
+    rotation.record(NS(grade="D"), Outcome("finished", "goal", "hub"))
+    end = Outcome("finished", "closed", "hub", facts={"grade": "B", "reason": "pass_required"})
+    rotation.record(NS(grade="B"), end)
+    final = rotation.finalize(end)
+    assert final.facts["reason"] == "all_open_cups_finished"
+    assert final.facts["next_fuel_ready_at"] == 1550
+    report = run_task("cups_all", played=2, term=final.result, **final.facts).report
+    assert report["fuel_exhausted"] is True and report["next_fuel_ready_at"] == 1550
+    assert not run_task("cups_all", played=5, term=final.result, **final.facts).report["fuel_exhausted"]
+
+
+def test_cups_all_fully_completed_does_not_defer():
+    end = CupsRotation(completed=set("DCBAS")).exhausted_search()
+    assert end.result == "goal" and end.facts["exhausted_cup_grades"] == []
+    assert "next_fuel_ready_at" not in end.facts
+    for terminal in ("goal", "empty"):
+        report = run_task("cups_all", played=2, term=terminal, **end.facts).report
+        assert report["fuel_exhausted"] is False and "next_fuel_ready_at" not in report

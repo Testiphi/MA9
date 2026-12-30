@@ -1,6 +1,6 @@
 """Strict fail-closed Start-button ticket label verification for Daily Events.
 
-Strips only the template-verified ticket cost digit from the green Start button
+Strips only the template-verified ticket cost digit (including a merged ! for 1) from the green Start button
 label — supporting both a single merged OCR box (e.g. ``开始今2``) and a tight
 same-row split pair (left ``开始[今令又A]?`` + right-adjacent single digit
 ``str(expected_cost)`` when ``expected_cost in (1, 2)``).
@@ -16,7 +16,7 @@ from typing import Any, Mapping, Sequence
 from .screen_evidence import compact
 from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
 
-_START_MERGED = re.compile(r"开始[今令又A]?[012]?")
+_START_MERGED = re.compile(r"开始[今令又A]?([012!！])?")
 _CURRENCY_GLYPH = re.compile(r"[¥￥$€£]")
 _BTN_VETO = re.compile(
     r"跳过|升级|升星|解锁|补充|补油|补票|加油|兑换|购买|蓝币|点券|支付|付款|花费|消耗|"
@@ -72,14 +72,14 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
             if (_CURRENCY_GLYPH.search(text) or _BTN_VETO.search(upper)
                     or PRICE_OR_CONFIRMATION.search(upper) or SPEND.search(upper)):
                 return None
-            if _START_MERGED.fullmatch(text) and float(word.get("confidence", 0)) >= 0.65:
+            if (label := _START_MERGED.fullmatch(text)) and float(word.get("confidence", 0)) >= 0.65:
                 if start_box is not None:
                     return None
-                has_digit = bool(re.search(r"\d", text))
-                if has_digit and not text.endswith(str(expected_cost)):
+                digit = "1" if label[1] in ("!", "！") else label[1]
+                if digit is not None and digit != str(expected_cost):
                     return None
                 start_box = (float(x), float(y), float(w), float(h))
-                start_has_digit = has_digit
+                start_has_digit = digit is not None
                 clean.append(dict(word, text="开始"))
                 continue
             if re.search(r"\d", text):
