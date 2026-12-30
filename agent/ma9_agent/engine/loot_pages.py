@@ -25,7 +25,7 @@ from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wa
 from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .gallery_semantics import (
-    carousel_slots, entry_control, footer_faces, gallery_context, loot_heading,
+    carousel_slots, entry_control, footer_faces, gallery_context, loot_heading, poster_rows,
     loot_clock, passive_reward_row, safe_loot_preview, unlabelled_carousel,
 )
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
@@ -271,13 +271,11 @@ def _gallery_entry(obs, images, read_line):
         face, label = claim, "领取"
     elif len(green) == 1:
         face, label = green[0], "进入"
-    elif green:
-        return None, "title_without_action"
+    elif not timed:
+        return None, "expired"
+    elif green or gold:
+        return None, "title_without_action" if green else "claim_not_matched"
     else:
-        if gold:
-            return None, "claim_not_matched" if timed else "expired"
-        if not timed and "进入" not in obs.text and any(w.text == "领取" and w.y > .86*h for w in obs.evidence.words):
-            return None, "expired"
         if cover and any(w.text in {"进入", "领取"} and w.y > frame.shape[0]-110 and
                          _overlap(cover, (w.x-w.width/2, w.y-w.height/2, w.x+w.width/2, w.y+w.height/2))
                          for w in obs.evidence.words):
@@ -285,10 +283,11 @@ def _gallery_entry(obs, images, read_line):
         return _faded_entry(obs)
     l, t, w, h = face
     if _overlap(cover, (l, t, l+w, t+h)):
-        return None, "button_occluded_by_overlay"
+        return None, "button_occluded_by_overlay" if timed else "expired"
     if button_risk(obs, (l+w//2, t+h//2), button_rect=face, label=label):
-        return None, "button_risk_vetoed"
-    return entry_control(obs, face, label, read_line)
+        return None, "button_risk_vetoed" if timed else "expired"
+    control, state = entry_control(obs, face, label, read_line)
+    return control, state if control or timed else "expired"
 
 
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
@@ -308,7 +307,6 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
     entry, state = _gallery_entry(obs, images, read_line) if title else (None, None)
-    # The host stops scrolling on loot_selected. A stale title must not hide a live neighbour.
     expired = state == "expired"
     if not expired and _is_dimmed_claim_guide(obs, images, layout):
         for ref in ((200, 128), (320, 128), (160, 164)):
@@ -329,6 +327,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         caption = gallery_reward_caption(obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi))
     if caption is not None:
         explained.append(caption)
+    explained.extend(poster_rows(obs, slots))
     selected = title and not expired
     tile_pt = _art_preview(obs, images) if images and not selected else None
     if tile_pt and "$0" in obs.text and (pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt)):

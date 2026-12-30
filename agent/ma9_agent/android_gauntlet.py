@@ -78,27 +78,29 @@ def _position_index(host, catalog, log):
 
 
 def _ranked_entry_io(context, strategy):
-    """Settle only the first observation. Never mix OCR from different captures."""
+    """Settle entry and its independent home recheck, never later race frames."""
     from .engine.evidence import Risk, assess_risk
     from .viewport import full_frame_roi
 
     guard = DailyGuard(context, frame_of, ranked_ocr, time.sleep, None)
-    initial = True
+    remaining = 2
     pending = None
 
     def capture(ctx):
-        nonlocal initial, pending
-        if not initial:
+        nonlocal remaining, pending
+        if not remaining:
             return frame_of(ctx)
-        initial = False
+        remaining -= 1
         for attempt in range(3):
             frame = guard.capture("ranked_entry")
             roi = full_frame_roi(frame)
             rows = list(ranked_ocr(ctx, frame, roi))
             guard.observe(frame, rows, "ranked_entry")
             view = observe_gauntlet_screen(rows, frame=frame, strategy_data=strategy)
-            if (attempt == 2 or view.screen != GauntletScreenState.UNKNOWN or view.popup
-                    or assess_risk(rows, frame).level != Risk.CLEAR):
+            safe = not view.popup and assess_risk(rows, frame).level == Risk.CLEAR
+            if attempt == 2 or view.screen != GauntletScreenState.UNKNOWN or not safe:
+                if not safe or view.screen != GauntletScreenState.HOME_DUEL_CARD:
+                    remaining = 0
                 pending = frame, roi, rows
                 return frame
             guard.wait(.2)

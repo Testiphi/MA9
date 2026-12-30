@@ -63,6 +63,57 @@ def cup_panels(obs):
     return panels[:3]
 
 
+def cup_earned_card(obs, directory, panel):
+    """Bind a paid-out token reward to its own tick, fraction and matching amount."""
+    from .. import daily_event_screen as screen
+    from ..viewport import action_layout
+    from .hunt_objectives_geometry import progress_tone
+
+    if progress_tone(obs.frame, panel) != "complete":
+        return None
+    amount = screen.text_in(obs.rows, panel.rect(.28, .48, .72, .62), .83)
+    caption = screen.text_in(obs.rows, panel.rect(.15, .016, .85, .16), .8)
+    if not re.fullmatch(r"[1-9]\d{0,2}", amount) or caption != amount+"蓝币":
+        return None
+    counter = panel.rect(.34, .62, .66, .76)
+    count = screen.text_in(obs.rows, counter, 0)
+    match = re.fullmatch(r"[/√✓✔Vv]?([1-9]\d?)/\1", count)
+    if not match or int(match[1]) > 50 or screen.text_in(obs.rows, counter, .8) != count:
+        return None
+    threshold = .88 if action_layout(obs.frame).is_ultrawide else .92
+    if screen.match(obs.frame, directory, "earned_token", panel.rect(.2, .06, .8, .55), threshold):
+        return int(match[1]), int(amount)
+    return None
+
+
+def cup_pass_note(obs, read_line):
+    """Recheck a blurred pass name through the full static footnote proof."""
+    from ..screen_risk import auto_claim_footnote_rows
+    from ..screen_evidence import compact, confidence, only
+
+    if not callable(read_line):
+        return []
+    candidates = [row for row in obs.rows if confidence(row) >= .85 and re.fullmatch(
+        r"在活动期间购买至(?![元币价购付充券])[\u4e00-\u9fff]通行证,?", compact(row.get("text")))]
+    if len(candidates) != 1:
+        return []
+    note = candidates[0]
+    if len(note.get("box") or ()) != 4 or "至尊通行证" in compact(note["text"]):
+        return []
+    x, y, w, h = note["box"]
+    for pad in (round(h*.08), round(h*.16)):
+        roi = x-pad, y-pad, w+2*pad, h+2*pad
+        if pad <= 0 or min(x, y) < pad or x+w+pad > obs.frame.shape[1] or y+h+pad > obs.frame.shape[0]:
+            return []
+        line = only(read_line(obs.frame, roi) or ())
+        if (not line or confidence(line) < .90 or tuple(line.get("box") or ()) != roi
+                or not re.fullmatch("在活动期间购买至尊通行证,?", compact(line.get("text")))):
+            return []
+    normalized = dict(note, text=line["text"])
+    rows = [normalized if r is note else r for r in obs.rows]
+    return [note] if normalized not in auto_claim_footnote_rows(rows, obs.frame) else []
+
+
 def aligned_cup_goals(obs, directory, vehicles, grade, reread):
     """Keep prize, counter and rule in the same column even when card pitch changes."""
     from .. import daily_event_screen as screen
@@ -88,18 +139,20 @@ def aligned_cup_goals(obs, directory, vehicles, grade, reread):
                 car = screen.identify(local, vehicles, grade)
         if not car or any(g.car == car for g in goals):
             return ()
-        earned = screen.earned_card(obs.frame, obs.rows, directory, panel.cx)
+        earned = cup_earned_card(obs, directory, panel)
         if earned:
             goals.append(screen.Goal(car, earned[0], earned[0], earned[1]))
             continue
-        if not screen.match(obs.frame, directory, "token", panel.rect(.2, .06, .8, .55), .91):
+        if not screen.match(obs.frame, directory, "token", panel.rect(.2, .06, .8, .55), .88):
             return ()
         counter = panel.rect(.22, .62, .78, .79)
         pair = screen.fraction(obs.rows, counter)
         amount = screen.text_in(obs.rows, panel.rect(.28, .48, .72, .62), .83)
-        if (not pair or pair[0] == pair[1] or not re.fullmatch(r"[1-9]\d{0,2}", amount)
-                or any(re.search(r"\d", t) and t != f"{pair[0]}/{pair[1]}"
-                       for _, _, t in screen.region(obs.rows, counter, 0))):
+        if (not pair or not 0 <= pair[0] < pair[1] <= 50 or not re.fullmatch(r"[1-9]\d{0,2}", amount)
+                or any(re.search(r"\d", w.text) and w.text != f"{pair[0]}/{pair[1]}"
+                       and not (w.score < .3 and w.text.isdecimal() and w.x < panel.cx-.05*panel.width
+                                and w.width < .08*panel.width)
+                       for w in obs.evidence.region(counter, 0))):
             return ()
         goals.append(screen.Goal(car, *pair, int(amount)))
     return tuple(goals)

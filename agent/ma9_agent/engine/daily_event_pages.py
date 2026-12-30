@@ -12,7 +12,7 @@ from ..mp_classic_screen import selected_league
 from ..screen_risk import PRICE_OR_CONFIRMATION, auto_claim_footnote_rows, garage_logo_rows
 from ..viewport import layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
-from .cups_rotation import aligned_cup_goals, cup_panels, safe_cup_entry
+from .cups_rotation import aligned_cup_goals, cup_earned_card, cup_panels, cup_pass_note, safe_cup_entry
 from .loot_wallet import page_wallet
 from .daily_condition_parser import (
     ConditionCard,
@@ -281,7 +281,8 @@ def _cup_reward_explained(
         center, _, body_dy = screen.cup_column(layout, ref_center)
         if panels:
             center = panels[i].cx
-        earned = screen.earned_card(canvas, row_list, ev_dir, center)
+        earned = (cup_earned_card(obs, ev_dir, panels[i]) if panels else
+                  screen.earned_card(canvas, row_list, ev_dir, center))
         has_token = False if earned else bool(
             screen.match(canvas, ev_dir, "token", (center - 78, 277 + body_dy, center + 78, 430 + body_dy), 0.91)
         )
@@ -366,6 +367,8 @@ def daily_cups_hub(
     explained_rows: list[dict] = []
     if not pass_locked:
         explained_rows.extend(_cup_reward_explained(obs, ev_dir, ranking=ranking_tab, read_line=read_line))
+        if not ranking_tab and obs.once(cup_panels):
+            explained_rows.extend(cup_pass_note(obs, read_line))
         seen_ids = {id(r) for r in explained_rows}
         for row in _removed_rows(obs.rows, clean_rows):
             if id(row) not in seen_ids:
