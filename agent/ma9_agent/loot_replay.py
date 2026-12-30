@@ -141,27 +141,26 @@ def default_loot_rules() -> dict[str, Any]:
         "routes": {
             "2": {
                 "event_id": 2, "city": "大桥海湾", "track": "喧闹铁路", "route_id": ROUTE,
-                "reason_prefix": "rail", "independent_drift": False, "ktm_only": True,
-                "allow_ds_unrated_verified": False, "requires_loading_ocr": False,
+                "reason_prefix": "rail", "independent_drift": False, "ktm_only": False,
+                "allow_ds_unrated_verified": True, "requires_loading_ocr": False,
                 "actions": deepcopy(ACTIONS),
             },
             "45": {
                 "event_id": 45, "city": "神山垭口", "track": "信仰之跃", "route_id": LEAP_ROUTE,
-                "reason_prefix": "leap", "independent_drift": False, "ktm_only": True,
-                "allow_ds_unrated_verified": False, "requires_loading_ocr": False,
+                "reason_prefix": "leap", "independent_drift": False, "ktm_only": False,
+                "allow_ds_unrated_verified": True, "requires_loading_ocr": True,
                 "actions": deepcopy(LEAP_SHARED_ACTIONS),
                 "variants": {
                     "ktm_1738": {
-                        "route_id": LEAP_1738_ROUTE, "vehicle_title": "KTM X BOW GTX",
-                        "rating": 1738, "requires_loading_ocr": True,
+                        "route_id": LEAP_1738_ROUTE, "requires_loading_ocr": True,
                         "actions": deepcopy(LEAP_1738_ACTIONS),
                     }
                 },
             },
             "50": {
                 "event_id": 50, "city": "明珠港口", "track": "东方巴黎", "route_id": PARIS_ROUTE,
-                "reason_prefix": "paris", "independent_drift": True, "ktm_only": True,
-                "allow_ds_unrated_verified": False, "requires_loading_ocr": True,
+                "reason_prefix": "paris", "independent_drift": True, "ktm_only": False,
+                "allow_ds_unrated_verified": True, "requires_loading_ocr": True,
                 "actions": paris_gestures(),
             },
         },
@@ -215,8 +214,10 @@ def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
         return False
     title = car.get("vehicle_title")
     eligible = set(cfg.get("eligible_vehicles") or DEFAULT_ELIGIBLE_VEHICLES)
-    if route_spec.get("ktm_only") or route_spec.get("route_id") in (ROUTE, LEAP_ROUTE, PARIS_ROUTE):
-        return title == "KTM X BOW GTX" and type(car.get("rating")) is int and car["rating"] > 0
+    # A stale bundled flag must not narrow the shared fleet on these three routes.
+    if (route_spec.get("ktm_only") and route_spec.get("route_id") not in (ROUTE, LEAP_ROUTE, PARIS_ROUTE)
+            and title != "KTM X BOW GTX"):
+        return False
     rated = type(car.get("rating")) is int and car["rating"] > 0
     ds_ok = (bool(route_spec.get("allow_ds_unrated_verified")) and car.get("rating") is None
              and title == "DS AUTOMOBILES DS E TENSE" and car.get("verified_ds_detail") is True)
@@ -228,18 +229,10 @@ def daily_replay(strategy, car, map_source, *, rules: Mapping[str, Any] | None =
     if not strategy or not matches(strategy, car, rules=cfg):
         return None
     ev_id = _strategy_field(strategy, "event_id")
-    route_spec = cfg["routes"][str(ev_id)]
-    variant = None
-    for v_spec in (route_spec.get("variants") or {}).values():
-        if (isinstance(v_spec, Mapping)
-                and car.get("vehicle_title") == v_spec.get("vehicle_title")
-                and car.get("rating") == v_spec.get("rating")):
-            variant = v_spec
-            break
-    need_ocr = bool((variant or route_spec).get("requires_loading_ocr"))
-    if need_ocr and map_source not in ("loading_ocr", "loading_ocr_weekly"):
+    replay = LootReplay(ev_id, rules=cfg)
+    if replay.requires_loading_ocr and map_source not in ("loading_ocr", "loading_ocr_weekly"):
         return None
-    return LootReplay(ev_id, ktm_1738=(variant is not None), rules=cfg)
+    return replay
 
 
 class LootReplay:
@@ -251,7 +244,10 @@ class LootReplay:
         variants = route_spec.get("variants") or {}
         if ktm_1738 and "ktm_1738" not in variants:
             raise ValueError("KTM 1738 route requires Leap of Faith")
-        chosen = variants["ktm_1738"] if ktm_1738 else route_spec
+        # Keep both historical tape IDs, but drive the 19% jump for every eligible car.
+        shared_leap = route_spec["route_id"] == LEAP_ROUTE and "ktm_1738" in variants
+        chosen = variants["ktm_1738"] if shared_leap or ktm_1738 else route_spec
+        self.requires_loading_ocr = bool(chosen.get("requires_loading_ocr"))
         city = str(route_spec["city"])
         track = str(route_spec["track"])
         status = str(route_spec["route_id"])
@@ -282,20 +278,23 @@ class LootReplay:
             return cmd
         i = self.index
         g = self.gestures[i]
-        start = g
+        # A late progress reading must never consume an action, even between anchors.
+        if p < g["progress"]:
+            return cmd
         if "anchor_ms" in g and self.offset is None:
-            anchor, reference = g["progress"], g["anchor_ms"]
-            if p < anchor:
-                return cmd
-            self.offset = ms - reference
-        if ms < start["ms"] + self.offset:
+            self.offset = ms - g["anchor_ms"]
+        if ms < g["ms"] + self.offset:
             return cmd
         self.index += 1
-        if self.index < len(self.gestures) and "anchor_ms" in self.gestures[self.index]:
+        following = self.gestures[self.index] if self.index < len(self.gestures) else None
+        if following and "anchor_ms" in following:
             self.offset = None
-        if abs(p - start["progress"]) > 5:
+        if p > g["progress"] + 5:
             self.log.append([i, ms, p, "skipped"])
             return cmd
+        # Preserve the recorded spacing of a burst even when its first tap ran late.
+        if following and self.offset is not None and following["progress"] == g["progress"]:
+            self.offset = ms - g["ms"]
         self.fired += 1
         cmd.reasons = [f"{self._reason_prefix}_{i + 1}"]
         self.log.append([i, ms, p, "fired"])

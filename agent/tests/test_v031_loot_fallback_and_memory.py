@@ -29,19 +29,57 @@ from test_car_picker_column_memory import _cand, _garage_sighting, _FakeGateway,
 
 
 class FallbackAndMemory(unittest.TestCase):
-    def test_ktm_clock_is_exclusive_even_with_old_flags(self):
-        rules = json.loads((ROOT / "data/sources/daily_loot_rules.json").read_text(encoding="utf8"))
-        for event in ("2", "45"):
-            spec = rules["routes"][event]
-            self.assertEqual(spec, default_loot_rules()["routes"][event])
-            self.assertTrue(spec["ktm_only"])
-            self.assertFalse(spec["allow_ds_unrated_verified"])
+    def test_old_ktm_flags_cannot_split_the_shared_fleet(self):
+        rules = default_loot_rules()
+        for spec in rules["routes"].values():
+            spec["ktm_only"] = True
+            for variant in spec.get("variants", {}).values():
+                variant.update(vehicle_title="KTM X BOW GTX", rating=1738)
             doc = dict(spec, status="verified_live")
-            spec.update(ktm_only=False, allow_ds_unrated_verified=True)
-            for title in rules["eligible_vehicles"]:
-                route = route_for_car(doc, dict(vehicle_title=title, score=1738), "loading_ocr", rules)
-                self.assertIs(route.doc, doc)
-                self.assertEqual(route.replay is not None, title == "KTM X BOW GTX")
+            routes = [route_for_car(doc, dict(vehicle_title=title, score=1600), "loading_ocr_weekly", rules)
+                      for title in rules["eligible_vehicles"]]
+            for route in routes:
+                self.assertEqual(route.replay.plan, routes[0].replay.plan)
+
+    def test_four_cars_share_full_ktm_replays_with_late_progress(self):
+        from ma9_agent.daily_loot import TITLES
+        from ma9_agent.loot_replay import ACTIONS, LEAP_1738_ACTIONS, paris_gestures
+
+        rules = json.loads((ROOT / "data/sources/daily_loot_rules.json").read_text(encoding="utf8"))
+        self.assertEqual(rules, default_loot_rules())
+        self.assertCountEqual(rules["eligible_vehicles"], TITLES.values())
+        for event, expected in (("2", ACTIONS), ("45", LEAP_1738_ACTIONS), ("50", paris_gestures())):
+            spec = rules["routes"][event]
+            self.assertIs(spec["ktm_only"], False)
+            doc = dict(spec, status="verified_live")
+            # Accumulate delay inside anchor intervals, including before unanchored forks.
+            checkpoints = {0: 0}
+            for g in expected:
+                checkpoints.setdefault(g["progress"], g.get("anchor_ms", g["ms"]))
+            for name, score in (("ktm", 1738), ("leaf", 2101), ("ds", 1900), ("zl1", 2000)):
+                for lag in ((0,) if name == "ktm" else (1000, 2000, 3000, 4000)):
+                    with self.subTest(event=event, car=name, lag=lag):
+                        car = dict(vehicle_title=TITLES[name], score=score)
+                        route = route_for_car(doc, car, "loading_ocr", rules)
+                        self.assertIs(route.doc, doc)
+                        replay = route.replay
+                        self.assertEqual(replay.gestures, expected)
+                        act = NS(drift_held=False, coords={})
+                        distances = list(checkpoints)
+                        times = [t + lag * p / distances[-1] for p, t in checkpoints.items()]
+                        fired = []
+                        for ms in range(0, int(times[-1]) + 1000, 50):
+                            p = int(np.interp(ms, times, distances))
+                            cmd = replay.step(ms, p, True, act)
+                            act.drift_held = cmd.drift_cmd == "hold"
+                            if cmd.reasons:
+                                g = expected[len(fired)]
+                                self.assertGreaterEqual(p, g["progress"])
+                                fired.append(cmd.route_cmd if cmd.route_cmd.startswith("swipe") else
+                                             "nitro" if cmd.nitro_cmd == "tap_1" else cmd.drift_cmd)
+                        self.assertEqual(fired, [g["op"] for g in expected])
+                        self.assertEqual(replay.fired, len(expected))
+                        self.assertTrue(all(row[-1] == "fired" for row in replay.log))
 
     def picker(self, policy, pages, memory=None):
         sc = _FakeScroller([(np.full((720, 1280, 3), 40+i, np.uint8), cards) for i, cards in enumerate(pages)])

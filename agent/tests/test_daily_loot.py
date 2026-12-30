@@ -2064,7 +2064,10 @@ class DailyLootTests(unittest.TestCase):
                 self.assertTrue(s.drive(None))
                 call=drive.call_args
                 self.assertEqual(call.kwargs["smart_drive_fallback"],track is None)
-                self.assertIsNone(call.kwargs["manual_replay"])
+                replay = call.kwargs["manual_replay"]
+                self.assertEqual(replay is not None, track == "喧闹铁路")
+                if replay:
+                    self.assertEqual(replay.plan["track"], track)
                 if track is None:
                     self.assertIsNone(call.args[1])
                     self.assertIsNone(s.tape.strategy)
@@ -2072,14 +2075,14 @@ class DailyLootTests(unittest.TestCase):
                     self.assertEqual(call.args[1]["track"],track)
         self.assertEqual(s.tap.call_count,4)
 
-    def test_ktm_route_scope(self):
+    def test_shared_route_scope(self):
         from ma9_agent.loot_replay import LootReplay, matches
         base=self.s.strategy("喧闹铁路")
         car=dict(vehicle_title="KTM X BOW GTX",rating=1738,grade="D")
         self.assertTrue(matches(base,car))
         from ma9_agent.daily_loot import TITLES
         for name in TITLES.values():
-            self.assertEqual(matches(base,dict(car,vehicle_title=name)), name == TITLES["ktm"])
+            self.assertTrue(matches(base,dict(car,vehicle_title=name)))
         for other in (dict(car,rating=None),dict(car,grade="C"),dict(car,vehicle_title="UNLISTED")):
             self.assertFalse(matches(base,other))
         self.assertTrue(matches(dict(base,status="scouted"),car))
@@ -2090,7 +2093,7 @@ class DailyLootTests(unittest.TestCase):
         a.gestures[0]["xy"][0]=0
         self.assertNotEqual(a.plan,b.plan)
 
-    def test_paris_ktm_only_after_real_map_read(self):
+    def test_paris_shared_replay_requires_real_map_read(self):
         from ma9_agent.loot_replay import daily_replay, PARIS_ROUTE
         s = self.s
         s.prepare_tracks()
@@ -2114,7 +2117,7 @@ class DailyLootTests(unittest.TestCase):
         for source in ("weekly","manual","unreadable",None):
             self.assertIsNone(daily_replay(plan,car,source))
         for other in (dict(car,grade="A"),dict(car,rating=True),dict(car,rating=None),
-                      dict(car,vehicle_title="NISSAN LEAF NISMO RC")):
+                      dict(car,vehicle_title="UNLISTED")):
             self.assertIsNone(daily_replay(plan,other,"loading_ocr"))
         self.assertIsNotNone(daily_replay(dict(plan,status="scouted"),car,"loading_ocr"))
         for other in (dict(plan,status="disabled"),dict(plan,event_id=45),
@@ -2243,18 +2246,19 @@ class DailyLootTests(unittest.TestCase):
                          "d6e76fc4684217f84fb617a9b3c5aafd8c832b870b7af22e7aea227a8673682b")
         self.assertEqual(daily_replay(s.bound_map,s.car_detail,"loading_ocr_weekly").plan,replay.plan)
 
-    def test_leap_1738_isolation_and_map_evidence(self):
+    def test_leap_shared_jump_and_map_evidence(self):
         from ma9_agent.daily_loot import TITLES
         from ma9_agent.loot_replay import daily_replay, LootReplay
         doc=self.s.strategy("信仰之跃")
         car=dict(vehicle_title=TITLES["ktm"],rating=1738,grade="D")
         def select(d=doc,c=car,source="loading_ocr"):
             return daily_replay(d,c,source)
-        old=LootReplay(45).plan
+        shared=LootReplay(45).plan
+        self.assertEqual(shared["actions"][2]["progress"],19)
         for name in ("leaf","zl1","ds"):
-            self.assertIsNone(select(c=dict(car,vehicle_title=TITLES[name])))
+            self.assertEqual(select(c=dict(car,vehicle_title=TITLES[name])).plan,shared)
         for rank in (1737,1739):
-            self.assertEqual(select(c=dict(car,rating=rank)).plan,old)
+            self.assertEqual(select(c=dict(car,rating=rank)).plan,shared)
         for rank in (None,1738.0,"1738",True):
             self.assertIsNone(select(c=dict(car,rating=rank)))
         for source in ("manual","unreadable",None):
@@ -2267,8 +2271,8 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             LootReplay(2,ktm_1738=True)
         select().gestures[2]["xy"][0]=0
-        self.assertEqual(select().gestures[2]["xy"],old["actions"][2]["xy"])
-        self.assertEqual(old,LootReplay(45).plan)
+        self.assertEqual(select().gestures[2]["xy"],shared["actions"][2]["xy"])
+        self.assertEqual(shared,LootReplay(45).plan)
 
     def test_leap_route(self):
         from ma9_agent.loot_replay import LootReplay, matches
@@ -2277,7 +2281,7 @@ class DailyLootTests(unittest.TestCase):
         self.assertTrue(matches(doc,car))
         ds=dict(car,vehicle_title="DS AUTOMOBILES DS E TENSE",rating=None)
         self.assertFalse(matches(doc,ds))
-        self.assertFalse(matches(doc,dict(ds,verified_ds_detail=True)))
+        self.assertTrue(matches(doc,dict(ds,verified_ds_detail=True)))
         self.assertFalse(matches(doc,dict(car,rating=None,verified_ds_detail=True)))
         self.assertFalse(matches(dict(doc,event_id=2),car))
         self.assertFalse(matches(dict(doc,city="大桥海湾"),car))
@@ -2310,6 +2314,25 @@ class DailyLootTests(unittest.TestCase):
                 self.assertFalse(r.step(ms+60,g["progress"],True,act).reasons)
         self.assertEqual(r.fired,14)
         self.assertFalse(r.step(22000,99,True,act).reasons)
+
+    def test_late_rail_burst_and_fork_wait_for_progress(self):
+        from ma9_agent.loot_replay import LootReplay
+        act = SimpleNamespace(drift_held=False, coords={})
+        replay = LootReplay()
+        replay.index, replay.offset = 8, 0
+        for ms, p in ((12856, 43), (15856, 49), (16855, 50)):
+            self.assertFalse(replay.step(ms, p, True, act).reasons)
+            self.assertEqual(replay.index, 8)
+        self.assertEqual(replay.step(16856, 51, True, act).nitro_cmd, "tap_1")
+        self.assertEqual(replay.step(16992, 51, True, act).nitro_cmd, "none")
+        self.assertEqual(replay.step(16993, 51, True, act).nitro_cmd, "tap_1")
+        replay.step(18767, 70, True, act)
+        self.assertEqual(replay.step(18876, 70, True, act).drift_cmd, "tap_cut")
+        self.assertEqual(replay.step(19528, 74, True, act).nitro_cmd, "tap_1")
+        self.assertFalse(replay.step(20980, 76, True, act).reasons)
+        self.assertEqual(replay.step(21980, 77, True, act).route_cmd, "swipe_left")
+        self.assertEqual(replay.step(22584, 80, True, act).nitro_cmd, "tap_1")
+        self.assertEqual([row[3] for row in replay.log], ["fired"] * 6)
 
     def test_red_logo_never_hides_price(self):
         from ma9_agent.screen_risk import garage_logo_rows
