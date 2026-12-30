@@ -112,9 +112,21 @@ _CARD_SHORT_ALIASES = {
 }
 
 
+def _titles(root, data_root=None):
+    from .engine.semantic_catalog import _ACTIVE, _stamp
+    from .engine.resource_pack import ResourceResolver
+
+    active = _ACTIVE.get()
+    if Path(root).resolve() == active.bundle_root:
+        if data_root is None or Path(data_root).resolve() == active.bundle_root:
+            data_root = active.data_root
+    path = ResourceResolver(root, data_root).resolve_resource("data/generated/vehicle_catalog.json")
+    return _read_titles(path, _stamp(path))
+
+
 @lru_cache(maxsize=4)
-def _titles(root):
-    doc = json.loads((Path(root)/"data/generated/vehicle_catalog.json").read_bytes())
+def _read_titles(path, generation):
+    doc = json.loads(path.read_bytes())
     return {v["id"]: _key(v["title"]) for v in doc["vehicles"]}
 
 
@@ -131,13 +143,13 @@ def verified_model(maker, model, storage):
     if not root or not make or not label:
         return ""
     full = _CARD_SHORT_ALIASES.get((make, label), make + label)
-    return model if sum(name == full for name in _titles(Path(root)).values()) == 1 else ""
+    return model if sum(name == full for name in _titles(root, getattr(storage, "data_root", None)).values()) == 1 else ""
 
 
 class CatalogPicker:
     """Resolve nicknames to catalogue IDs in the UI. Compare real labels at runtime."""
-    def __init__(self, root, choices, *, strict: bool = True):
-        self.titles = _titles(Path(root))
+    def __init__(self, root, choices, *, strict: bool = True, data_root=None):
+        self.titles = _titles(root, data_root)
         self.choices = checked_choices(choices) if strict else sanitize_reward_choices(choices, self.titles)
         self._ordered = {
             kind: ((val,) if isinstance(val, str) else tuple(val))

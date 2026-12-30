@@ -22,12 +22,13 @@ IDLE_INTERVAL_MS = 100
 SUBMIT_RESEND_INTERVAL_S = 1.8
 UNKNOWN_WAIT_BUDGET_S = 18.0
 BEIJING_CLOCK_RETRY_GRACE_S = 60.0
-_CLOCK = re.compile(r"23:4[34]:[0-5][0-9]")
+LATEST_CLOCK = "23:44:55"  # Leave at least five seconds before the Sunday cutoff.
+_CLOCK = re.compile(r"23:(?:3[5-9]|4[0-4]):[0-5][0-9]")
 _LAP = re.compile(r"([0-2][0-9]):([0-5][0-9])\.(\d{3})")
 
 
 def validate_clock(value):
-    if not isinstance(value, str) or not _CLOCK.fullmatch(value):
+    if not isinstance(value, str) or not _CLOCK.fullmatch(value) or value > LATEST_CLOCK:
         raise ValueError("hold_time_invalid")
     return value
 

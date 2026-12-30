@@ -8,6 +8,7 @@ Subcommands:
   decode  Verify and decode an `MA9R1:...` share code into canonical JSON.
   verify  Run fail-closed integrity, SHA-256, and strict pure-data schema verification.
   import  Verify and safely install a route share code into `<data_root>/route_overrides/`.
+  toggle  Enable or disable one city/track without discarding its share code.
   reset   One-click atomic removal of `<data_root>/route_overrides/` restoring builtin resources.
 """
 from __future__ import annotations
@@ -41,7 +42,14 @@ def _load_route_share():
 
 
 rs = _load_route_share()
-from ma9_agent.resource_pack import import_route_share, refresh_route_overrides
+from ma9_agent.resource_pack import refresh_route_overrides
+
+# Share the exact same state migration and layer edits with the packaged Android adapter.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from android.app.src.main.python.ma9_companion import (
+    import_route_share, list_route_overrides, remove_route_override, toggle_route_override,
+)
 
 
 def _read_code_input(code_arg: str | None, code_file: Path | None) -> str:
@@ -205,13 +213,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--target", choices=("auto", "all", "gauntlet", "multiplayer"), default="auto")
     p_imp.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
 
-    for command in ("list", "remove"):
+    for command in ("list", "remove", "toggle"):
         route = sub.add_parser(command, help=f"{command} local route overrides")
         route.add_argument("--data-root", type=Path, default=REPO_ROOT)
         route.add_argument("--json", action="store_true", dest="as_json")
-        if command == "remove":
+        if command in ("remove", "toggle"):
             route.add_argument("--bundle-root", type=Path, default=REPO_ROOT)
             route.add_argument("--track-key", required=True, help="city/track")
+        if command == "toggle":
+            route.add_argument("--enabled", choices=("true", "false"), required=True)
 
     p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/route_overrides/ and restore rule-pack or builtin defaults")
     p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing route_overrides/")
@@ -348,9 +358,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.command in ("list", "remove"):
-            result = (dict(ok=True, routes=rs.list_route_overrides(args.data_root)) if args.command == "list"
-                      else rs.remove_route_override(args.bundle_root, args.data_root, args.track_key))
+        if args.command in ("list", "remove", "toggle"):
+            if args.command == "list":
+                result = dict(ok=True, routes=list_route_overrides(args.data_root))
+            elif args.command == "toggle":
+                result = toggle_route_override(args.data_root, args.track_key, args.enabled == "true",
+                                               bundle_root=args.bundle_root)
+            else:
+                result = remove_route_override(args.bundle_root, args.data_root, args.track_key)
             _print_summary(result, as_json=args.as_json, title=args.command)
             return 0
         handlers = {

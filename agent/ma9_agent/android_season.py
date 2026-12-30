@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 from .daily_loot import Loot
+from .engine.live_events import RAMPAGE_CLOSED, skip_closed
 from .engine.input_guard import is_input_channel_ready
 from .engine.ledger import ARMED, BOOKED, ENTERED, FINISHED, Receipt, StartLedger
 from .mp_control import wait_or_stop
@@ -258,6 +259,10 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
         from .event_refill import TicketRefillError, ticket_refill_for
 
         ref = ticket_refill_for(opts, "season_events", event, host.storage.data_root)
+    if not ledger.in_flight and not host._stop_fn():
+        skipped = skip_closed(host, "season_events", opts, started, result_cls, ref, log.name)
+        if skipped is not None:
+            return skipped
     session = klass(host.context, host.storage.data_root, log, args, ledger=ledger,
                     verify=verify_receipt, ticket_refill=ref)
     try:
@@ -282,20 +287,22 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
                               "season_refill_unconfirmed", time.monotonic() - started, report)
         from .season_entry import SeasonBoundary
         if isinstance(exc, SeasonBoundary) and not host._stop_fn() and not ledger.in_flight:
-            closed = getattr(exc.decision, "result", "") == "closed"
-            reason = "season_event_ended" if closed else "season_tab_unconfirmed"
-            report = dict(event=event, reason=reason, result="closed" if closed else "failed",
-                          rounds=session.rounds, starts_sent=ledger.used("season." + event) - initial_starts)
-            return result_cls(closed, "season_events", "skipped" if closed else "failed",
-                              f"{label} · " + ("赛事已结束" if closed else "未确认切换到赛季赛事"),
-                              None if closed else reason, time.monotonic() - started, report)
+            if exc.ended:
+                if event == "rampage":
+                    host._emit_log(RAMPAGE_CLOSED)
+                return _format_season(session, event, label, live, started, result_cls, closed=True)
+            reason = "season_tab_unconfirmed"
+            report = dict(event=event, reason=reason, result="failed", rounds=session.rounds,
+                          starts_sent=ledger.used("season." + event) - initial_starts)
+            return result_cls(False, "season_events", "failed", f"{label} · 未确认切换到赛季赛事",
+                              reason, time.monotonic() - started, report)
         if session.n and not host._stop_fn():
             session.save(force=True)
         raise
     return _format_season(session, event, label, live, started, result_cls)
 
 
-def _format_season(session, event, label, live, started, result_cls):
+def _format_season(session, event, label, live, started, result_cls, *, closed=False):
     count = len(session.rounds)
     if session.ledger.in_flight:
         raise RuntimeError("还有赛季场次尚未核对结算")
@@ -307,10 +314,14 @@ def _format_season(session, event, label, live, started, result_cls):
                   or row["settlement"].get("coins") is None)
     report.update(unknown_coin_rounds=unknown, coins_known=unknown == 0)
     coins = sum(row["settlement"].get("coins") or 0 for row in session.rounds)
+    if closed:
+        report.update(reason="season_event_ended", result="closed")
     if count:
         summary, status = f"{label} · 已核对 {count} 局，金币 +{coins}", "completed"
         if unknown:
             summary = f"{label} · 已完成 {count} 局，{unknown} 局金币数未确认"
+    elif closed:
+        summary, status = f"{label} · 当前赛事未开放或已结束，已自动跳过", "skipped"
     elif not live and is_dataclass(session.ready):
         car = asdict(session.ready)
         fuel = "无限试驾" if session.unlimited_fuel else f"燃油 {car['fuel']}/{car['capacity']}"

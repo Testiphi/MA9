@@ -1,7 +1,8 @@
-"""Android-only read-only race observations and compatibility for older route packs."""
-import inspect
+"""Android race observations and shared per-track route management."""
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from ma9_agent.engine import route_share as routes
 
@@ -54,95 +55,213 @@ class Companion(Hud):
         return json.dumps(dict(city=city, track=track, alive=hud.alive, progress=value if fresh else -1))
 
 
-def manage(bundle, data, operation, selection, delta):
-    from ma9_agent import android_host_ext as ext
-    row = json.loads(selection)
-    fn = getattr(ext, operation + "_json", None) or getattr(ext, operation, None)
-    if callable(fn):
-        args = dict(row, bundle_root=bundle, data_root=data, delta=delta, delta_pct=delta)
-        params = inspect.signature(fn).parameters
-        if all(k in args or v.default is not inspect.Parameter.empty for k, v in params.items()):
-            result = fn(**{k: args[k] for k in params if k in args})
-            if isinstance(result, str):
-                result = json.loads(result)
-            return json.dumps(dict(ok=True, routes=result) if isinstance(result, list) else result)
-    root = Path(data)
-    state = routes.route_override_status(root)
-    entries = state["imported_routes"]
-    if operation == "list_route_overrides":
-        return json.dumps(dict(ok=state["override"]["valid"], routes=entries))
-    if row not in entries:
-        raise ValueError("stale route")
-    source = next((k for k, v in routes.STRATEGY_BUNDLE_RELS.items() if v == row["targets"][0]), "all")
-    item = routes.export_route_share(bundle, data_root=data, strategy_source=source, **{k: row.get(k) for k in
-                                     ("kind", "event_id", "city", "track", "variant_key")})
-    if (Path(item["source_path"]) != root / "route_overrides" / row["targets"][0] or
-            any(item.get(k) != row.get(k) for k in ("city", "track", "kind", "route_id", "variant_key", "action_count"))
-            or row.get("event_id") is not None and item.get("event_id") != row["event_id"]
-            or routes.route_override_status(root) != state):
-        raise ValueError("route changed")
-    if operation == "export_route_override":
-        return json.dumps(dict(ok=True, code=item["code"], title=row["track"]))
-    if operation == "nudge_route_override_progress" and delta in (-1, 1):
-        payload = routes.decode_share_code(item["code"]).payload
-        # Imported recordings can inherit a built-in event ID. Keep the original history key.
-        if row.get("event_id") is None:
-            payload.pop("event_id", None)
-        for action in (payload.get("strategy") or payload["loot"])["actions"]:
-            for key in ("progress_gte", "until_progress_gte", "not_after", "progress"):
-                if key in action:
-                    action[key] = min(100, max(0, action[key] + delta))
-        code = routes.encode_share_code(payload)
-        return ext.import_route_share_code_json(bundle, data, code)
-    if operation != "remove_route_override":
-        raise ValueError("unsupported operation")
-    _restore(bundle, root, row, state)
-    return json.dumps(dict(ok=True, message_zh="已恢复该图默认路线"))
+def _key(row):
+    return routes.route_key(row["city"], row["track"])
 
 
-def _restore(bundle, root, row, state):
-    # Restore only this leaf. Never reset the layer or rebuild other maps from the bounded history.
-    from collections import Counter
-    from uuid import uuid4
-    files = routes._load_existing_overrides(root)
-    for rel in row["targets"]:
-        doc = json.loads(files[rel])
-        base = json.loads((Path(bundle) / rel).read_bytes())
-        if rel == routes.LOOT_RULES_REL:
-            key = str(row["event_id"])
-            current, original = doc["routes"], base["routes"]
-            if variant := row.get("variant_key"):
-                current = current[key]["variants"]
-                original = original[key].get("variants", {})
-                key = variant
-            elif key in original and "variants" in current[key]:
-                original[key]["variants"] = current[key]["variants"]
-        else:
-            city, key = row["city"], row["track"]
-            current, original = doc["tracks"][city], base["tracks"].get(city, {})
-            for name in list(doc["aliases"]):
-                if doc["aliases"][name] == [city, key]:
-                    del doc["aliases"][name]
-            doc["aliases"].update({k: v for k, v in base.get("aliases", {}).items() if v == [city, key]})
-        if key in original:
-            current[key] = original[key]
-        else:
-            del current[key]
-        if rel != routes.LOOT_RULES_REL:
-            counts = Counter(t["status"] for group in doc["tracks"].values() for t in group.values())
-            doc.update(status_counts=counts, total_tracks=sum(counts.values()))
-        files[rel] = json.dumps(doc, ensure_ascii=False).encode()
-    version = "route-" + uuid4().hex[:12]
-    remaining = [dict(r) for r in state["imported_routes"] if r != row]
-    if remaining:
-        remaining[-1]["pack_version"] = version
+def _snapshot(data):
+    """The engine only indexes active layers. Retain the index even with every track off."""
+    root = Path(data).resolve()
     path = root / routes.ROUTE_SHARE_STATE_REL
-    tmp = path.with_suffix("." + version)
-    try:
-        tmp.write_text(json.dumps(dict(schema_version=1, pack_version=version, routes=remaining)), encoding="utf8")
-        if routes.route_override_status(root) != state:
-            raise ValueError("route changed")
-        routes._commit_override_files(root, files, version)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    files = routes._load_existing_overrides(root)
+    if path.is_symlink() or not path.resolve().is_relative_to(root):
+        raise ValueError("invalid route index path")
+    if not path.exists() and not files:
+        return root, [], files, None
+    raw = path.read_bytes()
+    state = json.loads(raw)
+    version = routes.override_status(root, routes=True)["pack_version"] if files else "disabled"
+    if state.get("schema_version") != 1 or state.get("pack_version") != version:
+        raise ValueError("route state changed")
+    entries = state["routes"]
+    used = set()
+    docs = {rel: json.loads(data) for rel, data in files.items()}
+    for row in entries:
+        active = row.setdefault("enabled", True)
+        targets = row["targets"]
+        allowed = ({routes.LOOT_RULES_REL} if row["kind"] == routes.KIND_DAILY_LOOT
+                   else set(routes.STRATEGY_BUNDLE_RELS.values()))
+        if type(active) is not bool or not isinstance(targets, list) or not targets or not set(targets) <= allowed:
+            raise ValueError("invalid route targets or enabled flag")
+        if active:
+            if not set(targets) <= docs.keys():
+                raise ValueError("missing active route bundle")
+            used.update(targets)
+            if "code" not in row:
+                row["code"] = routes.encode_share_code(routes._payload(docs[targets[0]], row))
+        if not isinstance(row.get("code"), str):
+            raise ValueError("missing saved route code")
+        decoded = routes.decode_share_code(row["code"])
+        if (decoded.sha256 != row["sha256"] or decoded.kind != row["kind"]
+                or (decoded.city, decoded.track) != (row["city"], row["track"])
+                or decoded.event_id != row.get("event_id") or decoded.variant_key != row.get("variant_key")):
+            raise ValueError("route identity changed")
+    if used != set(files):
+        raise ValueError("incomplete route index")
+    return root, entries, files, raw
+
+
+def _check_current(root, files, raw):
+    path = root / routes.ROUTE_SHARE_STATE_REL
+    if (path.read_bytes() if path.exists() else None) != raw or routes._load_existing_overrides(root) != files:
+        raise ValueError("route changed")
+
+
+def _commit(root, rows, files, raw, updated):
+    if not rows:
+        _check_current(root, files, raw)
+        return routes.reset_route_overrides(root)
+    version = "route-" + uuid4().hex[:16] if updated else "disabled"
+    layer, index = root / "route_overrides", root / routes.ROUTE_SHARE_STATE_REL
+    # Validate and stage both files before detaching the previous generation.
+    with TemporaryDirectory(dir=root, prefix=".routes-") as tmp:
+        stage = Path(tmp)
+        if updated:
+            routes._commit_override_files(stage, updated, version)
+        routes._save_state(stage, [dict(r, pack_version=version) for r in rows], version)
+        _check_current(root, files, raw)
+        if files:
+            layer.rename(stage / "previous")
+        try:
+            if updated:
+                (stage / "route_overrides").rename(layer)
+            (stage / routes.ROUTE_SHARE_STATE_REL).replace(index)
+        except Exception:
+            if updated and not (stage / "route_overrides").exists():
+                layer.rename(stage / "route_overrides")
+            if files:
+                (stage / "previous").rename(layer)
+            raise
+    return dict(ok=True, override=routes.override_status(root, routes=True))
+
+
+def import_route_share(code, bundle_root, data_root, *, target_bundle="auto"):
+    from ma9_agent.resource_pack import import_route_share as install
+    decoded = routes.decode_share_code(code)
+    root, rows, files, _ = _snapshot(data_root)
+    result = install(code, bundle_root, root, target_bundle=target_bundle)
+    state = routes.route_override_status(root)
+    current = state["imported_routes"]
+    if not current or current[-1]["sha256"] != decoded.sha256:
+        raise ValueError("route changed")
+    current[-1].update(code=code, enabled=True)
+    if not files:
+        # A new layer was created. The engine could not see the disabled-only index.
+        for old in reversed(rows):
+            if old["kind"] != decoded.kind or _key(old) != _key(current[-1]) or old.get("variant_key") != decoded.variant_key:
+                current.insert(0, old)
+    routes._save_state(root, current, state["override"]["pack_version"])
+    return result
+
+
+def list_route_overrides(data_root):
+    root, rows, files, raw = _snapshot(data_root)
+    if raw and rows != json.loads(raw)["routes"]:
+        _check_current(root, files, raw)
+        routes._save_state(root, rows, json.loads(raw)["pack_version"])
+    listing = []
+    for row in rows:
+        meta = row.get("meta", {})
+        listing.append(dict(row, track_key=_key(row), share_code=row["code"],
+                            display_name=meta.get("display_name") or meta.get("title") or row["track"],
+                            car_tag=meta.get("car_tag", ""), lap_time_ms=meta.get("lap_time_ms", 0)))
+    return listing
+
+
+def _selected(rows, key):
+    if type(key) is int and 0 <= key < len(rows):
+        return rows[key]
+    if isinstance(key, str):
+        for row in reversed(rows):
+            if _key(row) == key:
+                return row
+    raise ValueError("no such route")
+
+
+def _edit(bundle, data, key, *, enabled=None, remove=False, delta=None):
+    from ma9_agent.resource_pack import refresh_route_overrides
+    refresh_route_overrides(bundle, data)
+    root, rows, files, raw = _snapshot(data)
+    track_key = _key(_selected(rows, key))
+    selected = [r for r in rows if _key(r) == track_key]
+    previously_active = [r for r in selected if r["enabled"]]
+    if delta is not None:
+        if type(delta) is not int or delta not in (-1, 1):
+            raise ValueError("invalid progress shift")
+        for row in selected:
+            payload = routes.decode_share_code(row["code"]).payload
+            for action in (payload.get("strategy") or payload["loot"])["actions"]:
+                for field in ("progress_gte", "until_progress_gte", "not_after", "progress"):
+                    if field in action:
+                        action[field] = min(100, max(0, action[field] + delta))
+            row["code"] = routes.encode_share_code(payload)
+            row.update(routes.decode_share_code(row["code"]).summary_dict())
+    elif remove:
+        rows = [r for r in rows if _key(r) != track_key]
+    else:
+        for row in selected:
+            row["enabled"] = enabled
+    resolver = routes.ResourceResolver(bundle, root)
+    updated = files.copy()
+    for rel in {p for r in selected for p in r["targets"]}:
+        if not any(r["enabled"] and rel in r["targets"] for r in rows):
+            updated.pop(rel, None)
+            continue
+        if rel in files:
+            doc = json.loads(files[rel])
+            for row in previously_active:
+                if rel in row["targets"]:
+                    routes._restore_track(resolver, rel, doc, row)
+        else:
+            path = resolver.resolve_resource(rel)
+            doc = routes._read_json_file(path) if path.is_file() else {}
+        # Reapply the base route before any daily-loot variants on this track.
+        for row in sorted(selected, key=lambda r: bool(r.get("variant_key"))):
+            if remove or not row["enabled"] or rel not in row["targets"]:
+                continue
+            decoded = routes.decode_share_code(row["code"])
+            merged = (routes._merge_loot_rules(doc, decoded) if rel == routes.LOOT_RULES_REL
+                      else routes._merge_strategy_bundle(doc, decoded, rel))
+            doc = json.loads(merged)
+        updated[rel] = routes._serialize(doc, rel)
+    result = _commit(root, rows, files, raw, updated)
+    return dict(result, track_key=track_key, enabled=selected[-1]["enabled"] and not remove)
+
+
+def toggle_route_override(data_root, key_or_index, enabled: bool, *, bundle_root=None):
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be bool")
+    if bundle_root is None:
+        from ma9_agent.engine.semantic_catalog import _DEFAULT
+        bundle_root = _DEFAULT.bundle_root
+    return _edit(bundle_root, data_root, key_or_index, enabled=enabled)
+
+
+def remove_route_override(bundle_root, data_root, track_key):
+    return _edit(bundle_root, data_root, track_key, remove=True)
+
+
+def manage(bundle, data, operation, selection, delta=0):
+    row = json.loads(selection)
+    if operation == "list_route_overrides":
+        items = list_route_overrides(data)
+        result = dict(ok=True, routes=items, count=len(items))
+    elif operation == "import":
+        result = import_route_share(row["code"], bundle, data)
+    else:
+        key = row.get("track_key", row.get("key_or_index", row.get("key", row.get("index"))))
+        if operation in ("toggle", "toggle_route_override"):
+            if "enabled" not in row and delta not in (0, 1):
+                raise ValueError("expected enabled or 0/1")
+            enabled = row.get("enabled", delta == 1)
+            result = toggle_route_override(data, key, enabled, bundle_root=bundle)
+        elif operation == "export_route_override":
+            item = _selected(list_route_overrides(data), key)
+            result = dict(ok=True, code=item["code"], share_code=item["code"], title=item["track"])
+        elif operation == "nudge_route_override_progress":
+            result = _edit(bundle, data, key, delta=delta)
+        elif operation == "remove_route_override":
+            result = remove_route_override(bundle, data, key)
+        else:
+            raise ValueError("unsupported operation")
+    return json.dumps(result, ensure_ascii=False)

@@ -14,7 +14,7 @@ from .gauntlet_budget import Budget
 from .gauntlet_controls import nearby, verified_race_target
 from .gauntlet_daily_fsm import GauntletScreenState as Screen, observe_gauntlet_screen
 from .gauntlet_guard import Halt, compact, merged
-from .gauntlet_hold import MAX_LATENESS, REVIEW_LEAD, SundayWindow, _receipt
+from .gauntlet_hold import LATEST_CLOCK, MAX_LATENESS, REVIEW_LEAD, SundayWindow, _receipt
 from .gauntlet_submission import EXPIRED, QualificationGuard, recovered_finish
 from .gauntlet_mobile_defense import confirmed_hold_due, defense_options
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION
@@ -150,7 +150,7 @@ class MobileDefenseHold:
         except ValueError as exc:
             raise Halt("请从悬浮窗单独启动防守，并在本次进组前确认时间和日期") from exc
         self._approved_options = dict(opts)
-        self.clock = opts["hold_clock"] if self.event == _HOLD else "23:44:59"
+        self.clock = opts["hold_clock"] if self.event == _HOLD else LATEST_CLOCK
         self.window = SundayWindow(self.clock, clock=clock, monotonic=monotonic)
         self._due, self._cutoff = self.window.due, self.window.cutoff
         if self.event == _HOLD and self._due != confirmed_hold_due(opts):

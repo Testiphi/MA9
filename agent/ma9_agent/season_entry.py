@@ -32,12 +32,13 @@ KIND_SUBTITLES: dict[str, tuple[str, ...]] = {
 
 class SeasonBoundary(RuntimeError):
     """Transport a chart decision through the legacy season runner."""
-    def __init__(self, *, ended=False):
+    def __init__(self, message=None, *, ended=False):
         from .engine.chart import Fail, Finish
         from .engine.recovery import Fault
         self.decision = (Finish("closed", {"reason": "season_event_ended"}) if ended
                          else Fail(Fault.TRANSIENT, "season_tab_unconfirmed"))
-        super().__init__("赛事已结束" if ended else "season_tab_unconfirmed")
+        self.ended = ended
+        super().__init__(message or ("赛事已结束" if ended else "season_tab_unconfirmed"))
 
 
 def _tab_words(rows, layout):
@@ -485,8 +486,15 @@ def open_season_event(
     kind: str,
     target_car: str | None = None,
     inside_predicate=None,
+    open_weekdays=(),
+    start_at="",
+    end_at="",
 ) -> str | None:
     """Enter only after observing the selected season tab."""
+    if kind == "weekend_rampage":
+        from .engine.live_events import window_open
+        if not window_open(open_weekdays, start_at, end_at):
+            raise SeasonBoundary("当前赛事未开放或已结束", ended=True)
     rows = getattr(s, "rows", [])
     if inside_predicate is not None and inside_predicate():
         return None
@@ -564,5 +572,9 @@ def open_season_event(
 
     if unconfirmed:
         raise SeasonBoundary()
+    if kind in ("weekend_rampage", "special_event"):
+        if reversals < 2 or pending_card is not None:
+            raise SeasonBoundary()
+        raise SeasonBoundary("当前赛事未开放或已结束", ended=True)
     label_cn = KIND_SUBTITLES.get(kind, (kind,))[0]
     raise RuntimeError(f"赛季赛事中未找到匹配的{label_cn}" + (f"（{target_car}）" if target_car else ""))

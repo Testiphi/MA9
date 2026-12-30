@@ -32,6 +32,7 @@ from .daily_event_host import build_bridged_daily_event_job, resolve_daily_event
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_android_loot_task
+from .live_events import skip_closed
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, Fault, FaultError, ladders
@@ -40,7 +41,7 @@ from .telemetry_channel import stopped as report_stop
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 ANDROID_UI_OPTIONS = ("inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
-                      "hunt_stop_on_finite_done", "condition_keyword")
+                      "hunt_stop_on_finite_done", "condition_keyword", "allow_pass_free_refill")
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
     "enabled": True,
     "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True},
@@ -57,11 +58,8 @@ def _coerce_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
-        low = value.strip().lower()
-        if low in ("1", "true", "yes", "on"):
-            return True
-        if low in ("0", "false", "no", "off"):
-            return False
+        return {"1": True, "true": True, "yes": True, "on": True,
+                "0": False, "false": False, "no": False, "off": False}.get(value.strip().lower())
     return None
 
 
@@ -568,6 +566,9 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         ev, live = str(opts.get("event", "classic")), opts.get("mode", "preview") == "race"
         mode_key = "classic" if ev == "classic" else f"series.{ev}"
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
+        max_rounds = android_round_limit(opts)
+        if ev == "weekend" and (skipped := skip_closed(session, task_id, opts, started, result_cls)):
+            return skipped
         cycle, pilot = getattr(session.context, "basic_cycle", None), getattr(session.context, "mp_single_trial", None)
         over_cap = opts.get("continue_after_milestone") is True or opts.get("stop_rule") == "none"
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap,
@@ -575,7 +576,6 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
                     "allow_rank_fallback": opts.get("allow_rank_fallback") is True, "auto_enable_td": live,
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
-        max_rounds = android_round_limit(opts)
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
             max_rounds=max_rounds, wait_when_parked=False, hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35),
@@ -590,6 +590,8 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         )
     def execute(*args, daily_options, **kwargs):
         extra = {k: opts[k] for k in ANDROID_UI_OPTIONS if k in opts}
+        if opts.get("mode") != "race":
+            extra.pop("allow_pass_free_refill", None)
         if opts.get("event") == "condition" and extra.get("condition_keyword") and not daily_options.get("event_keyword"):
             extra["event_keyword"] = extra["condition_keyword"]
         return execute_bridged_job(*args, **kwargs, daily_options={**extra, **daily_options})

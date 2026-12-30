@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from . import event_runtime as events
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 import time
 from types import MappingProxyType
@@ -26,8 +27,8 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
-from .cups_rotation import CupsRotation, cup_preview
-from .live_events import load_live_events
+from .cups_rotation import ALL_CUP_GRADES, CupsRotation, cup_preview
+from .live_events import BEIJING, load_live_events, skip_closed
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
@@ -135,10 +136,8 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
     low = raw.lower()
     if family == "daily_condition" or low == "condition":
         return "daily.condition", "条件赛事", "condition"
-    if low == "hunt":
-        return "daily.hunt", "寻车赛事", "hunt"
-    if low == "hunt_rank":
-        return "daily.hunt", "寻车排名", "hunt_rank"
+    if low in ("hunt", "hunt_rank"):
+        return "daily.hunt", ("寻车排名" if low == "hunt_rank" else "寻车赛事"), low
     if low in ("cups", "cups_all"):
         return "daily.cups", ("全部杯赛连刷（D~S杯）" if low == "cups_all" else "杯赛蓝币"), "cups"
     up = raw.upper()
@@ -207,15 +206,17 @@ class DailyEventHost:
 
     def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
         try:
-            return screen.catalog(self.host.root, self.host.data_root)
+            resolver = ResourceResolver(self.host.root, self.host.data_root)
+            self._catalog_root = resolver.resolve_resource("data/generated/vehicle_catalog.json").parents[2]
+            if self._catalog_root != resolver.bundle_root:
+                screen.catalog.cache_clear()  # A new pack may replace the same path between tasks.
+            rows = screen.catalog(self._catalog_root, self.host.data_root)
+            return events.VehicleCatalog(rows, self.host.root, self.host.data_root)
         except (OSError, ValueError):
             return ()
 
     def _resolve_event_image_dir(self) -> Path | None:
-        if self.host.data_root == self.host.root and not (self.host.root / "overrides").exists():
-            base = screen.image_folder(self.host.root)
-        else:
-            base = ResourceResolver(self.host.root, self.host.data_root).image_dir()
+        base = ResourceResolver(self.host.root, self.host.data_root).image_dir()
         ev = base / "daily_events"
         return ev if ev.is_dir() else None
 
@@ -283,8 +284,14 @@ class DailyEventHost:
             return False
         allow, rows = self._sweep.edges > 0, list(seen.obs.rows)
         if self.cups_rotation is not None:
-            choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
-                                                     allow_slots=allow, rows=rows)
+            day = datetime.now(BEIJING).weekday()
+            grade = ALL_CUP_GRADES[day] if day < len(ALL_CUP_GRADES) else None
+            choice = None
+            if grade and self.cups_rotation.accepts(grade):
+                choice = cup_preview(seen.obs.frame, self._ev_dir, grade, self._inspected_tiles, False, rows)
+            if choice is None:
+                choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
+                                                         allow_slots=allow, rows=rows)
         elif self.mode_key == "daily.cups":
             choice = cup_preview(seen.obs.frame, self._ev_dir, self.cup_grade, self._inspected_tiles, allow, rows)
         else:
@@ -331,7 +338,7 @@ class DailyEventHost:
             pending_cars = tuple(args[1]) if len(args) > 1 else tuple(kwargs.get("pending_cars") or ())
             policy = DailyEventCarPolicy(priority_cars=pending_cars, slot_order=slots, drained_ids=drained,
                                          allow_any_fallback=False, prefer_highest_score=False, strict_priority_order=False)
-            return policy, CardReader(self.host.root, grade_filter=grade if grade in _CUP_GRADES else None,
+            return policy, CardReader(self._catalog_root, grade_filter=grade if grade in _CUP_GRADES else None,
                                       event_grid=True)
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
@@ -339,15 +346,15 @@ class DailyEventHost:
             has_general = bool(getattr(plan, "general_pending", False) or getattr(plan, "stunt_targets", ()))
             policy = DailyEventCarPolicy(priority_cars=priority, slot_order=slots, drained_ids=drained,
                                          allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
-            return policy, CardReader(self.host.root, event_grid=True)
+            return policy, CardReader(self._catalog_root, event_grid=True)
         if self.hunt_session and self.hunt_session.plan:
             hp = hunt_policy(self.hunt_session.plan, drained)
-            return (replace(hp, slot_order=slots) if slots else hp), CardReader(self.host.root)
+            return (replace(hp, slot_order=slots) if slots else hp), CardReader(self._catalog_root)
         pref_raw = self.options.get("cars")
         pref = tuple(str(c) for c in pref_raw) if isinstance(pref_raw, (list, tuple)) else ()
         policy = DailyEventCarPolicy(priority_cars=pref, slot_order=slots, drained_ids=drained,
                                      allow_any_fallback=True, prefer_highest_score=True, strict_priority_order=True)
-        return policy, CardReader(self.host.root)
+        return policy, CardReader(self._catalog_root)
 
     def _event_memory_key(self, run: Run) -> str:
         memo = getattr(run, "memo", None)
@@ -476,30 +483,24 @@ def build_bridged_daily_event_job(
     daily_options: Mapping[str, Any] | None, daily_event_arg: str | None, preview: bool,
 ) -> tuple[DailyEventHost, Any, dict[str, Any]]:
     """Construct pure ``DailyEventHost`` + declarative daily event Job for ``bridge.py``."""
-    opts = dict(daily_options or {})
-    if opts.get("refill"):
-        raise ValueError("state engine daily events never buy or refill tickets")
-    port = DailyEventHost(host, strategies, mode_key=mode_key, event_arg=daily_event_arg, options=opts, preview=preview)
+    port = DailyEventHost(host, strategies, mode_key=mode_key, event_arg=daily_event_arg,
+                          options=dict(daily_options or {}), preview=preview)
+    common = dict(name=mode_key, preview=preview, on_settled=port.on_settled, journal=host.journal)
     if mode_key == "daily.cups":
-        job: Any = CupsEventJob(host.gateway, host.clock, port, name="daily.cups", preview=preview,
-                                target_grade=port.cup_grade, skipped_cars=port.skipped_cup_cars,
-                                on_settled=port.on_settled, journal=host.journal)
+        job = CupsEventJob(host.gateway, host.clock, port, target_grade=port.cup_grade,
+                           skipped_cars=port.skipped_cup_cars, **common)
     elif mode_key in ("daily.hunt", "daily.hunt_native"):
-        job = HuntEventJob(host.gateway, host.clock, port, name=mode_key, preview=preview,
-                           target_car=port.hunt_car, on_settled=port.on_settled, journal=host.journal)
+        job = HuntEventJob(host.gateway, host.clock, port, target_car=port.hunt_car, **common)
     elif mode_key == "daily.condition":
-        job = ConditionEventJob(host.gateway, host.clock, port, name="daily.condition", preview=preview,
-                                target_keyword=port.condition_keyword, stop_loss=port.stop_loss,
-                                speed_only_cars=port.speed_only_cars, on_settled=port.on_settled, journal=host.journal)
+        job = ConditionEventJob(host.gateway, host.clock, port, target_keyword=port.condition_keyword,
+                                stop_loss=port.stop_loss, speed_only_cars=port.speed_only_cars, **common)
     else:
         raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
     meta = {"mode": mode_key, "reconciliations": port.reconciliations}
-    if port.condition_rotation:
-        meta["condition_rotation"] = port.condition_rotation.report
-    if port.cups_rotation:
-        meta["cups_rotation"] = port.cups_rotation.report
-    if port.hunt_session:
-        meta["hunt"] = port.hunt_session.report
+    for name, rotation in (("condition_rotation", port.condition_rotation), ("cups_rotation", port.cups_rotation),
+                           ("hunt", port.hunt_session)):
+        if rotation:
+            meta[name] = rotation.report
     return port, job, meta
 
 
@@ -513,18 +514,17 @@ def run_android_daily_event_task(
     ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
-    if ev_arg == "hunt_rank":
-        limit = 1
+    limit = 1 if ev_arg == "hunt_rank" else limit
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword", "car_order", "car_slot_spec") if opts.get(k)}
-    if live and opts.get("allow_free_fuel_fast_forward") is True:
-        d_opts["allow_free_fuel_fast_forward"] = True
+    for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill"):
+        if live and opts.get(flag) is True:
+            d_opts[flag] = True
     refiller = None
     if live and "ticket_refill" in opts:
         from ..event_refill import ticket_refill_for
-
-        refiller = ticket_refill_for(opts, task_id, ev, session.storage.data_root)
-        if refiller is not None:
-            d_opts["ticket_refiller"] = refiller
+        refiller = d_opts["ticket_refiller"] = ticket_refill_for(opts, task_id, ev, session.storage.data_root)
+    if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
+        return skipped
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
         preview=not live, max_rounds=limit, wait_when_parked=False,
@@ -595,6 +595,5 @@ def run_android_daily_event_task(
 
 __all__ = [
     "DailyEventHost", "TicketReconciliation", "adapt_condition_strategy", "adapt_hunt_strategy",
-    "build_bridged_daily_event_job", "reconcile_ticket_round", "resolve_daily_event_route",
-    "run_android_daily_event_task",
+    "build_bridged_daily_event_job", "reconcile_ticket_round", "resolve_daily_event_route", "run_android_daily_event_task",
 ]
