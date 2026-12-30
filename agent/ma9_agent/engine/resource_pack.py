@@ -11,7 +11,7 @@ import re
 import shutil
 import struct
 import tempfile
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from ..ma9_log import log
 from .. import ma9_pack
@@ -41,7 +41,6 @@ _PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 _ZIP_MAGIC = b"PK\x03\x04"
 _MA9P_MAGIC = b"MA9P"
 
-
 def normalize_rel_path(rel_path: str | Path) -> str:
     """Normalize and validate a pure-data relative resource path against the strict allowlist."""
     raw = str(rel_path or "").strip().replace("\\", "/")
@@ -60,7 +59,6 @@ def normalize_rel_path(rel_path: str | Path) -> str:
         raise ValueError(f"protected/personal resource forbidden: {norm!r}")
     return norm
 
-
 def _validate_png_bytes(norm: str, data: bytes) -> None:
     if len(data) < 45 or not data.startswith(_PNG_SIG) or not data.endswith(_PNG_IEND):
         raise ValueError(f"invalid PNG signature or IEND trailer: {norm}")
@@ -70,7 +68,6 @@ def _validate_png_bytes(norm: str, data: bytes) -> None:
     width, height, bit_depth = struct.unpack(">IIB", data[16:25])
     if not (1 <= width <= 4096 and 1 <= height <= 4096 and bit_depth in (1, 2, 4, 8, 16)):
         raise ValueError(f"invalid PNG geometry ({width}x{height}@{bit_depth}): {norm}")
-
 
 def _scan_forbidden_keys(obj: Any, depth: int = 0) -> None:
     if depth > 24:
@@ -85,7 +82,6 @@ def _scan_forbidden_keys(obj: Any, depth: int = 0) -> None:
         for item in obj:
             _scan_forbidden_keys(item, depth + 1)
 
-
 def _validate_loot_actions(actions: Any, key: str) -> None:
     if not isinstance(actions, list) or not actions:
         raise ValueError(f"empty loot route actions: {key}")
@@ -95,10 +91,8 @@ def _validate_loot_actions(actions: Any, key: str) -> None:
                 or not isinstance(act.get("ms"), (int, float))):
             raise ValueError(f"invalid loot action in route {key}")
 
-
 def _validate_loot_rules_schema(doc: Mapping[str, Any]) -> None:
-    week = doc.get("week")
-    routes = doc.get("routes")
+    week, routes = doc.get("week"), doc.get("routes")
     if (doc.get("schema_version") != 1 or not isinstance(week, list) or len(week) != 7
             or not isinstance(routes, dict) or not routes):
         raise ValueError("invalid daily_loot_rules top-level schema")
@@ -121,7 +115,6 @@ def _validate_loot_rules_schema(doc: Mapping[str, Any]) -> None:
                     raise ValueError(f"invalid loot variant {key}.{v_key}")
                 _validate_loot_actions(v_spec.get("actions"), f"{key}.{v_key}")
 
-
 def _validate_mp_reward_pools_schema(doc: Mapping[str, Any]) -> None:
     pools = doc.get("pools")
     if doc.get("schema_version") != 1 or not isinstance(pools, list) or not pools:
@@ -137,7 +130,6 @@ def _validate_mp_reward_pools_schema(doc: Mapping[str, Any]) -> None:
             cid = cand.get("id") if isinstance(cand, dict) else None
             if not isinstance(cid, str) or not re.fullmatch(r"car_[0-9a-f]{16}", cid):
                 raise ValueError(f"invalid mp_reward_pools candidate id: {cid!r}")
-
 
 def _validate_json_bytes(norm: str, data: bytes) -> None:
     if norm.casefold() in {"data/sources/event_playbooks.json", "data/sources/vehicle_name_aliases.json"}:
@@ -177,7 +169,6 @@ def _validate_json_bytes(norm: str, data: bytes) -> None:
         if not isinstance(doc.get("vehicles"), list) or not doc["vehicles"]:
             raise ValueError("invalid vehicle_catalog schema")
 
-
 def validate_resource_payload(rel_path: str, data: bytes) -> None:
     """Validate raw file bytes against size, format, and domain schema rules."""
     norm = normalize_rel_path(rel_path)
@@ -196,7 +187,6 @@ def validate_resource_payload(rel_path: str, data: bytes) -> None:
             raise ValueError(f"invalid UTF-8 text: {norm}") from exc
         if "\x00" in decoded:
             raise ValueError(f"NUL byte in text resource: {norm}")
-
 
 def validate_manifest_dict(doc: Any) -> dict[str, dict[str, Any]]:
     """Validate ``overrides/manifest.json`` and return normalized ``files`` entries."""
@@ -220,25 +210,16 @@ def validate_manifest_dict(doc: Any) -> dict[str, dict[str, Any]]:
         norm = normalize_rel_path(rel)
         if norm in normalized or not isinstance(meta, dict):
             raise ValueError(f"duplicate or invalid manifest file entry: {rel!r}")
-        digest = meta.get("sha256")
-        size = meta.get("size")
+        digest, size = meta.get("sha256"), meta.get("size")
         if (not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest)
                 or type(size) is not int or not (0 < size <= MAX_RESOURCE_BYTES)):
             raise ValueError(f"invalid sha256/size in manifest for {norm}")
         normalized[norm] = {"sha256": digest, "size": size}
     return normalized
 
-
-def build_override_pack(
-    files: Mapping[str, bytes | Path],
-    out_path: str | Path,
-    *,
-    pack_version: str,
-    min_engine_version: str = "1",
-    min_app_version: str | None = None,
-    compress: bool = True,
-    created_at: str | None = None,
-) -> dict[str, Any]:
+def build_override_pack(files: Mapping[str, bytes | Path], out_path: str | Path, *, pack_version: str,
+                        min_engine_version: str = "1", min_app_version: str | None = None,
+                        compress: bool = True, created_at: str | None = None) -> dict[str, Any]:
     """Build a verified offline ``MA9P`` v1 pure-data override pack from ``{rel_path: bytes|Path}``."""
     if not isinstance(pack_version, str) or not _SAFE_VERSION_RE.fullmatch(pack_version):
         raise ValueError(f"invalid pack_version: {pack_version!r}")
@@ -259,22 +240,16 @@ def build_override_pack(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             manifest_files[norm] = {"sha256": sha256(raw).hexdigest(), "size": len(raw)}
-        manifest: dict[str, Any] = {
-            "schema_version": 1,
-            "pack_version": pack_version,
-            "min_engine_version": str(min_engine_version or "1"),
-            "created_at": created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "files": manifest_files,
-        }
+        manifest = {"schema_version": 1, "pack_version": pack_version,
+                    "min_engine_version": str(min_engine_version or "1"),
+                    "created_at": created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "files": manifest_files}
         if min_app_version is not None:
             manifest["min_app_version"] = str(min_app_version)
         validate_manifest_dict(manifest)
-        (stage / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        (stage / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", "utf-8")
         ma9_pack.build_pack(stage, dest, compress=compress)
     return manifest
-
 
 def extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Verify and extract manifest + pure-data payloads from a ZIP or ``MA9P`` v1 rule pack."""
@@ -288,8 +263,7 @@ def extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dict
     ok, errors = ma9_pack.verify_pack(pack_file)
     if not ok:
         raise ValueError(f"MA9P pack integrity failed: {'; '.join(errors[:3])}")
-    meta = ma9_pack.read_meta(pack_file)
-    paths = meta.get("paths") or []
+    paths = ma9_pack.read_meta(pack_file).get("paths") or []
     if "manifest.json" not in paths:
         raise ValueError("override pack missing manifest.json")
     manifest = json.loads(ma9_pack.read_entry(pack_file, "manifest.json").decode("utf-8"))
@@ -310,15 +284,11 @@ def extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dict
             raise ValueError(f"digest/size mismatch in pack for {norm}")
         validate_resource_payload(norm, raw)
         payloads[norm] = raw
-    if set(payloads) != set(expected_files):
-        missing = sorted(set(expected_files) - set(payloads))
-        raise ValueError(f"override pack missing declared files: {missing}")
+    if payloads.keys() != expected_files.keys():
+        raise ValueError(f"override pack missing declared files: {sorted(expected_files.keys() - payloads.keys())}")
     manifest["files"] = expected_files
     return manifest, payloads
-
-
 _extract_verified_pack_entries = extract_verified_pack_entries
-
 
 def _atomic_swap_directory(staging: Path, target: Path) -> None:
     backup = target.parent / f".overrides_backup_{os.getpid()}_{os.urandom(4).hex()}"
@@ -335,11 +305,8 @@ def _atomic_swap_directory(staging: Path, target: Path) -> None:
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
-
-def install_override_pack(
-    pack_bytes_or_path: bytes | bytearray | memoryview | str | Path,
-    data_root: str | Path,
-) -> dict[str, Any]:
+def install_override_pack(pack_bytes_or_path: bytes | bytearray | memoryview | str | Path,
+                          data_root: str | Path) -> dict[str, Any]:
     """Validate and atomically install a pure-data ``MA9P`` override pack into ``<data_root>/overrides``."""
     root = Path(data_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -364,9 +331,7 @@ def install_override_pack(
             dst = staging / norm
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(content)
-        (staging / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        (staging / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", "utf-8")
         _atomic_swap_directory(staging, root / "overrides")
         log("PKG", 2, "override_installed", version=manifest["pack_version"], files=len(payloads))
         return override_status(root)
@@ -379,13 +344,9 @@ def install_override_pack(
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
-
 def _inactive_status(valid: bool, warnings: list[str] | None = None) -> dict[str, Any]:
-    return {
-        "active": False, "valid": valid, "pack_version": "builtin",
-        "created_at": None, "file_count": 0, "warnings": list(warnings or ()),
-    }
-
+    return {"active": False, "valid": valid, "pack_version": "builtin",
+            "created_at": None, "file_count": 0, "warnings": list(warnings or ())}
 
 def override_status(data_root: str | Path, *, routes=False) -> dict[str, Any]:
     """Inspect ``<data_root>/overrides`` and return active rule-pack version, file count, and alerts."""
@@ -405,10 +366,7 @@ def override_status(data_root: str | Path, *, routes=False) -> dict[str, Any]:
             raise ValueError("not_route_data")
     except Exception as exc:
         return _inactive_status(False, [f"manifest_invalid:{exc}"])
-    actual_files = [
-        p for p in overrides.rglob("*")
-        if (p.is_file() or p.is_symlink()) and p != manifest_path
-    ]
+    actual_files = [p for p in overrides.rglob("*") if p != manifest_path and (p.is_file() or p.is_symlink())]
     seen_norms: set[str] = set()
     valid_count = 0
     for disk_file in sorted(actual_files):
@@ -428,8 +386,7 @@ def override_status(data_root: str | Path, *, routes=False) -> dict[str, Any]:
         if disk_file.stat().st_size > MAX_RESOURCE_BYTES or not disk_file.resolve().is_relative_to(overrides):
             warnings.append(f"invalid_resource:{norm}")
             continue
-        raw = disk_file.read_bytes()
-        spec = files[norm]
+        raw, spec = disk_file.read_bytes(), files[norm]
         if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
             warnings.append(f"hash_mismatch:{norm}")
             continue
@@ -438,84 +395,135 @@ def override_status(data_root: str | Path, *, routes=False) -> dict[str, Any]:
             valid_count += 1
         except ValueError as exc:
             warnings.append(f"schema_invalid:{norm}:{exc}")
-    for missing in sorted(set(files) - seen_norms):
-        warnings.append(f"missing_file:{missing}")
+    warnings.extend(f"missing_file:{missing}" for missing in sorted(set(files) - seen_norms))
     ok = not warnings and valid_count == len(files)
-    return {
-        "active": ok, "valid": ok, "pack_version": manifest["pack_version"] if ok else "builtin",
-        "declared_version": manifest["pack_version"], "created_at": manifest.get("created_at"),
-        "min_app_version": manifest.get("min_app_version"), "file_count": valid_count if ok else 0,
-        "warnings": warnings,
-    }
+    return {"active": ok, "valid": ok, "pack_version": manifest["pack_version"] if ok else "builtin",
+            "declared_version": manifest["pack_version"], "created_at": manifest.get("created_at"),
+            "min_app_version": manifest.get("min_app_version"), "file_count": valid_count if ok else 0,
+            "warnings": warnings}
 
+def _safe_resource_path(root: Path, path: Path) -> bool:
+    try:
+        return (path.is_relative_to(root) and ".." not in path.parts
+                and not path.is_symlink() and path.resolve() == path)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+def _relative_image_path(value: str | Path) -> PurePosixPath:
+    path = PurePosixPath(str(value).replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or ":" in str(path) or "\x00" in str(path):
+        raise ValueError(f"illegal image path: {value!r}")
+    return path
 
 @dataclass(frozen=True)
 class ResourceImageDir:
-    """Hashable ``Path``-like image folder proxy resolving PNG templates with per-file fallback."""
-
+    """Hashable merged image folder with per-file verification and fallback."""
     resolver: "ResourceResolver"
     prefix: str = "resource/image"
     pack_tag: str = "builtin"
 
-    @property
-    def parent(self) -> "ResourceImageDir":
-        parent_pos = PurePosixPath(self.prefix).parent.as_posix()
-        return ResourceImageDir(self.resolver, parent_pos, self.pack_tag)
+    name = property(lambda self: PurePosixPath(self.prefix).name)
+    stem = property(lambda self: PurePosixPath(self.prefix).stem)
+    suffix = property(lambda self: PurePosixPath(self.prefix).suffix)
+    parts = property(lambda self: PurePosixPath(self.prefix).parts)
 
-    def resolve(self) -> Path:
-        return self.resolver.builtin_dir(self.prefix).resolve()
+    @property
+    def parent(self) -> ResourceImageDir:
+        return ResourceImageDir(self.resolver, PurePosixPath(self.prefix).parent.as_posix(), self.pack_tag)
+
+    def _directories(self) -> Iterator[Path]:
+        override = self.resolver.data_root / "overrides" / _relative_image_path(self.prefix)
+        builtin = self.resolver.builtin_dir(self.prefix)
+        for root, path in ((self.resolver.bundle_root, builtin), (self.resolver.data_root, override)):
+            if _safe_resource_path(root, path) and path.is_dir():
+                yield path
+
+    def is_file(self) -> bool:
+        try:
+            return self.suffix.lower() in ALLOWED_EXTENSIONS and self.resolver.resolve_resource(self.prefix).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def is_dir(self) -> bool: return any(self._directories())
+    def exists(self) -> bool: return self.is_dir() or self.is_file()
+    def is_absolute(self) -> bool: return True
+    def resolve(self) -> Path: return Path(self).resolve()
+    def as_posix(self) -> str: return Path(self).as_posix()
+    def __str__(self) -> str: return self.__fspath__()
 
     def __fspath__(self) -> str:
-        return os.fspath(self.resolver.builtin_dir(self.prefix))
+        path = self.resolver.builtin_dir(_relative_image_path(self.prefix).as_posix())
+        if not _safe_resource_path(self.resolver.bundle_root, path):
+            raise ValueError(f"unsafe image directory: {self.prefix!r}")
+        return os.fspath(path)
 
-    def __truediv__(self, child: str | Path) -> Path | "ResourceImageDir":
-        sub = str(child).replace("\\", "/").strip("/")
-        joined = f"{self.prefix}/{sub}" if self.prefix != "." else sub
-        if PurePosixPath(joined).suffix.lower() in ALLOWED_EXTENSIONS:
-            return self.resolver.resolve_resource(joined)
-        return ResourceImageDir(self.resolver, joined, self.pack_tag)
+    def joinpath(self, *other: str | Path) -> Path | ResourceImageDir:
+        joined = _relative_image_path(self.prefix).joinpath(*map(_relative_image_path, other))
+        child = ResourceImageDir(self.resolver, joined.as_posix(), self.pack_tag)
+        if child.suffix.lower() in ALLOWED_EXTENSIONS:
+            path = self.resolver.resolve_resource(child.prefix)
+            if path.is_file() or not child.is_dir():
+                return path
+        return child
+    __truediv__ = joinpath
 
+    def iterdir(self): return self.glob("*")
+    def rglob(self, pattern: str): return self.glob(f"**/{_relative_image_path(pattern)}")
+
+    def glob(self, pattern: str) -> Iterator[Path | ResourceImageDir]:
+        matches = self._glob(pattern)
+        return iter(dict.fromkeys(matches)) if pattern.count("**") > 1 else matches
+
+    def _glob(self, pattern: str):
+        # Match one level at a time so intermediate links are never traversed.
+        head, *rest = _relative_image_path(pattern).parts
+        if head == "**" and self.is_dir():
+            yield from self._glob("/".join(rest)) if rest else (self,)
+        mask = "*" if head == "**" else head
+        names = {p.name for d in self._directories() for p in d.glob(mask)
+                 if (head != "**" and not rest) or p.is_dir()}
+        for name in sorted(names):
+            try:
+                child = self / name
+            except ValueError:
+                continue
+            if head == "**" or rest:
+                if isinstance(child, ResourceImageDir) and child.is_dir():
+                    yield from child._glob(pattern if head == "**" else "/".join(rest))
+            elif child.exists():
+                yield child
 
 @dataclass(eq=True, frozen=True)
 class ResourceResolver:
-    """Fail-closed pure-data resource resolver between ``data_root/overrides`` and ``bundle_root``."""
-
+    """Fail-closed pure-data resource resolver between overrides and bundle_root."""
     bundle_root: Path
     data_root: Path
     _fallbacks: list[str] = field(default_factory=list, compare=False, hash=False, repr=False)
 
     def __init__(self, bundle_root: str | Path, data_root: str | Path | None = None):
-        b_root = Path(bundle_root).resolve()
-        d_root = Path(data_root).resolve() if data_root is not None else b_root
-        object.__setattr__(self, "bundle_root", b_root)
-        object.__setattr__(self, "data_root", d_root)
+        object.__setattr__(self, "bundle_root", Path(bundle_root).resolve())
+        object.__setattr__(self, "data_root", Path(data_root).resolve() if data_root is not None else self.bundle_root)
         object.__setattr__(self, "_fallbacks", [])
 
-    @property
-    def fallbacks(self) -> tuple[str, ...]:
-        return tuple(self._fallbacks)
+    fallbacks = property(lambda self: tuple(self._fallbacks))
 
     def builtin_dir(self, rel_dir: str) -> Path:
         clean = rel_dir.replace("\\", "/").strip("/")
-        direct = self.bundle_root / clean
-        if (clean == "resource/image" or clean.startswith("resource/image/")) and not direct.exists():
-            alt = self.bundle_root / "assets" / clean
-            if alt.exists():
-                return alt
-        return direct
+        direct, alt = self.bundle_root / clean, self.bundle_root / "assets" / clean
+        image = clean == "resource/image" or clean.startswith("resource/image/")
+        return alt if image and not direct.exists() and alt.exists() else direct
 
     def builtin_path(self, norm: str) -> Path:
-        if norm == "data/sources/event_semantics.json" and not (self.bundle_root / norm).is_file():
+        direct = self.bundle_root / norm
+        if norm == "data/sources/event_semantics.json" and not direct.is_file():
             return self.bundle_root / "agent/ma9_agent" / norm
         if norm.startswith("resource/image/"):
-            direct = self.bundle_root / norm
-            if direct.is_file():
-                return direct
-            alt = self.bundle_root / "assets" / norm
-            if alt.is_file():
-                return alt
-            return direct
-        return self.bundle_root / norm
+            for path in (direct, self.bundle_root / "assets" / norm):
+                if path.is_file() and _safe_resource_path(self.bundle_root, path):
+                    return path
+            if not _safe_resource_path(self.bundle_root, direct):
+                raise ValueError(f"unsafe builtin image: {norm!r}")
+        return direct
 
     def _note_fallback(self, norm: str, reason: str) -> Path:
         msg = f"{norm}:{reason}"
@@ -537,14 +545,13 @@ class ResourceResolver:
     def _layer(self, norm, overrides, builtin, *, routes=False):
         if not overrides.exists():
             return builtin
-        if overrides.is_symlink() or not overrides.is_dir():
+        if not _safe_resource_path(self.data_root, overrides) or not overrides.is_dir():
             return self._note_fallback(norm, "overrides_dir_invalid")
         manifest_path = overrides / "manifest.json"
         try:
             if manifest_path.is_symlink() or not manifest_path.is_file():
                 return self._note_fallback(norm, "manifest_missing")
-            manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-            files = validate_manifest_dict(manifest_doc)
+            files = validate_manifest_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
             if routes and not files.keys() <= ROUTE_PATHS:
                 raise ValueError("not_route_data")
         except Exception as exc:
@@ -555,12 +562,11 @@ class ResourceResolver:
         try:
             if candidate.is_symlink() or not candidate.is_file():
                 return self._note_fallback(norm, "override_file_missing_or_symlink")
-            if not candidate.resolve().is_relative_to(overrides.resolve()):
+            if not _safe_resource_path(overrides, candidate):
                 return self._note_fallback(norm, "override_path_escape")
             if candidate.stat().st_size > MAX_RESOURCE_BYTES:
                 return self._note_fallback(norm, "resource_too_large")
-            raw = candidate.read_bytes()
-            spec = files[norm]
+            raw, spec = candidate.read_bytes(), files[norm]
             if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
                 return self._note_fallback(norm, "sha256_mismatch")
             validate_resource_payload(norm, raw)
@@ -574,24 +580,19 @@ class ResourceResolver:
         if not overrides.exists():
             return self.builtin_dir("resource/image")
         manifest_path = overrides / "manifest.json"
-        tag = "invalid"
         try:
-            if manifest_path.is_file() and not manifest_path.is_symlink():
-                tag = sha256(manifest_path.read_bytes()).hexdigest()[:12]
+            safe = _safe_resource_path(self.data_root, manifest_path) and manifest_path.is_file()
+            tag = sha256(manifest_path.read_bytes()).hexdigest()[:12] if safe else "invalid"
         except OSError:
-            pass
+            tag = "invalid"
         return ResourceImageDir(self, "resource/image", tag)
-
 
 def resolve_resource(rel_path: str | Path, *, bundle_root: str | Path,
                      data_root: str | Path | None = None) -> Path:
-    """Convenience functional entrypoint wrapping ``ResourceResolver.resolve_resource``."""
     return ResourceResolver(bundle_root, data_root).resolve_resource(rel_path)
-
 
 __all__ = [
     "ALLOWED_EXTENSIONS", "ALLOWED_PREFIXES", "ResourceImageDir", "ResourceResolver",
     "build_override_pack", "extract_verified_pack_entries", "install_override_pack",
-    "normalize_rel_path", "override_status", "resolve_resource",
-    "validate_manifest_dict", "validate_resource_payload",
+    "normalize_rel_path", "override_status", "resolve_resource", "validate_manifest_dict", "validate_resource_payload",
 ]
