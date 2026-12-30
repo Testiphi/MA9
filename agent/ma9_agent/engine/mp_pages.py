@@ -425,10 +425,9 @@ def _detail_button(obs, images, read_line, read_part, original):
     roi = x, y, w, h = left + 20, top + 7, width - 50, height - 19
     blue, green, red = original.frame[y:y+h, x:x+w, :3].transpose(2, 0, 1)
     white = not zero and blue.size and ((green >= 235) & (red >= 215) & (blue >= 175)).mean() >= .15
-    old = label(obs.rows)
     retry = not start or (white and not price)
     more = _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom") if retry else []
-    fresh = label(more)
+    old, fresh = label(obs.rows), label(more)
     blocked = None, price, obs.rows, False, False, "currency_guard:price_on_play_button"
     if more and assess_risk(more, obs.frame).level is not Risk.CLEAR:
         return blocked
@@ -439,7 +438,8 @@ def _detail_button(obs, images, read_line, read_part, original):
             return blocked
     outside = tuple(w for w in obs.rows if not inside(w)) if retry else obs.rows
     if fresh and (not re.search(r"\d", old) or re.search(r"\d", fresh)):
-        if (not re.fullmatch(r"(?:[开始比赛今令又AY012🎫😂]|PLAY)*", old)
+        if (not re.fullmatch(r"(?:[开始比赛今令又AY012🎫😂!！😄\s]|PLAY)*", old)
+                or re.search(r"[!！😄]", old) and not re.fullmatch(r"开始[今令又A]?[12]", fresh)
                 or re.search(r"\d", old) and re.findall(r"\d", old) != re.findall(r"\d", fresh)):
             return blocked
         start, price, rows, zero = _start(replace(obs, rows=outside + tuple(more)), images, read_line)

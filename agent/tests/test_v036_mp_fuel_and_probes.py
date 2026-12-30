@@ -279,17 +279,74 @@ def test_blue_token_and_wrong_background_are_not_shimmer():
     _assert_no_start(mp_pages.detail(dark, root=ROOT), pulse=False)
 
 
-_CUPS = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1/mumu_cups_price_halt.png"
-if _CUPS.is_file():
-    def test_mumu_cups_shimmer_onnx():
-        from tools.replay_android_ocr import AndroidReplayOcr
-        from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+@pytest.mark.parametrize("old,cost", [("开始今！", 1), ("开始今!", 2), (" 开始\t😄 1 ", 1), ("开始😄", 2)])
+def test_noisy_full_read_accepts_only_verified_ticket(old, cost):
+    obs = _button_frame(_word(old), shimmer=False)
+    name = "start_one.png" if cost == 1 else "start_two.png"
+    path = mp_pages.image_folder(ROOT) / "daily_events" / name
+    template = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    h, w = template.shape[:2]
+    obs.frame[625:625+h, 1045:1045+w] = template
 
-        ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT / "assets/resource/model/ocr"))
-        frame, _ = capture_canvas(cv2.imdecode(np.fromfile(_CUPS, np.uint8), cv2.IMREAD_COLOR))
-        catalog = DEFAULT_REGISTRY.catalog_for(root=ROOT, read_part=ocr,
-            read_line=lambda f, roi, **kw: ocr(f, roi, only_rec=True, **kw))
-        rows = tuple(ocr(frame))
+    def read(_frame, roi):
+        return [_word(f"开始A{cost}")] if roi == (972, 608, 268, 85) else []
+
+    page = mp_pages.detail(obs, root=ROOT, read_part=read)
+    assert page.facts["price"] == cost and page.facts["blocked"] is None
+    assert page.facts["playable"] is True and "票券发车" in page.controls
+    assert "发车" not in page.controls
+    # Keep the ticket template intact while placing a blue pentagon on the button.
+    cv2.fillConvexPoly(obs.frame, np.array([(1020, 632), (1035, 642), (1030, 662),
+                                           (1010, 662), (1005, 642)]), (245, 125, 15))
+    unsafe = Observation(2, .2, obs.frame, obs.rows)
+    _assert_no_start(mp_pages.detail(unsafe, root=ROOT, read_part=read), pulse=False)
+
+
+@pytest.mark.parametrize("unsafe", ["开始A20", "开始A5", "开始¥6", "补油", "购买", "跳过"])
+def test_either_read_can_veto_green_ticket(unsafe):
+    for old, fresh in (("开始今！", unsafe), (unsafe, "开始A1")):
+        obs = _button_frame(_word(old), shimmer=False)
+        def read(_frame, roi):
+            return [_word(fresh)] if roi == (972, 608, 268, 85) else []
+        with patch.object(mp_pages, "ticket_cost", return_value=1):
+            _assert_no_start(mp_pages.detail(obs, root=ROOT, read_part=read), pulse=False)
+
+
+def test_exclamation_cannot_turn_an_unverified_ticket_into_free_play():
+    obs = _button_frame(_word("开始今！"), shimmer=False)
+    def read(_frame, roi):
+        return [_word("开始")] if roi == (972, 608, 268, 85) else []
+    _assert_no_start(mp_pages.detail(obs, root=ROOT, read_part=read), pulse=False)
+
+
+_CAPTURES = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1"
+
+
+def _cups_replay(name):
+    from tools.replay_android_ocr import AndroidReplayOcr
+    from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+
+    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT / "assets/resource/model/ocr"))
+    frame, _ = capture_canvas(cv2.imdecode(np.fromfile(_CAPTURES / name, np.uint8), cv2.IMREAD_COLOR))
+    catalog = DEFAULT_REGISTRY.catalog_for(root=ROOT, read_part=ocr,
+        read_line=lambda f, roi, **kw: ocr(f, roi, only_rec=True, **kw))
+    return catalog, frame, tuple(ocr(frame))
+
+
+if (_CAPTURES / "m124_priceguard.png").is_file():
+    def test_m124_green_ticket_onnx():
+        catalog, frame, rows = _cups_replay("m124_priceguard.png")
+        seen = catalog.read(Observation(1, 0., frame, rows))
+        assert seen.page == "detail" and seen.facts["blocked"] is None
+        assert seen.facts["playable"] is True and seen.facts["price"] == 1
+        assert (seen.facts["fuel"], seen.facts["tank"], seen.facts["tickets"]) == (5, 5, 10)
+        assert seen.read.controls["票券发车"].label == "开始"
+        assert "发车" not in seen.read.controls
+
+
+if (_CAPTURES / "mumu_cups_price_halt.png").is_file():
+    def test_mumu_cups_shimmer_onnx():
+        catalog, frame, rows = _cups_replay("mumu_cups_price_halt.png")
         seen = catalog.read(Observation(1, 0., frame, rows))
         assert seen.page == "detail"
         _assert_no_start(seen.read, pulse=True)
