@@ -1,5 +1,7 @@
 """Android race observations and shared per-track route management."""
 import json
+import math
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -120,6 +122,7 @@ def _commit(root, rows, files, raw, updated):
             routes._commit_override_files(stage, updated, version)
         routes._save_state(stage, [dict(r, pack_version=version) for r in rows], version)
         _check_current(root, files, raw)
+        index.parent.mkdir(parents=True, exist_ok=True)
         if files:
             layer.rename(stage / "previous")
         try:
@@ -178,14 +181,30 @@ def _selected(rows, key):
     raise ValueError("no such route")
 
 
-def _edit(bundle, data, key, *, enabled=None, remove=False, delta=None):
+def _edit(bundle, data, key, *, enabled=None, remove=False, delta=None, changes=None):
     from ma9_agent.resource_pack import refresh_route_overrides
     refresh_route_overrides(bundle, data)
     root, rows, files, raw = _snapshot(data)
-    track_key = _key(_selected(rows, key))
+    if changes is not None and not any(_key(r) == key for r in rows):
+        decoded = _builtin(bundle, root, key)
+        targets = routes._select_strategy_targets(routes.ResourceResolver(bundle, root), files, decoded, "auto")
+        rows.append(dict(decoded.summary_dict(), code=routes.encode_share_code(decoded.payload),
+                         enabled=False, targets=targets, fields=list(decoded.payload["strategy"])))
+        new = True
+    else:
+        new = False
+    current = _selected(rows, key)
+    track_key = _key(current)
     selected = [r for r in rows if _key(r) == track_key]
     previously_active = [r for r in selected if r["enabled"]]
-    if delta is not None:
+    if changes is not None:
+        saved = _replace_actions(current, changes)
+        if new:
+            current.update(enabled=True, imported_at=current["edited_at"])
+        rows.remove(current)
+        rows.append(current)
+        root.mkdir(parents=True, exist_ok=True)
+    elif delta is not None:
         if type(delta) is not int or delta not in (-1, 1):
             raise ValueError("invalid progress shift")
         for row in selected:
@@ -225,6 +244,8 @@ def _edit(bundle, data, key, *, enabled=None, remove=False, delta=None):
             doc = json.loads(merged)
         updated[rel] = routes._serialize(doc, rel)
     result = _commit(root, rows, files, raw, updated)
+    if changes is not None:
+        return saved
     return dict(result, track_key=track_key, enabled=selected[-1]["enabled"] and not remove)
 
 
@@ -241,13 +262,171 @@ def remove_route_override(bundle_root, data_root, track_key):
     return _edit(bundle_root, data_root, track_key, remove=True)
 
 
+def _builtin(bundle, data, key):
+    from ma9_agent.loot_replay import resolve_track
+    city, sep, track = key.partition("/")
+    if not sep or not city or not track:
+        raise ValueError("expected city/track")
+    doc = resolve_track(bundle, data, city, track)
+    return routes.decode_share_code(routes.encode_share_code(routes.build_strategy_share_payload(doc)))
+
+
+_LOOT_NAMES = dict(nitro="nitro_yellow", tap_cut="nitro_cut", hold="hold_drift",
+                   swipe_left="swipe_left", swipe_right="swipe_right")
+_LANES = {"swipe_left": -1, "swipe_right": 1}
+
+
+def _duration(point):
+    if "op" in point:
+        return round(point.get("duration_ms", 100))
+    if point["action"] == "nitro_pair":
+        return point.get("pair_delay_ms", 750)
+    return point.get("max_duration_ms", 1400 if point["action"] == "hold_drift" else 100)
+
+
+def inspect_actions(bundle, data, selection):
+    key = selection.get("track_key")
+    if "code" in selection:
+        decoded = routes.decode_share_code(selection["code"])
+    elif isinstance(key, str):
+        rows = _snapshot(data)[1]
+        decoded = (routes.decode_share_code(_selected(rows, key)["code"])
+                   if any(_key(r) == key for r in rows) else _builtin(bundle, data, key))
+    else:
+        raise ValueError("expected track_key or code")
+    actual = routes.route_key(decoded.city, decoded.track)
+    if key is not None and key != actual:
+        raise ValueError("route identity changed")
+    loot = decoded.kind == routes.KIND_DAILY_LOOT
+    points = decoded.payload["loot" if loot else "strategy"]["actions"]
+    steps = []
+    for i, point in enumerate(points):
+        name = _LOOT_NAMES[point["op"]] if loot else point["action"]
+        progress = point["progress" if loot else "progress_gte"]
+        step = dict(index=i, progress=float(progress), action=name, duration_ms=_duration(point),
+                    lane=_LANES.get(name))
+        if "target" in point:
+            step["target"] = point["target"]
+        steps.append(step)
+    return dict(ok=True, track_key=actual, track=decoded.track, actions=steps, sha256=decoded.sha256,
+                valid_actions=sorted(_LOOT_NAMES.values() if loot else routes.VALID_STRATEGY_V2_ACTIONS))
+
+
+def _clean_step(step, original, loot):
+    if not isinstance(step, dict):
+        raise ValueError("invalid step")
+    name, p = step.get("action"), step.get("progress")
+    if not isinstance(name, str) or name not in routes.VALID_STRATEGY_V2_ACTIONS:
+        raise ValueError("invalid action")
+    if type(p) not in (float, int) or not 0 <= p <= 100:
+        raise ValueError("invalid progress")
+    i = step.get("index")
+    old = original[i] if type(i) is int and 0 <= i < len(original) else {}
+    same = (_LOOT_NAMES.get(old.get("op")) if loot else old.get("action")) == name
+    default = _duration(old) if same else _duration({"action": name})
+    ms = step.get("duration_ms", default)
+    if type(ms) not in (float, int) or not math.isfinite(ms):
+        raise ValueError("invalid duration")
+    if loot:
+        return _loot_step(name, round(p), old, same, ms)
+    from ma9_agent.engine.route_share_schema import _validate_strategy_action
+    point = old.copy() if same else {}
+    # Moving a trigger moves its expiry and drift exit by the same amount.
+    for field in ("not_after", "until_progress_gte"):
+        if field in point:
+            point[field] = min(100, round(p) + point[field] - point["progress_gte"])
+    point.update(action=name, progress_gte=round(p))
+    if name == "tap" and "target" in step:
+        point["target"] = step["target"]
+    if not same or ms != default:
+        if name == "nitro_pair":
+            point["pair_delay_ms"] = max(30, min(5000, round(ms)))
+        else:
+            point["max_duration_ms"] = max(100, min(8000, round(ms)))
+    return _validate_strategy_action(point, 0)
+
+
+def _loot_step(name, progress, old, same, ms):
+    from ma9_agent.race_controller import TD_TOUCH_COORDS_720P as coords
+    op = next((k for k, v in _LOOT_NAMES.items() if name == v), None)
+    if not op:
+        raise ValueError("unsupported loot action")
+    point = dict(old, progress=progress) if same else dict(op=op, progress=progress)
+    if not same:
+        for field in ("ms", "anchor_ms"):
+            if field in old:
+                point[field] = old[field]
+        if name in _LANES:
+            point.update(xy=list(coords[name + "_from"]), end=list(coords[name + "_to"]))
+        else:
+            point["xy"] = list(coords["nitro" if op == "nitro" else "brake_drift"])
+    if op != "nitro" and (not same or ms != _duration(old)):
+        point["duration_ms"] = max(30, min(8000, round(ms)))
+    return point
+
+
+def _replace_actions(row, changes):
+    decoded = routes.decode_share_code(row["code"])
+    if changes.get("sha256", decoded.sha256) != decoded.sha256:
+        raise ValueError("route changed")
+    items = changes.get("actions")
+    if not isinstance(items, list) or len(items) > routes.MAX_ACTIONS:
+        raise ValueError("invalid action list")
+    loot = decoded.kind == routes.KIND_DAILY_LOOT
+    body = decoded.payload["loot" if loot else "strategy"]
+    original = body["actions"]
+    cleaned = []
+    for step in items:
+        try:
+            cleaned.append(_clean_step(step, original, loot))
+        except (ValueError, OverflowError):
+            continue
+    if not cleaned:
+        raise ValueError("no valid actions")
+    cleaned.sort(key=lambda pt: pt["progress" if loot else "progress_gte"])
+    if loot:
+        # Keep surviving timestamps on deletion. Reordered actions take chronological slots.
+        times = sorted(((pt["ms"], pt.get("anchor_ms")) for pt in cleaned if "ms" in pt),
+                       key=lambda slot: slot[0])
+        slots = iter(times)
+        previous = 0
+        for pt in cleaned:
+            if "ms" in pt:
+                previous, anchor = next(slots)
+                pt["ms"] = previous
+                pt.pop("anchor_ms", None)
+                if anchor is not None:
+                    pt["anchor_ms"] = anchor
+            else:
+                pt.update(ms=previous, anchor_ms=previous)
+        cleaned[0].setdefault("anchor_ms", cleaned[0]["ms"])
+    elif cleaned != original:
+        body["status"] = "scouted"
+    body["actions"] = cleaned
+    code = routes.encode_share_code(decoded.payload)
+    row.update(routes.decode_share_code(code).summary_dict(), code=code, fields=list(body),
+               edited_at=datetime.now(timezone.utc).isoformat())
+    return dict(ok=True, code=code, step_count=len(cleaned), cleaned_dropped=len(items)-len(cleaned))
+
+
+def save_actions(bundle, data, selection):
+    key = selection.get("track_key")
+    if not isinstance(key, str) or not key:
+        raise ValueError("expected track_key")
+    return _edit(bundle, data, key, changes=selection)
+
+
 def manage(bundle, data, operation, selection, delta=0):
-    row = json.loads(selection)
+    row = json.loads(selection, object_pairs_hook=routes.no_duplicate_keys)
     if operation == "list_route_overrides":
         items = list_route_overrides(data)
         result = dict(ok=True, routes=items, count=len(items))
     elif operation == "import":
         result = import_route_share(row["code"], bundle, data)
+    elif operation == "inspect_actions":
+        result = inspect_actions(bundle, data, row)
+    elif operation == "save_actions":
+        result = save_actions(bundle, data, row)
     else:
         key = row.get("track_key", row.get("key_or_index", row.get("key", row.get("index"))))
         if operation in ("toggle", "toggle_route_override"):

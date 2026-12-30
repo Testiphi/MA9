@@ -115,6 +115,7 @@ def paris_gestures():
     return gestures
 
 
+# Monday first, local game day. The schedule corroborates OCR, never starts a route alone.
 DEFAULT_LOOT_WEEK = (
     ("大桥海湾", "喧闹铁路", 2),
     ("神山垭口", "信仰之跃", 45),
@@ -167,6 +168,14 @@ def default_loot_rules() -> dict[str, Any]:
     }
 
 
+class _ResolvedRules(dict):
+    """Carry bundle provenance outside the serializable rules and route schemas."""
+
+    def __init__(self, rules, resolver):
+        super().__init__(rules)
+        self.resolver = resolver
+
+
 def load_loot_rules(bundle_root: str | Path | None = None,
                     data_root: str | Path | None = None) -> dict[str, Any]:
     """Resolve ``data/sources/daily_loot_rules.json`` via ``ResourceResolver`` with builtin fallback."""
@@ -179,11 +188,11 @@ def load_loot_rules(bundle_root: str | Path | None = None,
     resolver = ResourceResolver(bundle_root, data_root)
     resolved = resolver.resolve_resource(rel)
     if not resolved.is_file():
-        return default_loot_rules()
+        return _ResolvedRules(default_loot_rules(), resolver)
     try:
         raw = resolved.read_bytes()
         validate_resource_payload(rel, raw)
-        return json.loads(raw.decode("utf-8"))
+        return _ResolvedRules(json.loads(raw), resolver)
     except (OSError, ValueError) as exc:
         log("PKG", 3, "override_fallback", path=rel, reason=type(exc).__name__)
         builtin = resolver.builtin_path(rel)
@@ -191,14 +200,76 @@ def load_loot_rules(bundle_root: str | Path | None = None,
             try:
                 raw_b = builtin.read_bytes()
                 validate_resource_payload(rel, raw_b)
-                return json.loads(raw_b.decode("utf-8"))
+                return _ResolvedRules(json.loads(raw_b), resolver)
             except (OSError, ValueError):
                 pass
-        return default_loot_rules()
+        return _ResolvedRules(default_loot_rules(), resolver)
 
 
 def _strategy_field(strategy: Any, key: str) -> Any:
     return strategy.get(key) if isinstance(strategy, Mapping) else getattr(strategy, key, None)
+
+
+def strategy_label(strategy):
+    if not strategy:
+        return "通用智能驾驶"
+    status = _strategy_field(strategy, "status") or "unknown"
+    detail = {"verified_live": "实机认证", "scouted": "当前为探索级路线，可在路线页微调覆盖",
+              "draft_3d_prior": "几何草案"}.get(status, "未认证")
+    return f"策略等级 {status} · {detail}"
+
+
+def _saturday_calibration(resolver, current, *, stock=False):
+    """Only replace an unchanged built-in track. Leave authored and hotfixed routes alone."""
+    from hashlib import sha256
+    from .engine.route_share import STRATEGY_BUNDLE_RELS
+    from .race_strategy_schema import validate_track_strategy_v2
+
+    city, track, event = DEFAULT_LOOT_WEEK[5]
+    if not current or (current.get("city"), current.get("track"), current.get("event_id")) != (city, track, event):
+        return None
+    if not stock:
+        base = resolver.builtin_path(STRATEGY_BUNDLE_RELS["all"])
+        if not base.is_file() or json.loads(base.read_bytes())["tracks"].get(city, {}).get(track) != current:
+            return None
+    path = resolver.resolve_resource(STRATEGY_BUNDLE_RELS["gauntlet"])
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    candidate = json.loads(raw)["tracks"].get(city, {}).get(track)
+    if candidate and (candidate.get("city"), candidate.get("track"), candidate.get("event_id")) == (city, track, event):
+        validate_track_strategy_v2(candidate)
+        if candidate.get("actions"):
+            return candidate, sha256(raw).hexdigest()
+
+
+def track_resources(bundle, data, *, calibrate=True):
+    """Keep the full recognition catalogue, with the Saturday calibration for stock routes only."""
+    from hashlib import sha256
+    from .engine.route_share import ResourceResolver, STRATEGY_BUNDLE_RELS, route_key
+
+    resolver = ResourceResolver(bundle, data)
+    rel = STRATEGY_BUNDLE_RELS["all"]
+    path = resolver.resolve_resource(rel)
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    digests = {None: sha256(raw).hexdigest()}
+    if not calibrate:
+        return path, doc, digests
+    city, track, event = DEFAULT_LOOT_WEEK[5]
+    current = doc["tracks"].get(city, {}).get(track)
+    local = route_key(city, track) in doc.get("local_route_keys", ())
+    if not local and (match := _saturday_calibration(resolver, current, stock=path == resolver.builtin_path(rel))):
+        doc["tracks"][city][track], digests[event] = match
+    return path, doc, digests
+
+
+def resolve_track(bundle, data, city, track):
+    _, doc, _ = track_resources(bundle, data)
+    strategy = doc["tracks"].get(city, {}).get(track)
+    if not strategy or (strategy["city"], strategy["track"]) != (city, track):
+        raise ValueError("no such route")
+    return strategy
 
 
 def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
@@ -225,7 +296,17 @@ def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
 
 
 def daily_replay(strategy, car, map_source, *, rules: Mapping[str, Any] | None = None):
+    from .ma9_log import log
+
     cfg = rules or default_loot_rules()
+    # LootHost passes its private weekly copy to both route_for_car and the TD driver.
+    # Bind before fingerprinting, without changing the recognition catalog or a local route.
+    if (isinstance(cfg, _ResolvedRules) and type(strategy) is dict
+            and str(_strategy_field(strategy, "event_id")) not in cfg.get("routes", {})):
+        if match := _saturday_calibration(cfg.resolver, strategy):
+            strategy.update(match[0])
+    if strategy:
+        log("RCR", 102, strategy_label(strategy), track=_strategy_field(strategy, "track"), source=map_source)
     if not strategy or not matches(strategy, car, rules=cfg):
         return None
     ev_id = _strategy_field(strategy, "event_id")

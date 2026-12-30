@@ -12070,15 +12070,21 @@
             "blue_fallback_ms": 650
           },
           {
+            "id": "valley_blue_p64",
+            "progress_gte": 64,
+            "not_after": 67,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
+          },
+          {
             "id": "ref_09_drift_p72",
             "progress_gte": 72,
             "not_after": 76,
             "action": "hold_drift",
             "until_progress_gte": 74,
             "max_duration_ms": 500,
-            "exit_nitro": "none",
-            "note": "ma9_ref(rockyvalley) p=72 hold_brake(0.5s) -> drift p72..p74 exit=none post_delay_ms=100",
-            "post_delay_ms": 100
+            "exit_nitro": "blue",
+            "note": "p72..p74 exit=blue"
           },
           {
             "id": "ref_10_double_nitro_p83",
@@ -12093,6 +12099,13 @@
             "not_after": 95,
             "action": "nitro_orange",
             "note": "ma9_ref(rockyvalley) p=90->90 double_nitro"
+          },
+          {
+            "id": "valley_sprint_p96",
+            "progress_gte": 96,
+            "not_after": 98,
+            "action": "nitro_blue",
+            "blue_fallback_ms": 650
           }
         ],
         "notes": "[UPGRADED-FROM-DRAFT via ma9_ref] Cherry-picked & translated from ma9_reference:rockyvalley (14 pts -> 13 v2 closed-loop acts: 5 swipes, 3 drifts; spin360 stripped, sequential post-drift offset & deduped). Prev note: Auto-generated from 3D road graph priors; refine with 1 live scout pass.",
