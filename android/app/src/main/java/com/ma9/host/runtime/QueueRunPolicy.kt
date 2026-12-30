@@ -14,6 +14,9 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
     companion object {
         private val processWindow = ConflictWindow()
 
+        fun quietAt(time: java.time.LocalTime) =
+            time >= java.time.LocalTime.of(23, 58) || time < java.time.LocalTime.of(0, 5)
+
         fun canReuseRequests(grants: List<TicketRefillPolicy.Request>, defense: GauntletDefensePolicy.Request?) =
             defense?.hold != true && grants.none { it.paid }
 
@@ -149,7 +152,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet" ->
                 status in setOf("completed", "skipped")
             "webhook_test" -> status in setOf("dry_run_ok", "sent", "simulated")
-            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted" -> status == "completed"
+            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted", "route_test" -> status == "completed"
             else -> false
         }
         if (!known) return false

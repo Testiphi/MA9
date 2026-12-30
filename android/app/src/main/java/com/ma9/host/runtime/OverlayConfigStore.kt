@@ -50,7 +50,11 @@ class OverlayConfigStore internal constructor(
     // Home shortcuts run one independent task. Never replace the saved overlay selection.
     fun homeTask(preset: HomePreset): QueuedTask = QueuedTask(preset.taskId, JSONObject().apply {
         put("mode", "race")
-        preset.event?.let { put("event", it) }
+        if (detailArrow) put("car_browse_mode", "detail_arrow")
+        preset.event?.let {
+            put("event", it)
+            put("favorite_group", favoriteGroup(MP_EVENT_TO_TASK.getValue(it)))
+        }
         put("rounds", when {
             preset == HomePreset.LOOT -> DEFAULT_LOOT_ROUNDS
             preset.limitMs > 0 -> -1
@@ -1207,6 +1211,62 @@ class OverlayConfigStore internal constructor(
             prefs.edit().putString(KEY_ACCOUNT_CONFLICT_POLICY, clean).apply()
         }
 
+    // Presets own only selection and order. Options and payment authorizations are never imported.
+    data class NamedPreset(val name: String, val order: List<String>, val checked: Set<String>)
+
+    fun namedPreset(slot: Int): NamedPreset? {
+        require(slot in 1..4)
+        val raw = prefs.getString("named_preset.$slot", null) ?: return null
+        return runCatching {
+            val row = JSONObject(raw)
+            fun ids(key: String) = row.getJSONArray(key).let { list -> List(list.length()) { list.getString(it) }.distinct() }
+            NamedPreset(row.getString("name"), ids("order"), ids("checked").toSet())
+        }.getOrNull()
+    }
+
+    fun savePreset(slot: Int, name: String) {
+        require(slot in 1..4 && name.isNotBlank())
+        val order = orderedBusinessTaskIds()
+        val row = JSONObject().put("name", name.trim().take(16)).put("order", JSONArray(order))
+            .put("checked", JSONArray(visibleOrderedBusinessTaskIds().filter(::isTaskChecked)))
+        prefs.edit().putString("named_preset.$slot", row.toString()).apply()
+    }
+
+    fun applyNamedPreset(slot: Int) {
+        val preset = namedPreset(slot) ?: return
+        val current = defaultBusinessTaskOrder()
+        val edit = prefs.edit()
+        val order = (preset.order + current).distinct()
+        edit.putString(KEY_TASK_ORDER, JSONArray(order).toString())
+        edit.putString(KEY_HIDDEN_TASKS, JSONArray((hiddenTaskIds() - preset.checked).toList()).toString())
+        for (id in current) {
+            val key = when (val stored = storageId(id)) {
+                "free_rewards" -> KEY_FREE_ENABLED
+                "daily_loot" -> KEY_LOOT_ENABLED
+                else -> "queue_$stored"
+            }
+            edit.putBoolean(key, id in preset.checked)
+        }
+        edit.apply()
+    }
+
+    fun shadowQueue(slot: Int): List<QueuedTask> {
+        val preset = namedPreset(slot) ?: return emptyList()
+        val available = defaultBusinessTaskOrder().toSet()
+        if (!available.containsAll(preset.checked)) return emptyList()
+        return buildSelection(preset.order.filter { it in preset.checked }).map { it.snapshot() }
+    }
+
+    var detailArrow: Boolean
+        get() = prefs.getBoolean("cloud.detail_arrow", false)
+        set(value) = prefs.edit().putBoolean("cloud.detail_arrow", value).apply()
+
+    fun favoriteGroup(id: String) = prefs.getInt("favorite_group." + storageId(id), 0).coerceIn(0, 7)
+    fun setFavoriteGroup(id: String, group: Int) {
+        require(storageId(id) in MP_SERIES_TASK_IDS)
+        prefs.edit().putInt("favorite_group." + storageId(id), group.coerceIn(0, 7)).apply()
+    }
+
     fun applyPreset(preset: String) {
         if (preset in setOf("daily", "daily_multiplayer", "harvest", "all_unlocked", "clear")) {
             val edit = prefs.edit()
@@ -1396,6 +1456,9 @@ class OverlayConfigStore internal constructor(
         "latency_probe" -> JSONObject().put("samples", latencySamples)
         "screen_probe" -> JSONObject()
         else -> JSONObject()
+    }.also {
+        if (detailArrow && runtimeId(taskId) in setOf("multiplayer", "daily_events", "season_events", "daily_loot"))
+            it.put("car_browse_mode", "detail_arrow")
     }
 
     private fun buildMpSeriesParams(taskId: String): JSONObject {
@@ -1403,6 +1466,7 @@ class OverlayConfigStore internal constructor(
         val roundsMode = mpRoundsMode(taskId)
         val rounds = roundsMode.toIntOrNull() ?: -1
         return JSONObject()
+            .put("favorite_group", favoriteGroup(taskId))
             .put("mode", "race")
             .put("event", event)
             .put("rounds", rounds)
@@ -1458,14 +1522,17 @@ class OverlayConfigStore internal constructor(
             it.taskId == "treasure_hunt" && it.params.has("live_card_id") }
 
     fun buildCheckedQueue(): List<QueuedTask> {
-        val out = mutableListOf<QueuedTask>()
         val businessOrder = visibleOrderedBusinessTaskIds()
-        val titles = customTitlesMap()
         val extraUnlocked = ALL_TASK_SLOTS
             .filter { it.unlocked && it.taskId !in BUSINESS_TASK_IDS }
             .map { it.taskId }
-        for (taskId in businessOrder + extraUnlocked) {
-            if (!isTaskChecked(taskId)) continue
+        return buildSelection((businessOrder + extraUnlocked).filter(::isTaskChecked))
+    }
+
+    private fun buildSelection(ids: List<String>): List<QueuedTask> {
+        val out = mutableListOf<QueuedTask>()
+        val titles = customTitlesMap()
+        for (taskId in ids) {
             val live = card(taskId)
             if (taskId.startsWith("live:") && live == null) continue
             val item = QueuedTask(runtimeId(taskId), buildParamsFor(taskId),

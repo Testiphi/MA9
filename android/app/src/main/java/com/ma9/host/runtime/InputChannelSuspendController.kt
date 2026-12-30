@@ -2,7 +2,8 @@ package com.ma9.host.runtime
 
 /**
  * Suspends the current task when its required input channel disconnects.
- * Reconnection makes Continue available. A connection that stays offline for [timeoutMs]
+ * Only a brief outage during active play is eligible for verified automatic recovery.
+ * All other reconnects require Continue. A connection that stays offline for [timeoutMs]
  * requests a safe stop.
  */
 class InputChannelSuspendController(
@@ -13,6 +14,7 @@ class InputChannelSuspendController(
     private val onLog: (String) -> Unit = {},
     private val isMultitouchReady: () -> Boolean = { false },
     private val usesAccessibility: () -> Boolean = { true },
+    private val frozen: () -> Boolean = { false },
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 300_000L
@@ -20,6 +22,7 @@ class InputChannelSuspendController(
         const val REASON_BLOCKED = "accessibility_gestures_blocked"
         const val GAME_LOST = "已切出目标游戏，请切回横屏游戏后点击继续运行"
         const val PROJECTION_LOST = "画面采集被系统录屏中断，关闭系统录屏后点此重新授权"
+        const val FLAP_STOP = "触控反复断开，已自动续跑两次，安全停机"
         const val REASON_RECOVERED = "input_channel_recovered"
         const val REASON_TIMEOUT = "input_channel_timeout"
         const val CAPSULE_PROMPT_ZH = QueueRunPolicy.ACCESSIBILITY_LOST
@@ -51,6 +54,57 @@ class InputChannelSuspendController(
     @Volatile internal var gesturesBlocked = false
         private set
     @Volatile private var leftGame = false
+    private var recoveries = 0
+    private var autoDeadline: Long? = null
+    private var reconnected = false
+    @Volatile internal var shadeActive = false
+        private set
+
+    fun noteDeparture() = synchronized(lock) {
+        if (EmergencyStopBus.isWaitingForInput()) {
+            leftGame = true
+            shadeActive = false
+            invalidateGame()
+        }
+    }
+
+    internal fun beginShade(): Boolean = synchronized(lock) {
+        if (!activeRunRequiresInput || EmergencyStopBus.currentState() != HostRunState.RUNNING)
+            return@synchronized false
+        invalidateGame()
+        autoDeadline = null
+        shadeActive = true
+        if (!EmergencyStopBus.suspendForInputDisconnect("system_shade_overlay")) {
+            shadeActive = false
+            return@synchronized false
+        }
+        runCatching { releaseInputs() }
+        true
+    }
+
+    internal fun finishShade(ticket: Long, verified: Boolean): Boolean = synchronized(lock) {
+        if (!shadeActive || ticket != generation) return@synchronized false
+        shadeActive = false
+        if (!verified || leftGame || !isCurrentlyReady()) {
+            leftGame = true
+            return@synchronized false
+        }
+        invalidateGame()
+        EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)
+    }
+
+    internal fun autoResume(): Boolean = synchronized(lock) {
+        if (!reconnected || leftGame || !canContinue() || !isCurrentlyReady() || shadeActive) return@synchronized false
+        if (recoveries >= 2) {
+            EmergencyStopBus.triggerStop(FLAP_STOP)
+            return@synchronized false
+        }
+        if (resumeByUser()) {
+            recoveries++
+            return@synchronized true
+        }
+        false
+    }
 
     internal fun accessibilityChanged(rejected: Boolean, rebound: Boolean) = synchronized(lock) {
         if (rebound) gesturesBlocked = false
@@ -65,6 +119,7 @@ class InputChannelSuspendController(
                 HostRunState.WAITING_INPUT)) return@synchronized
         invalidateGame()
         leftGame = true
+        shadeActive = false
         if (EmergencyStopBus.suspendForInputDisconnect(reason)) runCatching { releaseInputs() }
     }
 
@@ -82,11 +137,13 @@ class InputChannelSuspendController(
     internal fun observeGame(ticket: Long, key: Any?): Boolean = synchronized(lock) {
         if (ticket != generation || !EmergencyStopBus.isWaitingForInput()) return@synchronized false
         if (key == null || !isCurrentlyReady()) {
+            if (isCurrentlyReady()) leftGame = true
             invalidateGame()
             return@synchronized false
         }
         val now = clockMs()
         if (key != lastGame) {
+            if (lastGame != null) leftGame = true
             generation++
             stableSince = now
         }
@@ -108,6 +165,10 @@ class InputChannelSuspendController(
 
     fun endRun() {
         synchronized(lock) {
+            recoveries = 0
+            autoDeadline = null
+            reconnected = false
+            shadeActive = false
             inputRequirement = InputRequirement.NONE
             leftGame = false
             gesturesBlocked = false
@@ -122,10 +183,13 @@ class InputChannelSuspendController(
 
     private fun disconnectedPrompt(): String =
         if (gesturesBlocked) QueueRunPolicy.GESTURES_BLOCKED
-        else if (activeRunRequiresMultitouch || !usesAccessibility()) MULTITOUCH_PROMPT_ZH else CAPSULE_PROMPT_ZH
+        else if (activeRunRequiresMultitouch || !usesAccessibility()) MULTITOUCH_PROMPT_ZH
+        else if (frozen()) com.ma9.host.ui.OnboardingGuideHelper.FROZEN
+        else CAPSULE_PROMPT_ZH
 
     fun waitingPrompt(): String =
-        if (!isCurrentlyReady()) disconnectedPrompt() else if (canContinue()) CAPSULE_READY_ZH
+        if (shadeActive) "正在收起通知栏并核对游戏焦点"
+        else if (!isCurrentlyReady()) disconnectedPrompt() else if (canContinue()) CAPSULE_READY_ZH
         else if (leftGame) GAME_LOST else RETURN_TO_GAME
 
     fun resumeByUser(): Boolean = synchronized(lock) {
@@ -138,6 +202,8 @@ class InputChannelSuspendController(
                 if (!canContinue()) return@synchronized false
                 invalidateGame()
                 leftGame = false
+                reconnected = false
+                autoDeadline = null
                 EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)
             }
             HostRunState.PAUSED -> EmergencyStopBus.resume("user_resume")
@@ -158,14 +224,22 @@ class InputChannelSuspendController(
         if (EmergencyStopBus.isStopping()) return@synchronized false
 
         if (isCurrentlyReady()) {
+            if (disconnectedSinceMs != null) reconnected = autoDeadline?.let { clockMs() <= it } == true
             disconnectedSinceMs = null
             return@synchronized !EmergencyStopBus.isWaitingForInput()
         }
 
-        if (disconnectedSinceMs == null || lastGame != null) invalidateGame()
+        if (disconnectedSinceMs == null || lastGame != null) {
+            if (shadeActive || gesturesBlocked) leftGame = true
+            shadeActive = false
+            reconnected = false
+            invalidateGame()
+        }
         val startedAt = disconnectedSinceMs ?: clockMs().also { disconnectedSinceMs = it }
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING, HostRunState.PAUSED -> {
+                autoDeadline = if (!gesturesBlocked && EmergencyStopBus.currentState() == HostRunState.RUNNING)
+                    startedAt + 15_000L else null
                 if (EmergencyStopBus.suspendForInputDisconnect(if (gesturesBlocked) REASON_BLOCKED else REASON_DISCONNECTED)) {
                     runCatching { releaseInputs() }
                     onLog("[输入挂起] ${disconnectedPrompt()}（超时 ${timeoutMs / 1000L}s 后安全停机）")

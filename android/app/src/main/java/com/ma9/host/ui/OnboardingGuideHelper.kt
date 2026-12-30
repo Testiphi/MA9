@@ -3,6 +3,26 @@ package com.ma9.host.ui
 import com.ma9.host.input.InputMode
 
 internal object OnboardingGuideHelper {
+    const val FROZEN = "系统无障碍开关虽开但已被系统省电冻结，请点此进无障碍将 MA9 关闭再重开一次"
+    enum class AccessibilityState { OFF, FROZEN, BOUND }
+
+    fun accessibilityState(services: String?, component: String, bound: Boolean): AccessibilityState {
+        if (bound) return AccessibilityState.BOUND
+        val short = component.replace("/" + component.substringBefore('/') + ".", "/.")
+        return if (services.orEmpty().split(':').any { it == component || it == short })
+            AccessibilityState.FROZEN else AccessibilityState.OFF
+    }
+
+    fun frozen(context: android.content.Context): Boolean {
+        val component = android.content.ComponentName(context, com.ma9.host.input.Ma9AccessibilityService::class.java)
+        val enabled = runCatching {
+            android.provider.Settings.Secure.getString(context.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull()
+        return accessibilityState(enabled, component.flattenToString(),
+            com.ma9.host.input.Ma9AccessibilityService.instance != null) == AccessibilityState.FROZEN
+    }
+
     fun inputHint(mode: InputMode): String = when (mode) {
         InputMode.SHIZUKU -> "① 授权并连接 Shizuku 或 Stellar 多指服务，无需开启无障碍。"
         else -> "① 开启无障碍触控，选择「MA9 触控与急停服务」。\n触控仅注入手势，零读屏权限。音量下键可急停，游戏画面由第③步单独授权。"

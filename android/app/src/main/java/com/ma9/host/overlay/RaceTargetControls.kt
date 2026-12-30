@@ -48,7 +48,7 @@ internal fun LinearLayout.field(
     return box
 }
 
-internal fun LinearLayout.slider(range: IntRange, value: Int, unit: String, change: (Int) -> Unit) {
+internal fun LinearLayout.slider(range: IntRange, value: Int, unit: String, onRelease: () -> Unit = {}, change: (Int) -> Unit) {
     val row = inlineRow()
     val label = OverlayWidgets.makeNote(context, "$value$unit")
     row.addView(SeekBar(context).apply {
@@ -65,7 +65,7 @@ internal fun LinearLayout.slider(range: IntRange, value: Int, unit: String, chan
                 }
             }
             override fun onStartTrackingTouch(bar: SeekBar) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = onRelease()
         })
     }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     row.addView(label)

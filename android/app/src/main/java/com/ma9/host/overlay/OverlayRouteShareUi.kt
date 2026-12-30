@@ -94,6 +94,113 @@ internal object OverlayRouteShareUi {
             setBackgroundColor(OverlayTheme.color(OverlayTheme.BG_CONSOLE))
         }
         val maps = column()
+        var routes = emptyList<JSONObject>()
+        var editing: AlertDialog? = null
+
+        fun show(dialog: AlertDialog) {
+            if (context !is Activity) dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            dialog.show()
+        }
+
+        fun test(row: JSONObject) {
+            val key = row.optString("track_key")
+            if (busy || key.isBlank()) return feedback("请等待路线加载完成")
+            val params = JSONObject().put("track_key", key)
+            if (actions != null) {
+                actions.onSetImeFocusable(false)
+                actions.onRunSingleTask("route_test", params)
+            } else if (context is Activity && FloatingOverlayController.runRouteFromActivity(params)) {
+                close()
+                context.moveTaskToBack(true)
+            } else feedback("请先启动画面采集与悬浮窗")
+        }
+
+        fun edit(result: JSONObject) {
+            val steps = result.optJSONArray("actions") ?: return feedback("未读到路线动作")
+            val valid = result.optJSONArray("valid_actions") ?: return feedback("当前版本未提供动作列表")
+            val choices = List(valid.length()) { valid.getString(it) }
+            val labels = mapOf("hold_drift" to "漂移", "nitro_cut" to "刹车断气", "nitro_yellow" to "单喷",
+                "nitro_blue" to "蓝喷", "double_tap_360" to "双点360", "nitro_sw" to "紫喷",
+                "swipe_left" to "左选路", "swipe_right" to "右选路", "nitro_orange" to "橙喷",
+                "nitro_pair" to "双喷", "tap" to "点按")
+            val rows = MutableList(steps.length()) { steps.getJSONObject(it) }
+            val list = column()
+            val panel = column().apply {
+                setPadding(pad, pad, pad, pad)
+                setBackgroundColor(OverlayTheme.color(OverlayTheme.BG_CONSOLE))
+            }
+            val dialog = AlertDialog.Builder(context).setTitle(result.optString("track") + " · 编辑动作")
+                .setView(panel).setNegativeButton("取消", null).create()
+            editing = dialog
+            dialog.setOnDismissListener { if (editing === dialog) editing = null }
+            panel.addView(ScrollView(context).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            fun render() {
+                rows.sortBy { it.optDouble("progress") }
+                list.removeAllViews()
+                fun modify(old: JSONObject?) {
+                    // A tap requires a target. Keep its original coordinates but never invent one.
+                    val keys = choices.filter { it != "tap" || old?.has("target") == true }
+                    if (keys.isEmpty()) return feedback("没有可编辑动作")
+                    val fields = column().apply { setPadding(pad, pad, pad, pad) }
+                    val type = Spinner(context).apply {
+                        adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, keys.map { labels[it] ?: it })
+                        setSelection(keys.indexOf(old?.optString("action") ?: "hold_drift").coerceAtLeast(0))
+                    }
+                    fields.addView(type)
+                    fun number(label: String, value: String, decimal: Boolean): EditText {
+                        fields.addView(TextView(context).apply { text = label })
+                        return EditText(context).apply {
+                            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                                (if (decimal) android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)
+                            setText(value)
+                            selectAll()
+                            fields.addView(this)
+                        }
+                    }
+                    val progress = number("触发进度（0 ~ 100%）", old?.optString("progress") ?: "0", true)
+                    val duration = number("持续时间（毫秒）", old?.optString("duration_ms") ?: "300", false)
+                    val form = AlertDialog.Builder(context).setTitle(if (old == null) "新增一步" else "修改动作")
+                        .setView(ScrollView(context).apply { addView(fields) }).setNegativeButton("取消", null)
+                        .setPositiveButton("确定", null).create()
+                    show(form)
+                    form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val p = progress.text.toString().toDoubleOrNull()
+                        val ms = duration.text.toString().toIntOrNull()
+                        when {
+                            p == null || p !in 0.0..100.0 -> progress.error = "请输入 0 到 100"
+                            ms == null || ms !in 0..8000 -> duration.error = "请输入 0 到 8000"
+                            else -> {
+                                val step = old ?: JSONObject().also { rows.add(it) }
+                                val action = keys[type.selectedItemPosition]
+                                step.put("action", action).put("progress", p).put("duration_ms", ms)
+                                step.put("lane", when (action) { "swipe_left" -> -1; "swipe_right" -> 1; else -> JSONObject.NULL })
+                                form.dismiss()
+                                render()
+                            }
+                        }
+                    }
+                }
+                for (step in rows) {
+                    val line = list.inlineRow()
+                    val key = step.optString("action")
+                    val text = "${step.optString("progress")}%   ${labels[key] ?: key}   ${step.optInt("duration_ms")} ms"
+                    line.addView(button(text) { modify(step) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    line.addView(button("删除") { rows.remove(step); render() })
+                }
+                list.add(button("＋ 新增一步") { modify(null) })
+            }
+            render()
+            panel.add(button("保存微调", true) {
+                if (rows.isEmpty()) return@button feedback("请至少保留一步动作")
+                val selection = JSONObject().put("track_key", result.getString("track_key"))
+                    .put("actions", org.json.JSONArray(rows.map { JSONObject(it.toString()) }))
+                if (result.has("sha256")) selection.put("sha256", result.get("sha256"))
+                request("save_actions", selection, saved = { dialog.dismiss() })
+            })
+            show(dialog)
+            dialog.window?.setLayout((context.resources.displayMetrics.widthPixels * .9f).toInt(),
+                (context.resources.displayMetrics.heightPixels * .9f).toInt())
+        }
         val manual = column().apply { visibility = View.GONE }
         val recent = column().apply {
             background = OverlayTheme.roundedBg(context, OverlayTheme.ACCENT_SKY_SOFT, 10f, OverlayTheme.BORDER_ACTIVE, 1f)
@@ -127,7 +234,7 @@ internal object OverlayRouteShareUi {
 
         fun LinearLayout.add(view: View) = addView(view, OverlayWidgets.vMargin(context, topDp = 5f))
 
-        fun request(op: String, row: JSONObject = JSONObject(), delta: Int = 0, recording: JSONObject? = null) {
+        fun request(op: String, row: JSONObject = JSONObject(), delta: Int = 0, recording: JSONObject? = null, saved: () -> Unit = {}) {
             if (busy) {
                 feedback("正在处理上一项，请稍候")
                 return
@@ -145,6 +252,12 @@ internal object OverlayRouteShareUi {
                     if (!ok) {
                         feedback(result.optString("message_zh", "操作失败，请刷新路线列表"))
                     } else when (op) {
+                        "inspect_actions" -> edit(result)
+                        "save_actions" -> {
+                            saved()
+                            feedback("路线与分享码已更新 · ${result.optInt("step_count")} 步，清理 ${result.optInt("cleaned_dropped")} 步")
+                            request("list_route_overrides")
+                        }
                         "export_route_override" -> feedback(copy(result))
                         "list_route_overrides" -> renderMaps(result)
                         else -> {
@@ -172,6 +285,7 @@ internal object OverlayRouteShareUi {
 
         fun renderMaps(result: JSONObject) {
             val list = result.optJSONArray("routes") ?: result.optJSONArray("items") ?: result.optJSONArray("overrides")
+            routes = if (list == null) emptyList() else List(list.length()) { list.optJSONObject(it) }.filterNotNull()
             maps.removeAllViews()
             if (list == null || list.length() == 0) {
                 maps.add(OverlayWidgets.makeNote(context, "暂无自定义路线，当前使用内置跑法。"))
@@ -214,6 +328,11 @@ internal object OverlayRouteShareUi {
                     if (context !is Activity) confirm.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                     confirm.show()
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                val tools = maps.inlineRow()
+                tools.addView(button("编辑动作") {
+                    request("inspect_actions", JSONObject().put("track_key", item.optString("track_key")))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                tools.addView(button("▶ 局内直测", true) { test(item) }, LinearLayout.LayoutParams(0, -2, 1f))
                 maps.add(OverlayWidgets.makeDivider(context, horizontal = true))
             }
         }
@@ -251,6 +370,13 @@ internal object OverlayRouteShareUi {
             }
             if (recorded != null) return body
 
+            body.add(button("▶ 局内直测 · 练习赛原位直测（零门票）", true) {
+                if (routes.isEmpty()) feedback("请先导入或录制路线")
+                else show(AlertDialog.Builder(context).setTitle("选择直测路线")
+                    .setItems(routes.map(::mapTitle).toTypedArray()) { _, index -> test(routes[index]) }
+                    .setNegativeButton("取消", null).create())
+            })
+            body.add(OverlayWidgets.makeNote(context, "手动开任意练习赛/生涯进图后点击，不走导航零耗票原位测试本路线"))
             body.add(OverlayWidgets.makeSectionHeader(context, "第 1 步 · 实操录制本局"))
             val shell = Ma9Application.shizukuBackend.remoteUid() in setOf(0, 2000)
             body.add(button("● 一键开录本局跑法", true) {
@@ -280,6 +406,10 @@ internal object OverlayRouteShareUi {
             body.add(OverlayWidgets.makeSectionHeader(context, "第 3 步 · 已保存的自定义地图路线"))
             body.add(OverlayWidgets.makeNote(context, "停用可保留存档并切回内置跑法。−1% 提前，+1% 延后。"))
             body.add(maps)
+            body.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) { editing?.dismiss() }
+            })
             body.post { request("list_route_overrides") }
             return body
         }

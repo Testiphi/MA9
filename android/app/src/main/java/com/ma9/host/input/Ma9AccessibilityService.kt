@@ -66,6 +66,7 @@ class Ma9AccessibilityService : AccessibilityService() {
 
         private val connectionListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
+        @Volatile internal var windowListener: ((Boolean) -> Unit)? = null
         fun isConnected(): Boolean = instance?.rejections?.blocked == false
         internal fun gesturesBlocked() = instance?.rejections?.blocked == true
 
@@ -167,13 +168,32 @@ class Ma9AccessibilityService : AccessibilityService() {
     @Volatile internal var startupObservation = StartupObservation()
         private set
 
+    internal fun dismissShade(): Boolean {
+        if (Build.VERSION.SDK_INT < 31 || instance !== this) return false
+        // Require a fresh focus event. A cached game window predating the shade is not evidence.
+        foregroundWindow = ""
+        sessionWindow = ""
+        return runCatching { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }.getOrDefault(false)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()
+        if (pkg == "com.android.systemui" && instance === this) {
+            val name = event.className?.toString().orEmpty()
+            if (!name.contains("VolumeDialog") && !name.contains("Toast")) {
+                foregroundWindow = ""
+                sessionWindow = ""
+                startupObservation = StartupObservation("<other>")
+                windowListener?.invoke(true)
+            }
+            return
+        }
         if (pkg != null && pkg == homePackage) {
             startupObservation = StartupObservation("<other>")
             foregroundWindow = ""
             sessionWindow = ""
+            windowListener?.invoke(false)
             return
         }
         val cls = event.className?.toString()
@@ -190,6 +210,7 @@ class Ma9AccessibilityService : AccessibilityService() {
             foregroundWindow, packageName, MainActivity.isForeground, pkg, cls,
         )
         if (foregroundWindow in BoundGameClient.MAINLAND_CHANNELS) lastObservedTargetPackage = foregroundWindow
+        if (!overlay && pkg != null && (excluded || !BoundGameClient.transientWindow(pkg, cls))) windowListener?.invoke(false)
     }
 
     override fun onInterrupt() {

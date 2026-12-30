@@ -17,6 +17,8 @@ import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import org.json.JSONObject
 
+private val albumIo by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
 /**
  * Extracted `TOOLS` workspace builder so `OverlayConsoleTabs.kt` stays compact and shrink-only.
  */
@@ -37,6 +39,87 @@ internal class OverlayToolsHelper(
     private var webhookLoaded = false
     private var experienceHolder: LinearLayout? = null
 
+    private val dataRoot = java.io.File(rawContext.filesDir, "ma9_data")
+    private var album: LinearLayout? = null
+    private var power: TextView? = null
+    private var revision = 0
+
+    fun refreshHealth() {
+        power?.apply {
+            val exempt = runCatching { rawContext.getSystemService(android.os.PowerManager::class.java)
+                .isIgnoringBatteryOptimizations(rawContext.packageName) }.getOrDefault(false)
+            text = if (exempt) "省电白名单 · 已允许后台运行" else "未加入省电白名单 · 点此检查电池优化"
+            setTextColor(OverlayTheme.color(if (exempt) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
+            setOnClickListener {
+                runCatching {
+                    rawContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { Toast.makeText(context, "请在系统设置中查找电池优化", Toast.LENGTH_LONG).show() }
+            }
+        }
+        val box = album ?: return
+        val version = ++revision
+        albumIo.execute {
+            val entries = com.ma9.host.runtime.AnomalyAlbum.entries(dataRoot)
+            box.post {
+                if (version != revision || box !== album) return@post
+                val unread = entries.count { it.unread }
+                actions.onUnread(unread)
+                box.removeAllViews()
+                box.addView(OverlayWidgets.makeSectionHeader(context, "停机现场记录簿 · $unread 未读"))
+                if (entries.isEmpty()) box.addView(OverlayWidgets.makeNote(context, "暂无停机现场，最多保留最近 5 条"))
+                for (entry in entries) {
+                    val stamp = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                        .format(java.util.Date(entry.directory.name.toLong()))
+                    val note = OverlayWidgets.makeNote(context, (if (entry.unread) "● " else "") +
+                        "$stamp   ${entry.reason}  ›", if (entry.unread) OverlayTheme.ACCENT_SKY else OverlayTheme.TEXT_PRIMARY)
+                    note.setPadding(0, OverlayTheme.dp(context, 10f), 0, OverlayTheme.dp(context, 10f))
+                    note.setOnClickListener { openEntry(entry, box) }
+                    box.addView(note)
+                }
+            }
+        }
+    }
+
+    private fun openEntry(entry: com.ma9.host.runtime.AnomalyAlbum.Entry, box: LinearLayout) {
+        albumIo.execute {
+            val code = runCatching { entry.code() }.getOrNull()
+            val image = if (entry.frame.isFile) android.graphics.BitmapFactory.decodeFile(entry.frame.path,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }) else null
+            box.post {
+                if (!box.isShown) return@post
+                val body = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(24, 18, 24, 18)
+                }
+                if (image != null) body.addView(android.widget.ImageView(context).apply {
+                    adjustViewBounds = true
+                    setImageBitmap(image)
+                    contentDescription = "已遮挡顶栏的停机现场"
+                }) else body.addView(TextView(context).apply { text = "本次未取得可打码的横屏画面" })
+                body.addView(TextView(context).apply {
+                    text = entry.reason + "\n\n① 核对画面，确认没有待结算比赛或消费弹窗。\n" +
+                        "② 收起通知栏，检查录屏和触控授权，切回全屏横向游戏。\n③ 在工具页执行页面自检，再核对上局并重启任务。"
+                })
+                val dialog = android.app.AlertDialog.Builder(context).setTitle("停机现场 · 仅本机可见")
+                    .setView(ScrollView(context).apply { addView(body) })
+                    .setNegativeButton("关闭", null).setPositiveButton("复制 MA9D1") { _, _ ->
+                        if (code?.startsWith(DiagnosticCodeCodec.PREFIX) == true) {
+                            rawContext.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("MA9D1", code))
+                            Toast.makeText(context, "已复制该次诊断码，不含图片", Toast.LENGTH_SHORT).show()
+                        } else Toast.makeText(context, "该记录已过期", Toast.LENGTH_SHORT).show()
+                    }.create()
+                dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                dialog.show()
+                if (entry.unread) albumIo.execute {
+                    entry.markRead()
+                    box.post { refreshHealth() }
+                }
+            }
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun build(): LinearLayout {
         val scroll = ScrollView(context).apply {
@@ -55,9 +138,14 @@ internal class OverlayToolsHelper(
             )
         }
 
+        album = makeCard().also { inner.addView(it, OverlayWidgets.vMargin(context, bottomDp = 10f)) }
         // Card 1: Read-only probes
         val diagCard = makeCard()
         diagCard.addView(OverlayWidgets.makeSectionHeader(context, "画面自检与延迟测速"))
+        power = OverlayWidgets.makeNote(context, "检查省电白名单").also {
+            diagCard.addView(it, OverlayWidgets.vMargin(context, bottomDp = 6f))
+        }
+        refreshHealth()
         val diagBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 4f, bottomDp = 8f)
         }

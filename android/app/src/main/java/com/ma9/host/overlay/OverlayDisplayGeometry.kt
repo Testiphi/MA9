@@ -167,9 +167,12 @@ internal object OverlayDisplayGeometry {
         }
     }
 
-    fun computeExpandedRect(display: DisplayBounds): PanelRect {
-        val (pw, ph) = computeExpandedSize(display)
+    fun computeExpandedRect(display: DisplayBounds, percent: Int = 100): PanelRect {
+        val (width, height) = computeExpandedSize(display)
         val pad = display.dp(8f)
+        val scale = percent.coerceIn(80, 135) / 100f
+        val pw = minOf((width * scale).toInt(), display.widthPx - 2 * pad).coerceAtLeast(1)
+        val ph = minOf((height * scale).toInt(), display.heightPx - 2 * pad).coerceAtLeast(1)
         val maxX = max(pad, display.widthPx - pw - pad)
         val maxY = max(pad, display.heightPx - ph - pad)
         val px = ((display.widthPx - pw) / 2).coerceIn(pad, maxX)

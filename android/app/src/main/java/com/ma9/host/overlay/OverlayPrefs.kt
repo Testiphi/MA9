@@ -66,6 +66,16 @@ internal class OverlayPrefs internal constructor(
         }
     }
 
+    var panelScale: Int
+        get() = prefs.getInt("panel_scale", 100).coerceIn(80, 135)
+        set(value) = prefs.edit().putInt("panel_scale", value.coerceIn(80, 135)).apply()
+    var quietMidnight: Boolean
+        get() = prefs.getBoolean("quiet_midnight", false)
+        set(value) = prefs.edit().putBoolean("quiet_midnight", value).apply()
+    var lapRestMinutes: Int
+        get() = prefs.getInt("lap_rest_minutes", 0).coerceIn(0, 120)
+        set(value) = prefs.edit().putInt("lap_rest_minutes", value.coerceIn(0, 120)).apply()
+
     val dockMode: String get() = DOCK_BALL
     var infoMode: Int
         get() = prefs.getInt("info_mode", 0).coerceIn(0, 2)
