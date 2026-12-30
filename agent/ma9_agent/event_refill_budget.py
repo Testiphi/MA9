@@ -38,7 +38,7 @@ class _Intent:
 
 
 _EVENTS = {
-    "daily_events": (*"DCBAS", "hunt", "hunt_rank", "condition"),
+    "daily_events": (*"DCBAS", "cups_all", "hunt", "hunt_rank", "condition"),
     "season_events": ("special", "rampage"),
 }
 
@@ -153,6 +153,10 @@ class TicketBudget:
         self._free_used = self._paid_used = self._blue_spent = 0
         self._intent: _Intent | None = None
         self._lock = Lock()
+
+    @property
+    def event(self) -> str:
+        return self._event
 
     @property
     def mode(self) -> str:

@@ -176,6 +176,8 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if plan.general_pending and memo.stop_loss.zero_reward_streak >= 2:
         return Finish("goal", {"reason": "no_more_obtainable_rewards"})
     if plan.all_done:
+        if rotation and plan.pending_locked and not memo.board_visible:
+            return Wait("condition_board_unconfirmed")
         reason = "no_more_obtainable_rewards" if memo.stop_loss.blocked_cars else "conditions_completed"
         return Finish("goal", dict(reason=reason, title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
@@ -234,7 +236,7 @@ def at_cups_hub(run: Run, now: Any) -> Any:
     if goals and not pending:
         return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
     if type(tickets) is int and tickets < 1:
-        if not pending or memo.target_grade != grade or not prepare_if_allowed(run, now, grade, grade):
+        if not pending or memo.target_grade not in (grade, "cups") or not prepare_if_allowed(run, now, grade, grade):
             return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     if not goals:
         return Wait("cups_goals_unreadable")
@@ -449,8 +451,7 @@ def _returned_cups(run: Run, now: Any) -> Any:
     return returned(run, now)
 
 _EVENT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE))
-_EVENT_RETURN_MENUS = (*MENUS, "daily_gallery", *_EVENT_HUBS, "daily_event_garage", "loot_garage")
-_EVENT_ALL_MENUS = (*_EVENT_RETURN_MENUS, "menu")
+_EVENT_ALL_MENUS = (*MENUS, "daily_gallery", *_EVENT_HUBS, "daily_event_garage", "loot_garage", "menu")
 
 def _event_purchase(run, now):
     if now.facts.get("reason") != "event_tickets_empty":
@@ -482,7 +483,8 @@ def _build_daily_event_chart(
                              "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"reveal", "matching", "loading", "race"}),
             exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS, budget=Budget(150, inputs=20),
-        ), probe_pages=("daily_gallery", hub_page, *pages[2:]), next_probes=transitions), _TARGETS),
+        ), probe_pages=("receipt", "reveal", "daily_gallery", hub_page, "daily_event_garage", "loot_garage", "home"),
+            next_probes=transitions), _TARGETS),
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State("hub", frames=1, poll=.20, single_frame_transition=True, probe_pages=pages, next_probes=transitions,
