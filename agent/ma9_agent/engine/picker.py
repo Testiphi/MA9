@@ -11,6 +11,7 @@ from .car_picker.trial_vision import _read_trial_score
 from .chart import Fail, Go, Wait
 from .evidence import Car, Risk
 from .menu_evidence import navigation_blocked
+from .mp_preview_explain import with_preview
 from .recovery import Fault
 
 
@@ -64,18 +65,18 @@ def pick_car(memo):
     host, league = getattr(memo.port, "host", None), memo.lobby["league"]
     if not memo.rejected_trial:
         if memo.series != Event.TRIAL.value or not host:
-            return memo.port.choose(league)
+            return with_preview(memo.port.choose(league))
         if memo.lobby.get("title") in TRIAL_TITLES - {Event.TRIAL.value}:
             from .trial_selection import _open_trial_garage
             if failed := _open_trial_garage(host):
-                return failed
+                return with_preview(failed)
         else:
             initial = memo.port.choose(league)
             if initial.choice is not Choice.UNSURE or initial.reason != "uncertain_cards_seen":
-                return initial
+                return with_preview(initial)
     key = canonical_car_key(memo.rejected_trial)
     if not host or (memo.rejected_trial and not key) or memo.selection is not None:
-        return Selection(Choice.UNSURE, "trial_retry_unverified")
+        return with_preview(Selection(Choice.UNSURE, "trial_retry_unverified"))
     host.observer.invalidate_cache()
     part = lambda roi: host.read_part(host.shown, roi)
     line = lambda roi: host.read_line(host.shown, roi)
@@ -91,15 +92,15 @@ def pick_car(memo):
     candidate, car = result.candidate, result.car
     if result.status is not PickerStatus.READY or not candidate or not car:
         choice = Choice.EMPTY if result.status is PickerStatus.EMPTY else Choice.UNSURE
-        return Selection(choice, result.reason, facts=result.facts, fault=result.fault)
+        return with_preview(Selection(choice, result.reason, facts=result.facts, fault=result.fault), result)
     if candidate.vehicle_id.startswith("trial:"):
         seen = host.gateway.look(force_ocr=True, force_full=True)
         names, _ = detail_identity(seen.obs.rows, frame=seen.obs.frame)
         if (seen.page != "detail" or seen.raw.level != Risk.CLEAR or "免费试驾" not in seen.obs.text
                 or seen.facts.get("price") or seen.facts.get("score") != candidate.score or Car.of(seen.facts).doubt(car)
                 or canonical_car_key(" ".join(t for _, _, t in sorted(names))) != canonical_car_key(candidate.title)):
-            return Selection(Choice.UNSURE, "trial_detail_unverified")
+            return with_preview(Selection(Choice.UNSURE, "trial_detail_unverified"), result)
     facts = dict(result.facts, league=league, max_score=candidate.max_score, rating=car.score,
                  access="free_try" if candidate.regulated else "own",
                  weak_fallback=car.score * 10 <= candidate.max_score * 9)
-    return Selection(Choice.READY, "selected_ready", car.score, facts, car=car)
+    return with_preview(Selection(Choice.READY, "selected_ready", car.score, facts, car=car), result)
