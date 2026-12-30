@@ -9,6 +9,7 @@ Subcommands:
   verify  Run fail-closed integrity, SHA-256, and strict pure-data schema verification.
   import  Verify and safely install a route share code into `<data_root>/route_overrides/`.
   toggle  Enable or disable one city/track without discarding its share code.
+  inspect_actions / save_actions  Read or edit steps using the Android JSON selection.
   reset   One-click atomic removal of `<data_root>/route_overrides/` restoring builtin resources.
 """
 from __future__ import annotations
@@ -48,7 +49,8 @@ from ma9_agent.resource_pack import refresh_route_overrides
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from android.app.src.main.python.ma9_companion import (
-    import_route_share, list_route_overrides, remove_route_override, toggle_route_override,
+    import_route_share, inspect_actions, list_route_overrides, remove_route_override,
+    save_actions, toggle_route_override,
 )
 
 
@@ -223,6 +225,13 @@ def _build_parser() -> argparse.ArgumentParser:
         if command == "toggle":
             route.add_argument("--enabled", choices=("true", "false"), required=True)
 
+    for command in ("inspect_actions", "save_actions"):
+        edit = sub.add_parser(command, help="Read a JSON selection and return a JSON result")
+        edit.add_argument("--selection", default="-", help="JSON object or '-' for stdin")
+        edit.add_argument("--bundle-root", type=Path, default=REPO_ROOT)
+        edit.add_argument("--data-root", type=Path, required=True)
+        edit.set_defaults(as_json=True)
+
     p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/route_overrides/ and restore rule-pack or builtin defaults")
     p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing route_overrides/")
     p_rst.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
@@ -358,6 +367,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command in ("inspect_actions", "save_actions"):
+            raw = sys.stdin.read(rs.MAX_PAYLOAD_BYTES * 4) if args.selection == "-" else args.selection
+            edit = inspect_actions if args.command == "inspect_actions" else save_actions
+            result = edit(args.bundle_root, args.data_root, json.loads(raw, object_pairs_hook=rs.no_duplicate_keys))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if args.command in ("list", "remove", "toggle"):
             if args.command == "list":
                 result = dict(ok=True, routes=list_route_overrides(args.data_root))

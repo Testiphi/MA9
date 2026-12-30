@@ -10,6 +10,7 @@ import time
 import cv2
 from . import daily_event_screen as screen
 from .daily_recovery import GallerySweep, LootRecovery, MISSING, home_control
+from .loot_replay import DEFAULT_LOOT_WEEK as LOOT_WEEK, daily_replay, load_loot_rules, strategy_label, track_resources
 from .mp_control import click, stopping, touch_swipe, wait_or_stop
 from .mp_observation import FrameReader, FULL
 from .settlement_watch import ResultConnection, SettlementWindow, captured, stop_detail
@@ -69,17 +70,6 @@ class TradePage:
                 and all(v == v0 and max(abs(x-x0), abs(y-y0)) <= 2
                         for (x,y,v), (x0,y0,v0) in zip(self.cards, first.cards)))
 
-
-# Monday first, local game day. The schedule corroborates OCR, never starts a route alone.
-LOOT_WEEK = (
-    ("大桥海湾", "喧闹铁路", 2),
-    ("神山垭口", "信仰之跃", 45),
-    ("明珠港口", "东方巴黎", 50),
-    ("古老斗技场", "跌宕之路", 58),
-    ("沙漠迷雾", "国王的复兴", 61),
-    ("高地穿梭", "高原峡谷", 23),
-    ("西部牧场", "铁道迷", 8),
-)
 
 PRIORITY=("ktm","leaf","zl1","ds")
 FULL_STAR={"ktm","leaf"}
@@ -2304,14 +2294,17 @@ class Loot:
         raise RuntimeError("unverified fuel-only entry")
 
     def prepare_tracks(self):
-        from hashlib import sha256
         from .race_strategy_schema import RaceStrategyCatalog
         from .track_recognizer import TrackRecognizer
-        from .engine.resource_pack import ResourceResolver
-        self.track_file = ResourceResolver(self.bundle_root, getattr(self, "root", None)).resolve_resource("data/generated/all_261_strategies_v2.json")
-        data = self.track_file.read_bytes()
-        self.catalogue=RaceStrategyCatalog.from_payload(json.loads(data))
-        self.track_digest = sha256(data).hexdigest()
+        self.track_file, doc, self.track_digests = track_resources(
+            self.bundle_root, getattr(self, "root", None), calibrate=self.tape_mode == "daily_car_loot")
+        self.track_digest = self.track_digests[None]
+        if self.tape_mode == "daily_car_loot":
+            self.loot_rules = dict(load_loot_rules(self.bundle_root, getattr(self, "root", None)))
+            local = set(doc.get("local_route_keys", ())) - set(self.loot_rules.get("local_route_keys", ()))
+            self.loot_rules["routes"] = {k: v for k, v in self.loot_rules["routes"].items()
+                                         if f"{v['city']}/{v['track']}" not in local}
+        self.catalogue=RaceStrategyCatalog.from_payload(doc)
         self.recognizer=TrackRecognizer(self.catalogue)
 
     def loading_lines(self):
@@ -2713,7 +2706,6 @@ class Loot:
                 if not receipt:
                     restore()
         from .training_tape import TrainingTape
-        from .loot_replay import daily_replay
         self.start_race()
         self.after_start=True
         try:
@@ -2723,16 +2715,17 @@ class Loot:
         if not callable(self.stage):
             self.stage = "race"
         self.check()
-        replay=None if self.baseline else daily_replay(strategy,self.car_detail,self.map_source)
+        replay = None if self.baseline else daily_replay(strategy, self.car_detail, self.map_source,
+                                                         rules=getattr(self, "loot_rules", None))
         reader.detect_minimap = strategy is None
         self.decision=("visual" if not strategy else replay.route if replay else
                        "rail_left31" if self.trial else strategy.get("status", "verified_live"))
-        self.record("strategy_bound",decision=self.decision)
+        self.record("strategy_bound",decision=self.decision, grade=(strategy or {}).get("status"))
         from .mp_runtime import _emit_mp_gui_log
         label=self.bound_map.get("track") or "未读到赛道"
         if self.schedule_match is False:
             _emit_mp_gui_log(self.ctx,f"[{self.label}] 周表为{self.week_hint[1]}，两帧读到{label}，按实图处理")
-        _emit_mp_gui_log(self.ctx,f"[{self.label}] {label} · " + ("通用智能驾驶" if not strategy else "已匹配赛道策略"))
+        _emit_mp_gui_log(self.ctx,f"[{self.label}] {label} · {strategy_label(strategy)}")
         self.tape=TrainingTape(replay.plan if replay else strategy,keep_images=False,detect_icons=True,wait_for_icons=False,
                                enable_aerial_guard=False,smart_drive_fallback=strategy is None)
         drive_io = self.controls.watch(self.reader.capture, self.tape, {}) if self.controls else {}
@@ -2779,13 +2772,14 @@ class Loot:
         summary=self.summary
         finished=summary.get("status")=="finished_race"
         settled=finished and after is not None
+        digests = getattr(self, "track_digests", {})
         self.tape.settings.update(
             cycle_elapsed_s=round(time.monotonic()-started,3),
             workflow_elapsed_s=round(time.monotonic()-self.start,3),
             coins_earned=self.race_wallet(after)[1]-before[1] if settled and before and None not in (*after,*before) else None,
             map_source=getattr(self,"map_source","manual"), event_id=strategy.get("event_id"),
             schedule_match=getattr(self,"schedule_match",None),
-            strategy_file_sha256=(getattr(self, "track_digest", None) or sha256(
+            strategy_file_sha256=(digests.get(strategy.get("event_id")) or getattr(self, "track_digest", None) or sha256(
                 getattr(self,"track_file",self.bundle_root/"data/generated/gauntlet_strategies_v2.json").read_bytes()).hexdigest()))
         if getattr(self,"hall",None):
             self.tape.settings["global_hall_reward"]=self.hall
