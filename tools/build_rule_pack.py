@@ -61,6 +61,7 @@ _GRADLE_VER_RE = re.compile(r'versionName\s*=\s*"([0-9]+(?:\.[0-9]+)*)')
 # Curated pure-data rule files strictly within resource_pack.py whitelist.
 DEFAULT_RULE_FILES: tuple[str, ...] = (
     "data/sources/daily_loot_rules.json",
+    "data/sources/event_playbooks.json",
     "data/sources/live_events.json",
     "data/sources/event_semantics.json",
     "data/sources/mp_reward_pools.json",

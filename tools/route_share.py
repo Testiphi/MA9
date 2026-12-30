@@ -2,6 +2,7 @@
 """Offline CLI for MA9 pure-data route share codes (`MA9R1:<base64url>`).
 
 Subcommands:
+  bind-playbook  Bind a verified route to a literal event rule and optionally build a MA9P pack.
   extract List completed v3 training races or extract one recorded route without images or personal fields.
   encode  Encode a Strategy v2 track or Daily Loot route (from JSON or bundle) to `MA9R1:...`.
   decode  Verify and decode an `MA9R1:...` share code into canonical JSON.
@@ -144,6 +145,20 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Encode, decode, verify, import, and reset MA9 pure-data route share codes (MA9R1).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    bind = sub.add_parser("bind-playbook", help="Bind a verified route to an event")
+    bind.add_argument("code")
+    bind.add_argument("--root", type=Path, default=REPO_ROOT)
+    bind.add_argument("--id", required=True)
+    bind.add_argument("--mode", required=True)
+    bind.add_argument("--match", required=True, nargs="+", help="Literal tokens, separated by spaces or commas")
+    bind.add_argument("--cars", help="Comma-separated priority titles")
+    bind.add_argument("--route-car")
+    for field in ("stage", "min-score", "min-rating", "max-rating"):
+        bind.add_argument("--" + field, type=int)
+    bind.add_argument("--build-pack", action="store_true")
+    bind.add_argument("--out-dir", type=Path)
+    bind.add_argument("--json", action="store_true", dest="as_json")
 
     p_tape = sub.add_parser("extract", help="List or extract routes from an offline MA9 v3 training batch")
     p_tape.add_argument("--tape", type=Path, required=True, help="Local v3 batch ZIP")
@@ -309,6 +324,23 @@ def _cmd_reset(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bind(args):
+    from ma9_agent.engine.event_playbooks import bind_playbook_from_ma9r1
+    result = bind_playbook_from_ma9r1(
+        _read_code_input(args.code, None), repo_root=args.root, playbook_id=args.id, mode=args.mode,
+        match=[v.strip() for group in args.match for v in group.split(",")], stage=args.stage,
+        cars=[v.strip() for v in args.cars.split(",")] if args.cars is not None else None,
+        min_score=args.min_score, route_car=args.route_car, min_rating=args.min_rating, max_rating=args.max_rating)
+    if args.build_pack:
+        if __package__:
+            from .build_rule_pack import build_rule_pack
+        else:
+            from build_rule_pack import build_rule_pack
+        result["pack"] = build_rule_pack(repo_root=args.root, out_dir=args.out_dir, archive_format="ma9p")
+    _print_summary(result, as_json=args.as_json, title="Bound event route")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -319,6 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_summary(result, as_json=args.as_json, title=args.command)
             return 0
         handlers = {
+            "bind-playbook": _cmd_bind,
             "extract": _cmd_extract,
             "encode": _cmd_encode,
             "decode": _cmd_decode,
