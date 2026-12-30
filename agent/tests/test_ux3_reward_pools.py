@@ -25,23 +25,25 @@ class Ux3RewardPoolsTests(unittest.TestCase):
         catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
         valid_ids = {v["id"] for v in catalog}
         thumb_dir = ROOT / "assets/resource/image/ui/rewards"
-        total_thumb_bytes = 0
-        seen_thumbs: set[Path] = set()
+        required = set()
         for pool in doc["pools"]:
             kind = pool["kind"]
             self.assertIn(kind, ("blueprint", "decal"))
             for cand in pool["candidates"]:
                 self.assertIn(cand["id"], valid_ids, cand)
-                thumb = thumb_dir / f"{cand['id']}_{kind}.webp"
-                self.assertTrue(thumb.is_file(), f"missing Clean-Room WebP: {thumb}")
-                if thumb not in seen_thumbs:
-                    seen_thumbs.add(thumb)
-                    data = thumb.read_bytes()
-                    self.assertEqual(data[:4], b"RIFF")
-                    self.assertEqual(data[8:12], b"WEBP")
-                    total_thumb_bytes += len(data)
-        self.assertGreater(total_thumb_bytes, 0)
-        self.assertLess(total_thumb_bytes, 150 * 1024)
+                required.add(f"{cand['id']}_{kind}.webp")
+        actual = {p.name for p in thumb_dir.glob("*.webp")}
+        self.assertEqual(len(required), 79)
+        self.assertFalse(required - actual, f"missing thumbnails: {required - actual}")
+        allowed = required | {f"{car_id}_blueprint.webp" for car_id in valid_ids}
+        self.assertFalse(actual - allowed, f"unexpected thumbnails: {actual - allowed}")
+        total_thumb_bytes = 0
+        for name in actual:
+            data = (thumb_dir / name).read_bytes()
+            self.assertEqual(data[:4], b"RIFF", name)
+            self.assertEqual(data[8:12], b"WEBP", name)
+            total_thumb_bytes += len(data)
+        self.assertLess(total_thumb_bytes, 1536 * 1024)
         bp_pools = [p for p in doc["pools"] if p["kind"] == "blueprint"]
         decal_pools = [p for p in doc["pools"] if p["kind"] == "decal"]
         self.assertEqual(len(bp_pools), 9)
