@@ -9,7 +9,7 @@ import re
 import cv2
 
 from ..daily_event_screen import (
-    _scaled_template, gallery, gallery_reward_caption, gallery_ticket, image_folder,
+    GRADES, _scaled_template, gallery, gallery_cards, gallery_reward_caption, gallery_ticket, image_folder,
     locate_loot_tile_points, loot_badge_ocr_frame, loot_zero_review, match as match_art,
     read_loot_zero, selected_claim_tile, selected_loot, template_peak, ticket_edge_label, timed_centers,
 )
@@ -303,16 +303,14 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     images, layout = _loot_images(root, data_root), layout_of_frame(obs.frame)
     title = loot_heading(obs)
     slots = () if title else obs.once(carousel_slots)
-    semantic = gallery_context(obs, title, slots)
-    if not semantic and controls and len(slots) >= 2:
-        semantic = "每日赛事" in obs.text or "每日车辆战利品" in obs.text
+    semantic = gallery_context(obs, title, slots) or bool(
+        controls and len(slots) >= 2 and ("每日赛事" in obs.text or "每日车辆战利品" in obs.text))
     caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
     entry, state = _gallery_entry(obs, images, read_line) if title else (None, None)
     expired = state == "expired"
     if not expired and _is_dimmed_claim_guide(obs, images, layout):
         for ref in ((200, 128), (320, 128), (160, 164)):
-            pt = layout.point_to_canvas(ref, "left", v_anchor="top")
-            x, y = pt
+            x, y = pt = layout.point_to_canvas(ref, "left", v_anchor="top")
             if (obs.frame[y-18:y+18, x-28:x+28].mean() < 65
                     and not button_risk(obs, pt, size=(56, 36), label="关闭", artwork=True)):
                 controls["关闭引导"] = _icon("关闭", pt, (56, 36))
@@ -329,7 +327,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if caption is not None:
         explained.append(caption)
     explained.extend(poster_rows(obs, slots))
-    selected = title and not expired
+    selected, cup_xs = title and not expired, []
     tile_pt = _art_preview(obs, images) if images and not selected else None
     if tile_pt and "$0" in obs.text and (pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt)):
         explained.append(pictogram)
@@ -339,13 +337,15 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         if tile_pt is not None and not button_risk(obs, tile_pt, size=(110, 90), label="战利品卡片", artwork=True):
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
         elif semantic and tile_pt is None and not _gallery_prompt(obs):
-            for i, point in enumerate(slots):
-                if not safe_loot_preview(obs, point):
+            cup_xs = [x for g in GRADES for x, _ in gallery_cards(obs.frame, images / "daily_events", g)]
+            for i, (x, y) in enumerate(slots):
+                labels = obs.evidence.region((x-85, y-125, x+85, y+120), 0.)
+                if (any(abs(x-cx) <= 45 for cx in cup_xs) or not safe_loot_preview(obs, (x, y))
+                        or re.search("热带|天堂|级杯|金币赛", "".join(w.text for w in labels))):
                     continue
-                controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
-
+                controls[f"预览赛事卡{i}"] = Control("预览赛事卡", (x, y), (90, 62), navigates=True)
     facts = dict(page_wallet(obs, obs.once(_wallet), read_line), nav_node="daily.gallery",
-                 loot_selected=selected, has_loot_tile="战利品卡片" in controls)
+                 loot_selected=selected, has_loot_tile="战利品卡片" in controls, cup_cards=bool(cup_xs))
     if title:
         facts["entry_state"] = state
     ident = ("selected",) if selected else ("expired",) if expired else ("browse",)

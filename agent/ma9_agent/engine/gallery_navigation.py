@@ -33,7 +33,6 @@ class GalleryRecovery:
         port = memo.port
         if isinstance(sweep := getattr(port, "_sweep", None), GallerySweep):
             sweep.reset()
-            sweep.direction = 1
             if isinstance(tiles := getattr(port, "_inspected_tiles", None), list):
                 tiles.clear()
             port.last_error_facts = {}
@@ -63,8 +62,10 @@ class GalleryRecovery:
 
 
 def hub_home(run, now):
-    if (memo := getattr(run, "memo", None)) is not None:
-        memo.recovery.reset(memo)
+    memo = getattr(run, "memo", None)
+    recovery = getattr(memo, "recovery", None)
+    if recovery is not None and getattr(now, "page", None) == "home":
+        recovery.reset(memo)
     return Go("approach")
 
 
@@ -72,14 +73,20 @@ def gallery_approach(state, targets):
     """A return from a sweep must retain its cursor. A relocated hub must not."""
     def guard(handler):
         def handle(run, now):
-            if (memo := getattr(run, "memo", None)) is None:
-                return Fail(Fault.HOST, "gallery_search_unconfirmed") if now.page == "daily_gallery" else handler(run, now)
-            recovery = memo.recovery
-            if (recovery.visit == -1 or now.page == "home" or recovery.visit != run.state_visits and (
-                    getattr(memo, "hub_seen", False) or getattr(memo, "garage_request_input", None) is not None)):
+            memo = getattr(run, "memo", None)
+            recovery = getattr(memo, "recovery", None)
+            if recovery is None:
+                return handler(run, now)
+            visits = getattr(run, "state_visits", 0)
+            page = getattr(now, "page", None)
+            facts = getattr(now, "facts", None) or {}
+            # A new round can start in the same verified garage. Only relocation invalidates it.
+            relocated = recovery.visit not in (-1, visits) and (
+                getattr(memo, "hub_seen", False) or getattr(memo, "garage_request_input", None) is not None)
+            if page == "home" or relocated:
                 recovery.reset(memo)
-            recovery.visit = run.state_visits
-            if now.page == "daily_gallery" and not now.facts.get("guide"):
+            recovery.visit = visits
+            if page == "daily_gallery" and not facts.get("guide"):
                 if now.risk.level > Risk.OFFER:
                     return Fail(Fault.HOST, "gallery_risk")
                 target = targets.intersection(now.read.controls)
@@ -87,13 +94,13 @@ def gallery_approach(state, targets):
                     recovery.stalls = 0
                 escape = recovery.leaving or not target and (recovery.stalls >= 3 or recovery.poster_moves >= 16)
                 poster = now.risk.level == Risk.OFFER and not target
-                if (escape or poster) and (run.launched or run.permit):
+                if (escape or poster) and (getattr(run, "launched", False) or getattr(run, "permit", None)):
                     return Wait("nav_start_pending")
                 if escape:
                     return recovery.escape(run, now)
                 if poster:
-                    if "blue_tokens" in now.facts or "coins" in now.facts:
-                        run.purse.read(now.facts)
+                    if "blue_tokens" in facts or "coins" in facts:
+                        run.purse.read(facts)
                     recovery.poster = True
                     return Go("gallery_seek")
                 recovery.poster_moves = 0
@@ -105,15 +112,17 @@ def gallery_approach(state, targets):
 def gallery_search(search, targets):
     """Recheck a poster independently and bypass every card-preview path, including rotations."""
     def seek(run):
-        if (memo := getattr(run, "memo", None)) is None:
-            return Fail(Fault.HOST, "gallery_search_unconfirmed")
-        recovery, port = memo.recovery, memo.port
+        memo = getattr(run, "memo", None)
+        recovery = getattr(memo, "recovery", None)
+        if recovery is None:
+            return search(run)
+        port = getattr(memo, "port", None)
         sweep = getattr(port, "_sweep", None)
         if not recovery.poster or not isinstance(sweep, GallerySweep):
             recovery.poster = False
             decision = search(run)
             if (isinstance(sweep, GallerySweep) and sweep.blocked == "gallery_uncertain"
-                    and (port.last_error_facts or {}).get("phase") == "gallery_uncertain"):
+                    and (getattr(port, "last_error_facts", None) or {}).get("phase") == "gallery_uncertain"):
                 recovery.stalls += 1
                 return Go("approach")
             recovery.stalls = 0
@@ -126,8 +135,9 @@ def gallery_search(search, targets):
             return Go("approach")
         if seen.risk.level > Risk.OFFER or gallery_blocked(seen) or not can_scroll_gallery(seen):
             return Fail(Fault.HOST, "gallery_risk")
-        if "blue_tokens" in seen.facts or "coins" in seen.facts:
-            host.gateway.purse.read(seen.facts)
+        facts = getattr(seen, "facts", None) or {}
+        if "blue_tokens" in facts or "coins" in facts:
+            host.gateway.purse.read(facts)
         sweep.direction, sweep.directed = 1, True
         sweep.pending_art = None
         moved = sweep.scroll(host, seen, 480, poster=True)
@@ -220,7 +230,9 @@ def gallery_blocked(seen):
 
 
 def _fresh_gallery(seen):
-    return (seen.page == "daily_gallery" and not seen.facts.get("guide") and seen.complete
+    facts = getattr(seen, "facts", None)
+    return (getattr(seen, "page", None) == "daily_gallery" and facts is not None and not facts.get("guide")
+            and getattr(seen, "complete", False)
             and not seen.obs.ocr_reused and seen.obs.reused_from is None and not seen.read.provisional)
 
 

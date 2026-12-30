@@ -6,15 +6,20 @@ import cv2
 import pytest
 
 from ma9_agent import free_rewards
-from ma9_agent.engine import common_pages, overlay_pages
-from ma9_agent.engine.evidence import Observation, Risk, assess_risk
+from ma9_agent.engine import common_pages, loot_pages, overlay_pages
+from ma9_agent.engine.chart import Go, State
+from ma9_agent.engine.evidence import Observation, Risk, Sighting, assess_risk
+from ma9_agent.engine.gallery_navigation import GallerySweep, gallery_approach, gallery_search, hub_home
+from ma9_agent.engine.loot_flow import LOOT_STATES, LootRound, at_daily_gallery, seek_gallery
 from ma9_agent.engine.menu_evidence import button_risk
 from ma9_agent.engine.nav import DEFAULT_NAV_GRAPH
 from ma9_agent.nav_index import NavGraph, ScreenObservation, identify_screen
 from ma9_agent.reward_controls import reward_control
 from ma9_agent.viewport import capture_canvas
+from test_engine_pages import shot
 from test_nav_geometry import ROOT, arrows, image, word
 from test_p0a3_portal_pages_and_takeover import CAT
+from test_ultrawide_cutout_loot import _stamp_template
 
 
 def poster():
@@ -182,3 +187,174 @@ def test_inert_mp_tab_reopens_hub_only_through_live_sibling(mp_label):
     assert route("home.multiplayer", goals, available_controls=()) is None
     assert route("home.daily", goals, available_controls={"赛季"}) is None
     assert route("home.multiplayer", goals, available_controls={"多人", "每日"})[0].control == "多人"
+
+
+def test_verified_loot_garage_survives_new_round_until_relocation():
+    port = SimpleNamespace(event_context_verified=True)
+    garage = SimpleNamespace(page="loot_garage")
+    enter = LOOT_STATES["approach"].on["loot_garage"]
+    for _ in range(2):
+        memo = LootRound(port)
+        run = SimpleNamespace(memo=memo, state_visits=1, streak=2)
+        assert enter(run, garage) == Go("choose")
+        assert memo.recovery.visit == 1 and port.event_context_verified
+        assert memo.garage_arrival is garage
+    memo.garage_request_input = 0
+    assert enter(run, garage) == Go("choose")
+    run.state_visits += 1
+    assert enter(run, garage).control == "返回"
+    assert not port.event_context_verified and memo.garage_request_input is None
+
+
+def test_gallery_recovery_preserves_sweep_but_invalidates_home_and_hub_return():
+    port = SimpleNamespace(event_context_verified=True)
+    memo = LootRound(port, gallery_sweeps=3)
+    run = SimpleNamespace(memo=memo)
+    state = State("approach", on={"menu": Mock(return_value=Go("hub"))})
+    handle = gallery_approach(state, set()).on["menu"]
+    assert handle(run, SimpleNamespace()) == Go("hub")
+    run.state_visits = 2
+    assert handle(run, SimpleNamespace(page="menu")) == Go("hub")
+    assert memo.gallery_sweeps == 3 and port.event_context_verified
+    memo.hub_seen = True
+    run.state_visits += 1
+    handle(run, SimpleNamespace(page="menu"))
+    assert not port.event_context_verified and memo.gallery_sweeps == 0
+    port.event_context_verified = True
+    handle(SimpleNamespace(memo=LootRound(port)), SimpleNamespace(page="home"))
+    assert not port.event_context_verified
+
+
+@pytest.mark.parametrize("run", [SimpleNamespace(), SimpleNamespace(memo=SimpleNamespace())])
+def test_gallery_wrappers_delegate_without_recovery(run):
+    handler, search = Mock(), Mock()
+    now = SimpleNamespace(page="daily_gallery")
+    state = State("approach", on={"daily_gallery": handler})
+    assert gallery_approach(state, set()).on[now.page](run, now) is handler.return_value
+    assert gallery_search(search, set())(run) is search.return_value
+    handler.assert_called_once_with(run, now)
+    search.assert_called_once_with(run)
+    assert hub_home(run, SimpleNamespace(page="home")) == Go("approach")
+
+
+def test_gallery_poster_with_minimal_run_still_respects_pending_launch():
+    memo = LootRound(SimpleNamespace(event_context_verified=True))
+    run = SimpleNamespace(memo=memo)
+    now = SimpleNamespace(page="daily_gallery", risk=SimpleNamespace(level=Risk.OFFER),
+                          read=SimpleNamespace(controls={}))
+    guard = gallery_approach(State("approach", on={now.page: Mock()}), set()).on[now.page]
+    assert guard(run, now) == Go("gallery_seek")
+    assert memo.recovery.poster and memo.port.event_context_verified
+    run.permit = object()
+    assert guard(run, now).reason == "nav_start_pending"
+    hub_home(run, SimpleNamespace(page="home"))
+    assert not memo.port.event_context_verified and not memo.recovery.poster
+
+
+def test_token_award_stays_on_race_rewards():
+    frame, rows = shot("结算_奖励")
+    obs = Observation(1, 0., frame, (*rows, word("50蓝币", 630, 343)))
+    assert overlay_pages.purchase(obs) is None
+    seen = CAT.read(obs)
+    assert seen.page == "rewards" and seen.facts["coins_earned"] == 2520
+    assert seen.raw.level == Risk.NOUN and "继续" in seen.read.controls
+
+
+@pytest.mark.parametrize("store", [False, True])
+def test_wallet_label_cannot_clear_store_or_forbidden_purchase(store):
+    frame = image(1280)
+    rows = [word("50蓝币", 630, 343)]
+    if store:
+        rows.extend(word(label, 115, y) for label, y in (("热销", 155), ("新手专属", 230), ("卡牌包", 305)))
+    reason = "unverified_spend" if store else "forbidden_purchase_no_safe_dismiss"
+    popup = SimpleNamespace(kind=overlay_pages.Kind.FORBIDDEN_PURCHASE, reason=reason)
+    with patch.object(overlay_pages, "_popup", return_value=popup):
+        read = overlay_pages.purchase(Observation(1, 0., frame, tuple(rows)))
+    assert read is not None and not read.controls
+
+
+@pytest.mark.parametrize("cue", ["购买", "花费", "消耗", "确认", "取消", "£20", "支付密码"])
+def test_token_award_never_clears_spend_cues(cue):
+    frame, rows = shot("结算_奖励")
+    obs = Observation(1, 0., frame, (*rows, word("50蓝币", 630, 343), word(cue, 620, 420)))
+    popup = SimpleNamespace(kind=overlay_pages.Kind.FORBIDDEN_PURCHASE, reason="unverified_spend")
+    with patch.object(overlay_pages, "_popup", return_value=popup):
+        read = overlay_pages.purchase(obs)
+    assert read is not None and not read.controls
+
+
+def _gallery_landing(label, *, cup_offset=None):
+    frame = image(1280)
+    arrows(frame, 0, 1280)
+    # Simulate a blue first card, then an unrelated preview on the same timed strip.
+    frame[540:610, 350:450] = (200, 115, 45)
+    rows = [word("每日赛事", 200, 94), word("1小时20分", 385, 460, width=100),
+            word("1小时20分", 585, 460, width=100)]
+    if label:
+        rows.append(word(label, 400, 560))
+    if cup_offset is not None:
+        cx = 400 + cup_offset
+        frame[480:511, cx-81:cx+41] = (60, 40, 240)
+        _stamp_template(frame, "daily_events/cup_c.png", cx, 575)
+    obs = Observation(1, 0., frame, tuple(rows))
+    read = loot_pages.daily_gallery(obs, root=ROOT)
+    assert read and not read.facts["loot_selected"] and "战利品卡片" not in read.controls
+    return Sighting(obs, "daily_gallery", read)
+
+
+@pytest.mark.parametrize("label,offset,direction", [
+    ("寻车竞赛", None, -1), ("C级杯", None, -1), ("热带天堂", None, -1), ("金币赛", None, -1),
+    ("", 45, -1), ("冬至庆典", None, 1),
+])
+def test_first_loot_sweep_uses_landing_landmarks(label, offset, direction):
+    seen = _gallery_landing(label, cup_offset=offset)
+    sweep = GallerySweep(direction=-direction)
+    moves = []
+    port = SimpleNamespace(_sweep=sweep, searching_art=True, seek_gallery=lambda: moves.append(sweep.direction) or True)
+    run = SimpleNamespace(memo=LootRound(port), inputs=0, streak=2, purse=Mock())
+    assert at_daily_gallery(run, seen) == Go("gallery_seek")
+    assert seek_gallery(run) == Go("approach")
+    assert moves == [direction]
+    sweep.direction = -direction
+    seek_gallery(run)
+    assert moves == [direction, -direction]
+    run.memo.recovery.reset(run.memo)
+    assert not run.memo.mid_right_entry and sweep.direction == -direction
+
+
+@pytest.mark.parametrize("directed,edges", [(True, 0), (False, 1)])
+def test_landing_cannot_override_gallery_order_or_measured_edge(directed, edges):
+    sweep = GallerySweep(direction=1, directed=directed, edges=edges)
+    port = SimpleNamespace(_sweep=sweep, seek_gallery=lambda: True)
+    seek_gallery(SimpleNamespace(memo=LootRound(port, mid_right_entry=True)))
+    assert sweep.direction == 1
+
+
+@pytest.mark.parametrize("label,offset", [("C级杯", None), ("热带天堂", None), ("天堂", None),
+                                         ("金币赛", None), ("", 45), ("", -45)])
+def test_loot_preview_excludes_only_the_cup_or_credits_card(label, offset):
+    seen = _gallery_landing(label, cup_offset=offset)
+    assert seen.facts["cup_cards"] is (offset is not None)
+    previews = [c.point for name, c in seen.read.controls.items() if name.startswith("预览赛事卡")]
+    assert previews == [(600, 575)]
+    port = SimpleNamespace(searching_art=False)
+    run = SimpleNamespace(memo=LootRound(port), inputs=0, streak=3, purse=Mock())
+    choice = at_daily_gallery(run, seen)
+    assert seen.read.controls[choice.control].point == (600, 575)
+
+
+@pytest.mark.parametrize("risk", ["legible", "ink", "face", "price", "confirmation"])
+def test_reward_paragraph_does_not_clear_real_cancel_or_spend(risk):
+    frame, _ = poster()
+    rows = [word("精选奖励", 1120, 185), word("1小时20分", 385, 460, width=100),
+            word("1小时20分", 585, 460, width=100), word("规则：参加挑战赢取奖励", 300, 330, width=360),
+            word("奖励：大量金币和蓝币。", 270, 375, width=300),
+            word("取消", 640, 410, score=.99 if risk == "legible" else .1)]
+    if risk == "ink":
+        frame[402:418, 635:645] = 240
+    elif risk == "face":
+        frame[382:438, 530:750] = 245
+    elif risk in ("price", "confirmation"):
+        rows.append(word("¥6" if risk == "price" else "确认购买", 480, 420, score=.1))
+    obs = Observation(1, 0., frame, tuple(rows))
+    assert overlay_pages.purchase(obs) is not None

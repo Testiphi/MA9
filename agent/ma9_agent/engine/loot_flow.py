@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import re
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
@@ -55,6 +56,7 @@ class LootRound:
     reveal_attempts: int = 0
     reveal_at: float = float("-inf")
     gallery_sweeps: int = 0
+    mid_right_entry: bool = False
     recovery: GalleryRecovery = field(default_factory=GalleryRecovery)
     leaving_club: bool = False
     solo_at: float | None = None
@@ -76,7 +78,7 @@ class LootRound:
 
     def reset_approach(self):
         self.garage_request_input = self.garage_arrival = self.gallery_since = None
-        self.legacy_hub_entry = self.leaving_club = False
+        self.legacy_hub_entry = self.leaving_club = self.mid_right_entry = False
         self.solo_at = self.preview_target = self.preview_uncertain_at = None
         self.preview_requested = self.preview_uncertain = False
         self.entry_attempts = self.preview_retries = 0
@@ -109,23 +111,26 @@ def at_daily_gallery(run: Run, now) -> Any:
             memo.gallery_since = at
         elif at - memo.gallery_since > _APPROACH_BUDGET.seconds:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
+    controls = now.read.controls if now.read is not None else {}
+    facts = getattr(now, "facts", None) or {}
     if isinstance(memo, LootRound) and getattr(now, "page", None) == "daily_gallery":
-        revealed = memo.reveal_attempts
-        memo.reveal_attempts, memo.reveal_sample = 0, None
+        if "战利品卡片" not in controls and not facts.get("loot_selected"):
+            text = getattr(getattr(now, "obs", None), "text", "")
+            if facts.get("cup_cards") or re.search(r"寻车|[DCBAS]级杯|热带天堂|金币赛", text):
+                memo.mid_right_entry = True
+        revealed, memo.reveal_attempts, memo.reveal_sample = memo.reveal_attempts, 0, None
         # Leave room for the next preview and entry after a reward overlay.
         if revealed and run.inputs + 4 > _APPROACH_BUDGET.inputs:
             return Go("approach")
-    if "blue_tokens" in now.facts or "coins" in now.facts:
-        run.purse.read(now.facts)
-    controls = now.read.controls if now.read is not None else {}
+    if "blue_tokens" in facts or "coins" in facts:
+        run.purse.read(facts)
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
-    expired = now.facts.get("entry_state") == "expired"
+    expired = facts.get("entry_state") == "expired"
     card = controls.get("战利品卡片")
     if isinstance(memo, LootRound):
-        memo.leaving_club = False
-        memo.solo_at = None
-        if ("战利品入口" in controls or now.facts.get("loot_selected")
+        memo.leaving_club, memo.solo_at = False, None
+        if ("战利品入口" in controls or facts.get("loot_selected")
                 or (expired and (not card or card != memo.preview_target))):
             memo.preview_requested = memo.preview_uncertain = False
             memo.preview_target = memo.preview_uncertain_at = None
@@ -133,11 +138,9 @@ def at_daily_gallery(run: Run, now) -> Any:
     if expired and not card:
         return Go("gallery_seek")
     if "战利品入口" in controls and not expired:
-        return gallery_entry(memo, controls["战利品入口"].label, now.facts.get("entry_state"))
-    if now.facts.get("loot_selected"):
-        if run.streak < 2:
-            return Wait("waiting_for_loot_title")
-        return Go("gallery_seek")
+        return gallery_entry(memo, controls["战利品入口"].label, facts.get("entry_state"))
+    if facts.get("loot_selected"):
+        return Wait("waiting_for_loot_title") if run.streak < 2 else Go("gallery_seek")
     if getattr(run.memo, "preview_uncertain", False):
         at = run.clock.monotonic()
         if getattr(run.memo, "preview_uncertain_at", None) is None:
@@ -177,8 +180,8 @@ def at_daily_gallery(run: Run, now) -> Any:
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     sweep = getattr(memo.port, "_sweep", None)
-    if not memo.gallery_sweeps and sweep is not None and not sweep.edges:
-        sweep.direction = 1  # Search right first. Only the sweep can reverse at a measured edge.
+    if not memo.gallery_sweeps and sweep is not None and not sweep.edges and getattr(sweep, "directed", False) is not True:
+        sweep.direction = -1 if memo.mid_right_entry else 1
     memo.gallery_sweeps += 1
     if memo.gallery_sweeps > _MAX_SWEEPS:
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
@@ -473,8 +476,7 @@ def _loot_approach() -> State:
 
 
 LOOT_STATES = {
-    s.name: s
-    for s in (
+    s.name: s for s in (
         gallery_approach(_loot_approach(), _TARGETS),
         State("gallery_seek", run=gallery_search(seek_gallery, _TARGETS), exits=F({"approach"})),
         State(
@@ -493,9 +495,7 @@ LOOT_STATES = {
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),
         State(
-            "launch",
-            on=dict(detail=at_loot_detail),
-            exits=F({"drive"}),
+            "launch", on=dict(detail=at_loot_detail), exits=F({"drive"}),
             effects=F({Effect.START_RACE, Effect.BACK}),
             budget=Budget(25, inputs=1),
             exhausted=Fail(Fault.HOST, "start_not_ready"),

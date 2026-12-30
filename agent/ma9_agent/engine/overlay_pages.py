@@ -322,6 +322,29 @@ def _ticket_prompt(obs):
     return PageRead(("event_tickets_empty",), {"reason": "event_tickets_empty"}, {"X": _icon("X", cross)})
 
 
+def _gallery_cancel_noise(obs):
+    """Require blank pixels under an isolated weak OCR read below a verified reward paragraph."""
+    from .evidence import assess_risk
+    from .gallery_semantics import carousel_slots, passive_reward_row
+    from .menu_evidence import _button_face
+
+    cancel = only(w for w in obs.evidence.words if w.text == "取消")
+    if (not cancel or cancel.score >= .5 or obs.text.count("取消") != 1 or _button_face(obs.frame, *cancel.point)
+            or re.search("付费|消费|特惠|验证码|密码|付款", obs.text)):
+        return False
+    x, y = cancel.point
+    dx, dy = round(cancel.width/2), round(cancel.height/2)
+    patch = obs.frame[y-dy:y+dy, x-dx:x+dx]
+    if not patch.size or patch.std(axis=(0, 1)).max() > 3:
+        return False
+    caption = passive_reward_row(obs, obs.once(carousel_slots))
+    if not caption:
+        return False
+    _, top, _, height = caption["box"]
+    return (top+height <= cancel.y <= min(top+3*height, obs.frame.shape[0]-210)
+            and assess_risk(obs.rows, obs.frame, explained=(caption,)).words == ("取消",))
+
+
 def _poster_host(obs, layout, root):
     """Only page ownership changes. Preserve the full offer for the contact check."""
     import cv2
@@ -334,7 +357,8 @@ def _poster_host(obs, layout, root):
     frame = obs.frame
     cues = obs.text + "|" + spend_text(obs.rows, frame=frame)
     if (PopupObservation(frame, obs.rows).dimmed or modal_close_evidence(frame).candidate
-            or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search("确认|确定|取消|是否|CONFIRM|CANCEL", cues)
+            or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search("确认|确定|是否|CONFIRM|CANCEL", cues)
+            or "取消" in cues and not _gallery_cancel_noise(obs)
             or store_grid(obs.rows, frame=frame) or obs.once(_foreground) or _two_buttons(frame, layout)):
         return False
     header = (0, 0, REF_WIDTH, REF_HEIGHT // 5)
@@ -381,15 +405,12 @@ def purchase(obs: Observation, *, root=None):
     if popup.reason in _ONLY_WORDS:
         if white_x is None and _poster_host(obs, layout, root):
             return None
-        # A proved wallet award is not an offer. A receipt title alone cannot clear it.
-        if white_x is None and popup.reason != "forbidden_purchase_no_safe_dismiss" and "蓝币" in obs.text:
-            from .common_pages import receipt, rewards
-            from .evidence import Risk, assess_risk
-
-            earned = obs.once(rewards) or obs.once(receipt)
-            if (earned and "继续" in earned.controls and earned.explained
-                    and assess_risk(obs.rows, obs.frame, explained=earned.explained).level == Risk.CLEAR):
-                return None
+        # A token amount alone can be an award. Leave the original rows for rewards and Gateway.
+        cues = obs.text + "|" + spend_text(obs.rows, frame=obs.frame)
+        if (popup.reason != "forbidden_purchase_no_safe_dismiss"
+                and not re.search(r"购买|充值|支付|付费|特惠|售价|价格|花费|消耗|确认|确定|取消|是否|密码|[¥￥$€£]|CONFIRM|CANCEL", cues)
+                and not store_grid(obs.rows, frame=obs.frame)):
+            return None
     if channel.spend_veto(obs):
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     close = channel.title_cross(obs)
