@@ -125,7 +125,7 @@ def _seek_gallery(run: Run) -> Any:
     memo.gallery_sweeps += 1
     rotation = getattr(memo.port, "condition_rotation", None)
     cups_rot = getattr(memo.port, "cups_rotation", None)
-    if memo.gallery_sweeps > (20 if (rotation or cups_rot) else 10):
+    if memo.gallery_sweeps > (26 if isinstance(memo, HuntRound) else 20 if rotation or cups_rot else 10):
         return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
     sweep = getattr(memo.port, "_sweep", None)
     if isinstance(memo, CupsRound) and (seen := memo.gallery_frame) is not None:
@@ -505,7 +505,7 @@ def _build_daily_event_chart(
     if condition:
         states["condition_scan"] = State("condition_scan", run=inspect_condition_board, exits=F({"hub"}))
     return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict",
-                 visits=44 if condition else 24 if cups else 8)
+                 visits=44 if condition else 24 if cups else 28)
 
 
 CONDITION_EVENT_CHART = _build_daily_event_chart("daily_condition", "condition_event_hub", at_condition_hub,

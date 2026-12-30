@@ -57,6 +57,36 @@ def _result(status: str, reason: str, zone: str | None, evidence: dict[str, Any]
             "selection_attempted": False, "starts_race": False}
 
 
+def _join_zone(rows, layout):
+    """Join only a single adjacent suffix on the same baseline as the zone prefix."""
+    prefixes, suffixes = [], []
+    roman = {"4": "IV", "5": "V", "IV": "IV", "V": "V"}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        text = _text(row.get("text"))
+        score = row.get("confidence")
+        if type(score) not in (float, int) or not .90 <= score <= 1:
+            continue
+        box = _box(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        if box and text == "赛区":
+            prefixes.append((row, box))
+        elif box and text in roman:
+            suffixes.append((row, box, roman[text]))
+    if len(prefixes) != 1:
+        return rows
+    prefix, (x, y, w, h) = prefixes[0]
+    matches = [(row, box, numeral) for row, box, numeral in suffixes
+               if -.25*h <= box[0]-x-w <= .75*h and abs(box[1]+box[3]/2-y-h/2) <= .4*h
+               and .5*h <= box[3] <= 1.5*h and box[2] <= 1.8*h]
+    if len(matches) != 1:
+        return rows
+    suffix, (a, b, width, height), numeral = matches[0]
+    joined = dict(prefix, text="赛区"+numeral, confidence=min(prefix["confidence"], suffix["confidence"]),
+                  box=[x, min(y, b), a+width-x, max(y+h, b+height)-min(y, b)])
+    return [joined if row is prefix else row for row in rows if row is not suffix]
+
+
 def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     """Require left/right card anchors, white selected tab, and one complete zone line.
 
@@ -83,12 +113,21 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     white_fraction, neighbor = selected_tab_fractions(canvas)
     evidence: dict[str, Any] = {"selected_tab_white_fraction": round(white_fraction, 4),
                                 "neighbor_white_fraction": round(neighbor, 4), "rows": []}
-    if white_fraction < 0.80 or neighbor > 0.35:
+    if white_fraction < .65 or neighbor > .35:
         return _result("rejected", "multiplayer_tab_not_selected", None, evidence)
     from .screen_evidence import Evidence, only
 
+    rows = _join_zone(rows, layout)
     panel = Evidence.for_frame(rows, canvas)
     hub = read_hub(panel, canvas)
+    if white_fraction < .80:
+        # A passing sheen can obscure part of the selected tab. Require its
+        # full caption and the complete multiplayer hub in that case.
+        center, height = layout.canvas_width / 2, layout.canvas_height
+        band = (center+.04*height, .86*height, center+.32*height, .99*height)
+        caption = "".join(word.text for word in sorted(panel.region(band, .90), key=lambda word: word.y))
+        if not hub or not hub.world or caption != "多人游戏":
+            return _result("rejected", "multiplayer_tab_not_selected", None, evidence)
     if hub and hub.world:
         # Expanded cards can straddle both legacy crop edges. Verify the whole column instead.
         world = only(w for w in panel.words if w.text == "世界系列赛")
@@ -180,7 +219,7 @@ def home_badge(frame, rows, target):
     frame, rows = hub_canvas(frame, rows)
     if not target or risk_words(rows):
         return None, None
-    ev = Evidence.for_frame(rows, frame)
+    ev = Evidence.for_frame(_join_zone(rows, layout_of_frame(frame)), frame)
     if PRICE_OR_CONFIRMATION.search(ev.all_text):
         return None, None
     hub = read_hub(ev, frame)

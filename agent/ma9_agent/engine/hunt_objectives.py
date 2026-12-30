@@ -172,19 +172,35 @@ def _reward(frame, rows, panel, read_part):
     rect = panel.rect(.15, .016, .89, .235)
     def labels(words):
         found = set()
-        for y, x, text in screen.region(list(words), rect, .71):
-            if re.fullmatch(screen.HUNT_PREFIX + r"包[+十]?", text):
+        for word in Evidence.for_frame(words, frame).region(rect, .62):
+            text = word.text
+            if re.fullmatch(r"[图困][纸紙]", text):
+                found.add("blueprint")
+            elif word.score < .71:
+                continue
+            elif re.fullmatch(screen.HUNT_PREFIX + r"包[+十]?", text):
                 found.add("pack")
             elif text == "车钥匙":
                 found.add("key")
-            elif text.replace("紙", "纸") == "图纸":
-                found.add("blueprint")
         return found
 
     found = labels(rows)
     if not found:
         found = labels(_read(frame, rect, read_part))
     return found.pop() if len(found) == 1 else "unknown"
+
+
+def _progress_words(evidence, panel):
+    """Only the arrow to the left of a clear fraction can produce a stray glyph."""
+    words = tuple(evidence.region(panel.rect(.34, .617, .66, .757), 0))
+    if len(words) == 2:
+        arrow, count = sorted(words, key=lambda w: w.x)
+        if (count.score >= .85 and re.fullmatch(r"\d{1,2}/\d{1,2}", count.text)
+                and arrow.score < .20 and re.fullmatch(r"[0-9]", arrow.text)
+                and arrow.x <= panel.left + .45*panel.width and arrow.width < .08*panel.width
+                and abs(arrow.y-count.y) < .5*count.height):
+            return (count,)
+    return words
 
 
 def _green_counter(frame, rows, panel: Panel, read_line):
@@ -198,7 +214,7 @@ def _green_counter(frame, rows, panel: Panel, read_line):
     if cover and cover[0] < field[2] and cover[2] > field[0] and cover[1] < field[3] and cover[3] > field[1]:
         return None
     printed = set()
-    words = tuple(Evidence.for_frame(rows, frame).region(field, 0))
+    words = _progress_words(Evidence.for_frame(rows, frame), panel)
     for word in words:
         text = word.text
         if SPEND.search(text.upper()) or PRICE_OR_CONFIRMATION.search(text):

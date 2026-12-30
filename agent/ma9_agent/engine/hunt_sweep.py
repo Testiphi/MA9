@@ -29,7 +29,7 @@ class _Incomplete(Exception):
 
 def _recover_progress(obs, card, layout, read_line):
     """Verify a fraction merged with the rotating arrow on a complete green badge."""
-    from .hunt_objectives import _green_counter
+    from .hunt_objectives import _green_counter, _progress_words
     from .hunt_objectives_geometry import Panel, progress_tone
 
     if (card.done is not None or card.total is not None or card.locked or not callable(read_line)
@@ -46,7 +46,7 @@ def _recover_progress(obs, card, layout, read_line):
     l, t, r, b = field
     if overlay and overlay[0] < r and overlay[2] > l and overlay[1] < b and overlay[3] > t:
         return card
-    words = tuple(obs.evidence.region(field, 0))
+    words = _progress_words(obs.evidence, panel)
     if len(words) != 1:
         return card
     word = words[0]
@@ -96,13 +96,11 @@ def _strip_edges(seen, view, layout):
 
 
 def _strip_sighting(seen, view):
-    """The hub summary can include an extra caption on a clipped card."""
+    """Compare the verified whole cards, independent of the hub OCR crop."""
     key = seen.read.identity
     if (len(key) >= 3 and key[0] == "hunt_hub" and "hunt_badges" in seen.facts
             and key[2] == tuple(sorted(seen.facts["hunt_badges"].items()))):
-        labels = {compact(card.label) for card in view.cards}
-        badges = tuple(pair for pair in key[2] if pair[0] in labels)
-        identity = (*key[:2], badges, *key[3:], seen.facts.get("ticket_cost"))
+        identity = (*key[:2], _keys(view.cards), *key[3:], seen.facts.get("ticket_cost"))
         return replace(seen, read=replace(seen.read, identity=identity))
     return seen
 

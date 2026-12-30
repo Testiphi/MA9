@@ -77,6 +77,42 @@ def _position_index(host, catalog, log):
     return position, "visible"
 
 
+def _ranked_entry_io(context, strategy):
+    """Settle only the first observation. Never mix OCR from different captures."""
+    from .engine.evidence import Risk, assess_risk
+    from .viewport import full_frame_roi
+
+    guard = DailyGuard(context, frame_of, ranked_ocr, time.sleep, None)
+    initial = True
+    pending = None
+
+    def capture(ctx):
+        nonlocal initial, pending
+        if not initial:
+            return frame_of(ctx)
+        initial = False
+        for attempt in range(3):
+            frame = guard.capture("ranked_entry")
+            roi = full_frame_roi(frame)
+            rows = list(ranked_ocr(ctx, frame, roi))
+            guard.observe(frame, rows, "ranked_entry")
+            view = observe_gauntlet_screen(rows, frame=frame, strategy_data=strategy)
+            if (attempt == 2 or view.screen != GauntletScreenState.UNKNOWN or view.popup
+                    or assess_risk(rows, frame).level != Risk.CLEAR):
+                pending = frame, roi, rows
+                return frame
+            guard.wait(.2)
+
+    def read(ctx, frame, roi):
+        nonlocal pending
+        cached, pending = pending, None
+        if cached and cached[0] is frame and cached[1] == roi:
+            return cached[2]
+        return ranked_ocr(ctx, frame, roi)
+
+    return capture, read
+
+
 def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
     from .gauntlet_daily_fsm import run_gauntlet_daily_loop
     from .mea_strategy import MEAStrategyPlanner
@@ -101,8 +137,10 @@ def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
         runner = _runner(bundle, catalog, log, races, attack_state=lineup)
         mobile = MobileRankedRun(ledger)
     _route(host, bundle, "gauntlet")
+    capture, read = _ranked_entry_io(host.context, strategy)
     return run_gauntlet_daily_loop(
-        host.context, policy, strategy_data=strategy, strategy_catalog=catalog, owned_count=owned, ocr_fn=ranked_ocr,
+        host.context, policy, strategy_data=strategy, strategy_catalog=catalog, owned_count=owned,
+        capture_fn=capture, ocr_fn=read,
         attack_lineup_hook=attack, race_runner_hook=runner, budget_root=data / "config",
         evidence_dir=log / "guards", mobile_ranked=mobile,
     )

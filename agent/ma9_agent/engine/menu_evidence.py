@@ -251,16 +251,21 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
         return True
     if (box := capture_overlay(frame)) and box[0] < r and box[2] > l and box[1] < b and box[3] > t:
         return True
+    preview = artwork and button_rect is None
     local = []
     for word in obs.evidence.words:
         if not word.inside((l, t, r, b)):
             continue
         text = compact(word.text).upper()
+        if (preview and not icon and text == "元" and word.score < .75
+                and not any(re.search(r"\d", other.text) and abs(other.y-word.y) <= max(word.height, other.height)
+                            and abs(other.x-word.x) <= (word.width+other.width)/2 + 2*word.height
+                            for other in obs.evidence.words)):
+            continue
         if text == label and label in _CLOSE_TARGETS | {"领取", "稍后领取", "领取奖励", "自动领取", "领奖", "重试", "重新连接"}:
             continue
         local.append((word.x, text))
     text = "".join(value for _, value in sorted(local))
-    preview = artwork and button_rect is None
     if (SPEND.search(text) or _PROMPT.search(text)
             or re.search(r"元|円|领取|解锁|升星|价格|订阅|费用|付费|补充|刷新|[+＋]", text)
             or not preview and re.search(r"\d", text)
