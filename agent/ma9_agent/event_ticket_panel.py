@@ -281,14 +281,89 @@ def _right(frame, ev, panel, result, three):
     return replace(result, right=style, free_single_remaining=count)
 
 
-def read_ticket_panel(frame, rows, read_line=None, *, images=None) -> TicketPanel | None:
+def _pass_header(frame, rows, reader, images):
+    """An independent daily benefit, never the ordinary purchase/ticket prompt."""
+    from pathlib import Path
+
+    from .event_ticket_panel_visual import Header, _mark
+    from .popup_recognition import PopupObservation
+    from .popup_vision import white_crosses
+    from .viewport import action_layout
+
+    ev, layout = Evidence.for_frame(rows, frame), action_layout(frame)
+    popup = PopupObservation(frame, rows)
+    title = only(w for w in ev.words if w.text in {"每日免费补充", "通行证免费补充"})
+    if (not title or title.score < .97 or not callable(reader) or not layout
+            or "补充票券" in ev.all_text or not popup.dimmed or popup.purchase_visual
+            or store_grid(rows, frame=frame) or _VETO.search(ev.all_text.replace(title.text, "", 1))):
+        return None
+    h = frame.shape[0]
+    cross = only(white_crosses(frame[:h//2, layout.active_left:layout.active_right]))
+    if not cross:
+        return None
+    x, y, width, height = cross
+    x, y = x+layout.active_left+width//2, y+height//2
+    scale = (x-title.x)/568
+    if (not .85 <= scale <= 1.38 or abs(y-title.y) > 12*scale
+            or abs(h/2-y-179*scale) > 15*scale):
+        return None
+    images = images or Path(__file__).resolve().parents[2] / "assets/resource/image"
+    icon = _mark(frame, images, "refill_close", (x-52, y-52, x+53, y+53),
+                 (1., scale, round(scale, 2)), .98)
+    if not icon or abs(icon.scale-scale) > .04 or max(abs(x-icon.center[0]), abs(y-icon.center[1])) > 5:
+        return None
+    panel = Header(round(icon.center[0]-520*icon.scale), round(icon.center[1]+179*icon.scale),
+                   icon.scale, icon.center, images)
+    l, t, r, b = panel.box(-563, -217, 563, 218)
+    if (l < layout.active_left or r > layout.active_right or t < 0 or b > h
+            or abs(panel.cy-h/2) > 15*scale or any(
+                w != title and not (w.text in {"X", "×", "✕"} and abs(w.x-x) < 12*scale)
+                for w in ev.region(panel.box(-563, -217, 563, -137), 0))):
+        return None
+    for pad in (130, 140):
+        x0, y0, x1, y1 = panel.box(-48-pad, -205, -48+pad, -147)
+        if not _line(reader, (x0, y0, x1-x0, y1-y0), title.text):
+            return None
+    return ev, panel, False
+
+
+def _pass_full(frame, rows, ev, panel, result, reader, three):
+    """Only one full-ticket plate with a literal free label. No numeric or advertising tile."""
+    from .engine.pass_free_refill import clear_panel, pure_button
+
+    if three or not reader or result.tickets is None or result.tickets >= 10:
+        return None
+    found = _slot(frame, ev, panel, -1, "所有票券", False)
+    if not found:
+        return None
+    slot, caption = found
+    word = only(_body_words(ev, slot))
+    if (not word or word.text != "免费" or word.score < .97 or not left_ink(frame, slot)
+            or not _own_side(ev, panel, slot, (caption, word))
+            or any(w not in (caption, word) for w in ev.region(panel.box(-563, 62, 563, 218), 0))):
+        return None
+    if (not pure_button(frame, rows, slot.center, allow_pass_free_refill=True)
+            or not clear_panel(frame, panel.box(-563, -217, 563, 218),
+                               panel.box(-563, 100, 563, 216), slot.center)
+            or not _line(reader, slot.roi(100, 28, caption=True), "所有票券")
+            or not all(_line(reader, slot.roi(w, h), "免费") for w, h in ((134, 38), (142, 40)))):
+        return None
+    return replace(result, left="free_full", left_point=slot.center)
+
+
+def read_ticket_panel(frame, rows, read_line=None, *, images=None,
+                      allow_pass_free_refill=False) -> TicketPanel | None:
     """Read one normalized capture. A left point requires independent, local line evidence.
 
     The images directory contains daily_events. The line reader accepts a
     canvas xywh crop and must return OCR rows in that same geometry.
     A missing balance or meter value is not a price or an authorization.
     """
-    proof = _inspect(frame, rows, images)
+    if allow_pass_free_refill is True:
+        rows = tuple(rows or ())
+        proof = _pass_header(frame, rows, read_line, images)
+    else:
+        proof = _inspect(frame, rows, images)
     if not proof:
         return None
     ev, panel, three = proof
@@ -307,6 +382,8 @@ def read_ticket_panel(frame, rows, read_line=None, *, images=None) -> TicketPane
     seconds = _body(frame, ev, panel, reader)
     if not unambiguous or seconds is None:
         return result
+    if allow_pass_free_refill is True:
+        return _pass_full(frame, rows, ev, panel, result, reader, three)
     result = _left(frame, ev, panel, result, reader, seconds, three)
     return _right(frame, ev, panel, result, three)
 

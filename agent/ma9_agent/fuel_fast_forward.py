@@ -326,7 +326,52 @@ def _classify(frame, p, fields, controls, reader):
     return FuelFastForward(p.close, "free", right_point=right, remaining=count)
 
 
-def read_fuel_fast_forward(frame, rows, read_line=None, *, images=None) -> FuelFastForward | None:
+def _pass_panel(frame, ev, rows, panel, reader):
+    """A lone white free offer. The legacy paid Skip + free pair cannot enter this path."""
+    from .engine.pass_free_refill import clear_panel, pure_button
+
+    if not callable(reader):
+        return None
+    bounds = panel.bounds(-435, -205, 435, 205)
+    body = tuple(ev.region(bounds, 0))
+
+    def label(pattern, *area):
+        return only(w for w in body if w.score >= .92 and w.inside(panel.bounds(*area))
+                    and re.fullmatch(pattern, w.text))
+
+    fuel = label(_FUEL, -36, -124, 27, -94)
+    detail = label(_DETAIL, -36, -90, 27, -60)
+    timer = label(_TIMER, -74, -34, 52, 24)
+    caption = label("燃油|1燃油|补充燃油", 174, 51, 212, 92)
+    free = label("免费", 173, 113, 214, 151)
+    quota = label(_QUOTA, 57, 169, 341, 204)
+    if not all((fuel, detail, timer, caption, free)) or not _counter(frame, panel, quota):
+        return None
+    if any(w not in (fuel, detail, timer, caption, free, quota)
+           and w.text not in {_TITLE, "X", "×", "✕"} for w in body):
+        return None
+    point = free.point
+    if (not clear_panel(frame, bounds, panel.bounds(-426, 91, 426, 171), point)
+            or not pure_button(frame, rows, point, allow_pass_free_refill=True)
+            or _play(frame, point, panel) or not _plain_free(frame, point, panel)):
+        return None
+    if not (_exact(reader, panel.roi(caption.point, 122, 30), {caption.text})
+            and all(_exact(reader, panel.roi(point, w, h), {"免费"}) for w, h in ((144, 40), (158, 42)))):
+        return None
+    count = None
+    if quota:
+        match = _QUOTA.fullmatch(quota.text)
+        count = int(match[1])
+        if not count or match[2] and count > int(match[2]):
+            return None
+        if not _exact(reader, panel.roi(quota.point, quota.width/panel.scale+6, quota.height/panel.scale+2),
+                      {quota.text}):
+            return None
+    return FuelFastForward(panel.close, "free", point, count)
+
+
+def read_fuel_fast_forward(frame, rows, read_line=None, *, images=None,
+                           allow_pass_free_refill=False) -> FuelFastForward | None:
     """Return measured locations on this normalized BGR capture. Never issue input."""
     rows = tuple(rows or ())
     if not rows or any(not isinstance(row, Mapping) for row in rows):
@@ -339,6 +384,8 @@ def read_fuel_fast_forward(frame, rows, read_line=None, *, images=None) -> FuelF
     panel = _header(frame, ev, images)
     if panel is None or not _shell(frame, panel):
         return None
+    if allow_pass_free_refill is True:
+        return _pass_panel(frame, ev, rows, panel, read_line)
     fields = _words(frame, ev, panel, rows)
     if not fields:
         return None
