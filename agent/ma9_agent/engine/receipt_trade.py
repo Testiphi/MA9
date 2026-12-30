@@ -9,13 +9,11 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import center, compact
-from ..viewport import action_layout, capture_overlay, layout_of_frame
+from ..viewport import action_layout, capture_overlay, layout_of_frame, template_scales
 from .evidence import Control, Observation
 
 _TRADE_CAPTION_RE = re.compile(r"^交易价格[:：]?$")
-_TRADE_MERGED_VAL_RE = re.compile(r"^[T£fF↑tI]?[1-9]\d{0,4}$")
 _TRADE_ICON_ONLY_RE = re.compile(r"^[T£fF↑tI]$")
-_TRADE_DIGITS_ONLY_RE = re.compile(r"^[1-9]\d{0,4}$")
 _FORBID_REAL_MONEY_RE = re.compile(
     r"[¥￥$€]|元|购买|充值|支付|付款|选购|礼包|商店|商城|确认|确定|是否|取消|重试|领取|账号|解锁|再抽|兑换|售价|放弃|"
     r"CONFIRM|CANCEL|PRICE|BUY|PURCHASE|PAY|SHOP|STORE"
@@ -67,10 +65,11 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     return float(white.mean()) >= 0.42 and float((white | dark_ink | neutral).mean()) >= 0.88
 
 
-def recover_receipt_continue(obs, read_line):
+def recover_receipt_continue(obs, read_line, *, exit_art=None):
     """Replace only weak fragments of the exit caption, retaining all risk evidence."""
     frame = obs.frame
-    if (frame is None or not read_line or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+    if (frame is None or (not read_line and exit_art is None) or not obs.complete
+            or obs.ocr_reused or obs.reused_from is not None
             or not obs.has("获得了这些奖励", "图纸") or _FORBID_REAL_MONEY_RE.search(obs.text)
             or re.search("蓝币|广告|花费|消耗|补充", obs.text)):
         return obs
@@ -99,12 +98,25 @@ def recover_receipt_continue(obs, read_line):
     if not (.17*w < iw < .48*w and .22*h < ih < .62*h
             and abs(2*a+iw-w) < .1*w and abs(2*b+ih-h) < .16*h):
         return obs
-    rows = read_line(cv2.bitwise_not(face), (0, 0, w, h))
-    if not rows or len(rows) != 1 or compact(rows[0]["text"]) != "继续" or rows[0]["confidence"] < .95:
-        return obs
+    if exit_art is not None:
+        # The overlay reader has no line OCR. Verify the same exit independently
+        # against the packaged label before deferring to the normal receipt reader.
+        scale = layout_of_frame(frame).active_width / 1280.
+        art = cv2.resize(exit_art, None, fx=scale, fy=scale)
+        if not fragments or art.shape[0] > h or art.shape[1] > w:
+            return obs
+        score = cv2.minMaxLoc(cv2.matchTemplate(face, art, cv2.TM_CCOEFF_NORMED))[1]
+        if score < .95:
+            return obs
+        label = dict(text="继续", confidence=score)
+    else:
+        rows = read_line(cv2.bitwise_not(face), (0, 0, w, h))
+        if not rows or len(rows) != 1 or compact(rows[0]["text"]) != "继续" or rows[0]["confidence"] < .95:
+            return obs
+        label = rows[0]
     weak = _rows_matching_words(obs, fragments)
     kept = tuple(row for row in obs.rows if row not in weak)
-    return replace(obs, rows=(*kept, dict(rows[0], box=(x+a, y+b, iw, ih))))
+    return replace(obs, rows=(*kept, dict(label, box=(x+a, y+b, iw, ih))))
 
 
 def _pack_exit_clear(obs, point, box):
@@ -128,7 +140,11 @@ def _pack_exit_clear(obs, point, box):
         body.append(row)
     receipt = replace(obs, rows=tuple(body))
     button = Control("继续", point, (width, height))
-    pairs = (*passive_trade_pairs(receipt, is_passive=True, button=button), *reveal_trade_pairs(receipt))
+    # Pack exits have their own isolated lane. A printed price here is never
+    # evidence of a trade payout on a post-race receipt.
+    printed = (w for caption, value, _ in _printed_pairs(receipt, button)
+               if len(caption) == 1 and "," not in value[-1].text for w in (*caption, *value))
+    pairs = (*_rows_matching_words(receipt, printed), *reveal_trade_pairs(receipt))
     if any(p["box"][1]+p["box"][3] >= top or has_blue_token_pixels(frame, p["box"], step_x=1, step_y=1)[0]
            for p in pairs):
         return False
@@ -283,47 +299,99 @@ def reveal_trade_pairs(obs):
     return _rows_matching_words(obs, verified)
 
 
-def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None) -> tuple:
-    """Match 1..N printed conversion pairs on passive receipts."""
-    frame = obs.frame
-    if not is_passive or not _is_white_continue_button(frame, button) or _FORBID_REAL_MONEY_RE.search(obs.text.upper()):
-        return ()
-    layout = layout_of_frame(frame)
-    scale = layout.canvas_height / 720.0
-    words = obs.evidence.words
-    matched_words = []
+def _captions(words, scale):
     for cap in words:
-        if cap.score < 0.70 or not _TRADE_CAPTION_RE.fullmatch(cap.text):
+        if _TRADE_CAPTION_RE.fullmatch(cap.text):
+            yield (cap,)
+        elif re.fullmatch("价格[:：]?", cap.text):
+            left = [w for w in words if w.text == "交易" and w.score >= .8
+                    and 0 < cap.x-w.x <= 58*scale and abs(w.y-cap.y) <= 9*scale
+                    and cap.x-w.x <= (w.width+cap.width)/2 + 12*scale]
+            if len(left) == 1:
+                yield left[0], cap
+
+
+def _printed_pairs(obs, button):
+    """Keep every fragment of a single caption and the integer directly below it."""
+    frame = obs.frame
+    if not _is_white_continue_button(frame, button) or _FORBID_REAL_MONEY_RE.search(obs.text.upper()):
+        return
+    scale = layout_of_frame(frame).canvas_height / 720.
+    words = obs.evidence.words
+    for caption in _captions(words, scale):
+        cap = caption[-1]
+        x = round((caption[0].x+cap.x)/2)
+        if cap.score < .70 or not 36 <= x <= frame.shape[1]-36:
             continue
-        if not (36 <= cap.x <= layout.canvas_width - 36):
-            continue
-        # A currency-shaped OCR glyph alone does not prove a trade conversion.
-        l, t = max(0, round(cap.x-cap.width/2)), max(0, round(cap.y-cap.height/2))
-        patch = frame[t:t+round(cap.height), l:l+round(cap.width)]
+        left = max(0, round(caption[0].x-caption[0].width/2))
+        top = max(0, round(cap.y-cap.height/2))
+        patch = frame[top:top+round(cap.height), left:round(cap.x+cap.width/2)]
         if not patch.size or (cv2.inRange(patch, (0, 0, 155), (185, 115, 255)) > 0).mean() < .2:
             continue
-        if any(
-            w is not cap and abs(w.y - cap.y) <= 12 * scale and 32 * scale <= abs(w.x - cap.x) <= 155 * scale
-            and re.search(r"\d", w.text)
-            for w in words
-        ):
+        if any(abs(w.y-cap.y) <= 12*scale and 32*scale <= abs(w.x-x) <= 155*scale
+               and re.search(r"\d", w.text) for w in words):
             continue
-        below = [
-            w for w in words
-            if w is not cap and w.score >= 0.50
-            and abs(w.x - cap.x) <= 42 * scale
-            and 8 * scale <= (w.y - cap.y) <= 54 * scale
-        ]
-        if not below or any(re.search(r"[¥￥$€元.]", w.text) for w in below):
+        below = sorted((w for w in words if w not in caption and abs(w.x-x) <= 48*scale
+                        and 8*scale <= w.y-cap.y <= 54*scale), key=lambda w: w.x)
+        if not 1 <= len(below) <= 2 or any(w.score < .50 for w in below):
             continue
-        merged = [w for w in below if _TRADE_MERGED_VAL_RE.fullmatch(w.text)]
-        icons = [w for w in below if _TRADE_ICON_ONLY_RE.fullmatch(w.text)]
-        digits = [w for w in below if _TRADE_DIGITS_ONLY_RE.fullmatch(w.text)]
-        if len(merged) == 1 and not icons:
-            matched_words.extend((cap, merged[0]))
-        elif len(icons) == 1 and len(digits) == 1 and icons[0].x < digits[0].x:
-            matched_words.extend((cap, icons[0], digits[0]))
-    return _rows_matching_words(obs, matched_words)
+        if len(below) == 2 and (not _TRADE_ICON_ONLY_RE.fullmatch(below[0].text)
+                                or below[0].x >= below[1].x or abs(below[0].y-below[1].y) > 8*scale):
+            continue
+        amount = below[-1].text
+        if len(below) == 1 and _TRADE_ICON_ONLY_RE.fullmatch(amount[:1]):
+            amount = amount[1:]
+        if not _REVEAL_AMOUNT.fullmatch(amount):
+            continue
+        roi = (x-round(60*scale), top, round(120*scale), max(w.y for w in below)-top+round(16*scale))
+        if not has_blue_token_pixels(frame, roi, step_x=1, step_y=1)[0]:
+            yield caption, below, x
+
+
+def _red_badge(frame, x, y, scale):
+    """A scaled or glared badge can lose the hollow T. Require a separate red block on the value line."""
+    left, top = max(0, x-round(50*scale)), max(0, y-round(13*scale))
+    patch = frame[top:y+round(14*scale), left:x+round(5*scale)]
+    mask = cv2.inRange(patch, (0, 0, 155), (160, 105, 255))
+    centers = [left+a+w/2 for a, b, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]
+               if 11*scale <= min(w, h) and max(w, h) <= 26*scale and area >= .55*w*h
+               and abs(top+b+h/2-y) <= 4*scale and 5*scale <= x-left-a-w/2 <= 36*scale]
+    return centers[0] if len(centers) == 1 else None
+
+
+def _card_header(obs, x, y, *, milestone=False):
+    h = obs.frame.shape[0]
+    column = [w for w in obs.evidence.words if w.score >= .70 and abs(w.x-x) < .16*h
+              and .18*h < y-w.y < .54*h]
+    return (any(w.text in {"图纸", "进口零件"} for w in column)
+            and (milestone or any(re.fullmatch(r"(特殊|稀有|史诗)卡牌|[xX×]\d+", w.text) for w in column)))
+
+
+def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control | None,
+                        require_card=False, hollow=False, milestone=False) -> tuple:
+    """Match printed conversions only when the icon is also present on the amount line."""
+    from ..currency_guard import red_trade_icon
+
+    if not is_passive or obs.frame is None:
+        return ()
+    h = layout_of_frame(obs.frame).canvas_height
+    scale = h / 720.
+    matched = []
+    for caption, below, x in _printed_pairs(obs, button):
+        if require_card and not _card_header(obs, x, caption[-1].y, milestone=milestone):
+            continue
+        y = round(below[0].y)
+        icon = red_trade_icon(obs.frame, x, y-11, template_scales(h))
+        if icon is None and not hollow:
+            icon = _red_badge(obs.frame, x, y, scale)
+        if icon is None or icon >= below[-1].x:
+            continue
+        if len(below) == 2 and abs(below[0].x-icon) > 12*scale:
+            continue
+        if below[0].text.startswith("£") and icon < below[0].x-below[0].width/2-5*scale:
+            continue
+        matched.extend((*caption, *below))
+    return _rows_matching_words(obs, matched)
 
 
 def receipt_stats(obs, storage, read_line, button):
@@ -331,16 +399,18 @@ def receipt_stats(obs, storage, read_line, button):
     from functools import partial
     from ..mp_event_rewards import _receipt_marks, _trade_strip, trade_with_currencies
 
-    if "交易价格" not in obs.text:
+    if "交易" not in obs.text or "价格" not in obs.text:
         return (), {}, ()
-    captions = [w for w in obs.evidence.words if _TRADE_CAPTION_RE.fullmatch(w.text)]
-    if len(captions) != 1 or "表情符号" in obs.text:
-        return (), {}, passive_trade_pairs(obs, is_passive=True, button=button)
+    captions = list(_captions(obs.evidence.words, layout_of_frame(obs.frame).canvas_height/720.))
+    if not captions:
+        return (), {}, ()
+    if len(captions) > 1 or ("表情符号" in obs.text and "£" not in obs.text):
+        return (), {}, passive_trade_pairs(obs, is_passive=True, button=button, require_card="£" in obs.text)
     # A second active action makes passive wallet attribution uncertain.
     lower = obs.frame[obs.frame.shape[0]//2:]
     if cv2.erode(cv2.inRange(lower, (0, 190, 135), (110, 255, 255)), np.ones((17, 58), np.uint8)).any():
         return (), {}, ()
-    caption = captions[0]
+    caption = captions[0][-1]
     if "蓝币" in obs.text and ("金币" in obs.text or re.search(r"\d,\d{3}", obs.text)):
         if (not storage or not obs.has("恭喜", "你获得了这些奖励") or not _receipt_marks(obs.frame, storage)):
             return (), {}, ()
@@ -351,6 +421,55 @@ def receipt_stats(obs, storage, read_line, button):
         _, _, trade = bundle.trade
         coins, tokens = bundle.currencies.coins, bundle.currencies.tokens
         return (trade, coins, tokens), dict(passive_coins=coins, passive_blue=sum(tokens)), _rows_matching_words(obs, (caption,))
-    if _trade_strip(obs.frame, obs.evidence, caption, min_x=48):
+    if "蓝币" not in obs.text:
+        pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, hollow=True)
+        if pairs:
+            return (), {}, pairs
+    # Legacy unprefixed strips can lack a pink background. Never use this
+    # caption-only proof for a currency glyph or a fragmented caption.
+    if (len(captions[0]) == 1 and "£" not in obs.text
+            and not has_blue_token_pixels(obs.frame, (caption.x-60, caption.y-14, 120, 68), step_x=1, step_y=1)[0]
+            and _trade_strip(obs.frame, obs.evidence, caption, min_x=48)):
         return (), {}, _rows_matching_words(obs, (caption,))
     return (), {}, ()
+
+
+def verified_trade_receipt(obs, layout, root):
+    """Resolve page ownership only. Mixed-currency accounting still needs its own line reader."""
+    from ..popup_vision import modal_close_evidence, white_crosses
+    from ..screen_evidence import merged
+    from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+    from ..vision import load_template
+    from .common_pages import _RECEIPT, _continue, _storage, _token_titles, receipt
+    from .menu_evidence import _two_buttons
+    from .weekend_pages import _weekend_milestone_card
+
+    if (not obs.has("交易", "价格") or modal_close_evidence(obs.frame).candidate
+            or _two_buttons(obs.frame, layout)):
+        return False
+    # Include undimmed and edge crosses as vetoes, never as tap targets.
+    left, bottom = round(.65*layout.canvas_width), round(.4*layout.canvas_height)
+    if (any(white_crosses(obs.frame[:bottom, left:]))
+            or any(w.text.upper() in {"X", "×", "✕"} and w.x >= left and w.y < bottom
+                   for w in obs.evidence.words)):
+        return False
+    milestone = not _RECEIPT.search(obs.text)
+    candidate = obs
+    if not milestone and root and not _continue(obs):
+        art = load_template(_storage(root).image_root, "daily_loot/prize_next.png", None)
+        candidate = recover_receipt_continue(obs, None, exit_art=art)
+    page = _weekend_milestone_card(obs) if milestone else receipt(candidate)
+    button = page and page.controls.get("继续")
+    if not button or (milestone and not single_receipt_continue(obs, button)):
+        return False
+    titles = _token_titles(obs)
+    if milestone or titles:
+        pairs = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, milestone=milestone)
+    else:
+        pairs = page.explained
+    if not pairs:
+        return False
+    explained = (*pairs, *titles)
+    rest = [row for row in obs.rows if not any(row is item for item in explained)]
+    cues = merged(rest) + "|" + spend_text(rest, frame=obs.frame)
+    return not (SPEND.search(cues) or PRICE_OR_CONFIRMATION.search(cues) or store_grid(rest, frame=obs.frame))
