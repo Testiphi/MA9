@@ -133,6 +133,12 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
         return None
     words = Evidence.for_frame(rows, frame)
     prompts = ("点击任意位置跳过", "点击任意位置继续", "点按任意位置继续")
+    if "获得了以下卡牌" in words.all_text:
+        from .engine.evidence import Observation
+        from .engine.receipt_trade import card_pack_continue
+
+        point = card_pack_continue(Observation(0, 0., frame, tuple(rows)))
+        return Control(obs.node_id, "continue", point, layout, "卡牌包") if point else None
     if any(prompt in words.all_text for prompt in prompts):
         if SPEND.search(spend_text(rows, frame=frame)):
             return None

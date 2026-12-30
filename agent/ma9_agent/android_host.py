@@ -33,8 +33,8 @@ from .account_conflict import (
 )
 from .device_port import AndroidContextBridge, CallableDevicePort, StoragePaths, page_observation
 from .settlement_watch import stop_detail, stop_label
-from .free_rewards import FreeRewardsSession, finish_reward_handoff
-from .nav_index import NavExplorer, identify_screen
+from .free_rewards import FreeRewardsSession
+from .nav_index import NavExplorer, identify_screen, read_fresh
 from .treasure_hunt import SAFE_TREASURE_STATUSES, TreasureHuntSession, treasure_stop_reason
 from .viewport import template_scales
 from .webhook_notifier import (
@@ -1452,16 +1452,10 @@ class AndroidHostSession:
             max_total_edges=45,
         )
         session = FreeRewardsSession(explorer, mode=mode, targets=targets)
-        rep = session.run()
-        rep_status = str(getattr(rep, "status", "completed") or "completed")
-        if not self.port.stopping() and rep_status == "completed":
-            cur_obs = finish_reward_handoff(explorer, explorer.observe(reuse_if_unchanged=True)[2])
-            if cur_obs.node_id == "reward.reveal":
-                rep_status = rep.status = "nav_stalled"
-            elif not cur_obs.is_home:
-                explorer.navigate_to("home.*", max_hops=4)
+        rep = session.run_verified(max_hops=4)
+        rep_status = rep.status
         if mode == "inspect":
-            summary = f"只读巡检完成，未执行领取{hold_note}"
+            summary = f"只读巡检完成，未执行领取{hold_note}" if rep_status == "completed" else "未确认返回主页，已停止巡检"
         else:
             parts = [f"商店 {len(rep.shop_free_claimed)}", f"目标 {len(rep.daily_goals_claimed)}"]
             if "club" in targets:
@@ -1655,6 +1649,10 @@ def run_chaquopy_task(
     frame_decoder = RgbaFrameDecoder()
 
     def _capture() -> np.ndarray:
+        # A gateway capture has its own epoch, tracker and purse reset.
+        return _capture_once() if page_observation.get() else read_fresh(_capture_once, time.sleep, bridge_obj.isStopping)
+
+    def _capture_once():
         get_meta = getattr(bridge_obj, "capturePageFrameMeta", bridge_obj.captureFrameMeta) if page_observation.get() else bridge_obj.captureFrameMeta
         try:
             meta = get_meta()
@@ -1672,9 +1670,13 @@ def run_chaquopy_task(
         return bind_capture(frame, layout=layout, overlay=exclusion)
 
     def _read_ocr(image, roi, **options):
-        if engine is None:
-            return _bridge_ocr(bridge_obj, image, roi, **options)
-        return engine(image, roi, exclude=capture_overlay(image), **options)
+        def read():
+            if engine is None:
+                return _bridge_ocr(bridge_obj, image, roi, **options)
+            return engine(image, roi, exclude=capture_overlay(image), **options)
+        if task_id not in PHASE1_TASK_IDS or tuple(roi) != (0, 0, image.shape[1], image.shape[0]):
+            return read()
+        return read_fresh(read, time.sleep, bridge_obj.isStopping, image=image, capture=session.port.capture)
 
     touch_down_fn = (
         (lambda x, y, c: bool(bridge_obj.touchDown(int(x), int(y), int(c))))

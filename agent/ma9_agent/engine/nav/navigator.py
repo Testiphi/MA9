@@ -177,6 +177,9 @@ def make_navigate_state(
         first = route[0]
         if (node_id in PORTALS.values() or first.control == "对决"
                 or first.effect is Effect.BACK and node_id.startswith(("daily.", "loot."))):
+            if (node_id == "shop.packs" and (first.effect is not Effect.BACK or first.control not in {"主页", "返回"}
+                    or now.obs.reused_from is not None)):
+                return Wait("portal_unverified")
             if (not now.complete or now.obs.ocr_reused or now.read.provisional or now.risk.level != Risk.CLEAR
                     or navigation_risk(now, controls[first.control]).level != Risk.CLEAR):
                 return Wait("portal_unverified")
@@ -214,7 +217,7 @@ def reset_portal(host, *, duel=False):
         return False
     seen = gateway.look(force_ocr=True, force_full=True)
     # A verified shelf can lack a usable exit during a transition. Never act on that frame.
-    if (duel and seen.page == "purchase" and seen.facts.get("reason") == "store_product_grid"
+    if (seen.page == "purchase" and seen.facts.get("reason") == "store_product_grid"
             and not seen.read.controls and seen.obs.once(portal_node) == "shop.packs"):
         seen = gateway.look(force_ocr=True, force_full=True)
         if gateway.ledger.in_flight or seen.page != "shop_packs" or seen.read.provisional:

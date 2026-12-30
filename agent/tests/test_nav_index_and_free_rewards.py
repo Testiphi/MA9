@@ -156,6 +156,44 @@ class NavIndexAndFreeRewardsTests(unittest.TestCase):
         self.assertEqual(explorer.observe.call_count, 4)
         explorer.tap_canvas.assert_not_called()
 
+    def test_shop_badge_does_not_authorize_unmarked_categories(self):
+        from unittest.mock import Mock
+        from ma9_agent.nav_index import ScreenObservation
+
+        for landing in ("特殊赛事", "多人游戏", "狂飙寻宝", "卡牌包"):
+            tabs = [dict(title=t, active=t == landing, yellow_badge=False)
+                    for t in FreeRewardsSession.DEFAULT_SHOP_TABS]
+            obs = ScreenObservation("shop.packs", badges={"shop_free_pack": True},
+                                    discovered=dict(active_tab=landing, shop_tabs=tabs))
+            exp = Mock()
+            exp.observe.return_value = None, [], obs
+            session = FreeRewardsSession(exp, shop_tabs=(landing,))
+            session._claim_visible_shop_free_on_tab = Mock()
+            session.process_shop_free_packs()
+            self.assertEqual(session._claim_visible_shop_free_on_tab.call_count, int(landing == "卡牌包"))
+            exp.tap_canvas.assert_not_called()
+            exp.port.swipe.assert_not_called()
+
+    def test_paused_ocr_discards_pixels_and_retries_only_twice(self):
+        from unittest.mock import Mock
+        from test_nav_geometry import image
+
+        with TemporaryDirectory() as tmp:
+            port = Mock(action_epoch=0)
+            port.stopping.return_value = False
+            port.capture.side_effect = [image() + i for i in range(6)]
+            stale = RuntimeError("java.lang.IllegalStateException: capture_stale")
+            port.ocr.side_effect = [stale, stale, [], stale, stale, stale]
+            exp = NavExplorer(port, Path(tmp), bundle_root=ROOT)
+            frame, rows, _ = exp.observe()
+            self.assertEqual((int(frame[0, 0, 0]), rows), (37, []))
+            self.assertEqual(port.sleep.call_count, 2)
+            with self.assertRaisesRegex(RuntimeError, "新画面"):
+                exp.observe()
+            self.assertEqual(port.capture.call_count, 6)
+            self.assertIsNone(exp._last_obs_cache)
+            port.tap.assert_not_called()
+
     def test_nav_explorer_displays_current_balance_without_a_high_water_mark(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
