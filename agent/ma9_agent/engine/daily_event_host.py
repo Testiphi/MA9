@@ -14,7 +14,7 @@ from .. import daily_event_screen as screen
 from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
 from .canvas_gestures import swipe_canvas
-from .gallery_navigation import GallerySweep, gallery_blocked, gallery_failure
+from .gallery_navigation import CARD_WAIT, GallerySweep, gallery_blocked, gallery_failure
 from .gallery_preview import preview_from_trial
 from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
@@ -282,7 +282,7 @@ class DailyEventHost:
         if ok:
             if self.hunt_session:
                 self.hunt_session.title = ctrl.title
-            self.host.clock.sleep(1.5)
+            self.host.clock.sleep(CARD_WAIT)
         return ok
 
     def _preview_unvisited_tile(self, seen: Any) -> bool:
@@ -308,6 +308,7 @@ class DailyEventHost:
         if phase := gallery_failure(seen, self._sweep):
             self.last_error_facts = dict(phase=phase)
             return False
+        self._sweep.observe(self.host, seen, self)
         if self.condition_rotation:
             return self.condition_rotation.seek(self, seen)
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
@@ -392,9 +393,7 @@ class DailyEventHost:
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
         return picked
 
-    def _bind_loading_strategy(
-        self, entered: Callable[[], None], *, grade: str | None = None
-    ) -> tuple[Any, str]:
+    def _bind_loading_strategy(self, entered: Callable[[], None], *, grade: str | None = None) -> tuple[Any, str]:
         pair = read_loading_track(self.host, self._recognizer, entered, grade=grade, ev_dir=self._ev_dir)
         if pair is None or self.catalog is None:
             return None, "unreadable"
