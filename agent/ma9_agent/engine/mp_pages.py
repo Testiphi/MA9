@@ -418,16 +418,16 @@ def _detail_button(obs, images, read_line, read_part, original):
         return p and l <= p[0] < r and t <= p[1] < b
     def label(rows):
         return "".join(compact(w["text"]) for w in sorted(filter(inside, rows), key=lambda w: w["box"][0]))
-
+    old = label(obs.rows)
     start, price, rows, zero = _start(obs, images, read_line)
     # Match the interior checked by read_mp_detail_status, excluding the angled button edges.
     left, top, width, height = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, **RIGHT_BOTTOM)
     roi = x, y, w, h = left + 20, top + 7, width - 50, height - 19
     blue, green, red = original.frame[y:y+h, x:x+w, :3].transpose(2, 0, 1)
     white = not zero and blue.size and ((green >= 235) & (red >= 215) & (blue >= 175)).mean() >= .15
-    retry = not start or (white and not price)
+    retry = not start or (white and not price) or any(ch in old for ch in "!！")
     more = _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom") if retry else []
-    old, fresh = label(obs.rows), label(more)
+    fresh = label(more)
     blocked = None, price, obs.rows, False, False, "currency_guard:price_on_play_button"
     if more and assess_risk(more, obs.frame).level is not Risk.CLEAR:
         return blocked

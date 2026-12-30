@@ -147,9 +147,12 @@ def test_queue_handoff_rechecks_live_risk(tmp_path, status, label):
 
 
 def test_onnx_m124_pack_shelf_allows_exit_and_handoff(tmp_path):
-    path = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1/m124_stall1.png"
+    capture = "codex_pipeline/runs/v036_wave1/m124_stall1.png"
+    path = next((p for p in (ROOT / "debug" / capture, ROOT.parent.parent / capture) if p.is_file()), None)
+    if path is None: pytest.skip("missing m124_stall1.png")  # codex_gate rejects skipped replays
     frame = capture_canvas(cv2.imread(str(path)))[0]
-    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT.parents[2]/"assets/resource/model/ocr"))
+    models = (r / "assets/resource/model/ocr" for r in (ROOT, ROOT.parent.parent.parent))
+    ocr = AndroidReplayOcr(os.getenv("MA9_OCR_MODELS") or next(p for p in models if (p / "det.onnx").is_file()))
     rows = tuple(ocr(frame))
     obs = Observation(1, 0., frame, rows)
     current = nav_index.identify_screen(frame, rows, root=ROOT)

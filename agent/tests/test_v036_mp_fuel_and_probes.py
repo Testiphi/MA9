@@ -319,14 +319,16 @@ def test_exclamation_cannot_turn_an_unverified_ticket_into_free_play():
     _assert_no_start(mp_pages.detail(obs, root=ROOT, read_part=read), pulse=False)
 
 
-_CAPTURES = ROOT.parents[1] / "codex_pipeline/runs/v036_wave1"
+_WAVE = Path("codex_pipeline/runs/v036_wave1")
+_CAPTURES = ROOT / "debug" / _WAVE if (ROOT / "debug" / _WAVE).is_dir() else ROOT.parent.parent / _WAVE
 
 
 def _cups_replay(name):
     from tools.replay_android_ocr import AndroidReplayOcr
     from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 
-    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS") or ROOT / "assets/resource/model/ocr"))
+    models = (r / "assets/resource/model/ocr" for r in (ROOT, ROOT.parent.parent.parent))
+    ocr = AndroidReplayOcr(os.getenv("MA9_OCR_MODELS") or next(p for p in models if (p / "det.onnx").is_file()))
     frame, _ = capture_canvas(cv2.imdecode(np.fromfile(_CAPTURES / name, np.uint8), cv2.IMREAD_COLOR))
     catalog = DEFAULT_REGISTRY.catalog_for(root=ROOT, read_part=ocr,
         read_line=lambda f, roi, **kw: ocr(f, roi, only_rec=True, **kw))
