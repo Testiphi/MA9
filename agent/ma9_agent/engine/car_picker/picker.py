@@ -105,22 +105,29 @@ class CarPicker:
             log("picker_step", action=action, **picker_diagnostics(reason, self.counts),
                     visible=len(visible), swept=summary.swept_to_end)
 
-    def _landing_frame(self, before, *, discovery):
-        if not isinstance(self.policy, LootCarPolicy):
-            return self.gateway.look(force_ocr=True), False
-        if (not discovery and before is self.scroller.last_settled and before.complete
+    def _landing_frame(self, before, *, discovery, same_column=False):
+        quick = (same_column and isinstance(self.policy, LootCarPolicy) and before.page == "loot_garage"
+                 and before.spec and not before.spec.modal and not before.spec.hazard
+                 and before.raw.level == before.risk.level == Risk.CLEAR)
+        if not quick:
+            self.clock.sleep(.18)
+        if (isinstance(self.policy, LootCarPolicy) and before.complete
+                and (quick or (not same_column and not discovery and before is self.scroller.last_settled))
                 and not before.obs.ocr_reused and before.obs.reused_from is None and not before.read.provisional):
             import numpy as np
             shot = self.gateway.observer.glance()
-            if (np.array_equal(shot.frame, before.obs.frame)
+            if ((not quick or (shot.complete and shot.seq > before.obs.seq and not shot.apart(before.obs)))
+                    and np.array_equal(shot.frame, before.obs.frame)
                     and carousel_distance(shot.frame, before.obs.frame) < 2.8):
                 return before, True
+        if quick:
+            self.clock.sleep(.18)
         return self.gateway.look(force_ocr=True), False
 
-    def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate, *, discovery=False) -> bool:
+    def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate, *,
+                                discovery=False, same_column=False) -> bool:
         """A discovery frame alone can never authorize a tap, even if its pixels are unchanged."""
-        self.clock.sleep(0.18)
-        fresh, reused = self._landing_frame(before, discovery=discovery)
+        fresh, reused = self._landing_frame(before, discovery=discovery, same_column=same_column)
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
                 or not fresh.complete or fresh.obs.ocr_reused or fresh.obs.reused_from is not None or fresh.read.provisional
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0
@@ -175,7 +182,7 @@ class CarPicker:
         td_switched = False
         last_diag: dict[str, Any] = {}
         for attempt in range(22):
-            self.clock.sleep(0.30 if attempt else 0.55)
+            self.clock.sleep(.18 if attempt else .28)
             full = attempt >= 3 or getattr(self.policy, "full_detail_read", False)
             seen = self.gateway.look(force_ocr=True, force_full=True) if full else self.gateway.look()
             if self.fuel_popup is not None:
@@ -397,7 +404,8 @@ class CarPicker:
                         match, zone, snap = self._probe_bookmark_view(
                             seen, bm, landed_swipes, allow_adjacent_viewport=True,
                         )
-        if match is None or not self._reconfirm_and_tap_card(seen, match, discovery=True):
+        same = zone == "same_col"
+        if match is None or not self._reconfirm_and_tap_card(seen, match, discovery=not same, same_column=same):
             self.column_memory.invalidate(self.event_key)
             self._log(run, "memory_miss", "car_not_ready", snap.candidates_seen, snap)
             return None

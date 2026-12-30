@@ -435,8 +435,23 @@ def _loot_approach() -> State:
         exits=F({"hub", "gallery_seek", "choose", "entry_wait", "approach"}),
         extra_effects=SETTLE_EFFECTS, budget=_APPROACH_BUDGET,
     )
-    return replace(state, on=dict(state.on, menu=at_loot_approach_menu(state.on["menu"])),
-                   next_probes={"loot_hub": _AFTER_HUB})
+    def guarded(handler):
+        def handle(run, now):
+            if run.streak >= state.frames:
+                return handler(run, now)
+            if (now.page == "loot_hub" and not run.launched and not run.permit and now.complete
+                    and not now.obs.ocr_reused and now.obs.reused_from is None and not now.read.provisional
+                    and now.spec and not now.spec.modal and not now.spec.hazard
+                    and now.raw.level == now.risk.level == Risk.CLEAR and not now.facts.get("reward_tabs")
+                    and not now.facts.get("cost_unconfirmed") and not conflicting_cost(now.facts)
+                    and now.facts.get("ticket_cost") == TICKETS_PER_RACE and "选车" in now.read.controls):
+                return Go("hub")
+            return Wait("confirm_loot_approach")
+        return handle
+
+    handlers = dict(state.on, menu=at_loot_approach_menu(state.on["menu"]))
+    return replace(state, on={key: guarded(fn) for key, fn in handlers.items()}, frames=1,
+                   single_frame_transition=True, probe_pages=("loot_hub",), next_probes={"loot_hub": _AFTER_HUB})
 
 
 LOOT_STATES = {

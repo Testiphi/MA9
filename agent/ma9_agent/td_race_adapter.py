@@ -521,14 +521,9 @@ def run_td_strategy_race(
                              or not smart_drive_fallback or not verify_settlement or on_hud_gap is None):
         raise ValueError("mid-race entry requires unscripted smart driving and settlement checks")
     controller = StrategyV2Controller(
-        strategy_doc,
-        wait_for_icons=wait_for_icons,
-        enable_aerial_guard=enable_aerial_guard,
-        late_drift_guard=late_drift_guard,
-        low_fill_drift_guard=low_fill_drift_guard,
-        drift_deadline_guard=drift_deadline_guard,
-        smart_drive_fallback=smart_drive_fallback,
-    )
+        strategy_doc, wait_for_icons=wait_for_icons, enable_aerial_guard=enable_aerial_guard,
+        late_drift_guard=late_drift_guard, low_fill_drift_guard=low_fill_drift_guard,
+        drift_deadline_guard=drift_deadline_guard, smart_drive_fallback=smart_drive_fallback)
     retry_requested = route_retry_enabled(context, enable_route_retry)
     retry = RetryGuard.for_controller(controller, manual_replay) if retry_requested else None
     check_age = reject_stale_hud and strategy_doc is not None and manual_replay is None
@@ -566,13 +561,13 @@ def run_td_strategy_race(
 
     t0 = monotonic()
     race_start_t: float | None = None
-    race_started = False
-    consecutive_pixel_hud = 0
+    race_started, consecutive_pixel_hud = False, 0
     last_hud_seen_t = t0
     last_progress_advance_t: float | None = None
     takeover_detail = None
-    last_progress_seen = -1
-    last_split_p = -10
+    last_progress_seen, last_split_p = -1, -10
+    heartbeat = getattr(context, "on_race_action", None) or getattr(context, "race_recorder_action", None)
+    reported_p, last_beat = -1, -float("inf")
     progress_splits: list[list[Any]] = []
     control_events: list[list[Any]] = []
     last_screen_probe_t = -10.0
@@ -586,8 +581,7 @@ def run_td_strategy_race(
     peak_streak = recoveries = 0
     max_gap = 0.
     receipt = None
-    result_pending = False
-    server_hold = False
+    result_pending = server_hold = False
 
     def phase(name):
         if not phases or phases[-1][1] != name:
@@ -599,6 +593,9 @@ def run_td_strategy_race(
     stop_reason = "max_duration_exceeded"
 
     def _rec_event(t_ms: int, p: int, op: str, nitro_pct: int, src: str, tag: str) -> None:
+        nonlocal reported_p
+        if op in _RECORDER_OP_MAP and callable(getattr(context, "race_recorder_action", None)):
+            reported_p = max(reported_p, p)
         if len(control_events) < 160:
             control_events.append([t_ms, p, op, nitro_pct, src, tag[:24]])
         _emit_recorder_event(context, op, p)
@@ -653,11 +650,7 @@ def run_td_strategy_race(
                 stop_status, stop_reason = "start_timeout", "race_hud_not_detected"
                 break
 
-            need_screen_probe = (
-                not race_started
-                or not has_live_hud
-                or (elapsed - last_screen_probe_t) >= interrupt_check_interval_s
-            )
+            need_screen_probe = not race_started or not has_live_hud or elapsed-last_screen_probe_t >= interrupt_check_interval_s
             # Before the first HUD, throttle only template RPCs. Read HUD every tick.
             if (not race_started and not has_live_hud and not pixel_hud_alive
                     and screen_classifier is default_race_screen_classifier
@@ -721,12 +714,8 @@ def run_td_strategy_race(
                 nitro_pct = max(0, min(100, int(round(float(getattr(snap, "nitro_fill", 0.0)) * 100.0))))
                 stage_code = _NITRO_STAGE_CODES.get(str(getattr(snap, "nitro_stage", "empty")), "E")
                 cur_p = int(reading.accepted_progress)
-                if (
-                    reading.progress_accepted_now
-                    and len(progress_splits) < 60
-                    and (cur_p >= last_split_p + 2 or cur_p >= 98)
-                    and cur_p > last_split_p
-                ):
+                if (reading.progress_accepted_now and len(progress_splits) < 60
+                        and (cur_p >= last_split_p + 2 or cur_p >= 98) and cur_p > last_split_p):
                     progress_splits.append([race_t_ms, cur_p, nitro_pct, stage_code])
                     last_split_p = cur_p
 
@@ -840,6 +829,13 @@ def run_td_strategy_race(
                     _rec_event(race_t_ms, cur_p, "RR", nitro_pct, src_code, tag)
                 elif cmd.route_cmd == "tap" and cmd.route_target is not None:
                     _rec_event(race_t_ms, cur_p, "RT", nitro_pct, src_code, tag)
+                if (callable(heartbeat) and reading.progress_accepted_now and reported_p < cur_p == last_progress_seen
+                        and (at := monotonic()) - last_beat >= .25):
+                    reported_p, last_beat = cur_p, at
+                    try:
+                        heartbeat(min(cur_p, 100), "", 0)
+                    except Exception:
+                        heartbeat = None  # Optional telemetry must not interrupt driving.
             elif screen is not ScreenState.UNKNOWN:
                 # Advertisement, result, reward, rank change, or error popup ->
                 # emit controller interrupt (releases drift) and hand back to Pipeline.
@@ -877,7 +873,8 @@ def run_td_strategy_race(
                             break
                         sleep(.15)
                         continue
-                    if (result_pending or gap >= .4) and now - last_gap_probe >= (.25 if result_pending else 1.1):
+                    finish = last_progress_seen >= 98 and not pixel_hud_alive and not has_live_progress
+                    if (result_pending or gap >= (.25 if finish else .4)) and now-last_gap_probe >= (.25 if result_pending or finish else 1.1):
                         last_gap_probe = now
                         outcome = on_hud_gap(frame)
                         if stopping(context):
@@ -943,14 +940,9 @@ def run_td_strategy_race(
             training_tape.settings["replay_events"]=manual_replay.log
     event_log("RCR", 1, "race_exit", status=stop_status, ticks=ticks)
     return TDRaceRunSummary(
-        status=stop_status,
-        stop_reason=stop_reason,
-        last_screen=last_screen.value,
-        ticks=ticks,
+        status=stop_status, stop_reason=stop_reason, last_screen=last_screen.value, ticks=ticks,
         accepted_progress=stats["accepted_progress"],
-        strategy_track=track_label,
-        strategy_status=strategy_status,
-        strategy_sha256_12=strategy_fp,
+        strategy_track=track_label, strategy_status=strategy_status, strategy_sha256_12=strategy_fp,
         planned_actions=planned_actions,
         fired_actions=stats["fired_actions"],
         missed_actions=stats["missed_actions"],
