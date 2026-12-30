@@ -425,12 +425,12 @@ def _detail_button(obs, images, read_line, read_part, original):
     roi = x, y, w, h = left + 20, top + 7, width - 50, height - 19
     blue, green, red = original.frame[y:y+h, x:x+w, :3].transpose(2, 0, 1)
     white = not zero and blue.size and ((green >= 235) & (red >= 215) & (blue >= 175)).mean() >= .15
-    noisy = any(ch in old for ch in "!！😂😄")
-    retry = not start or (white and not price) or noisy
+    retry = (noisy := any(ch in old for ch in "!！😂😄")) or not start or (white and not price)
     more = _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom") if retry else []
     fresh = label(more)
     blocked = None, price, obs.rows, False, False, "currency_guard:price_on_play_button"
-    if (has_blue_token_pixels(original.frame, roi, step_x=1, step_y=1, min_hits=1)[0]
+    step, hits = (2, 5) if start and not price and old in ("开始", "开始比赛", "PLAY") else (1, 1)
+    if (has_blue_token_pixels(original.frame, roi, step_x=step, step_y=step, min_hits=hits)[0]
             or more and assess_risk(more, obs.frame).level is not Risk.CLEAR):
         return blocked
     for text in (old.upper(), fresh.upper()):

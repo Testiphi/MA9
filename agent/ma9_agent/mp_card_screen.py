@@ -12,7 +12,8 @@ import numpy as np
 from .mp_classic_screen import (
     MP_BLUEPRINT_CLOSE_ROI_720P, MP_OWNED_TOGGLE_ROI_720P, _parse_comma_int, selected_league,
 )
-from .vehicle_screen import card_patch, card_region, card_roi, car_row_tops, visible_card_boxes
+from .vehicle_screen import card_patch, card_region, card_roi, car_row_tops, fuel_fraction, visible_card_boxes
+from .screen_evidence import Evidence
 from .viewport import to_height_720p, try_to_height_720p
 
 
@@ -278,6 +279,19 @@ def recheck_gold_card_rating(frame, card, catalog, read_line):
     return replace(card, rating=values[0])
 
 
+def _fuel_status(evidence, box, lime_px):
+    fractions = {fuel_fraction(word.text) for word in evidence.region(card_region(box, 6, 177, 97, 224), 0)
+                 if re.search(r"\d", word.text)}
+    if len(fractions) > 1:
+        return "UNKNOWN"
+    if fractions and None not in fractions:
+        return "HAS_OIL" if fractions.pop()[0] else "NO_OIL"
+    scale = (box[3] / 227) ** 2
+    if lime_px >= 350 * scale:
+        return "HAS_OIL"
+    return "NO_OIL" if lime_px <= 120 * scale else "UNKNOWN"
+
+
 def scan_mp_viewport(
     frame: np.ndarray,
     *,
@@ -296,6 +310,7 @@ def scan_mp_viewport(
     dividers = find_league_dividers(f, bgr=True)
     raw_boxes = _detect_visible_card_boxes(f)
     ocr_list = list(ocr_words or ())
+    evidence = Evidence.for_frame(ocr_list, f)
 
     cards: list[MPCardVisual] = []
     for x, y, w, h, full in raw_boxes:
@@ -304,12 +319,7 @@ def scan_mp_viewport(
         pill = card_patch(f, box, 10, 185, 75, 30)
         b, g, r = pill[:, :, 0], pill[:, :, 1], pill[:, :, 2]
         lime_px = int(np.sum((g >= 180) & (r >= 110) & (b <= 90)))
-        if lime_px >= 350 * (h / 227) ** 2:
-            fuel_status = "HAS_OIL"
-        elif lime_px <= 120 * (h / 227) ** 2:
-            fuel_status = "NO_OIL"
-        else:
-            fuel_status = "UNKNOWN"
+        fuel_status = _fuel_status(evidence, box, lime_px)
 
         top_strip = card_patch(f, box, 150, 8, 100, 8)
         gold_max = bool(

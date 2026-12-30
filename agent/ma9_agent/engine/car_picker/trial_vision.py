@@ -20,7 +20,6 @@ from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import risk_words
 from ...td_hud_ultrawide import ultrawide_shield_centers
 from ...vehicle_screen import (
-    car_row_tops,
     card_region,
     card_roi,
     current_score,
@@ -32,9 +31,8 @@ from ...vehicle_screen import (
 )
 from ...viewport import layout_of_frame, to_height_720p
 from .card_reader import (
-    _BLOCKED,
     CardReader,
-    _card_warning_ribbon,
+    _locked,
     _read_card_fuel,
     _read_card_score,
     is_regulated_ribbon,
@@ -141,47 +139,11 @@ def is_trial_garage_frame(frame: np.ndarray, ev: Evidence) -> tuple[bool, str | 
     return (True, bar.active_tier) if bar.present else (False, None)
 
 
-def _scan_720p_row(frame: np.ndarray, ref_top: int) -> list[tuple[int, int, int, int]]:
-    fh, fw = frame.shape[:2]
-    for dy in (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6):
-        top = ref_top + dy
-        if top < 7 or top + 232 >= fh:
-            continue
-        delta = np.subtract(frame[top], frame[top - 7], dtype=np.int16)
-        mask = (np.linalg.norm(delta, axis=1) > 70).astype(np.uint8)
-        mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
-        edges = np.diff(np.r_[0, mask, 0].astype(np.int8))
-        found: list[tuple[int, int, int, int]] = []
-        for l, r in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
-            l, r = int(l), int(r)
-            w = r - l
-            if l < 2 or not (444 <= w <= 462) or r > fw - 2:
-                continue
-            if any(abs(l - b[0]) < 12 for b in found):
-                continue
-            edge = np.subtract(frame[top + 225, l + 60:r - 60], frame[top + 232, l + 60:r - 60], dtype=np.int16)
-            if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
-                found.append((l, top, w, 227))
-        if found:
-            return sorted(found)
-    return []
-
-
 def detect_trial_cards(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """Detect all complete Trial car cards across 16:9 (+-6px tolerance), tall 16:10, and ultrawide 20:9."""
+    """Share the measured garage grid and return complete cards in column order."""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return []
-    canvas, layout = to_height_720p(frame)
-    if canvas.shape[0] > 730 or layout.is_ultrawide:
-        return detect_cards(canvas)
-    boxes = detect_cards(canvas)
-    row_tops = car_row_tops(layout)
-    out = list(boxes)
-    for ref_top in row_tops:
-        if any(abs(b[1] - ref_top) <= 8 for b in out):
-            continue
-        out.extend(_scan_720p_row(canvas, ref_top))
-    return sorted(out, key=lambda b: (b[0] // 40, b[1]))
+    return sorted(detect_cards(frame), key=lambda b: (b[0] // 40, b[1]))
 
 
 def _count_vertical_dots(frame: np.ndarray, cx: int, y0: int, y1: int) -> int:
@@ -523,7 +485,8 @@ class TrialCardReader(CardReader):
         max_score, max_stars = cat_entry.get("maximum"), cat_entry.get("max_stars")
         labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
         regulated = is_regulated_ribbon(frame, box, labels)
-        if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
+        fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
+        if _locked(ev, frame, box, labels, fuel_pair):
             return CarCandidate(
                 vid, title, None, max_score, 0, None, None, max_stars, tap_pt, box,
                 playable=False, uncertain=False, reason="locked_or_upgrade", slot=slot,
@@ -535,7 +498,6 @@ class TrialCardReader(CardReader):
                 playable=False, uncertain=True, reason="league_unverified", slot=slot,
                 tier=tier, regulated=regulated,
             )
-        fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
         score, score_bad = _read_trial_score(ev, box, max_score, read_num, regulated)
         fuel_cur, fuel_cap = fuel_pair if not fuel_bad and fuel_pair is not None else (None, None)
         if fuel_cur is None or score_bad or score is None:

@@ -1,16 +1,12 @@
-"""Reusable ``CarPicker`` executor for ``Chart`` selection states.
-
-Iron rule: ``CarPicker`` NEVER dispatches a race start and NEVER taps a Start
-button. It only selects an eligible card on a garage page, verifies landing on
-``detail``, switches TouchDrive ON if OFF, and returns the ``Car`` fingerprint
-so the ``Chart``'s ``launch`` state can dispatch ``发车`` through ``Engine._start``.
-"""
+"""Verify garage selections and detail landings. Only the chart can start a race."""
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any, Callable
 import re
 
+from ma9_agent.engine import menu_evidence
+from ...screen_risk import risk_words
 from ..chart import Run
 from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
@@ -19,7 +15,8 @@ from ..recovery import Fault, FaultError
 from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
 from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys
-from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance, main_card_point, owned_view
+from .scroll_driver import (GarageScrollDriver, ViewportMemory, card_contact_blocked, carousel_distance,
+                            favorite_control, favorite_heart, main_card_point, owned_view, stationary_garage)
 from .slot_ranges import SlotIndexTracker
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary, SwipeOpenedDetail
 
@@ -28,7 +25,7 @@ _REASONS = frozenset("""
     garage_cards_unreadable no_car_with_fuel uncertain_cards_seen scan_not_at_end max_swipes_exceeded
     selected_ready fuel_skip_budget fuel_return_unconfirmed detail_back_failed garage_unexpected_page
     swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
-    touchdrive_switch_failed
+    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey
 """.split())
 
 
@@ -47,72 +44,12 @@ def picker_diagnostics(reason, counts=None):
     return fields
 
 
-def favorite_control(frame, rows, group, *, expanded=False, after_menu=False):
-    """Return a unique numbered control and its selection evidence, never a guessed slot."""
-    from ...popup_recognition import PopupObservation
-    from ...screen_evidence import Evidence, only
-    from ...screen_risk import risk_words
-    from ...viewport import action_layout, capture_overlay
-    layout = action_layout(frame)
-    if layout is None or (expanded and (risk_words(rows) or PopupObservation(frame, rows).purchase_visual)):
-        return None, False
-    h, cover = layout.canvas_height, capture_overlay(frame)
-    area = (layout.active_left, .108*h, layout.active_right, (.89 if expanded else .27)*h)
-    labels = []
-    for word in Evidence.for_frame(rows, frame).region(area, .78):
-        match = re.fullmatch(r"(?:[♥❤♡]|爱心车组|收藏)?[#＃]([1-7])(已选|✓)?", word.text)
-        if match:
-            labels.append((int(match[1]), word.point, bool(match[2])))
-    choice = only(item for item in labels if item[0] == group)
-    if not choice:
-        return None, False
-    _, (x, y), marked = choice
-    r = round(.032*h)
-    if cover and cover[0] < x+r and cover[2] > x-r and cover[1] < y+r and cover[3] > y-r:
-        return None, False
-    b, g, red = frame[y-r:y+r, x-r:x+r, :3].transpose(2, 0, 1)
-    pink = (red > 175) & (g < 90) & (b > 45)
-    lime = (red > 145) & (g > 205) & (b < 85)
-    highlighted = (pink | lime).mean() > .18
-    return (x, y), marked or highlighted or (after_menu and len(labels) == 1)
-
-
-def favorite_heart(frame):
-    """Find the white heart tile by its two lobes and taper in the top filter strip."""
-    import cv2
-    from ...viewport import action_layout, capture_overlay
-    from ...screen_evidence import only
-    layout = action_layout(frame)
-    if layout is None:
-        return None
-    h, right, cover = layout.canvas_height, layout.active_right, capture_overlay(frame)
-    left, top = right-round(.55*h), round(.10*h)
-    gray = cv2.cvtColor(frame[top:round(.28*h), left:right], cv2.COLOR_BGR2GRAY)
-    edges, _ = cv2.findContours((gray > 180).astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    points = []
-    for x, y, w, size in map(cv2.boundingRect, edges):
-        if not (.055*h <= size <= .105*h and .9 <= w/size <= 1.1):
-            continue
-        if cover and cover[0] < left+x+w and cover[2] > left+x and cover[1] < top+y+size and cover[3] > top+y:
-            continue
-        mask = cv2.resize(gray[y:y+size, x:x+w], (32, 32)) < 90
-        if (mask[9, 10] and mask[9, 21] and not mask[9, 16] and mask[14, 6:26].mean() > .85
-                and mask[22, 14:18].all() and 4 <= mask[22].sum() <= 11 and mask[26].sum() <= 4):
-            points.append((left+x+w//2, top+y+size//2))
-    return only(points)
-
-
 class CarPicker:
     """Generic 4-layer car picker composing ``CardReader`` + ``GarageScrollDriver`` + ``CarSelectionPolicy``."""
 
     def __init__(
-        self,
-        gateway: Gateway,
-        clock: Any,
-        reader: CardReader,
-        scroller: GarageScrollDriver,
-        policy: CarSelectionPolicy,
-        *,
+        self, gateway: Gateway, clock: Any, reader: CardReader, scroller: GarageScrollDriver,
+        policy: CarSelectionPolicy, *,
         tap_fn: Callable[[int, int], bool],
         reread_roi: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         read_line: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
@@ -130,13 +67,15 @@ class CarPicker:
         self.reread_roi, self.read_line = reread_roi, read_line
         self.switch_td_on, self.fuel_popup = switch_td_on, fuel_popup
         self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
-        self.max_swipes = max_swipes
-        self.on_page = on_page
-        self.column_memory = column_memory
-        self.event_key = event_key
+        self.max_swipes, self.on_page = max_swipes, on_page
+        self.column_memory, self.event_key = column_memory, event_key
         self.counts = {}
         self.journal = journal
         self.at_bound = set()
+        self.tap_skipped: set[str] = set()
+        self.blocked_skipped: set[str] = set()
+        self.dry: set[str] = set()
+        self.detail_pages = frozenset({"detail"})
 
     def _update_moves(self):
         moves = getattr(self.scroller, "moves", None)
@@ -178,6 +117,7 @@ class CarPicker:
         """A discovery frame alone can never authorize a tap, even if its pixels are unchanged."""
         fresh, reused = self._landing_frame(before, discovery=discovery, same_column=same_column)
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
+                or max(fresh.risk.level, fresh.raw.level) >= Risk.OFFER
                 or fresh.facts.get("price") or (same_column and fresh.risk.level != Risk.CLEAR)
                 or not fresh.complete or fresh.obs.ocr_reused or fresh.obs.reused_from is not None or fresh.read.provisional
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0
@@ -195,7 +135,7 @@ class CarPicker:
             rechecked = self.reader.read_visible(fresh.obs.frame, fresh.obs.rows, reread_roi=self.reread_roi,
                                                  read_line=self.read_line, **scope)
         if self.column_memory:
-            self.column_memory.observe(self.event_key, rechecked)
+            self.column_memory.observe(self.event_key, self._exclude(rechecked))
         target_keys = candidate_keys(candidate)
         matches = getattr(self.policy, "matches_recheck", None)
         same = next((c for c in rechecked if not c.uncertain and c.playable
@@ -210,7 +150,16 @@ class CarPicker:
         previous = main_card_point(before.obs.frame, candidate, grid=grid)
         if not point or not previous or max(abs(a-b) for a, b in zip(previous, point)) > 14:
             return False
-        if button_risk(fresh.obs, point, size=(90, 56), artwork=True):
+        card_tap_fn = getattr(menu_evidence, "vehicle_card_tap_risk", None)
+        garage = fresh.page in {"garage", "loot_garage", "daily_event_garage"}
+        if button_risk is not menu_evidence.button_risk or not card_tap_fn and not garage:
+            unsafe = button_risk(fresh.obs, point, size=(90, 56), artwork=True)
+        elif card_tap_fn:
+            unsafe = card_tap_fn(fresh, same, point, size=(90, 56))
+        else:
+            unsafe = (not (same.vehicle_id or same.title) or risk_words(fresh.obs.rows)
+                      or card_contact_blocked(fresh, same, point))
+        if unsafe:
             return False
         from ...mp_car_selection import queue_car_thumb
         queue_car_thumb(self.reader, fresh.obs.frame, same)
@@ -228,43 +177,68 @@ class CarPicker:
 
     def _confirm_detail_landing(self, candidate: CarCandidate, summary: ScanSummary) -> PickerResult:
         """Wait for ``detail``, switch TouchDrive ON if OFF, and verify ``Car`` identity."""
-        td_switched = False
+        td_switched = retried = False
+        parked, previous_detail = [], None
         last_diag: dict[str, Any] = {}
         for attempt in range(22):
             self.clock.sleep(.18 if attempt else .28)
             full = attempt >= 3 or getattr(self.policy, "full_detail_read", False)
             seen = self.gateway.look(force_ocr=True, force_full=True) if full else self.gateway.look()
+            if seen.page in self.detail_pages and (navigation_blocked(seen)
+                    or max(seen.risk.level, getattr(seen, "raw", seen.risk).level) >= Risk.OFFER):
+                return PickerResult(PickerStatus.UNSURE, "detail_spend_risk", fault=Fault.SPENDING)
             if self.fuel_popup is not None:
                 action = self.fuel_popup(candidate, seen)
                 if action == "refueled":
-                    continue  # The original detail, identity, oil and TD gates must still pass.
+                    parked, previous_detail = [], None
+                    continue
                 if action == "skip":
                     return PickerResult(PickerStatus.UNSURE, "fuel_temporarily_skipped", candidate, summary=summary)
                 if action is not None:
                     return PickerResult(PickerStatus.UNSURE, "fuel_unconfirmed", fault=Fault.HOST)
-            if seen.page is None:
-                last_diag = {"page": None, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
-                continue
-            if seen.spec is not None and seen.spec.hazard:
+            if seen.page is not None and seen.spec is not None and seen.spec.hazard:
                 return PickerResult(PickerStatus.UNSURE, f"detail_hazard:{seen.page}", fault=Fault.SPENDING)
-            if seen.page != "detail":
+            if seen.page not in self.detail_pages:
+                previous_detail = None
                 last_diag = {"page": seen.page, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
+                if seen.page is None or seen.page not in self.scroller.garage_pages:
+                    parked.clear()
+                    continue
+                if navigation_blocked(seen) or max(seen.risk.level, seen.raw.level) >= Risk.OFFER:
+                    return PickerResult(PickerStatus.UNSURE, "garage_overlay:offer", fault=Fault.SPENDING)
+                if stationary_garage(parked, seen):
+                    if retried:
+                        return PickerResult(PickerStatus.UNSURE, "tap_skipped", candidate, summary=summary)
+                    if not self._reconfirm_and_tap_card(seen, candidate, discovery=True):
+                        return PickerResult(PickerStatus.UNSURE, "car_not_ready", candidate, summary=summary)
+                    retried = True
+                    parked.clear()
                 continue
+            parked.clear()
             if "blue_tokens" in seen.facts or "coins" in seen.facts:
                 self.gateway.purse.read(seen.facts)
-            if navigation_blocked(seen):
-                return PickerResult(PickerStatus.UNSURE, "detail_spend_risk", fault=Fault.SPENDING)
-            if seen.facts.get("blocked"):
-                if self.gateway.tracker.streak < 2:
-                    continue
-                return PickerResult(PickerStatus.UNSURE, f"detail_blocked:{seen.facts['blocked']}")
+            car = Car.of(seen.facts)
+            blocked = seen.facts.get("blocked")
+            if blocked or type(car.fuel) is int and car.fuel == 0:
+                if blocked and not (blocked is True or blocked in ("locked_or_upgrade", "car_unavailable_in_league")
+                        or re.fullmatch(r"forbidden_button:(升星|解锁|需要图纸|缺少图纸|缺少钥匙|段位不可用|未解锁|STAR ?UP|UNLOCK|LOCKED|BLUEPRINT)", str(blocked))):
+                    return PickerResult(PickerStatus.UNSURE, f"detail_blocked:{blocked}")
+                state = (seen.page, blocked, car)
+                confirmed = previous_detail == state and self.gateway.tracker.streak >= 2
+                clean = (seen.risk.level == seen.raw.level == Risk.CLEAR and seen.complete and not seen.read.provisional
+                         and not seen.obs.ocr_reused and seen.obs.reused_from is None)
+                previous_detail = state if clean else None
+                if confirmed and clean:
+                    reason = "locked_or_upgrade" if blocked else "no_fuel"
+                    return PickerResult(PickerStatus.UNSURE, reason, candidate, car, summary)
+                continue
+            previous_detail = None
             if seen.facts.get("touchdrive") is False and not td_switched and self.switch_td_on is not None:
                 td_switched = True
                 if not self.switch_td_on():
                     return PickerResult(PickerStatus.UNSURE, "touchdrive_switch_failed")
                 self.gateway.foreign_input()
                 continue
-            car = Car.of(seen.facts)
             last_diag = dict(page=seen.page, streak=self.gateway.tracker.streak, td=seen.facts.get("touchdrive"),
                              fuel=car.fuel, tank=car.tank, score=car.score, has_figures=car.figures is not None,
                              risk=seen.risk.level.name)
@@ -290,41 +264,79 @@ class CarPicker:
 
     def pick(self, run: Run | None = None, *, arrival: Sighting | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""
-        self.at_bound.clear()
+        for skipped in (self.at_bound, self.tap_skipped, self.blocked_skipped, self.dry):
+            skipped.clear()
+        backs = 0
         self.counts.clear()
         if isinstance(getattr(self.scroller, "moves", None), dict):
             self.scroller.moves.update(prev=0, next=0)
         reselected = False
-        for attempt in range(self.max_swipes + 1):
+        attempts = max(9, self.max_swipes + 1)  # Leave room for four returns and four missed selections.
+        for attempt in range(attempts):
             found = self._scan(run, arrival if not attempt else None)
             self._update_moves()
             if self.column_memory and found.status is PickerStatus.READY and found.candidate and found.car:
                 self.column_memory.observe(self.event_key, [replace(found.candidate, fuel=found.car.fuel,
                                                                     capacity=found.car.tank)])
             found = replace(found, facts={**found.facts, "picker_counts": dict(self.counts)})
+            if self.tap_skipped and (found.status is PickerStatus.EMPTY or found.reason == "max_swipes_exceeded"):
+                return replace(found, status=PickerStatus.UNSURE, reason="car_not_ready")
             if self.at_bound:
                 return found
             if (found.reason == "detail_identity_mismatch" and not isinstance(self.policy, LootCarPolicy)
-                    and run is not None and not reselected
+                    and run is not None and not reselected and backs < 4
                     and not getattr(run.memo, "reselected", False)):
                 if not self.gateway.press("返回", Effect.BACK).dispatched:
                     return found
+                backs += 1
                 reselected = True
                 run.memo.reselected = True
                 self.clock.sleep(.8)
                 continue
-            if found.reason != "fuel_temporarily_skipped" or found.candidate is None:
+            if not found.candidate or found.reason not in (
+                    "fuel_temporarily_skipped", "no_fuel", "locked_or_upgrade", "tap_skipped"):
                 return found
             keys = candidate_keys(found.candidate)
-            if self.column_memory is not None and self.event_key:
-                self.column_memory.invalidate_car(keys, event_key=self.event_key)
-            if not keys or self.fuel_skipped.intersection(keys):
+            if not keys or keys & (self.fuel_skipped | self.tap_skipped | self.blocked_skipped):
                 return PickerResult(PickerStatus.UNSURE, "fuel_skip_identity", fault=Fault.HOST)
-            self.fuel_skipped.update(keys)
+            if found.reason == "tap_skipped":
+                self.tap_skipped.update(keys)
+                if attempt + 1 == attempts:
+                    return replace(found, reason="car_not_ready")
+                continue
+            if backs >= 4:
+                return PickerResult(PickerStatus.UNSURE, "fuel_skip_budget")
+            backs += 1
+            if found.reason == "locked_or_upgrade":
+                self.blocked_skipped.update(keys)
+            else:
+                self.fuel_skipped.update(keys)
+            if found.reason == "no_fuel":
+                self.dry.update(keys)
+                if self.column_memory:
+                    dry = replace(found.candidate, fuel=0, capacity=found.car.tank or found.candidate.capacity,
+                                  playable=False, reason="no_fuel")
+                    self.column_memory.remember(self.event_key, dry, found.summary.swipes)
+            elif self.column_memory and self.event_key:
+                self.column_memory.invalidate_car(keys, event_key=self.event_key)
             if not self.gateway.press("返回", Effect.BACK).dispatched:
                 return PickerResult(PickerStatus.UNSURE, "fuel_return_unconfirmed", fault=Fault.HOST)
             self.clock.sleep(.8)
         return PickerResult(PickerStatus.UNSURE, "fuel_skip_budget", fault=Fault.HOST)
+
+    def _exclude(self, cards):
+        for c in cards:
+            keys = candidate_keys(c)
+            if keys & self.dry:
+                yield replace(c, playable=False, fuel=0, reason="no_fuel")
+            elif keys & self.blocked_skipped:
+                yield replace(c, playable=False, reason="locked_or_upgrade")
+            elif keys & self.tap_skipped:
+                yield replace(c, playable=False, reason="tap_skipped")
+            elif keys & self.fuel_skipped:
+                yield replace(c, playable=False, reason="fuel_temporarily_skipped")
+            else:
+                yield c
 
     def _visible_priority(self, run, arrival=None):
         """Use the arrival frame for discovery. A fresh frame must still authorize the tap."""
@@ -363,9 +375,7 @@ class CarPicker:
         visible = self._visible(seen) if isinstance(self.policy, TrialCarPolicy) else self.reader.read_visible(
             seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line, **focus,
         )
-        if self.fuel_skipped:
-            visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
-                       if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
+        visible = tuple(self._exclude(visible))
         mem = ViewportMemory()
         uncertain = mem.observe(swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None))
         snap = ScanSummary(swipes, self.scroller.at_origin(seen), False, False, uncertain,
@@ -456,9 +466,10 @@ class CarPicker:
         return tuple(self.policy.scope_card(c) for c in cards)
 
     def _begin(self, run, arrival):
+        retrying = self.tap_skipped or self.blocked_skipped or self.dry
         if isinstance(self.policy, TrialCarPolicy):
             seen = self.scroller.wait_settled_garage()
-            if remembered := self._try_column_memory(run, seen):
+            if not retrying and (remembered := self._try_column_memory(run, seen)):
                 return remembered
             seen = self.scroller.last_settled or seen
             visible = self._visible(seen)
@@ -467,7 +478,7 @@ class CarPicker:
             if origin or short:
                 return self._survey(run, seen, True, initial=visible, direct=short or not self.column_memory)
             arrival = seen
-        elif fast := self._fast_pick(run, arrival):
+        elif not retrying and (fast := self._fast_pick(run, arrival)):
             return fast
         origin = self.scroller.ensure_origin(arrival=arrival)
         if isinstance(origin, SwipeOpenedDetail):
@@ -478,7 +489,7 @@ class CarPicker:
         try:
             found = self._begin(run, arrival)
             if isinstance(found, SwipeOpenedDetail):
-                if self.at_bound or navigation_blocked(found.seen):
+                if self.at_bound or navigation_blocked(found.seen) or found.seen.risk.level >= Risk.OFFER:
                     return PickerResult(PickerStatus.UNSURE, "detail_back_failed")
                 self.at_bound.add(found.direction)
                 try:
@@ -518,15 +529,13 @@ class CarPicker:
         for _ in range(self.max_swipes + rewind_limit + 3):
             seen = seen or self.scroller.wait_settled_garage()
             visible = self._visible(seen) if initial is None else initial
+            visible = tuple(self._exclude(visible))
             if self.column_memory:
                 self.column_memory.viewport(seen.obs.frame, self.reader)
                 self.column_memory.observe(self.event_key, visible)
             initial = None
             if slots is not None:
-                visible = slots.assign(visible, at_left=at_left)
-            if self.fuel_skipped:
-                visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
-                           if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
+                visible = slots.assign([c for c in visible if c.box[0] >= 0], at_left=at_left)
             if self.on_page is not None:
                 self.on_page(tuple(visible))
             outside = self._outside_d_grade(visible, swipes)
@@ -552,16 +561,17 @@ class CarPicker:
             if direct and not recovered and action is not PolicyAction.PICK:
                 action, target, reason = self.policy.decide(visible, summary)
             note = ("swipe_opened_detail_recovered" if recovered else "short_list_origin" if direct
-                    else "d_grade_bound_reached" if bound else "selected_ready" if target else reason)
-            self._log(run, action.value, note, visible, summary)
+                    else "d_grade_bound_reached" if bound else reason)
             if action is PolicyAction.PICK and target is not None:
                 if not self._reconfirm_and_tap_card(seen, target, discovery=discovery):
                     return PickerResult(PickerStatus.UNSURE, "car_not_ready", summary=summary)
+                self._log(run, "pick", "selected_ready", visible, summary)
                 res = self._confirm_detail_landing(target, summary)
                 if (res.status is PickerStatus.READY and res.candidate and self.column_memory and self.event_key
                         and not recovered and slots is None):
                     self.column_memory.save_survey(self.event_key, self.policy, res.candidate, offset, summary, positions)
                 return res
+            self._log(run, action.value, note, visible, summary)
             if not visible and not memory.resolved and not grade_confirmed:
                 return PickerResult(PickerStatus.UNSURE, "garage_cards_unreadable", summary=summary)
             if action is PolicyAction.EMPTY:

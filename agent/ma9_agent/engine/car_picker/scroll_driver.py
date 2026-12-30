@@ -10,6 +10,7 @@ Responsibilities:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Callable, Literal, Sequence
 
 import cv2
@@ -22,6 +23,58 @@ from ..gateway import Gateway
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
 from .types import CarCandidate, SwipeOpenedDetail
+
+
+def favorite_control(frame, rows, group, *, expanded=False, after_menu=False):
+    """Return a unique numbered control and its selection evidence, never a guessed slot."""
+    from ...popup_recognition import PopupObservation
+    from ...screen_evidence import Evidence, only
+    from ...screen_risk import risk_words
+    layout = action_layout(frame)
+    if layout is None or (expanded and (risk_words(rows) or PopupObservation(frame, rows).purchase_visual)):
+        return None, False
+    h, cover = layout.canvas_height, capture_overlay(frame)
+    area = (layout.active_left, .108*h, layout.active_right, (.89 if expanded else .27)*h)
+    labels = []
+    for word in Evidence.for_frame(rows, frame).region(area, .78):
+        match = re.fullmatch(r"(?:[♥❤♡]|爱心车组|收藏)?[#＃]([1-7])(已选|✓)?", word.text)
+        if match:
+            labels.append((int(match[1]), word.point, bool(match[2])))
+    choice = only(item for item in labels if item[0] == group)
+    if not choice:
+        return None, False
+    _, (x, y), marked = choice
+    r = round(.032*h)
+    if cover and cover[0] < x+r and cover[2] > x-r and cover[1] < y+r and cover[3] > y-r:
+        return None, False
+    b, g, red = frame[y-r:y+r, x-r:x+r, :3].transpose(2, 0, 1)
+    pink = (red > 175) & (g < 90) & (b > 45)
+    lime = (red > 145) & (g > 205) & (b < 85)
+    highlighted = (pink | lime).mean() > .18
+    return (x, y), marked or highlighted or (after_menu and len(labels) == 1)
+
+
+def favorite_heart(frame):
+    """Find the white heart tile by its two lobes and taper in the top filter strip."""
+    from ...screen_evidence import only
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    h, right, cover = layout.canvas_height, layout.active_right, capture_overlay(frame)
+    left, top = right-round(.55*h), round(.10*h)
+    gray = cv2.cvtColor(frame[top:round(.28*h), left:right], cv2.COLOR_BGR2GRAY)
+    edges, _ = cv2.findContours((gray > 180).astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    points = []
+    for x, y, w, size in map(cv2.boundingRect, edges):
+        if not (.055*h <= size <= .105*h and .9 <= w/size <= 1.1):
+            continue
+        if cover and cover[0] < left+x+w and cover[2] > left+x and cover[1] < top+y+size and cover[3] > top+y:
+            continue
+        mask = cv2.resize(gray[y:y+size, x:x+w], (32, 32)) < 90
+        if (mask[9, 10] and mask[9, 21] and not mask[9, 16] and mask[14, 6:26].mean() > .85
+                and mask[22, 14:18].all() and 4 <= mask[22].sum() <= 11 and mask[26].sum() <= 4):
+            points.append((left+x+w//2, top+y+size//2))
+    return only(points)
 
 
 def owned_view(frame) -> bool | None:
@@ -64,6 +117,42 @@ def view_pending(frame) -> bool:
     """Hold classic selection if its toggle would undo the visible active filter."""
     from ...mp_card_screen import is_owned_filter_enabled_visual
     return owned_view(frame) is True and not is_owned_filter_enabled_visual(frame)
+
+
+def stationary_garage(samples, seen):
+    """Count consecutive independent, clean views of the same resting carousel."""
+    from ..evidence import Risk
+    if (not seen.complete or max(seen.risk.level, seen.raw.level) != Risk.CLEAR or seen.read.provisional
+            or seen.obs.ocr_reused or seen.obs.reused_from is not None or seen.facts.get("price")):
+        samples.clear()
+        return False
+    if samples and (samples[0].page != seen.page or samples[-1].obs.seq >= seen.obs.seq
+                    or carousel_distance(samples[0].obs.frame, seen.obs.frame) >= 2.8):
+        samples.clear()
+    samples.append(seen)
+    return len(samples) >= 4
+
+
+def card_contact_blocked(seen, card, point):
+    """Fallback for branches without the shared vehicle artwork check."""
+    from ...screen_risk import SPEND, PRICE_OR_CONFIRMATION
+    from .card_reader import _BLOCKED
+    x, y, w, h = card.box
+    px, py = point
+    overlay = capture_overlay(seen.obs.frame)
+    contact = (px-45, py-28, px+45, py+28)
+    for bounds in ((x, y, x+w, y+h), contact):
+        l, t, r, b = bounds
+        if overlay and overlay[0] < r and overlay[2] > l and overlay[1] < b and overlay[3] > t:
+            return True
+        words = tuple(seen.obs.evidence.region((l, t, r, b), 0))
+        if bounds == contact and any(re.fullmatch(r"\d[\d.,，]*", word.text) for word in words):
+            return True
+        text = "".join(word.text for word in words).upper()
+        if (SPEND.search(text) or PRICE_OR_CONFIRMATION.search(text) or _BLOCKED.search(text)
+                or re.search(r"元|円|费用|付费|跳过|消费|订阅|领取|UNLOCK|LOCKED|UPGRADE|SKIP", text)):
+            return True
+    return False
 
 
 def main_card_point(frame, card, *, grid=False):
@@ -322,15 +411,22 @@ class GarageScrollDriver:
         if self.swipe_planner is not None:
             start, end, dur = self.swipe_planner(before_frame, direction, wide)
         else:
-            from ...vehicle_screen import detect_cards
+            from ...vehicle_screen import column_pitch, detect_cards
             layout = layout_of_frame(before_frame)
-            y = garage_gutter(layout, detect_cards(before_frame))
+            boxes = detect_cards(before_frame)
+            pitch = column_pitch(boxes)
+            y = garage_gutter(layout, boxes)
             if direction == "next":
                 p1, p2, dur = ((1080, y), (220, y), 460) if wide else ((980, y), (320, y), 420)
             else:
                 p1, p2, dur = ((180, y), (1120, y), 320) if wide else ((300, y), (960, y), 380)
             start = round(layout.x_to_canvas(p1[0], "center")), y
             end = round(layout.x_to_canvas(p2[0], "center")), y
+            if pitch:
+                distance = pitch * (2 if wide else 1)
+                mid = (start[0]+end[0])//2
+                dx = distance if direction == "next" else -distance
+                start, end = (mid+dx//2, y), (mid+dx//2-dx, y)
         drag = horizontal_drag(before_frame, start, end, dur)
         if not drag:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_obstructed")

@@ -19,11 +19,12 @@ import numpy as np
 
 from ...daily_event_screen import catalog as load_vehicle_catalog, image_folder, template_peak
 from ...screen_evidence import Evidence, only, words_in
+from ...screen_risk import SPEND
 from ...vehicle_screen import (
     card_patch,
     card_region,
     card_roi,
-    current_score,
+    column_pitch, current_score, fuel_fraction,
     detect_cards,
     event_card_boxes,
     read_card_records,
@@ -73,17 +74,12 @@ def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
 
 
 def _parse_fuel_detail(text: str) -> tuple[tuple[int, int] | None, bool]:
-    """Return ``((cur, cap), inferred_slash)``.
-
-    Explicit slash variants (`/` `／` `|` `｜` `I` `l`) set ``inferred_slash=False``.
-    When an italic `/` is misread as `1` (3..5 digits), accept ONLY when there is a
-    unique valid ``(cur, cap)`` split satisfying ``0 <= cur <= cap <= 12`` and ``cap >= 3``.
-    """
+    """Parse a fraction or an unambiguous italic slash misread as 1."""
     raw = text.strip()
     match = _FUEL_FRACTION.fullmatch(raw)
     if match:
         cur, cap = int(match.group(1)), int(match.group(2))
-        if 0 <= cur <= cap <= 12 and cap > 0:
+        if 0 <= cur <= cap and 3 <= cap <= 12:
             return (cur, cap), False
         return None, False
     if raw.isdigit() and 3 <= len(raw) <= 5:
@@ -116,7 +112,7 @@ def _has_fuel_slash_ink(frame: np.ndarray, box: tuple[int, int, int, int]) -> bo
     b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
     dark = ((r < 90) & (g < 110) & (b < 95)).astype(np.uint8)
     if int(np.count_nonzero(dark)) < 15:
-        return True  # Flat synthetic pill without rendered glyph pixels relies on lime ratio.
+        return False
     _, _, stats, _ = cv2.connectedComponentsWithStats(dark)
     comps = sorted(
         (int(x), int(y), int(w), int(h), int(a))
@@ -211,51 +207,43 @@ def _read_card_fuel(
 ) -> tuple[tuple[int, int] | None, bool]:
     """Return ``((fuel, capacity), conflict_or_uncertain)``."""
     area = card_region(box, 6, 177, 97, 224)
-    parsed_words = [(t, *_parse_fuel_detail(t)) for t, _, _ in words_in(ev, area, 0.0)]
-    seen = {pair for _, pair, _ in parsed_words if pair is not None}
-    if len(seen) > 1:
+    words = [w for w in ev.region(area, 0) if re.search(r"\d", w.text)]
+    values = {_parse_fuel(w.text) for w in words}
+    if len(values) > 1 or None in values:
         return None, True
-    observed = only(seen)
-    obs_inferred = bool(observed is not None and all(inf for _, p, inf in parsed_words if p == observed))
+    observed = only(values)
+    if observed and _explicit_fuel(ev, box, observed):
+        return observed, False
+    text = read_number(card_roi(box, 30, 183, 45, 35)) or ""
+    local, inferred = _parse_fuel_detail(text)
+    if observed and re.search(r"\d", text) and local != observed:
+        return None, True
+    if fuel_fraction(text) and (local == observed or getattr(text, "confidence", 0) >= .90):
+        return local, False
+    pair = observed or local
     pill = card_patch(frame, box, 12, 190, 68, 24)
-    if observed and observed[0] > 0 and not obs_inferred and pill.size:
-        if _explicit_fuel(ev, box, observed):
-            b, g, r = np.moveaxis(pill[:, :, :3].astype(np.int16), 2, 0)
-            pink = (r-g > 65) & (r > 2*g) & (r > 115)
-            green = (g > b+15) & (2*b < g) & (g+8 >= r) & (2*r >= g) & (g > 75)
-            if pink.mean() >= .25 or green.mean() < .25:
-                return None, True
-            if not any(p is None and re.search(r"\d", t) for t, p, _ in parsed_words):
-                return observed, False
-    local_roi = card_roi(box, 30, 183, 45, 35)
-    local_text = read_number(local_roi) or ""
-    local, local_inferred = _parse_fuel_detail(local_text)
-    if observed is not None and local is not None and observed != local:
-        return None, True
-    strong_obs = observed is not None and any(_parse_fuel(t) == observed for t, _, _ in words_in(ev, area, 0.70))
-    if strong_obs and (not obs_inferred or local == observed or local is None):
-        pair = observed
-        inferred = obs_inferred and not (local == observed and not local_inferred)
-    else:
-        pair, inferred = local, local_inferred
-    lime = _lime_ratio(pill)
-    if pill.size and pair is not None and pair[0] > 0:
-        b, g, r = np.moveaxis(pill[:, :, :3].astype(np.int16), 2, 0)
-        if ((r-g > 65) & (r > 2*g) & (r > 115)).mean() >= .25:
-            return None, True
-    if pair is not None:
-        if pair[0] == 0:
-            confirmed_zero = (local == pair) or (lime < 0.20)
-            return (pair, False) if confirmed_zero else (None, True)
-        if inferred:
-            if lime < 0.35 or not _has_fuel_slash_ink(frame, box):
-                return None, True
-            return pair, False
-        return (pair, False) if lime >= 0.25 else (None, True)
-    has_digits = any(re.search(r"\d", t) for t, _, _ in parsed_words) or bool(re.search(r"\d", local_text))
-    if not has_digits and lime < 0.05 and _pink_empty_ratio(pill) >= 0.30:
+    if pair and (inferred or any(_parse_fuel_detail(w.text)[1] for w in words)):
+        if (local == observed or any(w.score >= .70 for w in words) or getattr(text, "confidence", 0) >= .90):
+            if _lime_ratio(pill) >= .35 and _has_fuel_slash_ink(frame, box):
+                return pair, False
+    if not words and not re.search(r"\d", text) and _lime_ratio(pill) < .05 and _pink_empty_ratio(pill) >= .30:
         return (0, 0), False
     return None, True
+
+
+class _Number(str):
+    """Local numeric read retaining confidence for single-source fuel verification."""
+    confidence: float
+
+
+def _blueprints(ev, box):
+    return any((m := re.fullmatch(r"(\d{1,4})[/／](\d{1,4})", w.text)) and int(m[1]) < int(m[2]) >= 10
+               for w in ev.region(card_region(box, 295, 175, 450, 225), .70))
+
+
+def _locked(ev, frame, box, labels, pair):
+    return bool(_BLOCKED.search(labels) or SPEND.search(labels.upper())
+                or (not pair or not pair[1]) and (_blueprints(ev, box) or _card_warning_ribbon(frame, box)))
 
 
 def _read_card_score(
@@ -396,7 +384,9 @@ class CardReader:
         @lru_cache(maxsize=32)  # One frame only, including a failed priority-score retry.
         def read_num(roi: tuple[int, int, int, int]) -> str:
             rows = reader(roi) or ()
-            return "".join(str(r.get("text", "")).strip() for r in rows)
+            value = _Number("".join(str(r.get("text", "")).strip() for r in rows))
+            value.confidence = min((float(r.get("confidence", 0)) for r in rows), default=0)
+            return value
 
         return read_num
 
@@ -426,11 +416,11 @@ class CardReader:
         stars = _count_card_stars(frame, box, max_stars)
         tap_pt = card_roi(box, *self.tap_offset, 0, 0)[:2]
         labels = "".join(t for t, _, _ in words_in(ev, (box[0], box[1], box[0] + box[2], box[1] + box[3]), 0.0))
-        if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
+        pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
+        if _locked(ev, frame, box, labels, pair):
             return CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
                                 playable=False, uncertain=False, reason="locked_or_upgrade")
         score, conflict = _read_card_score(ev, box, max_score, read_num)
-        pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
         if conflict or fuel_bad or pair is None:
             return CarCandidate(vid, title, score, max_score, None, None, stars, max_stars, tap_pt, box,
                                 playable=False, uncertain=True, reason="score_conflict" if conflict else "fuel_unverified")
@@ -483,6 +473,10 @@ class CardReader:
             slot_offset += sum((bx // 40, by) < (x // 40, y) for bx, by, _, _ in boxes)
             boxes = [boxes[index]]
         paired = self.use_loot_templates and not boxes and not tmpl_hits and _clear_loot_garage(frame, row_list, self.root)
+        # Include a clipped column only as lock evidence, never as a tap or slot.
+        if pitch := column_pitch(boxes):
+            boxes = boxes + [b for x, y, w, h in boxes if pitch-.60*w < x < pitch-.23*w
+                             and _blueprints(ev, b := (x-pitch, y, w, h))]
         def records(retry):
             return read_card_records(frame, row_list, list(self.catalog.values()), retry, boxes=boxes,
                                      paired_loot=paired, retry_fuel=False) if boxes or paired else ()
@@ -532,20 +526,24 @@ class CardReader:
     def _candidates(self, frame, ev, records, tmpl_hits, read_num, slot_offset):
         used_tmpls: set[str] = set()
         # Order column-major (left-to-right, top-to-bottom) matching Asphalt 9 1-based slot numbering.
-        records_sorted = sorted(records, key=lambda rec: (rec["card"][0] // 40, rec["card"][1]))
+        records_sorted = sorted(records, key=lambda r: (r["card"][0] < 0, r["card"][0] // 40, r["card"][1]))
         candidates: list[CarCandidate] = []
         for idx, rec in enumerate(records_sorted, start=1):
             box = tuple(rec["card"])
             x, y, w, h = box
             tap_pt = tuple(card_roi(box, self.tap_offset[0], self.tap_offset[1], 0, 0)[:2])
-            slot = slot_offset + idx
             veh = rec.get("vehicle")
-            matched_tmpl = next(
-                (k for k, (pt, _) in tmpl_hits.items() if x <= pt[0] <= x + w and y <= pt[1] <= y + h),
-                None,
-            )
+            if x < 0:
+                candidates.append(CarCandidate((veh or {}).get("id"), (veh or {}).get("title"), None, None, 0, None,
+                                               None, None, (0, 0), box, False, False, "locked_or_upgrade"))
+                continue
+            labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
+            slot = slot_offset + idx
+            matched_tmpl = next((k for k, (pt, _) in tmpl_hits.items()
+                                 if x <= pt[0] <= x + w and y <= pt[1] <= y + h), None)
             if matched_tmpl:
                 used_tmpls.add(matched_tmpl)
+            fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
             if veh and veh.get("confidence", 0.0) >= 0.87:
                 vid = str(veh["id"])
                 cat_entry = self.catalog.get(vid, {})
@@ -560,20 +558,19 @@ class CardReader:
                 title = cat_entry.get("title") or DEFAULT_LOOT_TITLES.get(matched_tmpl, matched_tmpl)
             else:
                 score = _read_card_score(ev, box, None, lambda _: "")[0] if self.use_loot_templates else None
-                candidates.append(CarCandidate(None, None, score, None, None, None, None, None, tap_pt, box,
-                                               playable=False, uncertain=True, reason="identity_unknown", slot=slot))
+                locked = _locked(ev, frame, box, labels, fuel_pair)
+                candidates.append(CarCandidate(None, None, score, None, None, None, None, None, tap_pt, box, False,
+                                               not locked, "locked_or_upgrade" if locked else "identity_unknown", slot))
                 continue
 
             max_score = cat_entry.get("maximum")
             max_stars = cat_entry.get("max_stars")
-            labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
-            if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
+            if _locked(ev, frame, box, labels, fuel_pair):
                 stars = _count_card_stars(frame, box, max_stars)
                 candidates.append(CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
                                                playable=False, uncertain=False, reason="locked_or_upgrade", slot=slot))
                 continue
 
-            fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
             score, score_bad = _read_card_score(ev, box, max_score, read_num)
             stars = _count_card_stars(frame, box, max_stars, score=score, max_score=max_score)
             if fuel_bad or fuel_pair is None or score_bad:
