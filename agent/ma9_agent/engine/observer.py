@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, assess_risk
+from .maintenance_notice import CODE, MaintenanceWatch
 from .fast_roi_probe import (GUARDED_HINTS, probe_has_prompt, probe_plan_for, retry_full_on_miss,
                              visible_probe_pages)
 from .page_rois import DEFAULT_ROI_PROVIDER, GENERIC_MENU, PageRoiProvider, Rect, UnmappedRegion, read_roi_list, roi_union_pixels
@@ -109,6 +110,7 @@ class Observer:
     def reset_session(self) -> None:
         """Forget the session peak and expire old evidence without recycling sequence IDs."""
         self._garage_sample = None
+        self.maintenance = MaintenanceWatch(getattr(self._recognize, "__self__", None))
         self.peak_p98 = 0
         self.p5 = self.p50 = self.p98 = self.span = self._highlight_seq = None
         self._reset_dim(self.seq)
@@ -267,6 +269,8 @@ class Observer:
             self._roi_misses = 0
 
     def check(self) -> None:
+        if self.maintenance.confirmed:
+            raise Stopped(CODE)
         if self.stopping():
             raise Stopped
 
@@ -383,7 +387,8 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
-        seen = self._read_capture(shot, force_full=force_full)
+        seen = self._read_capture(shot, force_full=force_full or self.maintenance.pending is not None)
+        seen = self.maintenance.verify(self, shot, seen)
         self._observe_account(seen)
         return seen
 

@@ -31,6 +31,7 @@ from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .loot_cycle_bridge import (RoundBoundary, android_bridge_limits, build_bridged_loot_job,
                                 journal_loot_result, run_android_loot_task)
 from .live_events import skip_closed
+from . import maintenance_notice as maintenance
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, Fault, FaultError, ladders
@@ -391,14 +392,14 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         ladders=ladders(conflict=conflict, retry_refused=retry_refused), journal=host.journal,
     )
     mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")
-    report = campaign.run(seconds=(bridge_hours(max_rounds) if hours is None else max(0.1, float(hours))) * HOUR)
+    report = maintenance.run_campaign(campaign, host, bounded, (bridge_hours(max_rounds) if hours is None else max(0.1, float(hours))) * HOUR)
     new_starts = [e for eid, e in host.ledger.entries.items()
                   if eid > starts_before and e.job == mode_key and e.phase not in ("cancelled", "rejected")]
     if preview and new_starts:
         raise RuntimeError("状态机预演出现异常发车账本记录")
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.played_rounds,
                                     preview=preview, max_rounds=max_rounds)
-    if not ok and report.status == "halted":
+    if not ok and report.status == "halted" and code != maintenance.CODE:
         report_stop(host, mode_key, report)
     if mode_key == "daily.loot":
         journal_loot_result(host, report.status, bounded, len(new_starts), loot_meta)
@@ -524,6 +525,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
                            daily_ok=live and summary.terminal in ("empty", "goal", "closed", "missing"))
 
 
+@maintenance.android_maintenance
 def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float, result_cls) -> Any:
     """Route engine tasks and forward gauntlet options to its separate host runner."""
     if task_id not in ("daily_loot", "daily.loot", "loot"):
@@ -550,7 +552,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
                     "rank_fallback_explicit": "allow_rank_fallback" in opts, "auto_enable_td": live,
                     "allow_pass_free_refill": bool(live and opts.get("allow_pass_free_refill") is True),
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
-        summary = execute_bridged_job(
+        summary = maintenance.android_job(execute_bridged_job,
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
             max_rounds=max_rounds, wait_when_parked=False, hours=bridge_hours(max_rounds),
             goal=goal, strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
@@ -578,7 +580,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         if kwargs["mode_key"] != "daily.loot":
             kwargs["max_rounds"] = 1 if kwargs.get("daily_event_arg") == "hunt_rank" else limit
             kwargs["hours"] = bridge_hours(kwargs["max_rounds"])
-        return execute_bridged_job(*args, **kwargs, daily_options=extra)
+        return maintenance.android_job(execute_bridged_job, *args, **kwargs, daily_options=extra)
     if task_id in ("daily_loot", "daily.loot", "loot"):
         return run_android_loot_task(session, opts, started, conflict, execute, result_cls)
     preset, limit = android_bridge_limits(opts)
