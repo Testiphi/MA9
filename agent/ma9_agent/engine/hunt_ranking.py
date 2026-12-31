@@ -68,7 +68,10 @@ def _heading(ev, layout, *, gallery, ranking, vehicles, car_name):
     words = sorted(ev.region(area, .7), key=lambda w: w.y)
     if gallery:
         # A countdown and its ticket badge can share the top of the title crop.
-        words = [w for w in words if w.y >= top or not re.fullmatch(
+        # Split ticket icons and clipped clocks need not be legible when the
+        # event prefix is already inside the title band. Keep all risk rows.
+        anchored = any(w.y >= top and w.text.startswith(("巅峰赛事", *screen.HUNT_TITLES)) for w in words)
+        words = [w for w in words if w.y >= top or not anchored and not re.fullmatch(
             r"\d+天\d+小时|\d+小时\d+分|\d+分\d+秒|A?\d|A|今[12]", w.text)]
     if not words:
         return None

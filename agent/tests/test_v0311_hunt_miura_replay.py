@@ -137,3 +137,146 @@ def test_miura_hunt_android_job(monkeypatch, tmp_path, custom, expected):
     assert car.title == ("Dodge Viper ACR" if custom else "Ferrari Roma")
     assert car.fuel == car.capacity == 6
     assert len(taps) == 2 and taps[-1] == expected
+
+
+@pytest.fixture
+def mumu223(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    if not (CAPTURES / "223_second_car_not_ready.png").is_file():
+        pytest.skip("set MA9_MUMU129_VERIFY to the external MuMu 129 capture directory")
+    from tools.replay_android_ocr import AndroidReplayOcr
+
+    monkeypatch.setenv("MA9_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("MA9_ACCOUNT_MEMO_PATH", raising=False)
+    clock = VirtualClock()
+    monkeypatch.setattr(hs, "make_host_clock", lambda *a, **kw: clock)
+    ocr = AndroidReplayOcr()
+    state = SimpleNamespace(name="223_second_car_not_ready", taps=[], swipes=[], cubic=False)
+
+    def capture():
+        clock.sleep(.02)
+        image = cv2.imread(str(CAPTURES / (state.name + ".png")))
+        if state.cubic:
+            image = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_CUBIC)
+        return bind_capture(image, overlay=(1520, 419, 1598, 507) if not state.cubic else (1216, 335, 1278, 406))
+
+    def recognize(image, roi, **kw):
+        # End screenshots include the post-failure HUD toast. Recreate the logged
+        # CLEAR gallery by excluding the host status strip, never the game dialog.
+        overlay = capture_overlay(image)
+        if state.name in ("223_third_end", "223_retry_end") and image.shape[0] == 720:
+            overlay = (164, 0, 410, 40)
+        return ocr(image, roi, exclude=overlay, **kw)
+
+    def tap(x, y, *args, **kw):
+        state.taps.append((x, y))
+        return True
+
+    def swipe(x, y, u, v, *args, **kw):
+        state.swipes.append((x, y, u, v))
+        if x < u:
+            state.name = "223_third_end"
+        return True
+
+    device = CallableDevicePort(capture_fn=capture, ocr_fn=recognize, tap_fn=tap, swipe_fn=swipe,
+                                supports_multitouch=False, sleep_fn=clock.sleep)
+    context = AndroidContextBridge(device, storage=StoragePaths.android(ROOT, tmp_path))
+    host = hs.Host(context, ROOT, modes=("daily.hunt",))
+    host.gateway._diagnostics = True
+    port, _, _ = bridge._build_mode_job(
+        context, host, Mock(bundle={}), mode_key="daily.hunt", preview=False, goal=None,
+        use_default_series_goal=False, protect_rating=False, strategy_override=None, selection_options=None,
+        daily_options={}, daily_event_arg="hunt", allow_weak=False, cycle=None, require_post_lobby=False,
+        on_loot_progress=None,
+    )
+    return state, host, port
+
+
+@pytest.mark.parametrize("cubic", [False, True], ids=["capture", "weak-second-crop"])
+def test_second_round_detail_onnx(mumu223, cubic):
+    from types import SimpleNamespace
+    from ma9_agent.engine.daily_event_flow_helpers import HuntRound, _at_ticketed_detail
+    from ma9_agent.engine.evidence import Car
+    from ma9_agent.engine.gateway import Effect
+
+    state, host, port = mumu223
+    state.cubic = cubic
+    seen = host.gateway.look(force_ocr=True, force_full=True)
+    assert seen.page == "detail" and seen.facts["playable"]
+    assert (seen.facts["fuel"], seen.facts["tank"]) == (5, 6)
+    controls = [json.loads(row) for row in host.journal.path.read_text("utf8").splitlines()]
+    assert any(row.get("stage") == "control" and row["fuel_read"] and row["confirmed"] for row in controls)
+    chosen = SimpleNamespace(car=Car(None, 3061, 6, 5), facts={"vehicle_title": "Ferrari Roma"})
+    memo = HuntRound(port, hub_seen=True, event_identity="Lamborghini Miura Concept", selection=chosen)
+    run = SimpleNamespace(memo=memo, purse=host.gateway.purse, streak=4)
+    press = _at_ticketed_detail(run, seen, allow_back=False)
+    assert press.effect == Effect.START_RACE and press.facts["price"] == 2 and press.facts["tickets"] == 7
+    assert not state.taps
+
+
+@pytest.mark.parametrize("landing", ["223_retry_end", "223_third_end"])
+def test_hunt_gallery_wrapped_title_and_reverse(mumu223, landing):
+    state, _, port = mumu223
+    state.name = landing
+    # The first swipe is acknowledged but the same winter event remains on screen.
+    if landing == "223_third_end":
+        state.name = "223_hunt_01"
+        for _ in range(8):
+            assert port.seek_gallery()
+            if state.name == landing:
+                break
+        assert state.swipes == [(1000, 585, 280, 585), (280, 585, 1000, 585)]
+        assert all(y == 575 for _, y in state.taps)
+    previews = len(state.taps)
+    assert state.name == landing and port.seek_gallery()
+    assert not port.last_error_facts and port.hunt_session.title == "Lamborghini Miura Concept"
+    assert len(state.taps) == previews + 1 and abs(state.taps[-1][0] - 382) <= 3
+
+
+@pytest.mark.parametrize("count", [1, 4, 5])
+def test_detail_verified_fraction_with_weak_crop(monkeypatch, count):
+    from types import SimpleNamespace
+    from ma9_agent import detail_fuel_italic
+    from ma9_agent.mp_classic_screen import detail_fuel_rows
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    status = SimpleNamespace(fuel_cur=None, blocked_reason=None, play_button_lit=True,
+                             touchdrive_on=True, play_button_text="开始")
+    word = dict(text=f"{count}/6", box=[512, 647, 53, 32], confidence=.98)
+    weak = dict(word, confidence=.88)
+    prior = dict(word, text=f"{count}76")
+
+    def verify(other, *extra):
+        crops = iter(([word], [other]))
+        return detail_fuel_rows(frame, [prior, *extra], lambda _: next(crops), detail=status)
+
+    assert not verify(weak)  # No physical glyphs.
+    monkeypatch.setattr(detail_fuel_italic, "detail_fuel_glyph_proof", lambda *args: True)
+    assert verify(weak) == [word]
+    assert not verify(dict(weak, text="2/6"))
+    for veto in ("0/6", "--", "00:32", "回油", "买油", "加油", "确认购买"):
+        assert not verify(dict(weak, text=veto))
+        assert not verify(weak, dict(word, text=veto, confidence=.05))
+
+
+@pytest.mark.parametrize("sent,visible", [(True, True), (False, True), (False, False)])
+def test_hunt_full_stop_requires_both_directions_and_no_cards(monkeypatch, sent, visible):
+    from ma9_agent.engine import gallery_navigation as nav
+    from ma9_agent.engine.evidence import Observation, Sighting
+
+    frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    rows = (dict(text="进入", box=[350, 640, 72, 46], confidence=.99),) if visible else ()
+    first = Sighting(Observation(1, .1, frame, rows), "daily_gallery")
+    second = Sighting(Observation(2, .3, frame, rows), "daily_gallery")
+    port = Mock(cups_rotation=None, condition_rotation=None, cup_grade=None)
+    port.host.gateway.look.return_value = second
+    port._match_gallery_entry.return_value = None
+    swipe = Mock(return_value=sent)
+    monkeypatch.setattr(nav, "swipe_canvas", swipe)
+    monkeypatch.setattr(nav, "settled_frame", lambda *args, **kw: frame)
+    sweep = nav.GallerySweep(direction=-1, hunt_search=True)
+    sweep.scroll_hunt(port, first)
+    assert [call.args[1][0] for call in swipe.call_args_list] == [280, 1000]
+    assert (sweep.blocked == "gallery_input_unconfirmed") is (not visible)
+    assert not sweep.complete

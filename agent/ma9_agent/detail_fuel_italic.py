@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Mapping, Sequence
 
-from .screen_evidence import Evidence, compact, merged
+from .screen_evidence import Evidence, center, compact, confidence, merged
 from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 from .viewport import layout_of_frame
 
@@ -30,6 +30,47 @@ def fuel_crops(layout):
         return tuple(layout.roi_xywh_to_canvas(area, "stretch", v_anchor="bottom") for area in areas)
     return tuple(layout.roi_xywh_to_canvas(area, "center", v_anchor="bottom")
                  for area in (FUEL_READ_ROI, (x-1, y+1, w, h+2)))
+
+
+def verified_fuel_crops(frame, layout, read_roi, prior):
+    """A weak crop needs both a strong explicit fraction and independent glyph evidence."""
+    from .fuel_ocr import fuel_pair
+
+    found = []
+    cur = None
+    for roi in fuel_crops(layout):
+        local = list(read_roi(roi) or ())
+        if risk_words(local) or PRICE_OR_CONFIRMATION.search(merged(local)):
+            return []
+        if not local:
+            continue
+        digits = [r for r in local if re.search(r"\d", compact(r.get("text")))]
+        if len(digits) != 1 or any(fuel_pair(r.get("text"))[0] == 0 for r in local if r is not digits[0]):
+            return []
+        word = digits[0]
+        pt = center(word.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        left, top, width, height = roi
+        if not pt or not (left <= pt[0] < left+width and top <= pt[1] < top+height):
+            return []
+        text = compact(word.get("text"))
+        cur, cap = fuel_pair(text)
+        if cur is None or not cap or prior and not re.fullmatch(fr"{cur}[0-9]?{cap}", prior[0]):
+            return []
+        if found and ((cur, cap) != found[0][0] or max(abs(a-b) for a, b in zip(pt, found[0][1])) > 8):
+            return []
+        found.append(((cur, cap), pt, word))
+    if len(found) == 2 and all(confidence(w) >= .90 for _, _, w in found):
+        return [found[-1][2]]
+    # The detector sometimes includes the can, or renders the slash as a digit.
+    # Never infer a count from the refill banner, button or a lit can alone.
+    if not found or not cur or any(confidence(w) < .80 for _, _, w in found):
+        return []
+    best = max((w for _, _, w in found), key=confidence)
+    if len(found) == 1 and (not prior or not re.fullmatch(fr"{cur}[0-9]{cap}", prior[0])):
+        return []
+    if confidence(best) >= .95 and detail_fuel_glyph_proof(frame, *best["box"]):
+        return [best]
+    return []
 
 
 def _recheck_italic_crop(

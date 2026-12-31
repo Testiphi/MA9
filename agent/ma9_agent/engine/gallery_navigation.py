@@ -384,6 +384,48 @@ class GallerySweep:
             return True
         return moved
 
+    def scroll_hunt(self, port, seen):
+        """At the first wall, check the new full gallery before dragging back."""
+        from ..daily_event_screen import timed_centers
+
+        host, edges, direction = port.host, self.edges, self.direction
+        moved = self.scroll(host, seen, 520)
+        missed = self.blocked == "gallery_input_unconfirmed"
+        if seen.risk.level != Risk.CLEAR or not (missed or not edges and self.edges == 1):
+            return moved
+        fresh = host.gateway.look(force_full=True, force_ocr=True)
+        if (not _fresh_gallery(fresh) or fresh.obs.seq <= seen.obs.seq or fresh.risk.level != Risk.CLEAR
+                or not can_scroll_gallery(fresh) or gallery_blocked(fresh)
+                or action_layout(fresh.obs.frame) != action_layout(seen.obs.frame)):
+            self.blocked = "gallery_search_unconfirmed"
+            return False
+        self.blocked = ""
+        host.gateway.purse.read(fresh.facts)
+        if fresh.facts.get("gallery_claim") or port._match_gallery_entry(fresh.obs):
+            return True
+        # A failed delivery is not proof of an edge. Do not mark a sweep complete on it.
+        self.observe(host, fresh, port)
+        if missed:
+            old, new = _gallery_strip(seen.obs.frame), _gallery_strip(fresh.obs.frame)
+            if cv2.absdiff(old, new).mean() >= 2.2 and not _same_cards(seen.obs.frame, fresh.obs.frame):
+                return self._unsettled()
+            self.direction = -direction
+        moved = self.scroll(host, fresh, 520)
+        if not moved and (self.complete or self.blocked == "gallery_input_unconfirmed"):
+            cards = (any(timed_centers(fresh.obs.frame))
+                     or any(k.startswith("预览赛事卡") for k in fresh.read.controls)
+                     or fresh.obs.word("进入", (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom"))
+            if not cards:
+                self.complete = False
+                return self._reject("gallery_input_unconfirmed")
+            if self.complete:
+                # A short strip can fit on one screen. Inspect generic slots on
+                # the next visit before certifying that the target is absent.
+                self.edges, self.complete = 1, False
+                return True
+            self.blocked = "gallery_search_unconfirmed"
+        return moved
+
     def confirm_preview(self, seen):
         if self.pending_art is None:
             return True

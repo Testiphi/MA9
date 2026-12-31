@@ -237,14 +237,15 @@ class DailyEventHost:
         if ctrl.label != "进入" or self.hunt_session and not isinstance(ctrl, HuntEntry):
             return False
         self.host.clock.sleep(0.25)
-        fresh = self.host.gateway.look(force_ocr=True)
+        look = self.host.gateway.look
+        fresh = look(force_ocr=True, force_full=True) if self.hunt_session else look(force_ocr=True)
         if fresh.page != "daily_gallery" or gallery_blocked(fresh) or not fresh.complete or fresh.obs.ocr_reused:
             return False
         again = self._match_gallery_entry(fresh.obs)
         if again is None or not ctrl.same(again) or button_risk(fresh.obs, again.point, label=again.label):
             return False
         rotation = getattr(self, "hunt_rotation", None)
-        if rotation:
+        if rotation and isinstance(again, HuntEntry):
             rotation.active_key = hunt_key(again.title, fresh.obs, gallery=True)
         if self.hunt_session and isinstance(again, HuntEntry):
             self._solo_hunt_key = hunt_key(again.title, fresh.obs, gallery=True)
@@ -254,11 +255,13 @@ class DailyEventHost:
             return True
         ok = bool(self.host.tap(*again.point))
         self.host.gateway.foreign_input()
-        if ok:
-            if self.hunt_session:
-                self.hunt_session.title = ctrl.title
-            self.host.clock.sleep(CARD_WAIT)
-        return ok
+        if not ok:
+            self.last_error_facts = dict(phase="gallery_input_unconfirmed")
+            return False
+        if self.hunt_session:
+            self.hunt_session.title = ctrl.title
+        self.host.clock.sleep(CARD_WAIT)
+        return True
 
     def _preview_unvisited_tile(self, seen: Any) -> bool:
         if self._ev_dir is None or seen.obs.frame is None:
@@ -301,14 +304,16 @@ class DailyEventHost:
             risky = button_risk(seen.obs, ctrl.point, label=ctrl.label)
             if not risky and self._tap_confirmed_gallery_entry(ctrl):
                 return True
-            self.last_error_facts = dict(phase="gallery_risk" if risky else "gallery_input_unconfirmed")
+            # A changed heading or a missed OCR label did not dispatch an input.
+            if not self.last_error_facts:
+                self.last_error_facts = dict(phase="gallery_risk" if risky else "gallery_search_unconfirmed")
             return False
         if self._preview_unvisited_tile(seen) or self.last_error_facts:
             return not self.last_error_facts
         if not self.options.get("cup_grades") and not self._sweep.preview_slots and preview_from_trial(self, seen):
             self._sweep.preview_slots.append((None, "trial"))
             return True
-        moved = self._sweep.scroll(self.host, seen, 520)
+        moved = self._sweep.scroll_hunt(self, seen) if self.hunt_session else self._sweep.scroll(self.host, seen, 520)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)
         return moved

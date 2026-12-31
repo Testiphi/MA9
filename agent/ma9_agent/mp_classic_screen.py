@@ -579,13 +579,16 @@ def _fuel_box(layout):
 
 def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
     """Only supplement a missing fraction. Never decode a slash from a digit like 575."""
-    from .screen_evidence import center, compact, merged, only
+    from .screen_evidence import merged
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 
     layout = layout_of_frame(frame)
     x, y, w, h = _fuel_box(layout)
     area = (x, y, x+w+1, y+h+1)
-    prior = [word.text for word in Evidence.for_frame(rows, frame).region(area, 0)
+    words = list(Evidence.for_frame(rows, frame).region(area, 0))
+    if any(fuel_pair(word.text)[0] == 0 for word in words):
+        return []
+    prior = [word.text for word in words
              if re.search(r"\d", word.text) and not re.search(r"小时|分|秒|补充", word.text)]
     # A faint fraction, a zero or several readings are not missing evidence.
     if len(prior) > 1 or (prior and (not prior[0].isascii() or not prior[0].isdigit()
@@ -598,29 +601,8 @@ def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
             or detail.touchdrive_on is None or (detail.play_button_text or "").upper() not in _DETAIL_PLAY_TOKENS
             or risk_words(rows) or PRICE_OR_CONFIRMATION.search(merged(rows))):
         return []
-    found = []
-    from .detail_fuel_italic import fuel_crops
-    for roi in fuel_crops(layout):
-        local = list(read_roi(roi) or ())
-        if risk_words(local) or PRICE_OR_CONFIRMATION.search(merged(local)):
-            return []
-        word = only(r for r in local if re.search(r"\d", compact(r.get("text"))))
-        if not word or confidence(word) < .90:
-            return []
-        pt = center(word.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
-        left, top, width, height = roi
-        if not pt or not (left <= pt[0] < left+width and top <= pt[1] < top+height):
-            return []
-        text = compact(word.get("text"))
-        cur, cap = fuel_pair(text)
-        if cur is None or cap is None:
-            return []
-        if prior and not re.fullmatch(fr"{cur}[0-9]?{cap}", prior[0]):
-            return []
-        if found and (text != found[0] or max(abs(a-b) for a, b in zip(pt, found[1])) > 8):
-            return []
-        found = (text, pt, word)
-    return [found[2]]
+    from .detail_fuel_italic import verified_fuel_crops
+    return verified_fuel_crops(frame, layout, read_roi, prior)
 
 
 def _detail_fields(frame, raw, bgr, require_verified_fuel):
@@ -718,7 +700,7 @@ def read_mp_detail_status(
         fuel_cur, fuel_max = None, None
     raw_button = "".join(w.text.upper() for w in evidence.region((px-20, py-20, px+pw+21, py+ph+21), 0))
     from .screen_risk import event_menu_warning
-    if (re.search(r"购买|点券|蓝币|充值|支付|消耗|消费|加油|补票|补油|花费|[¥￥$£€]|PURCHASE|REFILL|VOUCHER|PAYNOW", evidence.all_text)
+    if (re.search(r"购买|买油|点券|蓝币|充值|支付|消耗|消费|加油|补票|补油|花费|[¥￥$£€]|PURCHASE|REFILL|VOUCHER|PAYNOW", evidence.all_text)
             or event_menu_warning(f, (r for r in raw if isinstance(r, Mapping)))):
         blocked, blocked_reason = True, "spend_prompt"
     if re.search(r"\d", raw_button):
