@@ -8,11 +8,12 @@ import re
 
 import cv2
 
-from ..daily_event_screen import (
+from .gallery_semantics import (
     GRADES, _scaled_template, gallery, gallery_cards, gallery_reward_caption, gallery_ticket, image_folder,
-    locate_loot_tile_points, loot_badge_ocr_frame, loot_zero_review, match as match_art,
-    read_loot_zero, selected_claim_tile, selected_loot, template_peak, ticket_edge_label, timed_centers,
+    match as match_art, selected_claim_tile, selected_loot, template_peak, timed_centers,
 )
+from .daily_screen_recognizers import (locate_loot_tile_points, loot_badge_ocr_frame, loot_zero_review,
+                                       read_loot_zero, ticket_edge_label)
 from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact, only
@@ -293,7 +294,6 @@ def _gallery_entry(obs, images, read_line):
 
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
                   read_line=None) -> PageRead | None:
-    """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "俱乐部奖励" in obs.text or "单人奖励" in obs.text or "车辆选择" in obs.text or obs.once(_result).confirmed):
         return None
@@ -508,10 +508,9 @@ def _has_trial_shields(frame) -> bool:
     if fh < 130:
         return False
     centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
-    if any(x < 20 or x + 20 > fw for x in centers):
-        return False
-    shield_view = without_ticket_refill_timer(frame, layout)
-    return all(float((shield_view[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
+    view = without_ticket_refill_timer(frame, layout)
+    top, bottom, pad = (round(view.shape[0]*v/720) for v in (83, 124, 15))
+    return all(pad <= x <= fw-pad and float((view[top:bottom, x-pad:x+pad, 2] > 110).mean()) > 0.06 for x in centers)
 
 
 def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,

@@ -1,4 +1,4 @@
-"""One daily credits race. Reuse the normal daily start, HUD, result and wallet checks."""
+"""Daily credits adapter for a single native round and older embedded replay ports."""
 from __future__ import annotations
 
 from dataclasses import asdict, replace
@@ -8,13 +8,13 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from . import daily_credit_screen as credits, daily_event_screen as screen
+from . import daily_credit_screen as credits
 from .daily_events import DailyEvents, Hub
 from .daily_loot import Loot, game_date, read_balances, require
 from .mp_control import stopping
 from .viewport import snapshot_canvas
 from .vision import stable_control
-from .engine.solo_memo_and_priority import observe_vehicle, record_event_memo, should_skip_solo_event, solo_priority
+from .engine.solo_memo_and_priority import record_event_memo, should_skip_solo_event
 
 JOB = "daily.credits"
 DONE = "今日每日金币赛已完成，无需重复参加"
@@ -36,8 +36,8 @@ def validate_options(args):
 
 def reserve_start(path, day, before, ready):
     """An interrupted start is still an attempt, including after restarting."""
-    require(day == game_day() and type(before.price) is int and before.price == 1
-            and type(before.tickets) is type(ready.tickets) is int and 1 <= before.tickets <= ready.tickets <= before.tickets+1
+    require(day == game_day() and type(before.price) is int and before.price in (0, 1)
+            and type(before.tickets) is type(ready.tickets) is int and before.price <= before.tickets <= ready.tickets <= min(10, before.tickets+1)
             and 0 < ready.fuel <= ready.capacity and len(before.goals) == 4
             and not any(g.done for g in before.goals),
             "活动日期、进度或票油变化")
@@ -69,28 +69,68 @@ class DailyCredits(DailyEvents):
         self.ledger = self.start_entry = None
         self.skip_reason = ""
 
-    def title(self, gallery=False):
-        return credits.credit_title(self.frame, self.rows, gallery=gallery)
+    def navigate(self):
+        """Run one native job. The existing daily page pack also hosts the credits hub."""
+        from .engine.host import Host
+        from .engine.daily_event_host import build_bridged_daily_event_job
+        from .runtime_config import load_resolved_strategies
+        from .engine.daily_event_flow import CREDITS_EVENT_CHART
+        from .engine.mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 
-    def wanted(self, title):
-        return bool(title and title.startswith(self.label + ":") and (self.event is None or self.event == title))
+        registry = ModeRegistry()
+        registry.register(replace(DEFAULT_REGISTRY.get("daily.cups"), key=JOB, title=self.label,
+                                  chart=CREDITS_EVENT_CHART))
+        host = Host(self.ctx, self.bundle_root, registry=registry, modes=(JOB,), preview=not self.racing)
+        self.ledger = host.ledger
+        self.session = host.gateway.purse.session
+        require(not self.ledger.in_flight, "有未核账的发车，禁止重复参加")
+        strategies = load_resolved_strategies(host.root, host.data_root)
+        port, job, _ = build_bridged_daily_event_job(
+            host, strategies, mode_key=JOB, daily_options=vars(self.args),
+            daily_event_arg="credits", preview=not self.racing)
+        host.start_tap_wrapper = self._mark_attempt
+        outcome = job.run()
+        require(outcome.kind == "finished", f"金币赛未确认完成 · {outcome.result}")
+        if outcome.result == "round":
+            self.start_entry = host.ledger.last(JOB)
+            row, = port.reconciliations
+            coins = outcome.facts["coins"]
+            self.receipts.append(dict(coins=coins, tickets_used=row.ticket_cost,
+                ticket_reconciliations=[dict(row.to_dict(), coins=coins, coins_known=True, solo_finish=True)]))
+            self.result_verified = True
+        elif outcome.result in ("goal", "closed", "empty"):
+            reason = outcome.facts.get("reason")
+            if outcome.result == "empty" and reason not in ("tickets_exhausted", "insufficient_tickets"):
+                self.skip_reason = "no_fuel"
+                self.next_fuel_ready_at = outcome.facts.get("next_fuel_ready_at") or int(time.time()) + 900
+            else:
+                self.skip_reason = reason or outcome.result
+        else:
+            require(not self.racing and outcome.result == "preview", "金币赛结算未确认")
+        return True
 
-    def any_hub(self):
-        return screen.solo_hub_button(self.frame, self.rows, self.text, self.title() or super().title())
+    def _mark_attempt(self, send):
+        entry = self.ledger.current
+        self.check()
+        require(self.racing and entry and entry.job == JOB and self.day == game_day() == entry.facts["day"],
+                "金币赛发车日期或任务已变化")
+        require(not getattr(self.ctx, "event_start_attempted", False), "本轮已尝试发车")
+        self.start_entry = entry
+        self.marker.parent.mkdir(parents=True, exist_ok=True)
+        with self.marker.open("x", encoding="utf-8") as out:
+            json.dump(dict(day=self.day, start=entry.id), out)
+        if getattr(self.ctx, "storage", None) is not None:
+            self.ctx.event_start_attempted = True
+        return send()
 
     def observe_hub(self):
-        self.safe()
-        if not self.hub_button() or self.ranking():
-            return None
-        amount = self.current_tickets()
-        balance = read_balances(self.frame, self.rows)
-        if amount is None or balance is None or screen.ticket_cost(self.frame, self.directory) != 1:
-            return None
-        goals = credits.credit_goals(self.frame, self.rows, reread=lambda roi:
-                                     self.reader.read(self.ctx, self.frame, roi, only_rec=True))
-        if not goals:
-            return None
-        return Hub(self.title(), 1, amount, balance, goals)
+        from .engine.daily_credits_pages import daily_credits_hub
+        from .engine.evidence import Observation
+        seen = daily_credits_hub(Observation(self.n, time.monotonic(), self.frame, tuple(self.rows)),
+                                 root=self.bundle_root, data_root=self.root)
+        if seen:
+            f = seen.facts
+            return Hub(f["title"], f["ticket_cost"], f["tickets"], (f["blue_tokens"], f["coins"]), f["goals"])
 
     def stable_hub(self, *, steady=2, on_hub=None):
         last = None
@@ -117,151 +157,23 @@ class DailyCredits(DailyEvents):
                     self.save()
                 return hub
             last = hub, empty, best, snapshot_canvas(self.frame)
-        raise RuntimeError("未连续确认金币争夺战、单场一票、四栏奖励与余额")
+        raise RuntimeError("未连续确认金币争夺战、票耗、四栏奖励与余额")
 
-    def open_garage(self, hub):
-        previous = None
-        for i in range(8):
-            if i:
-                self.read(.36)
-            current = self.observe_hub()
-            q = self.hub_button()
-            if not current or not q:
-                previous = None
-                continue
-            require(current == hub, "进入车库前金币赛已变化")
-            if previous:
-                p, first = previous
-                if (max(abs(a-b) for a, b in zip(p, q)) < 4 and stable_control(
-                        (first, self.frame), (p[1]-25, p[0]-79, 158, 50))):
-                    break
-            previous = q, snapshot_canvas(self.frame)
-        else:
-            raise RuntimeError("金币赛比赛按钮不稳定")
-        self.tap(*q, "查看金币赛车辆")
-        self.await_list(hub.balance, 2.2)
+    # Older replay ports supply the garage and navigation hooks themselves.
+    # A live session has no procedural garage input path.
+    def open_garage(self, *args):
+        raise RuntimeError("金币赛选车仅由声明式引擎执行")
 
-    def await_list(self, balance, delay):
-        self.read(delay)
-        for _ in range(9):
-            if self.car_list():
-                self.safe()
-                require(read_balances(self.frame, self.rows) == balance, "车辆列表余额变化")
-                return
-            self.read(.4)
-        raise RuntimeError("未确认金币赛车库")
-
-    def change_sort(self, balance, wanted, *, expected=None):
-        from .global_garage_prepare_executor import FILTER_BUTTON_ROI
-
-        first = credits.filter_frame(self, balance)
-        self.read(.38)
-        second = credits.filter_frame(self, balance)
-        x, y, w, h = self._roi(FILTER_BUTTON_ROI, "right", "top")
-        require(stable_control((first, second), (y, x, w, h)), "漏斗按钮不稳定")
-        self.tap(x+w//2, y+h//2, "核对车辆排序")
-        self.read(.95)
-
-        def remember(state):
-            self.initial_sort = state
-            self.record("credits_original_sort", **asdict(state))
-
-        credits.apply_sort(self, balance, wanted, expected=expected, save_before=remember if not expected else None)
-        self.await_list(balance, 1.15)
+    change_sort = open_garage
 
     def select_leader(self):
-        from .engine.loot_host import advance_credit_roster, rewind_credit_roster
-
-        priority = solo_priority("credits", vars(self.args), data_dir=self.root, root=getattr(self, "bundle_root", None))
-        previous = cursor = target = None
-        shifted = misses = 0
-        for _ in range(96 if priority else 48):
-            self.read(.37)
-            self.safe()
-            require(self.car_list() and read_balances(self.frame, self.rows) == self.base.balance,
-                    "选车页面或余额有变化")
-            leader = credits.highest_owned(self.frame, self.rows, self.vehicles,
-                                           lambda roi: self.reader.read(self.ctx, self.frame, roi),
-                                           self.base.goals, cursor=cursor, shifted=shifted, priority=priority, target=target)
-            if not leader:
-                misses += 1
-                if misses >= 8:
-                    break
-                previous = None
-                continue
-            x, y = leader.point
-            if previous and previous[0] == leader and stable_control(
-                    (previous[1], self.frame), (y-77, x-125, 368, 155)):
-                for name, score, _ in leader.observed[len(cursor.observed) if cursor else 0:]:
-                    observe_vehicle(self, title=name, score=score)
-                if isinstance(leader, credits.EmptyRoster):
-                    delta = 0 if leader.done else advance_credit_roster(self, self.base.balance, read_balances)
-                    if not delta:
-                        require(not target, "金币赛目标车辆复核失败")
-                        if not priority:
-                            return leader
-                        choice = credits.credit_choice(priority, leader, self.vehicles)
-                        if isinstance(choice, credits.EmptyRoster):
-                            return choice
-                        if priority.key(choice) not in priority.ordered:
-                            self.note("当前奖励档没有可用指定车辆，回退自动选车")
-                        if shifted:
-                            rewind_credit_roster(self, self.base.balance, read_balances)
-                        target, cursor, previous, shifted, misses = choice, None, None, 0, 0
-                        continue
-                    misses = 0
-                    shifted += delta
-                    cursor, previous = leader, None
-                    continue
-                self.leader = leader
-                fields = asdict(leader)
-                fields.pop("observed")
-                self.record("credits_leader", **fields)
-                if self.args.evidence:
-                    self.save()
-                self.tap(*leader.point, "查看 " + leader.name)
-                self.read(2.3)
-                self._await_score_label(leader.name)
-                require(self.verify_car(leader.name) and self.ready.rating == leader.rating,
-                        "所选车辆的列表与详情性能分不一致")
-                observe_vehicle(self, title=leader.name, score=leader.rating, tank=self.ready.capacity)
-                return
-            previous = leader, snapshot_canvas(self.frame)
-        raise RuntimeError("最高性能分车辆、车序或余油未核实，不降档")
-
-    def back_to_hub(self, balance):
-        from .mp_event_screen import _back_arrow
-        for _ in range(2):
-            if self.hub_button():
-                break
-            detail = self._detail_for_return()
-            before = snapshot_canvas(self.frame)
-            self.safe()
-            require(_back_arrow(self.frame) and (detail or self.car_list())
-                    and read_balances(self.frame, self.rows) == balance, "返回前页面或余额变化")
-            self.read(.32)
-            self.safe()
-            require(_back_arrow(self.frame) and read_balances(self.frame, self.rows) == balance
-                    and (self._detail_for_return() if detail else self.car_list())
-                    and stable_control((before, self.frame), (0, self._pt((0, 0))[0], 66, 49)), "返回按钮不稳定")
-            self.tap(*self._pt((40, 28), "left", "top"), "返回金币赛")
-            self.read(2.45)
-            for _ in range(7):
-                if self.car_list() or self.hub_button():
-                    break
-                self.read(.4)
-            if self.initial_sort and self.car_list():
-                self.restore_list(balance)
-        arrived = self.stable_hub()
-        require(arrived.balance == balance, "返回金币赛时余额异常")
-        return arrived
-
-    def restore_list(self, balance):
-        original = self.initial_sort
-        if original and original != credits.HIGHEST_OWNED:
-            self.change_sort(balance, original, expected=credits.HIGHEST_OWNED)
-            self.record("credits_sort_restored", **asdict(original))
-        self.initial_sort = None
+        self.read()
+        self.safe()
+        require(self.car_list() and read_balances(self.frame, self.rows) == self.base.balance, "选车页变化")
+        roster = credits.highest_owned(self.frame, self.rows, self.vehicles,
+            lambda roi: self.reader.read(self.ctx, self.frame, roi), self.base.goals)
+        require(isinstance(roster, credits.EmptyRoster) and roster.done, "车辆未确认")
+        return roster
 
     def play(self):
         previous = self.ledger.last(JOB) if getattr(self, "ledger", None) else None
@@ -274,14 +186,18 @@ class DailyCredits(DailyEvents):
                                                   journal=lambda _, **kw: self.note(kw["message"])):
             self.skip_reason = "record_or_reward"
             return True
-        self.read()
         if self.args.mode == "inspect":
+            self.read()
             self.save()
             return True
         require(not any(self.refill.pending()), "有尚未核对的补票记录")
-        self.navigate()
+        if self.navigate() is True:
+            return True
+        return self._embedded_round()
+
+    def _embedded_round(self):
         self.base = self.original_hub = self.stable_hub()
-        require(type(self.base.price) is int and self.base.price == 1, "金币赛只允许单场一票")
+        require(type(self.base.price) is int and self.base.price in (0, 1), "金币赛票耗未确认")
         if self.args.mode == "find":
             return True
         if not self.empty_record or self.best_time or any(g.done for g in self.base.goals):
@@ -291,7 +207,7 @@ class DailyCredits(DailyEvents):
             self.record("credits_skip", day=self.day, reason=self.skip_reason)
             self.note(DONE)
             return True
-        if self.base.tickets < 1:
+        if self.base.tickets < self.base.price:
             self.skip_reason = "no_tickets"
             self.record("credits_skip", day=self.day, reason=self.skip_reason)
             self.note("活动票不足，跳过金币赛")
@@ -314,10 +230,6 @@ class DailyCredits(DailyEvents):
             return True
         self.prepare_driver()
         self.race_once()
-        if self.initial_sort != credits.HIGHEST_OWNED:
-            self.open_garage(self.after)
-            self.restore_list(self.after.balance)
-            self.back_to_hub(self.after.balance)
         return True
 
     def prepare_driver(self):
@@ -361,13 +273,13 @@ class DailyCredits(DailyEvents):
 
     def finish(self, *, recovered_from=None):
         before, after = self.base, self.after
-        require(type(before.price) is int and before.price == 1, "金币赛只允许单场一票")
+        require(type(before.price) is int and before.price in (0, 1), "金币赛票耗未确认")
         require(self.race_time and self.race_time == self.best_time and not self.empty_record
                 and after and before.title == after.title and after.price == before.price
                 and self.bound_map and self.bound_map.get("track") and self.map_source == "loading_ocr"
                 and before.title == "金币争夺战:" + (self.bound_map.get("city") or ""),
                 "未核准本次用时或返回的金币赛")
-        require(self.ready.tickets-1 <= after.tickets <= self.ready.tickets,
+        require(self.ready.tickets-before.price <= after.tickets <= self.ready.tickets-before.price+1,
                 "金币赛票数变化异常")
         net = self.without_hall(after.balance)
         require(net[0] == before.balance[0] and net[1] > before.balance[1], "金币赛余额变化异常")
@@ -390,7 +302,7 @@ class DailyCredits(DailyEvents):
             require(booked.phase == BOOKED, "金币赛发车账本未确认结算")
         receipt = dict(title=before.title, day=self.day, car=self.ready.car, rating=self.ready.rating,
                        ticket_reconciliations=[row],
-                       fuel=self.ready.fuel, time=self.race_time, tickets_used=1, tickets_left=after.tickets,
+                       fuel=self.ready.fuel, time=self.race_time, tickets_used=before.price, tickets_left=after.tickets,
                        balance=after.balance, coins=amount, visible_goal_coins=reward,
                        visible_completed=sum(g.done for g in after.goals), recovered_from=recovered_from,
                        city=self.bound_map["city"], track=self.bound_map["track"], source=self.map_source)
@@ -473,7 +385,7 @@ class DailyCredits(DailyEvents):
             return True
         finally:
             if self.tape is not None and not stopping(self.ctx):
-                self.tape.settings.update(event=self.event, tickets_used=1)
+                self.tape.settings.update(event=self.event, tickets_used=self.base.price)
                 self.store_tape(1, self.bound_map, self.base.balance,
                                 self.after.balance if self.result_verified else None, started)
 
@@ -520,7 +432,7 @@ def run_android_daily_credits(context, bundle_root, log_dir, options=None) -> tu
             require(not run.ledger.in_flight, "有未核账的发车，禁止重复参加")
         require(run.play(), "金币赛未完成")
         if run.skip_reason:
-            message = {"no_tickets": "活动票不足，跳过金币赛",
+            message = {"tickets_exhausted": "活动票不足，跳过金币赛", "no_tickets": "活动票不足，跳过金币赛",
                        "no_fuel": "当前奖励档车辆油量不足，回油后再参加金币赛"}.get(run.skip_reason, DONE)
             _write_report(run, "skipped")
             return True, message
@@ -528,7 +440,7 @@ def run_android_daily_credits(context, bundle_root, log_dir, options=None) -> tu
         if run.racing:
             require(run.result_verified and len(run.receipts) == 1 and not run.ledger.in_flight,
                     "金币赛结算凭据未确认")
-            message = f"每日金币赛已完成，消耗 1 票，金币 +{run.receipts[0]['coins']}"
+            message = f"每日金币赛已完成，票价 {run.receipts[0]['tickets_used']} 票，金币 +{run.receipts[0]['coins']}"
         _write_report(run, "completed")
         return True, message
     except Exception as exc:

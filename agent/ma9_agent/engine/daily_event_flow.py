@@ -1,4 +1,4 @@
-"""Daily Condition, Hunt and Cup rounds. Only a verified ticket button can start a race."""
+"""Daily Credits, Condition, Hunt and Cup rounds. A verified fare is required at launch."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -17,6 +17,9 @@ from .solo_memo_and_priority import (remember_hunt, observe_finish, record_event
                                      should_skip_solo_event)
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, plan_condition_round
 from .daily_event_pages import arrow_detail, gallery_claim
+from .daily_credits_pages import (JOB as CREDITS, HUB as CREDIT_HUB, credits_controls, at_credits_hub, passive_gallery, poster_guard,
+                                  credits_entered, credits_return, credits_start, prior_attempt)
+from .daily_screen_recognizers import ticket_prompt_reader
 from .rank_claim_hub import DailyClaims, reward_overlay
 from .daily_event_refill import check_detail, perform_refill, prepare_if_allowed
 from .evidence import Risk
@@ -32,11 +35,12 @@ from .recovery import Fault
 from .race_loading import TicketPrompt
 from .solo_finish import record_ticket_return, track_triple
 from .daily_event_flow_helpers import (
-    _EVENT_HUBS, _CLAIM_TARGETS, at_ended_reward_hub, DailyEventPort, ConditionEventPort, HuntEventPort,
+    _EVENT_HUBS as OTHER_HUBS, _CLAIM_TARGETS, at_ended_reward_hub, DailyEventPort, ConditionEventPort, HuntEventPort,
     CupsEventPort, _DailyRoundBase, ConditionRound, HuntRound, CupsRound, _at_gallery, _seek_gallery,
-    _at_ticketed_detail,
+    _at_ticketed_detail, ticket_shortage, picker_shortage, direct_bound_car, _open_garage,
 )
 
+_EVENT_HUBS = (*OTHER_HUBS, CREDIT_HUB)
 F = frozenset
 _TARGETS = {"赛事入口", *_CLAIM_TARGETS}
 
@@ -48,12 +52,19 @@ def daily_reward_controls(port, claims):
     if not isinstance(pages, dict) or not {"daily_gallery", "ended_daily_reward_hub", "purchase"} <= pages.keys():
         yield
         return
+    if getattr(port, "mode_key", None) == CREDITS:
+        with credits_controls(port, pages):
+            yield
+        return
     gallery = pages["daily_gallery"]
     overlays = {k: pages[k] for k in ("notice", "purchase") if k in pages}
-    images = port._ev_dir.parent if port._ev_dir else None
+    images = port._ev_dir.parent if getattr(port, "_ev_dir", None) else None
+
+    def passive(obs):
+        return passive_gallery(obs, images)
 
     def read_gallery(obs):
-        base = gallery.read(obs)
+        base = obs.once(passive) or gallery.read(obs)
         if not base or "领取" not in obs.text or port.preview:
             return base
         claim = gallery_claim(obs, port.host.read_line, images=images, preview=True)
@@ -63,6 +74,9 @@ def daily_reward_controls(port, claims):
         pages["daily_gallery"] = replace(gallery, read=read_gallery)
         for name, spec in overlays.items():
             pages[name] = reward_overlay(spec, pages["ended_daily_reward_hub"].read)
+        pages["purchase"] = poster_guard(pages["purchase"], passive)
+        if not getattr(port, "ticket_refiller", None):
+            pages["purchase"] = ticket_prompt_reader(pages["purchase"], images)
         if getattr(port, "hunt_session", None):
             with reward_notice_controls(catalog):
                 yield
@@ -87,6 +101,8 @@ def at_condition_hub(run: Run, now: Any) -> Any:
         return Finish("closed", dict(reason="pass_required", title=facts.get("title")))
     if not rotation and memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
         return Press("返回", Effect.BACK, then="approach")
+    if empty := ticket_shortage(run, now):
+        return empty
     balance = run.purse.monitor(facts)
     cards: tuple[ConditionCard, ...] = memo.surveyed or tuple(facts.get("cards") or ())
     memo.stop_loss.check_return(cards)
@@ -118,7 +134,12 @@ def at_condition_hub(run: Run, now: Any) -> Any:
             and (tickets == 0 or type(cost) is int and tickets < cost)):
         if not prepare_if_allowed(run, now, "condition", memo.event_identity):
             return Finish("empty", dict(reason="insufficient_tickets"))
-    memo.ticket_cost = cost or memo.ticket_cost
+    if (type(cost) is not int or cost not in (1, 2)
+            or tickets is not None and (type(tickets) is not int or not 0 <= tickets <= 10)):
+        return Wait("condition_tickets_unconfirmed")
+    if tickets is not None and tickets < cost and not memo.refill_request:
+        return Wait("condition_shortage_unconfirmed")
+    memo.ticket_cost = cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     return condition_open(run, facts, _open_garage(run, now.read.controls if now.read else {}), balance)
 
@@ -146,6 +167,8 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
             if not rotation.accepts(key) or should_skip_solo_event("hunt", key, port=run.memo.port):
                 return Press("返回", Effect.BACK, then="approach")
             rotation.active_key = key
+    if empty := ticket_shortage(run, now):
+        return empty
     result = hunt_hub(run, now)
     if isinstance(result, Finish) and result.facts.get("reason") == "hunt_car_maxed":
         run.memo.car_title = now.facts.get("car_title")
@@ -159,11 +182,10 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
             return replace(back, then="pass_exit")
     return result
 
-
 def _direct_hunt_detail(run: Run, now: Any) -> Any:
     state = getattr((memo := run.memo).port, "hunt_session", None)
     if not (state and state.ranked and memo.hub_seen and memo.event_identity == state.title):
-        return Press("返回", Effect.BACK)
+        return direct_bound_car(run, now)
     if not isinstance(picked := memo.rank_detail.observe(run, now), PickerResult):
         return picked
     memo.selection, memo.port._last_car_facts = picked, dict(picked.facts)
@@ -186,19 +208,12 @@ def at_cups_hub(run: Run, now: Any) -> Any:
         return Press("单人奖励", Effect.OPEN) if "单人奖励" in controls else Wait("cups_ranking_tab_settling")
     return cup_goals(run, now, grade) or _open_garage(run, controls)
 
-def _open_garage(run, controls):
-    if "选车" not in controls or run.inputs > 0 and run.watched < 2.2:
-        return Wait("event_hub_unready" if "选车" not in controls else "waiting_cups_garage")
-    run.memo.hub_seen = True
-    return Press("选车", Effect.OPEN)
-
 def _at_hub_menu(run: Run, now: Any) -> Any:
     if now.page == "home":
         return hub_home(run, now)
     return Wait("entering_event_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
 
 def _choose_condition(run, plan):
-    # The fast picker can lose its tap recheck before logging any card counts.
     # Re-discover from a new garage frame only, never replay a tap or a swipe.
     port = run.memo.port
     picked = port.choose(run, plan)
@@ -226,7 +241,9 @@ def _choose_event(run: Run) -> Any:
     if not (memo := run.memo).hub_seen:
         return Go("hub")
     state = getattr(memo.port, "hunt_session", None)
-    if isinstance(memo, CupsRound):
+    if isinstance(memo, CreditsRound):
+        args = (memo.before_goals[-1].rating,)
+    elif isinstance(memo, CupsRound):
         memo.pending_cars = tuple(c for c in memo.pending_cars if c not in memo.skipped_cars)
         memo.farming_packs = not memo.pending_cars and farm_packs(memo.port)
         if memo.rejected and not memo.pending_cars and not memo.farming_packs:
@@ -285,6 +302,8 @@ def browse_details(picker, first):
             return PickerResult(PickerStatus.UNSURE, "detail_arrow_failed")
 
 def _handle_picker_outcome(run: Run, picked: PickerResult, *, from_garage=False) -> Any:
+    if empty := picker_shortage(run, picked):
+        return empty
     score = getattr(picked.car if picked.car is not None else picked.candidate, "score", None)
     run.log("choice", choice=picked.status.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=score)
     if picked.status is PickerStatus.READY:
@@ -302,7 +321,15 @@ def _handle_picker_outcome(run: Run, picked: PickerResult, *, from_garage=False)
         return Fail(Fault.TRANSIENT, picked.reason)
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
+hunt_shortage = ticket_shortage
+def _start_event(run, now):
+    if isinstance(run.memo, CreditsRound):
+        return credits_start(run, now)
+    return _at_ticketed_detail(run, now, allow_back=False)
+
 def _check_car(run, now):
+    if empty := ticket_shortage(run, now, "price"):
+        return empty
     if now.facts.get("fuel") == 0 or now.facts.get("blocked"):
         return _at_ticketed_detail(run, now)
     run.memo.rejection_sample = None
@@ -310,7 +337,9 @@ def _check_car(run, now):
     return Go("refill_check" if run.memo.refill_request and not run.memo.refill_attempted else "start")
 
 def _run_drive(run: Run) -> Any:
-    if isinstance(memo := run.memo, ConditionRound):
+    if isinstance(memo := run.memo, CreditsRound):
+        options = {}
+    elif isinstance(memo, ConditionRound):
         options = dict(plan=memo.plan or plan_condition_round(memo.before_cards))
     elif isinstance(memo, HuntRound):
         title = memo.selection.facts.get("vehicle_title") if memo.selection else None
@@ -321,7 +350,8 @@ def _run_drive(run: Run) -> Any:
     if hasattr(memo, "join_running"):
         entered(run)
     try:
-        outcome = memo.port.drive(lambda: entered(run), joining=joining, **options)
+        on_enter = credits_entered if isinstance(memo, CreditsRound) else entered
+        outcome = memo.port.drive(lambda: on_enter(run), joining=joining, **options)
     except TicketPrompt:
         return Go("reconcile")
     run.log("drive", outcome=outcome.value, joining=joining)
@@ -382,6 +412,8 @@ def _solo_gallery(run, now):
     if not isinstance(decision, Press) or decision.control != "赛事入口":
         return decision
     memo, port = run.memo, run.memo.port
+    if isinstance(memo, CreditsRound):
+        memo.event_identity = now.facts.get("title")
     rotation = getattr(port, "condition_rotation", None)
     if isinstance(memo, ConditionRound) and rotation and now.obs.frame is not None:
         key = event_title(_gallery_title(now.obs), rotation.rules)
@@ -399,18 +431,24 @@ def _solo_gallery(run, now):
 
 def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, return_handler: Callable = _returned_event) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
-    detail = confirm_detail_exit(direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK))
+    route = direct_condition_car if condition else _direct_hunt_detail if hunt else direct_bound_car
+    detail = confirm_detail_exit(route if condition or hunt or cups else press("返回", Effect.BACK))
     direct = dict(loading=condition_in_race, race=condition_in_race) if condition else {}
-    hub_exits = {"hunt_scan", "launch", "refill_check", "pass_exit"} if hunt else {"launch", "condition_scan", "drive"} if condition else set()
+    hub_exits = {"launch"} if cups or hunt or condition else set()
+    if hunt:
+        hub_exits.update(("hunt_scan", "refill_check", "pass_exit"))
+    elif condition:
+        hub_exits.update(("condition_scan", "drive"))
     pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")
     transitions = solo_transitions(hub_page, "daily_event_garage")
     transitions["daily_gallery"] += ("ended_daily_reward_hub",)
-    if condition:
-        transitions[hub_page] += ("detail", "loading", "race")
+    if condition or hunt or cups:
+        transitions[hub_page] += ("detail", "loading", "race") if condition else ("detail",)
     settle = ("solo_result", "rewards", "triple_offer", "offer", *pages)
     def garage(run, now):
         if not run.memo.hub_seen:
             return Press("返回", Effect.BACK)
+        run.memo.direct_origin = None
         if condition:
             run.memo.opening = None
         run.carry_sighting(now)
@@ -432,7 +470,8 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
         ), probe_pages=("receipt", "reveal", "daily_gallery", *_EVENT_HUBS, "ended_daily_reward_hub", "daily_event_garage", "loot_garage", "home"),
             next_probes=transitions), _TARGETS),
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
-        State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
+        State("tickets_empty", run=lambda run: Finish("empty", {"reason": "tickets_exhausted"
+              if not run.memo.refill_attempted and not getattr(run.memo.port, "ticket_refiller", None) else "insufficient_tickets"})),
         State("hub", frames=1, poll=.20, single_frame_transition=True, probe_pages=pages, next_probes=transitions,
             on={**rewards, **direct, "daily_gallery": go("approach"),
                 hub_page: hub_handler, "daily_event_garage": garage, "loot_garage": garage,
@@ -445,7 +484,7 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
         State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
               budget=Budget(25), exhausted=Fail(Fault.HOST, "refill_detail_unconfirmed")),
         State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
-        State("start", on=dict(direct, detail=lambda r, n: _at_ticketed_detail(r, n, allow_back=False)), exits=F({"drive"}),
+        State("start", on=dict(direct, detail=_start_event), exits=F({"drive"}),
               effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(85 if condition else 25, inputs=1),
               exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
         State("drive", run=_run_drive, exits=F({"settle", "reconcile"})),
@@ -470,6 +509,11 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
     return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict",
                  visits=44 if condition else 24 if cups else 28)
 
+class CreditsRound(_DailyRoundBase):
+    before_goals = ()
+    before = None
+
+CREDITS_EVENT_CHART = _build_daily_event_chart("daily_credits", CREDIT_HUB, at_credits_hub, credits_return)
 CONDITION_EVENT_CHART = _build_daily_event_chart("daily_condition", "condition_event_hub", at_condition_hub)
 HUNT_EVENT_CHART = _build_daily_event_chart("daily_hunt_native", "daily_hunt_hub", at_hunt_hub)
 CUPS_EVENT_CHART = _build_daily_event_chart("daily_cups", "daily_cups_hub", at_cups_hub)
@@ -530,6 +574,13 @@ class _DailyJob:
                 return Outcome("failed", "gallery_search_unconfirmed", "approach", Fault.TRANSIENT)
         return rotation.finalize(outcome) if rotation and isinstance(memo, CupsRound) else outcome
 
+class CreditsEventJob(_DailyJob):
+    chart, round_type, default_name = CREDITS_EVENT_CHART, CreditsRound, CREDITS
+    rotation, attempts = None, 1
+
+    def run(self):
+        return prior_attempt(self) or super().run()
+
 class ConditionEventJob(_DailyJob):
     chart, round_type, default_name = CONDITION_EVENT_CHART, ConditionRound, "daily.condition"
     rotation, attempts = "condition_rotation", 16
@@ -543,7 +594,7 @@ class CupsEventJob(_DailyJob):
     rotation, attempts = "cups_rotation", 7
 
 __all__ = [
-    "CONDITION_EVENT_CHART", "CUPS_EVENT_CHART", "HUNT_EVENT_CHART", "ConditionEventJob", "CupsEventJob", "HuntEventJob",
+    "CREDITS_EVENT_CHART", "CreditsEventJob", "CreditsRound", "CONDITION_EVENT_CHART", "CUPS_EVENT_CHART", "HUNT_EVENT_CHART", "ConditionEventJob", "CupsEventJob", "HuntEventJob",
     "ConditionEventPort", "CupsEventPort", "HuntEventPort", "ConditionRound", "CupsRound", "HuntRound",
     "at_condition_hub", "at_cups_hub", "at_hunt_hub",
 ]

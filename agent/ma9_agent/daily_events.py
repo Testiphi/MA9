@@ -76,7 +76,8 @@ class HuntResources:
         self.last_count, self.last_seen = count, now
 
     def verify_detail(self, ready, *, empty=False):
-        require(1 <= ready.capacity <= 12 and (ready.fuel == 0 if empty else 0 < ready.fuel <= ready.capacity),
+        require(type(ready.capacity) is int and ready.capacity > 0 and type(ready.fuel) is int
+                and (ready.fuel == 0 if empty else screen.positive_fuel(ready.fuel, ready.capacity)),
                 "寻车油量未确认")
         previous = self.empty or self.previous
         if previous:
@@ -85,7 +86,7 @@ class HuntResources:
                     "寻车车辆、性能分或油箱容量发生变化")
             # Refuel speed varies by car. Never assume an exact class duration
             # or that the final unit has recovered without seeing the detail.
-            require(ready.fuel >= previous.fuel-1, "寻车油量比上次开赛后应有的更低")
+            require(ready.fuel >= min(previous.fuel, previous.capacity)-1, "寻车油量比上次开赛后应有的更低")
         self.observe_tickets(ready.tickets)
         self.empty = ready if empty else None
 
@@ -1391,7 +1392,9 @@ class DailyEvents(Loot):
                 missing.append(f"车辆可用状态（{det.blocked_reason or '不可开赛'}）")
             if not det.touchdrive_on:
                 missing.append("智能操作")
-            if not det.fuel_cur or not det.fuel_max or not 0 < det.fuel_cur <= det.fuel_max <= 12:
+            trial = (unlimited is True and hasattr(self, "season_kind")
+                     and det.fuel_cur is None and det.fuel_max is None)
+            if not trial and not screen.positive_fuel(det.fuel_cur, det.fuel_max):
                 missing.append("剩余油量")
         if tickets is None:
             missing.append("剩余票数")

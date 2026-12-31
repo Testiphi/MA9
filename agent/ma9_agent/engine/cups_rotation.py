@@ -11,7 +11,7 @@ from .chart import Fail, Finish, Outcome
 from .recovery import Fault
 
 ALL_CUP_GRADES: tuple[str, ...] = ("D", "C", "B", "A", "S")
-_GLOBAL_STOP_REASONS = frozenset({"insufficient_tickets", "refill_unavailable"})
+_GLOBAL_STOP_REASONS = frozenset({"tickets_exhausted", "insufficient_tickets", "refill_unavailable"})
 
 
 def _ordered_grades(grades):
@@ -50,7 +50,7 @@ def cup_goals(run, now, grade):
     from .evidence import Risk
 
     memo, facts = run.memo, now.facts
-    if grade not in ALL_CUP_GRADES or not facts.get("goals"):
+    if grade not in ALL_CUP_GRADES:
         return Wait("cups_goals_unreadable")
     if getattr(getattr(now, "risk", None), "level", Risk.CLEAR) >= Risk.OFFER:
         return Wait("cups_overlay")
@@ -58,6 +58,11 @@ def cup_goals(run, now, grade):
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if cost is not None and (type(cost) is not int or cost != 1):
         return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
+    if type(tickets) is int and tickets < 1 and getattr(memo.port, "ticket_refiller", None) is None:
+        from .daily_event_flow_helpers import ticket_shortage
+        return ticket_shortage(run, now) or Wait("cups_tickets_unreadable")
+    if not facts.get("goals"):
+        return Wait("cups_goals_unreadable")
     goals = tuple(facts["goals"])
     pending = tuple(g.car for g in goals if g.pending and not getattr(g, "locked", False)
                     and g.car in facts.get("pending_cars", (g.car,)) and g.car not in memo.skipped_cars)
@@ -130,7 +135,9 @@ def cup_panels(obs):
     if not layout or not layout.is_ultrawide:
         return ()
     panels, _, _ = locate_panels(obs.frame, layout)
-    if len(panels) < 3 or panels[0].left - max(layout.active_left, layout.safe_inset_left) > .75*panels[0].width:
+    left = max(0, layout.active_left + layout.safe_inset_left)
+    right = min(layout.canvas_width, layout.active_right - layout.safe_inset_right)
+    if len(panels) < 3 or not 0 <= panels[0].left - left <= .75*panels[0].width or panels[2].right > right:
         return ()
     return panels[:3]
 

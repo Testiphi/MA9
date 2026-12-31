@@ -219,5 +219,5 @@ def hunt_hub(run, now):
         return Wait("waiting_hunt_garage")
     if run.inputs > 0 and run.watched < 2.2:
         return Wait("waiting_hunt_garage")
-    memo.hub_seen = True
-    return Press("选车", Effect.OPEN)
+    from .daily_event_flow_helpers import open_bound_garage
+    return open_bound_garage(memo)

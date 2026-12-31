@@ -871,7 +871,7 @@ class Loot:
             # Adjacent events can also have unclaimed items. Only the card underneath
             # the centred tutorial is evidence, and the button is never a target.
             if (not self.button("领取", self._bounds((556, 634, 724, 699), "center", "bottom"))
-                    or not screen.match(self.frame, self.directory, "tickets", self._bounds((1000, 68, 1153, 146), "right", "top"), .87)):
+                    or not screen.match(self.frame, self.directory, "tickets", screen.ticket_icon_roi(self.layout(), 1000, 1153, 146), .87)):
                 # A pulsing tutorial highlight briefly covers the entire tile.
                 previous = None
                 continue
@@ -907,7 +907,7 @@ class Loot:
             top_mean = float(self.frame[:50].mean()) if getattr(self, "frame", None) is not None else 0.0
             feat = int("精选奖励" in self.text)
             t_icon = int(bool(screen.match(
-                self.frame, self.directory, "tickets", self._bounds((1020, 68, 1155, 152), "right", "top"), .85
+                self.frame, self.directory, "tickets", screen.ticket_icon_roi(self.layout(), 1020, 1155, 152), .85
             ))) if getattr(self, "frame", None) is not None else 0
             self._last_promo_diag = f"gallery_unverified(top={top_mean:.0f},featured={feat},tickets_icon={t_icon})"
             return None
@@ -965,7 +965,7 @@ class Loot:
         tickets = self.current_tickets(rows=rows)
         if tickets is None:
             t_icon = int(bool(screen.match(
-                self.frame, self.directory, "tickets", self._bounds((1030, 68, 1153, 152), "right", "top"), .85
+                self.frame, self.directory, "tickets", screen.ticket_icon_roi(self.layout(), 1030, 1153, 152), .85
             )))
             t_text = screen.text_in(rows, self._bounds((1100, 82, 1245, 142), "right", "top"), .50)
             self._last_promo_diag = f"tickets_unreadable(tickets_icon={t_icon},tickets_text={t_text!r})"

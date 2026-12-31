@@ -15,9 +15,10 @@ from ..screen_evidence import only
 from ..vehicle_screen import normalize_vehicle_key, score_parts
 from ..viewport import action_layout, capture_overlay
 from .car_picker import CarCandidate, PickerResult, PickerStatus
-from .chart import Fail, Run, Wait
+from .chart import Fail, Finish, Run, Wait
 from .evidence import Car, Observation, Risk, Sighting
 from .purse import balance_of
+from .daily_screen_recognizers import positive_fuel
 from .recovery import Fault
 
 
@@ -113,6 +114,9 @@ def _resources(run, now):
     if (type(cost) is not int or type(memo.ticket_cost) is not int or cost not in (1, 2)
             or cost != memo.ticket_cost or facts.get("zero_ticket_verified")):
         return Fail(Fault.SPENDING, "rank_ticket_cost_changed")
+    from .daily_event_flow_helpers import ticket_shortage
+    if empty := ticket_shortage(run, now, "price"):
+        return empty
     if not 0 <= memo.tickets_before <= tickets <= min(10, memo.tickets_before+1):
         return Fail(Fault.LOST, "rank_ticket_count_changed")
     wallet = balance_of(facts)
@@ -137,7 +141,7 @@ class HuntRankDetail:
     def __init__(self):
         self._previous = None
 
-    def observe(self, run: Run, now: Sighting) -> PickerResult | Wait | Fail:
+    def observe(self, run: Run, now: Sighting) -> PickerResult | Wait | Fail | Finish:
         memo, obs = run.memo, now.obs
         previous, self._previous = self._previous, None
         if (not memo.hub_seen or not memo.car_title or memo.event_identity != memo.car_title
@@ -155,8 +159,7 @@ class HuntRankDetail:
         if issue := _resources(run, now):
             return issue
         car = Car.of(now.facts)
-        if (not all(type(v) is int for v in (car.fuel, car.tank, car.score))
-                or not 0 < car.fuel <= car.tank or car.score <= 0
+        if (not positive_fuel(car.fuel, car.tank) or type(car.score) is not int or car.score <= 0
                 or now.facts.get("touchdrive") is not True or now.facts.get("playable") is not True):
             return Wait("rank_car_unready")
         vehicles = getattr(memo.port, "_vehicles", ())

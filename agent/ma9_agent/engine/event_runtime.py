@@ -2,6 +2,9 @@
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
+import re
+import unicodedata
+from ..vehicle_screen import normalize_vehicle_key as key
 
 from . import event_playbooks as ep
 from .semantic_catalog import _ACTIVE
@@ -127,7 +130,6 @@ def season_card(session, cards):
     book = season(session)
     if not book:
         return cards[0] if cards else None
-    from ..daily_event_screen import identify
     names = priorities(book, session)
     cfg = ep.resolve_playbook_car_policy(book)
     ranked = []
@@ -168,7 +170,6 @@ def _aliases(bundle, data, generation):
 
 
 def corroborated_heading(name, captions, vehicles):
-    from ..daily_event_screen import key, identify
     a, b = [identify(caption, vehicles) for caption in captions]
     observed = key(name)
     if a and a == b and any(observed == key(a)[:i]+"i"+key(a)[i:] for i in range(len(key(a)))):
@@ -176,7 +177,50 @@ def corroborated_heading(name, captions, vehicles):
 
 
 def plate_matches(car, name, token):
-    from ..daily_event_screen import key
     parts = car.split()
     return (name.startswith(key(parts[0])) and token in name
             and any(t.lower().split("-")[0] == token for t in parts[1:]))
+
+
+GTR50 = "Nissan GTR-50 Italdesign"
+
+
+def compact(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+
+
+def region(rows, rect, minimum=.70):
+    left, top, right, bottom = rect
+    found = []
+    for row in rows:
+        if len(row.get("box") or []) != 4 or row.get("confidence", 0) < minimum:
+            continue
+        x, y, w, h = row["box"]
+        if left <= x+w/2 < right and top <= y+h/2 < bottom:
+            found.append((y+h/2, x, compact(row["text"])))
+    return sorted(found)
+
+
+def text_in(rows, rect, minimum=.70):
+    return "".join(t for _, _, t in region(rows, rect, minimum))
+
+
+def vehicle_key(title):
+    name = key(title)
+    # The full GTR-50 name also appears with the design credit spelled out.
+    # Do not use a bare GT-R, a model year, or an event date as an alias.
+    return key(GTR50) if name == "nissangtr50byitaldesign" else name
+
+
+def identify(title, vehicles, grade=None):
+    """No fuzzy matching, particularly for LE/LEGO variants and short model codes."""
+    name = vehicle_key(alias_name(title, vehicles)).replace("o", "0")
+    matches = [
+        v["title"] for v in vehicles
+        if (not grade or v["class"] == grade)
+        and name in {
+            key(v["title"]).replace("o", "0"),
+            key(compact(v["title"])).replace("o", "0"),
+        }
+    ]
+    return matches[0] if name and len(matches) == 1 else None

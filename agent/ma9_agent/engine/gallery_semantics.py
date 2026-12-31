@@ -5,12 +5,19 @@ import re
 
 import cv2
 
-from ..daily_event_screen import gallery_ticket, timed_centers
+from functools import lru_cache
+from pathlib import Path
+import numpy as np
+from ..vision import AmbiguousTemplate, best_template_peak
+from ..viewport import layout_of_frame, try_to_height_720p, template_scales
 from ..daily_gallery_art import gallery_line
 from ..screen_evidence import compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, capture_overlay
 from .evidence import Control, Risk, assess_risk
+from .semantic_catalog import catalog as semantics
+
+GRADES = semantics().grades
 
 _CLOCK = re.compile(r"\d{1,2}(?:天\d{1,2}小时|小时\d{1,2}分|分\d{1,2}秒)")
 _CTA = re.compile("领取|确认|购买|进入|开始|比赛|充值|广告|解锁|继续|兑换|价格|支付|补充|[¥￥$€£]")
@@ -183,7 +190,7 @@ def unlabelled_carousel(obs, slots, images):
                 and re.fullmatch(r"\d{1,2}/10[+十]?", compact(w.text)) for w in obs.evidence.words)
     if not (meter or images and gallery_ticket(frame, images / "daily_events")):
         return False
-    if len(slots) >= 2:
+    if len(slots) >= 2 or obs.word("每日赛事", (20, 60, 650, 180), anchor="stretch", threshold=.85):
         return True
     # Completed cards can lose every clock. Look for three tall gutters at card pitch.
     band = frame[round(.72*h):round(.94*h), :right]
@@ -193,13 +200,13 @@ def unlabelled_carousel(obs, slots, images):
     return any(.22*h < b-a < .31*h and abs(c-b-(b-a)) < .04*h for a, b, c in zip(xs, xs[1:], xs[2:]))
 
 
-def poster_rows(obs, slots):
+def poster_rows(obs, slots, *, credits=False):
     """Explain only the noninteractive hero heading and its aligned rule paragraph."""
     from .daily_condition_parser import read_header_text
     from .menu_evidence import _button_face, navigation_modal
 
     if ("充值" not in obs.text or len(slots) < 2 or not obs.complete or obs.ocr_reused
-            or not gallery_context(obs, False, slots) or obs.once(navigation_modal)):
+            or not (credits or gallery_context(obs, False, slots)) or obs.once(navigation_modal)):
         return ()
     layout = action_layout(obs.frame)
     if not layout:
@@ -339,3 +346,254 @@ def _same_tile(tile, old):
     # OCR centroids can shift a few pixels when the same card moves across the display.
     return any(float(cv2.absdiff(tile[1:-1, 2:-2], old[1:15, x:x+20]).mean()) < 12
                for x in (2, 1, 3, 0, 4))
+
+
+@lru_cache(maxsize=64)
+def _template(directory, name):
+    data = np.fromfile(directory/(name+".png"), np.uint8)
+    sample = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    if sample is None or not cv2.meanStdDev(sample)[1].any():
+        raise ValueError("invalid event template")
+    return sample
+
+
+def _tall_scales(frame):
+    fh, fw = (int(frame.shape[0]), int(frame.shape[1])) if getattr(frame, "ndim", 0) >= 2 else (720, 1280)
+    return (0.92, 1.0, 1.10, 1.15, 1.18, 1.22, 1.25) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
+
+
+@lru_cache(maxsize=128)
+def _scaled_template(directory, name, scale):
+    base = _template(directory, name)
+    if base is None or scale == 1.0:
+        return base
+    sx, sy = scale if isinstance(scale, tuple) else (scale, scale)
+    size = max(4, round(base.shape[1] * sx)), max(4, round(base.shape[0] * sy))
+    return cv2.resize(base, size, interpolation=cv2.INTER_LINEAR if max(sx, sy) > 1.0 else cv2.INTER_AREA)
+
+
+def template_peak(frame, directory, name, rect, *, fixed_centers=False, smooth=False, unique_above=None,
+                  scales=None):
+    samples = ((s, _scaled_template(directory, name, s)) for s in (_tall_scales(frame) if scales is None else scales))
+    return best_template_peak(frame, rect, _template(directory, name), samples,
+                              fixed_centers=fixed_centers, smooth=smooth, unique_above=unique_above)
+
+
+def match(frame, directory, name, rect, threshold=.94, *, smooth=False, fixed_centers=False):
+    peak = template_peak(frame, directory, name, rect, fixed_centers=fixed_centers, smooth=smooth)
+    return peak.center if peak and peak.score >= threshold else None
+
+
+def image_folder(root):
+    """Resolve read-only event art in either host bundle."""
+    root = Path(root)
+    return root/"resource/image" if (root/"resource/image/daily_loot").is_dir() else root/"assets/resource/image"
+
+
+def selected_loot(frame, text, images, *, minimum=0.):
+    """The rules panel replaces featured rewards on the zero-ticket card."""
+    if "每日车辆战利品" not in text or "活动规则" not in text:
+        return None
+    layout = layout_of_frame(frame)
+    tall = layout.canvas_height > 730
+    dy = layout.extra_height // 2
+    rect = (80, 110, 410, 210+dy) if tall else ((90, 115, 450, 210) if layout.is_ultrawide else (90, 115, 380, 192+dy))
+    search_rect = layout.bounds_ltrb_to_canvas(rect, "left")
+    if layout.is_ultrawide:
+        search_rect = (min(max(0, layout.active_left + rect[0]), search_rect[0]), *search_rect[1:])
+    threshold = max(minimum, .86 if tall else .90)
+    try:
+        peak = template_peak(frame, images/"daily_loot", "free",
+                             search_rect, unique_above=threshold)
+    except AmbiguousTemplate as exc:
+        raise RuntimeError("ambiguous card") from exc
+    except (OSError, ValueError, cv2.error) as exc:
+        raise RuntimeError("missing template") from exc
+    return peak.center if peak and peak.score >= threshold else None
+
+
+def _live_loot_clock(rows, badge):
+    """One active countdown immediately to the left of the verified zero-cost badge."""
+    from ..screen_evidence import only
+    x, y = badge
+    line = list(rows.region((x-215, y-21, x+58, y+21), 0))
+    timer = only(w for w in line if w.x < x-34)
+    if not timer or timer.score < .94 or abs(timer.y-y) > 6:
+        return False
+    digits = "".join(re.findall(r"\d", "".join(w.text for w in line if w != timer)))
+    if digits not in ("", "0"):
+        return False
+    match = re.fullmatch(r"([0-9]{1,2})(小时|分)([0-5][0-9])(分|秒)", timer.text)
+    if not match:
+        return False
+    hi, unit, lo, suffix = match.groups()
+    limit = {("小时","分"): 24, ("分","秒"): 60}.get((unit, suffix), 0)
+    return int(hi) < limit and int(hi)+int(lo) > 0
+
+
+def selected_claim_tile(frame, words, directory, point, badge, *, button_rect=None):
+    """Bind a yellow claim to the selected underline and loot art in the same column."""
+    from ..screen_evidence import Evidence, only
+    from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
+
+    rows = Evidence.for_frame(words, frame)
+    x, y = point
+    h, w = frame.shape[:2]
+    if ("活动规则" not in rows.all_text or "每日车辆战利品" not in rows.all_text
+            or re.search("俱乐部奖励|单人奖励", rows.all_text) or not 90 <= x <= w-90):
+        return None
+    if badge is not None:
+        if not _live_loot_clock(rows, badge) or re.search("过期|已结束|已截止|已关闭", rows.all_text):
+            return None
+    else:
+        # Prior club rewards have neither a timer nor a ticket badge. A missing
+        # template must not turn a printed fare or an unreadable live card into one.
+        layout = layout_of_frame(frame)
+        band = layout.bounds_ltrb_to_canvas((70, 100, 480, 210), "left")
+        for word in rows.region(band, 0):
+            if (SPEND.search(word.text) or PRICE_OR_CONFIRMATION.search(word.text)
+                    or re.search(r"小时|分钟?|秒|[1-9]\d*票", word.text)
+                    or re.fullmatch(r"[今令又A票]?[1-9]\d*", word.text)):
+                return None
+    if button_rect is not None:
+        left, top, width, height = button_rect
+        if not (left <= x < left+width and top <= y < top+height):
+            return None
+    else:
+        # The legacy stability sampler also needs a sound button sample.
+        label = only(rows.region((x-95, y-54, x+95, y+40), 0))
+        patch = frame[y-13:y+13, x-85:x+85]
+        if (not label or label.text != "领取" or label.score < .85 or label.point != point
+                or (cv2.inRange(patch, (0, 180, 225), (140, 255, 255)) > 0).mean() < .75):
+            return None
+    bar = cv2.inRange(frame[y+18:], (0, 180, 120), (105, 255, 235))
+    lines = cv2.connectedComponentsWithStats(bar)[2][1:].tolist()
+    line = only((a, b+y+18, width, height) for a, b, width, height, n in lines
+                if 110 <= width <= 330 and 3 <= height <= 16 and n > .65*width*height)
+    if not line or abs(line[0]+line[2]/2-x) >= line[2]*.22:
+        return None
+    scale = max(h/720, layout_of_frame(frame).active_width/1280)
+    scales = tuple(dict.fromkeys(round(s*k, 3) for s in (1., scale**.5, scale) for k in (1., 1.125)))
+    bounds = (max(0, x-125), max(0, y-round(225*scale)), min(w, x+125), y-35)
+    hit = template_peak(frame, directory, "promo_loot_card", bounds, scales=scales)
+    if not hit or hit.score < .88 or abs(hit.center[0]-x) > 30:
+        return None
+    cx, cy = hit.center
+    samples = ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (line[1],x-70,140,4))
+    if badge is None:
+        return samples
+    bx, by = badge
+    return (*samples, (by-18,bx-30,60,36))
+
+
+def ticket_icon_roi(layout, left=1020, right=1155, bottom=152):
+    return layout.bounds_ltrb_to_canvas(
+        (left, 68, right, 166 if layout.is_ultrawide else bottom), "right", v_anchor="top",
+        expand_right_for_inset=layout.safe_inset_right if layout.is_ultrawide else 0)
+
+
+def gallery_ticket(frame, directory):
+    layout = layout_of_frame(frame)
+    rect = ticket_icon_roi(layout)
+    return match(frame, directory, "tickets", rect, .85)
+
+
+def gallery_reward_caption(frame, rows, directory, read_line):
+    from ..daily_gallery_art import gallery_reward_caption as verify
+    return verify(frame, rows, directory, read_line)
+
+
+def gallery(frame, text, directory):
+    layout = layout_of_frame(frame)
+    bar = frame[:round(layout.y_to_canvas(50, "top")), layout.active_left:layout.active_right]
+    if not bar.size or bar.mean() <= 85:
+        return None
+    if "精选奖励" not in text and not selected_loot(frame, text, directory.parent):
+        return None
+    return gallery_ticket(frame, directory)
+
+
+def timed_centers(frame):
+    """Visible timed entries only. The bottom of the tile may contain a claim button."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return
+    canvas_h, canvas_w = canvas.shape[:2]
+    ratio = canvas_h / 720.0 if canvas_h > 730 else 1.0
+    if ratio > 1.0:
+        y0 = max(0, int(round(480 * ratio)) - 6)
+        y1 = min(canvas_h, int(round(511 * ratio)) + 6)
+        w_min, w_max = int(round(105 * ratio)), int(round(140 * ratio))
+        area_min = int(round(1350 * ratio * ratio))
+        center_dx = int(round(81 * ratio))
+    elif layout.is_ultrawide:
+        y0, y1 = 432, min(canvas_h, 514)
+        w_min, w_max, area_min, center_dx = 108, 172, 1350, None
+    else:
+        y0 = int(round(layout.y_to_canvas(480, "bottom")))
+        y1 = int(round(layout.y_to_canvas(511, "bottom")))
+        w_min, w_max, area_min, center_dx = 111, 133, 1500, 81
+    # Filled red countdown strip at the top, including the small clock.
+    b, g, r = cv2.split(canvas[y0:y1])
+    mask = ((r > 180) & (b < 145) & (g < 105)).astype("uint8")
+    runs = cv2.connectedComponentsWithStats(mask)[2][1:]
+    for start, _, width, _, area in runs:
+        if not w_min <= width <= w_max or area < area_min:
+            continue
+        dx = center_dx if center_dx is not None else int(round(81 * (width / 122.0 if width > 133 else 1.0)))
+        x = int(start) + dx
+        if 60 < x < canvas_w - 60:
+            yield x
+
+
+def gallery_cards(frame, directory, kind, *, timers=timed_centers):
+    """Only the unselected timed cards. Old reward tiles have no countdown strip."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return []
+    canvas_w = canvas.shape[1]
+    dy = int(round(layout.y_to_canvas(509, "bottom") - 509))
+    points = []
+    pad = round(layout.extra_height * .20)
+    for x in timers(canvas):
+        if not 96 <= x <= canvas_w - 96:
+            continue
+        if kind == "credits":
+            # The route illustration rotates. Gold is only a ranking hint;
+            # the caller still checks the title and entry in two frames.
+            tile = canvas[round(layout.y_to_canvas(516, "bottom")):round(layout.y_to_canvas(603, "bottom")), x-76:x+76]
+            b, g, r = cv2.split(tile)
+            found = ((r > 205) & (g > 150) & (b < 106)).mean() > .045
+        elif kind == "hunt":
+            found = match(canvas, directory, "trial", (x-87, 509+dy-pad, x+53, 546+dy+pad), .87, fixed_centers=True)
+        else:
+            found = match(canvas, directory, "cup_"+kind.lower(), (x-60, 526+dy-pad, x+60, 637+dy+pad), .93, fixed_centers=True)
+        if found:
+            points.append((x, 575 + dy))
+    return sorted(points, reverse=True)
+
+
+def gallery_evidence(obs, images=None):
+    """A page marker or a lit bar, ticket meter and carousel can prove browsing context."""
+    from .menu_evidence import navigation_modal
+    if (obs.frame is None or not action_layout(obs.frame) or not obs.complete or obs.ocr_reused
+            or obs.reused_from is not None or obs.once(navigation_modal)):
+        return False
+    if obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center", threshold=.8):
+        return True
+    slots = obs.once(carousel_slots)
+    return gallery_context(obs, False, slots) or unlabelled_carousel(obs, slots, images)
+
+
+def bound_footer(obs, btn):
+    from .menu_evidence import button_risk
+    faces = footer_faces(obs.frame)
+    if len(faces) != 1:
+        return False
+    x, y, w, h = faces[0]
+    layout = action_layout(obs.frame)
+    return (layout and layout.active_left+layout.safe_inset_left <= x and x+w <= layout.active_right-layout.safe_inset_right
+            and x <= btn.point[0] < x+w and y <= btn.point[1] < y+h
+            and not _covered(obs.frame, *btn.point, w/2, h/2)
+            and not any(abs(cx-btn.point[0]) < w*.42 for cx, _ in obs.once(carousel_slots))
+            and not button_risk(obs, btn.point, button_rect=faces[0]))

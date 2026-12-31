@@ -44,7 +44,7 @@ def _gallery_title(obs):
 
 
 def _selectable(seen, control):
-    return (seen.page == "daily_gallery" and seen.complete and not seen.obs.ocr_reused
+    return (seen.page == "daily_gallery" and fresh_read(seen)
             and not seen.facts.get("guide") and not navigation_blocked(seen)
             and not button_risk(seen.obs, control.point, size=control.size, artwork=control.label == "预览"))
 
@@ -107,7 +107,7 @@ class ConditionRotation:
             elif identity != self.parked:
                 self.parked = ""
             return False
-        if outcome.result not in ("empty", "goal", "closed") or reason in ("insufficient_tickets", "refill_unavailable"):
+        if outcome.result not in ("empty", "goal", "closed") or reason in ("tickets_exhausted", "insufficient_tickets", "refill_unavailable"):
             return False
         if (outcome.result == "empty" and memo.plan and memo.plan.priority_cars and not memo.plan.general_pending
                 and reason == "no_car_with_fuel" and not outcome.facts.get("waiting_selected")
@@ -153,7 +153,8 @@ class ConditionRotation:
         elif self.prefer_neighbour or not (self.rules.matches_gallery_prefix(raw) and "巅峰" not in obs.text
                   and "排名" not in obs.text and not is_excluded_condition_title(raw)):
             return None
-        ctrl = match_gallery_daily_entry(obs)
+        directory = getattr(port, "_ev_dir", None)
+        ctrl = match_gallery_daily_entry(obs, images=directory.parent if directory else None)
         if ctrl:
             return ctrl, title
         return None
@@ -208,9 +209,9 @@ class ConditionRotation:
         if move := self._next(port, seen):
             control, title, image = move
             host.clock.sleep(.18)
-            fresh = host.gateway.look(force_full=True)
+            fresh = host.gateway.look(force_ocr=True, force_full=True)
             check = self._next(port, fresh)
-            if not check or not control.same(check[0]) or title and check[1] and check[1] != title:
+            if not check or fresh.obs.seq <= seen.obs.seq or not control.same(check[0]) or check[1] != title:
                 port._sweep.unconfirmed = True
                 return True  # Observe the new position again before any input.
             if image is not None and (check[2] is None or image.shape != check[2].shape
@@ -374,6 +375,9 @@ def direct_condition_car(run, now):
     book = events.lookup(getattr(memo.port, "host", None), "daily_conditional", memo.event_identity)
     prescribed_car = (book["match"].get("direct_prescribed_car") if book else
                       rules.direct_prescribed_car(memo.event_identity))
+    from .daily_event_flow_helpers import ticket_shortage
+    if empty := ticket_shortage(run, now, "price"):
+        return empty
     if not memo.hub_seen or not prescribed_car:
         return Press("返回", Effect.BACK, then="approach")
     if "规定车辆" not in now.obs.text or navigation_blocked(now):

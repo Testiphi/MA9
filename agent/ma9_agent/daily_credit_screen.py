@@ -336,7 +336,7 @@ def highest_owned(frame, rows, catalog, reread, goals=(), *, cursor=None, shifte
 def credit_title(frame, rows, *, gallery=False):
     """The rotating illustration and gallery position provide no entry authority."""
     from .track_recognizer import canonical_city_of
-    from .daily_event_screen import text_in
+    from .engine.event_runtime import text_in
 
     layout = layout_of_frame(frame)
     title_area = (50, 192, 810, 278) if gallery else (37, 118, 978, 171)
@@ -387,7 +387,7 @@ def _empty_counter(frame, rows, x, y, reread):
 
 def credit_goals(frame, rows, *, reread=None):
     """Associate each score, time and counter with its own visible reward column."""
-    from .daily_event_screen import text_in
+    from .engine.event_runtime import text_in
     layout = layout_of_frame(frame)
     anchor = layout.bounds_ltrb_to_canvas((52, 494, 1260, 546), "center", v_anchor="center")
     criteria = []
@@ -435,7 +435,7 @@ def credit_goals(frame, rows, *, reread=None):
 def no_best_time(frame, rows):
     """Require printed dashes. Missing OCR alone is not an empty time."""
     import cv2
-    from .daily_event_screen import text_in
+    from .engine.event_runtime import text_in
     from .viewport import template_scales
     layout = layout_of_frame(frame)
     label = layout.bounds_ltrb_to_canvas((47, 627, 163, 656), "left", v_anchor="bottom")
@@ -468,7 +468,7 @@ def no_best_time(frame, rows):
 
 
 def best_time(frame, rows):
-    from .daily_event_screen import text_in
+    from .engine.event_runtime import text_in
     layout = layout_of_frame(frame)
     rect = layout.bounds_ltrb_to_canvas((45, 656, 239, 699), "left", v_anchor="bottom")
     value = text_in(rows, rect, .86)
