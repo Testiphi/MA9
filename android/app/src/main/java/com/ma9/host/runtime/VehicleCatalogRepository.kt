@@ -20,16 +20,30 @@ internal class VehicleCatalogRepository private constructor(val vehicles: List<V
         }
     }
 
-    fun search(query: String, grade: String? = null, ownedOnly: Boolean = false): List<Vehicle> {
+    fun ownedCount(grade: String?, league: String?) = vehicles.count {
+        it.owned && (grade == null || it.grade == grade) && (league == null || it.league == league)
+    }
+
+    fun search(query: String, grade: String? = null, onlyOwned: Boolean = false, league: String? = null): List<Vehicle> {
         val key = normalize(query)
+        val restrict = onlyOwned && ownedCount(grade, league) > 0
         val matches = vehicles.filter { v ->
-            (!ownedOnly || v.owned) && (grade == null || grade == v.grade) &&
+            (!restrict || v.owned && (league == null || league == v.league)) && (grade == null || grade == v.grade) &&
                 (key.isEmpty() || v.tokens.any { key in it })
         }
         return if (key.isEmpty()) matches else matches.sortedByDescending { key in it.tokens }
     }
 
     companion object {
+        const val NO_OWNED = "跑一局或扫描车库后自动点亮本号已有 ★"
+
+        internal fun ownedIds(filesDir: File, cars: Map<String, String>): Set<String> {
+            val owned = AccountMemoBridge.snapshot(filesDir)?.optJSONObject("owned_vehicles") ?: return emptySet()
+            return cars.filter { (id, title) -> isOwned(owned.opt(id) ?: owned.opt(title)) }.keys
+        }
+
+        private fun isOwned(record: Any?) = record != null && record != false && record != JSONObject.NULL
+
         private val brands = mapOf(
             "BMW" to "宝马 bm", "Mercedes-Benz" to "奔驰 bc", "Porsche" to "保时捷 bsj",
             "Ferrari" to "法拉利 fll", "Lamborghini" to "兰博基尼 lbjn", "McLaren" to "迈凯伦 mkl",
@@ -118,7 +132,7 @@ internal class VehicleCatalogRepository private constructor(val vehicles: List<V
             return VehicleCatalogRepository(cars.map { v ->
                 val record = owned?.opt(v.car.id) ?: owned?.opt(v.car.title)
                 val info = record as? JSONObject
-                if (record == null || record == false || record == JSONObject.NULL) v
+                if (!isOwned(record)) v
                 else v.copy(owned = true, stars = info?.optInt("stars") ?: 0, rank = info?.optInt("rank") ?: 0)
             }.sortedByDescending { it.owned })
         }

@@ -1729,7 +1729,13 @@ class FloatingOverlayController(
             HostRunState.STOPPED -> Triple("已停止", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
         inspectHint?.visibility = if (inspecting) View.VISIBLE else View.GONE
-        headerStatePill?.text = if (inspecting) "检视挂起" else pillText
+        val maintenance = com.ma9.host.service.ScheduledWindowAlarmReceiver.host?.maintenanceStatus.orEmpty()
+        headerStatePill?.text = when {
+            maintenance.contains("正在尝试") -> "进服探测"
+            maintenance.isNotEmpty() -> "维护停机"
+            inspecting -> "检视挂起"
+            else -> pillText
+        }
         headerStatePill?.background = OverlayTheme.roundedBg(themedContext, pillBg, 10f)
         headerStatePill?.setTextColor(OverlayTheme.color(pillFg))
 

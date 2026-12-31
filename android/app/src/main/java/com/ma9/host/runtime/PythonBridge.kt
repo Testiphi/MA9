@@ -72,6 +72,9 @@ class PythonBridge(
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
     private val prioritySource: () -> String,
+    private val tapeSource: () -> Map<String, Boolean> = { emptyMap() },
+    private val probeAllowed: (() -> Boolean)? = null,
+    private val maintenanceBoundary: () -> Boolean = { false },
     private val boundGame: String = "",
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
@@ -105,7 +108,8 @@ class PythonBridge(
 
         private fun takeFrame(timeoutMs: Long): IntArray {
             while (true) {
-                if (waitIfPausedOrStopping()) error("stopped")
+                if (probeAllowed != null) check(probeAllowed.invoke())
+                else if (waitIfPausedOrStopping()) error("stopped")
                 captureEpoch = -1L
                 inputGeometry = null
                 lastRgbaBytes = ByteArray(0)
@@ -158,7 +162,7 @@ class PythonBridge(
         }
 
         private fun requireCurrentFrame() {
-            check(!EmergencyStopBus.waitIfPausedOrStopping() && EmergencyStopBus.inputStillCurrent(captureEpoch)) { "capture_stale" }
+            check((probeAllowed?.invoke() ?: !EmergencyStopBus.waitIfPausedOrStopping()) && EmergencyStopBus.inputStillCurrent(captureEpoch)) { "capture_stale" }
         }
 
         fun takeLastRgbaBytes(): ByteArray {
@@ -262,6 +266,11 @@ class PythonBridge(
         fun isStopping(): Boolean = EmergencyStopBus.isStopping()
 
         fun waitIfPausedOrStopping(): Boolean {
+            if (!racing && maintenanceBoundary()) {
+                // Never dispatch against a frame captured before the maintenance break.
+                inputGeometry = null
+                captureEpoch = -1L
+            }
             if (requiresInput && inputSuspendController != null) {
                 return inputSuspendController.waitIfSuspendedOrStopping()
             }
@@ -303,6 +312,12 @@ class PythonBridge(
         fun getSafeInsetRight(): Int = captureManager.safeInsetRight720p
 
         fun setOverlayStealth(stealth: Boolean) = overlayStealthSetter(stealth)
+    }
+
+    internal fun probeMaintenance(): String {
+        check(observing && probeAllowed?.invoke() == true)
+        return Python.getInstance().getModule("ma9_companion")
+            .callAttr("maintenance_probe", sandbox.bundleRoot.absolutePath, KotlinHostCallbacks()).toString()
     }
 
     internal fun recordHuman(recorder: LightweightRouteRecorder, channel: LightweightRouteRecorder.HumanInput): JSONObject {
@@ -351,7 +366,11 @@ class PythonBridge(
                     val (city, track) = recorder.currentTrack()
                     val ms = finish.lastHud - start
                     raceInFlightChanged(false)
-                    check(recorder.stop().isNotEmpty() && !EmergencyStopBus.isStopping())
+                    val steps = recorder.stop()
+                    check(!EmergencyStopBus.isStopping())
+                    if (recorder.tapeSink != null) return JSONObject().put("ok", true)
+                        .put("title", "$city · $track").put("duration_ms", ms)
+                    check(steps.isNotEmpty())
                     return encodeRecordedRouteShare(city, track, recorder.toEventsJson(), notes = "HUD 用时 ${ms}ms")
                         .put("title", "$city · $track  ${ms / 1000.0} 秒（HUD 计时）")
                 }
@@ -401,8 +420,10 @@ class PythonBridge(
 
     fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: PyObject? = null): JSONObject {
         val py = Python.getInstance()
-        val options = priorityOptions(taskId, params, AccountMemoBridge.publish(
-            requireNotNull(sandbox.dataRoot.parentFile), prioritySource))
+        val files = requireNotNull(sandbox.dataRoot.parentFile)
+        val tapes = CustomEventTapeManager(files)
+        val options = tapes.prepare(
+            taskId, priorityOptions(taskId, params, AccountMemoBridge.publish(files, prioritySource)), tapeSource())
         val credits = taskId == "daily_events" && params.opt("event") == "credits"
         val mod = py.getModule(if (credits) "ma9_credits" else "ma9_agent.android_host")
         fun dispatch() = JSONObject(mod.callAttr(
@@ -414,7 +435,11 @@ class PythonBridge(
             KotlinHostCallbacks(),
             cycle,
         ).toString())
-        if (taskId != "route_test") return dispatch()
+        if (taskId != "route_test") return try {
+            dispatch()
+        } finally {
+            if (options.optBoolean("use_custom_tape")) tapes.deactivate()
+        }
         require(cycle == null)
         val routes = py.getModule("ma9_agent.route_direct_test")
         return DirectRouteResult(routes, mod).runOnce(::dispatch)

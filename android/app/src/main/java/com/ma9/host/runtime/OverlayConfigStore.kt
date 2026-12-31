@@ -582,6 +582,44 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_PASS, false)
         set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, value).apply()
 
+    var scheduledStartEnabled: Boolean
+        get() = prefs.getBoolean("scheduled_start_enabled", false)
+        internal set(value) = prefs.edit().putBoolean("scheduled_start_enabled", value).apply()
+
+    var scheduledStartTime: String
+        get() = prefs.getString("scheduled_start_time", null) ?: "08:15"
+        set(value) {
+            require(MaintenanceSchedulePolicy.validTime(value))
+            prefs.edit().putString("scheduled_start_time", value).apply()
+        }
+
+    var maintenanceReconnectConfirmed: Boolean
+        get() = prefs.getBoolean("maintenance_reconnect_confirmed", false)
+        set(value) = prefs.edit().putBoolean("maintenance_reconnect_confirmed", value).apply()
+
+    var maintenanceReconnectTime: String
+        get() = prefs.getString("maintenance_reconnect_time", null)
+            ?.takeIf(MaintenanceSchedulePolicy::validReconnect) ?: "17:05"
+        set(value) {
+            require(MaintenanceSchedulePolicy.validReconnect(value))
+            prefs.edit().putString("maintenance_reconnect_time", value).apply()
+        }
+
+    var maintenancePollMinutes: Int
+        get() = prefs.getInt("maintenance_poll", 0)
+        set(value) {
+            require(value in listOf(0, 5, 10))
+            prefs.edit().putInt("maintenance_poll", value).apply()
+        }
+
+    var customTapeEnabledMap: Map<String, Boolean>
+        get() = prefs.getStringSet("custom_event_tapes", emptySet()).orEmpty().associateWith { true }
+        set(value) = prefs.edit().putStringSet("custom_event_tapes", value.filterValues { it }.keys.toSet()).apply()
+
+    fun enableTape(id: String, enabled: Boolean) {
+        customTapeEnabledMap = customTapeEnabledMap + (id to enabled)
+    }
+
     var maintenanceGuardEnabled: Boolean
         get() = prefs.getBoolean("maintenance_guard_enabled", true)
         set(value) = prefs.edit().putBoolean("maintenance_guard_enabled", value).apply()

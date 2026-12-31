@@ -8,6 +8,7 @@ internal class HumanRouteGestureSampler(
     private val viewport: Viewport,
     private val startedAt: Long,
     private val emit: (LightweightRouteRecorder.RecordedStep) -> Unit,
+    private val tape: ((CustomEventTapeManager.Step) -> Unit)? = null,
 ) {
     data class Canvas(val width: Int, val height: Int, val activeLeft: Int, val activeRight: Int)
 
@@ -114,7 +115,16 @@ internal class HumanRouteGestureSampler(
                     down.maxDy = maxOf(down.maxDy, abs(dy))
                     if (action != 2) {
                         fingers.remove(id)
-                        classify(down, dx, dy, at - down.at)
+                        val duration = at - down.at
+                        if (tape != null) {
+                            val kind = when {
+                                abs(dx) > .045 || abs(dy) > .075 -> "swipe"
+                                duration >= 220 -> "hold"
+                                else -> "tap"
+                            }
+                            tape.invoke(CustomEventTapeManager.Step(down.at - startedAt, kind, down.x, down.y,
+                                point.first, point.second, duration))
+                        } else classify(down, dx, dy, duration)
                     }
                 }
                 else -> cancel()

@@ -26,7 +26,7 @@ internal object AccountMemoBridge {
     @Synchronized
     fun snapshot(filesDir: File): JSONObject? = runCatching { read(filesDir) }.getOrNull()
 
-    private fun atomicWrite(file: File, json: String) {
+    internal fun atomicWrite(file: File, json: String) {
         val parent = requireNotNull(file.parentFile)
         check(parent.isDirectory || parent.mkdirs())
         val tmp = File.createTempFile(file.name, ".tmp", parent)

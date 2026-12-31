@@ -24,7 +24,7 @@ class CreditsSession(AndroidHostSession):
         if (tid != "daily_events" or opts.get("event") != "credits" or opts.get("mode") != "race"
                 or type(opts.get("rounds")) is not int or opts["rounds"] != 1
                 or opts.keys() - {"event", "mode", "rounds", "account_conflict_policy", "max_conflict_reconnects",
-                                  "car_priority_overrides"}):
+                                  "car_priority_overrides", "use_custom_tape", "custom_tape_task_id", "custom_tape_path"}):
             raise ValueError("每日金币赛仅限现有票油 1 局")
         root = self.storage.data_root
         if not gray_engine_enabled(root, mode=tid) or not self._can_live_drive(opts):
@@ -44,6 +44,13 @@ class CreditsSession(AndroidHostSession):
         if not isinstance(priorities, dict):
             raise ValueError("优先选车配置无效")
         args.car_priority_overrides = priorities
+        if opts.get("use_custom_tape") is True:
+            key = opts.get("custom_tape_task_id")
+            if key != "daily_credits" or opts.get("custom_tape_path") != str(root / "state/custom_event_tapes/daily_credits.json"):
+                raise ValueError("金币赛本地录制与当前任务不匹配")
+            args.use_custom_tape = True
+            args.custom_tape_task_id = key
+            args.custom_tape_path = opts["custom_tape_path"]
         # Credits bypasses the normal ticket bridge. Older bundles lack the shared registry.
         try:
             from ma9_agent.engine.bridge_priority_options import set_active_car_priority_overrides

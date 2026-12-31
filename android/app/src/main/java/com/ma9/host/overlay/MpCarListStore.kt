@@ -39,6 +39,10 @@ internal class MpCarListStore(context: Context) {
         }.getOrDefault(emptyMap())
     }
 
+    private val filesDir = context.filesDir
+    fun ownedIds() = com.ma9.host.runtime.VehicleCatalogRepository.ownedIds(filesDir,
+        catalog.carsById.mapValues { it.value.name })
+
     val catalog: MpCarCatalog by lazy {
         val vehicleDoc = readObject(File(bundle, "generated/vehicle_catalog.json"))
         val termsFile = File(bundle, "sources/planner_names.json")

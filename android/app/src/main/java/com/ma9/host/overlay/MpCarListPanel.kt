@@ -27,6 +27,11 @@ internal class MpCarListPanel(
     private val slotStore = MpLeagueSlotStore(rawContext)
     private lateinit var lists: MpCarLists
     private var league = ""
+    private var ownedIds = emptySet<String>()
+    private var onlyOwned = false
+    private var page = 0
+    private val ownership = column()
+    private fun ownedCount() = store.catalog.carsById.values.count { it.league == league && it.id in ownedIds }
     private var clipboardRequest = 0
 
     private val body = column()
@@ -57,6 +62,7 @@ internal class MpCarListPanel(
             lists = store.load()
             if (!::search.isInitialized) buildBody()
             if (league.isEmpty()) league = store.catalog.leagueNames.first()
+            ownedIds = store.ownedIds()
             panel.visibility = View.VISIBLE
             renderLeague()
             showStatus("修改保存后，下次启动多人任务时生效")
@@ -78,9 +84,10 @@ internal class MpCarListPanel(
                 if (event.action == MotionEvent.ACTION_UP) setImeFocusable(true, view)
                 false
             }
-            doAfterTextChanged { renderSearch() }
+            doAfterTextChanged { page = 0; renderSearch() }
         }
         body.addView(tabs)
+        body.addView(ownership)
         body.addView(leagueSlotBox, OverlayWidgets.vMargin(context, topDp = 6f))
         body.addView(search, OverlayWidgets.vMargin(context, topDp = 6f))
         body.addView(suggestions)
@@ -106,6 +113,8 @@ internal class MpCarListPanel(
             }
             tabs.addView(buttonRow(*buttons.toTypedArray()))
         }
+        onlyOwned = ownedCount() > 0
+        page = 0
         renderLeagueSlots()
         renderOrder()
         renderSearch()
@@ -167,8 +176,10 @@ internal class MpCarListPanel(
         for ((index, name) in preferred.withIndex()) {
             val label = store.catalog.displayLabel(name, league)
             val row = line()
-            row.addThumb(store.catalog.car(name, league))
-            row.addView(note("${index + 1}. $label", strong = true), remainder())
+            val car = store.catalog.car(name, league)
+            row.addThumb(car)
+            val star = if (car?.id in ownedIds) "★ " else ""
+            row.addView(note("${index + 1}. $star$label", strong = true), remainder())
             if (index > 0) {
                 val up = button("↑") { save(lists.move(league, index, index - 1)) }
                 up.contentDescription = "$label 上移"
@@ -203,23 +214,39 @@ internal class MpCarListPanel(
         if (league.isEmpty()) return
         suggestions.safeRemoveAllViews()
         val query = search.text.toString().trim()
-        if (query.isEmpty()) return
+        val all = store.catalog.carsById.values
+        val count = ownedCount()
+        ownership.safeRemoveAllViews()
+        ownership.addView(buttonRow(
+            button("★ 仅显示本号已有 ($count)", onlyOwned) { onlyOwned = count > 0; page = 0; renderSearch() },
+            button("显示全部 ${all.size} 车", !onlyOwned) { onlyOwned = false; page = 0; renderSearch() },
+        ))
+        if (count == 0) ownership.addView(note(com.ma9.host.runtime.VehicleCatalogRepository.NO_OWNED))
         val listed = (lists.preferred(league) + lists.excluded(league)).mapTo(hashSetOf()) {
             store.catalog.identity(it, league)
         }
-        val results = store.catalog.search(query, league).filterNot { it.id in listed }
+        val candidates = if (query.isEmpty()) all.sortedByDescending { it.league == league }
+            else store.catalog.search(query, league)
+        val results = candidates.filter { it.id !in listed && (!onlyOwned || it.id in ownedIds && it.league == league) }
+        val last = results.lastIndex.coerceAtLeast(0) / 12
+        page = page.coerceIn(0, last)
+        if (last > 0) suggestions.addView(buttonRow(
+            button("‹ 上一页") { if (page > 0) { page--; renderSearch() } },
+            note("${page + 1} / ${last + 1}"),
+            button("下一页 ›") { if (page < last) { page++; renderSearch() } },
+        ))
         if (results.isEmpty()) suggestions.addView(note("没有可加入的匹配车辆"))
-        for (car in results.take(10)) {
+        for (car in results.drop(page * 12).take(12)) {
+            val star = if (car.id in ownedIds) "★ " else ""
             suggestions.addView(line().apply {
                 addThumb(car)
-                addView(note("${store.catalog.displayCar(car)} · ${car.league}", strong = true), remainder())
+                addView(note("$star${store.catalog.displayCar(car)} · ${car.league}", strong = true), remainder())
                 addView(button("加入") {
                     setImeFocusable(false, null)
                     save(lists.append(league, listOf(car.name), store.catalog))
                 })
             })
         }
-        if (results.size > 10) suggestions.addView(note("仅显示前 10 项，可以继续缩小搜索范围"))
     }
 
     private fun save(next: MpCarLists) {

@@ -44,7 +44,7 @@ class V0311AccountMemoAndVehiclePickerTest {
         val repo = VehicleCatalogRepository.withMemo(cars, dir)
         assertEquals(car, repo.search("").first().car)
         assertEquals("★ 已拥有 · 3 星 · 1381 分", repo.search("", "D", true).single().badge)
-        assertTrue(repo.search("", "S", true).isEmpty())
+        assertEquals(cars.count { it.grade == "S" }, repo.search("", "S", true).size)
         assertTrue(repo.search("PS龙").any { it.car.title == "Bugatti Chiron Pur Sport" })
         assertEquals(car, repo.search("可选车名").single().car)
         for (key in listOf("中东狼", "zdl", "中东龙")) {

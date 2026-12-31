@@ -37,6 +37,7 @@ internal class LightweightRouteRecorder(
         fun close(): LongArray
     }
 
+    internal var tapeSink: ((CustomEventTapeManager.Step) -> Unit)? = null
     private var input: HumanInput? = null
     private var human: HumanRouteGestureSampler? = null
     private val lock = Any()
@@ -100,7 +101,7 @@ internal class LightweightRouteRecorder(
         synchronized(lock) {
             reset(city, track)
             input = channel
-            human = HumanRouteGestureSampler(viewport, startedAtMs, ::insertHuman).also {
+            human = HumanRouteGestureSampler(viewport, startedAtMs, ::insertHuman, tapeSink).also {
                 it.progress(startedAtMs, progress)
             }
         }
