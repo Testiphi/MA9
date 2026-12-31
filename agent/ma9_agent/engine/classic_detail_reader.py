@@ -121,6 +121,8 @@ def is_same_list_semantic(
     is_dimmed_fn: Callable[[np.ndarray], bool] | None = None,
 ) -> bool:
     """Lightweight semantic list confirmation immune to 3D card animation jitter."""
+    if is_dimmed_fn and is_dimmed_fn(frame):
+        return False
     if expected_league is not None and selected_league(frame) != expected_league:
         return False
     if is_blueprint_modal_open(frame, bgr=True):
@@ -200,10 +202,12 @@ def poll_classic_detail(
     read_batch: Callable[[np.ndarray, Sequence[tuple[int, int, int, int]]], list[dict]] | None = None,
 ) -> tuple[np.ndarray, list[dict], MPDetailStatus, bool]:
     """Poll 3D car-detail fade-in with 1-pass ROI bundle + shared italic-slash fuel fallback."""
+    from .car_picker.mp_fastnav import lock_marker
     det_frame = initial_frame
     det_words: list[dict] = []
     det = MPDetailStatus(False, None, False, None, None, None, None, False)
     quick_recheck = False
+    pending_lock = None
     for wait_idx in range(7):
         if is_stopping(context):
             return det_frame, det_words, det, True
@@ -228,7 +232,17 @@ def poll_classic_detail(
                 det = read_mp_detail_status(det_frame, det_words, require_verified_fuel=True)
         if det.playable:
             break
-        if det.blocked_by_star_up_or_unlock and not str(det.blocked_reason or "").startswith("currency_guard:"):
+        if det.blocked_by_star_up_or_unlock:
+            if not lock_marker(det.blocked_reason):
+                break
+            names, rating = detail_identity(det_words, frame=det_frame)
+            key = (det.blocked_reason, tuple(text for _, _, text in names), rating)
+            if pending_lock == key:
+                break
+            pending_lock, quick_recheck = key, True
+            continue
+        pending_lock = None
+        if det.fuel_cur == 0 and det.fuel_max and det.play_button_text and not det.blocked_reason:
             break
         if (not det.blocked_reason and det.fuel_cur and det.touchdrive_on is True
                 and (pulse or detail_label_state(det_frame, det_words, det.play_button_text) == "fragment"

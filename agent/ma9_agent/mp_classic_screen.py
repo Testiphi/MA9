@@ -674,6 +674,9 @@ def _detail_fields(frame, raw, bgr, require_verified_fuel):
     fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
     if fuel_max:
         fuel_cur = min(fuel_cur, fuel_max)  # Never carry an overflow into the next identity check.
+    if fuel_cur is None and any(re.fullmatch(r"(?:\d{1,2}:)?[0-5]?\d:[0-5]\d", str(row["text"]).strip())
+                                and confidence(row, 0) >= .90 for row in fuel_rows if row.get("box")):
+        fuel_cur = 0
     if fuel_cur is None and any("油箱已满" in str(row["text"]) for row in fuel_rows):
         fuel_cur = 1  # A lower bound, never invent the tank size.
     return f, layout, td_on, play_lit, btn_texts, all_texts, fuel_cur, fuel_max

@@ -101,6 +101,11 @@ def _resolve(key, root):
     return key
 
 
+def exact_vehicle(value, root=ROOT):
+    models, aliases = _catalog(root or ROOT)
+    return models.get(aliases.get(_key(value)), {})
+
+
 def vehicle_info(value, root=ROOT):
     root = root or ROOT
     return _catalog(root)[0].get(_resolve(_key(value), root), {})
@@ -202,6 +207,9 @@ class MpCarPolicy:
     def decide(self, visible, summary):
         ready = [c for c in visible if c.playable and not c.uncertain and not c.regulated and (c.fuel or 0) > 0]
         if not self.rule.ordered:
+            mains = [c for c in ready if c.max_score and c.score and 9*c.max_score < 10*c.score <= 10*c.max_score]
+            if mains and not summary.swipes:
+                return PolicyAction.PICK, max(mains, key=lambda c: c.score), "visible_main"
             if self.has_90pct is False and ready:
                 return PolicyAction.PICK, max(ready, key=lambda c: c.score or 0), "low_garage"
             return None

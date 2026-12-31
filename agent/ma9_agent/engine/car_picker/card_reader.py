@@ -390,9 +390,7 @@ class CardReader:
         info = self._by_norm_title.get(key)
         title = info["title"] if info else DEFAULT_LOOT_TITLES.get(key, key)
         vid = str(info["id"]) if info else key
-        max_stars = (info.get("max_stars") if info else None) or (
-            4 if key == "leaf" else 3 if key in ("ktm", "zl1", "ds") else None
-        )
+        max_stars = info.get("max_stars") if info else None
         max_score = info.get("maximum") if info else None
         if cy + round(128 * scale) > fh or cx > fw or cx - round(390 * scale) < 0:
             return None

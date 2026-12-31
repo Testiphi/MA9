@@ -111,6 +111,12 @@ def judge(run, facts) -> str | None:
     return loss
 
 def _pick_with_rules(run, memo):
+    from .car_picker.mp_memo_adapter import pick_session
+    with pick_session(getattr(getattr(memo.port, "host", None), "data_root", None), memo.lobby["league"]) as active:
+        return _dispatch_pick(run, memo, active)
+
+
+def _dispatch_pick(run, memo, active):
     from .car_picker.priority_selector import LEAGUES, is_blacklisted, match_priority_rank, priority_rule, trial_context
     from .trial_selection import choose_classic_with_memo, wait_for_selected
     port, league = memo.port, memo.lobby["league"]
@@ -122,6 +128,7 @@ def _pick_with_rules(run, memo):
         trial = memo.series == Event.TRIAL.value
         rule = priority_rule("mp2_trial" if trial else "mp1", "" if trial else league, explicit,
                              data_dir=getattr(host, "data_root", None), root=getattr(host, "root", None))
+        active.rule = rule
         if not trial:
             return choose_classic_with_memo(memo, rule, lambda msg: run.log("choice", message=msg))
         token = trial_context.set(rule)
@@ -186,6 +193,9 @@ def at_detail(run, now):
     car, chosen = Car.of(facts), picked.car
     if chosen is None:
         return Fail(Fault.TRANSIENT, "chosen_car_not_identified")     # This page may not complete it. Choose again.
+    from .car_picker.mp_fastnav import detail_conflict
+    if detail_conflict(picked.facts, now):
+        return Fail(Fault.TRANSIENT, "detail_identity_mismatch")
     doubt = car.doubt(chosen)
     if trial and (doubt == "another_car" or car.fuel == 0 or facts.get("blocked") == "car_unavailable_in_league"):
         from .car_picker import canonical_car_key
@@ -462,6 +472,11 @@ SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS, Effect.BACK})
 _POST_RACE = ("standings", "rewards", "triple_offer", "offer")
 _INTRO = ("lobby", "series")
 
+def lobby_detail(run, now):
+    if run.inputs and run.memo.lobby and now.risk.level == Risk.CLEAR and run.streak < 2:
+        return Wait("confirm_garage_transition")
+    return Press("返回", Effect.BACK)
+
 STATES = {s.name: s for s in (
     replace(resume_trial(make_navigate_state("approach", F(_INTRO), on_target=at_introduction,
         extra_on=dict(RESULTS, hub=at_hub, lobby=at_introduction, series=at_introduction, detail=press("返回", Effect.BACK)),
@@ -471,7 +486,7 @@ STATES = {s.name: s for s in (
     State("lobby", frames=1, poll=.20, single_frame_transition=True, probe_pages=_INTRO,
           next_probes={"lobby": ("lobby", "garage"), "detail": ("garage",)},
           on=dict(lobby=at_lobby, series=at_lobby, garage=at_lobby,
-                  detail=press("返回", Effect.BACK), menu=at_lobby_menu, home=at_lobby_menu),
+                  detail=lobby_detail, menu=at_lobby_menu, home=at_lobby_menu),
           exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch", "approach"})),

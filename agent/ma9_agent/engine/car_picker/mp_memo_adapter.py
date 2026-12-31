@@ -1,12 +1,15 @@
 """Account-local MP evidence. The optional engine store is resolved at use time."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import logging
 import os
 
-from .priority_selector import LEAGUES, vehicle_info
+from .priority_selector import LEAGUES, exact_vehicle, vehicle_info, PriorityRule
 from .types import CarCandidate
 
 FAST_LOG = "[记忆加速] 当前段位今日已确认无90%主力车，直入低车库极速选车"
@@ -61,6 +64,10 @@ def memo_store():
 
 
 def _call(method, *args, **kwargs):
+    active = current_pick.get()
+    if active and method != "get_mp_league_has_90pct":
+        active.changes[method] = (args, kwargs)
+        return
     try:
         return getattr(memo_store(), method)(*args, **kwargs)
     except (OSError, ValueError):
@@ -85,10 +92,15 @@ def record_owned(card, root=None):
             or card.reason not in ("ready", "no_fuel", "") or type(card.fuel) is not int
             or not (card.playable and card.fuel > 0 or card.fuel == 0 and card.reason == "no_fuel")):
         return
-    model = vehicle_info(card.vehicle_id, root) or vehicle_info(card.title, root)
+    model = exact_vehicle(card.vehicle_id, root) or exact_vehicle(card.title, root)
+    if not model:
+        return
     capacity = card.capacity
     if type(capacity) is not int or not 0 <= card.fuel <= capacity <= 15:
         capacity = None
+    if active := current_pick.get():
+        active.add(model, card, capacity)
+        return
     if capacity and capacity >= 7:
         pass_evidence(True, "fuel_ge_7")
     _call("record_owned_vehicle", vehicle_id=model.get("id") or card.vehicle_id or "",
@@ -132,7 +144,6 @@ def _classic_cards(host, nav, tier, scan, *, offset=None):
     from ...mp_event_selection import card_warning
     from ...mp_slot_screen import FIRST, PITCH, league_markers, scan_classic_viewport, _gutter
     from ...screen_evidence import Evidence
-    from ...vehicle_screen import card_region, fuel_fraction
     from ...mp_detail_match import performance_gate
 
     evidence = Evidence.for_frame(nav.rows, nav.frame)
@@ -143,6 +154,9 @@ def _classic_cards(host, nav, tier, scan, *, offset=None):
     right = min([x for t, x in markers if t > tier] +
                 [x for x in view["dividers"] if x >= max(360, left+90) and _gutter(nav.frame, x)], default=nav.frame.shape[1])
     observations = {}
+    if active := current_pick.get():
+        from .mp_fastnav import observe_legacy
+        observe_legacy(nav.frame, view["cards"], tier, scan, active.session_skip_set, track=False, rows=nav.rows)
     for card in view["cards"]:
         x, y, w, h = card.box
         if not card.fully_visible or x < left or x+w > right:
@@ -160,25 +174,25 @@ def _classic_cards(host, nav, tier, scan, *, offset=None):
                                          lambda frame, roi, model: host.read_line(frame, roi, model=model))
         info = scan.performance(card)
         if info["reason"] == "unknown_max_rank":
-            row = vehicle_info(card.vehicle_title, host.root)
+            row = exact_vehicle(card.vehicle_title, host.root)
             if row:
                 info = performance_gate(scan.catalog, row["title"], card.rating)
-        if (info["reason"] not in (None, "below_rank_floor") or not scan.plausible(info)
+        if (info.get("list_glyph_hint") or info["reason"] not in (None, "below_rank_floor") or not scan.plausible(info)
                 or card.fuel_status not in ("HAS_OIL", "NO_OIL")):
             continue
         model = info["model"]
         ready = card.fuel_status == "HAS_OIL"
         # A coloured pill alone is binary evidence. A verified fraction also supplies capacity.
-        fractions = {pair for word in evidence.region(card_region(card.box, 6, 177, 97, 224), .90)
-                     if (pair := fuel_fraction(word.text))}
-        fuel, tank = fractions.pop() if len(fractions) == 1 else (int(ready), None)
-        if bool(fuel) != ready:
+        locked, fuel, tank = classic_tile_evidence(evidence, card)
+        if locked or bool(fuel) != ready:
             continue
         candidate = CarCandidate(vehicle_info(model, host.root).get("id"), model, card.rating, info["max_rank"],
                                  fuel, tank, card.stars_lit or None, card.stars_total or None,
                                  card.safe_target, card.box, ready, False, "ready" if ready else "no_fuel",
                                  slot=slot, tier=tier.label)
         observations[candidate] = card
+    if active := current_pick.get():
+        active.classic(tier.label, observations)
     return observations
 
 
@@ -188,6 +202,10 @@ def league_pages(host, nav, tier, scan):
     from ...mp_slot_screen import FIRST, PITCH, last_column, measured_columns
     from ...mp_slot_search import SlotBlocked
 
+    if active := current_pick.get():
+        from .mp_fastnav import probe_classic
+        for page in probe_classic(active, host, nav, tier, scan):
+            yield page, False
     offset = FIRST - nav.anchor(tier)
     covered = set()
     columns = None
@@ -216,3 +234,120 @@ def league_pages(host, nav, tier, scan):
         stalled = 0 if delta else stalled + 1
         offset += delta or 0
     raise SlotBlocked("mp_sweep_incomplete")
+
+
+current_pick = ContextVar("mp_pick", default=None)
+
+
+class MpPick:
+    def __init__(self, data_root, league="", rule=None):
+        from .column_memory import MpColumnMemory
+        self.columns = MpColumnMemory(data_root or os.getenv("MA9_DATA_DIR"))
+        self.league, self.rule = league, rule if rule is not None else PriorityRule()
+        self.owned, self.changes = {}, {}
+        self.session_skip_set, self.locked = set(), set()
+        self.jumped = set()
+
+    def add(self, model, card, tank):
+        vid = model["id"]
+        row = self.owned.setdefault(vid, dict(vehicle_id=vid, title=model["title"], car_class=model["class"]))
+        for key, value in (("stars", card.stars), ("rank", card.score), ("max_fuel_seen", tank)):
+            if type(value) is int and value > row.get(key, 0):
+                row[key] = value
+        if tank and tank >= 7:
+            pass_evidence(True, "fuel_ge_7")
+
+    def classic(self, league, page, shift=None):
+        from dataclasses import replace
+        from .mp_fastnav import car_key
+        self.columns.observe("classic:" + league, page, shift=shift)
+        for c, raw in list(page.items()):
+            key = car_key(c)
+            if key in self.locked:
+                del page[c]
+                continue
+            if c.reason == "no_fuel":
+                self.session_skip_set.add(key)
+            elif key in self.session_skip_set:
+                del page[c]
+                page[replace(c, playable=False, fuel=0, reason="no_fuel")] = raw
+            record_owned(c, self.rule.root)
+
+
+def record_owned_vehicles_batch(vehicles, *, store=None, changes=None):
+    '''Merge the round in a single account transaction, including league and pass evidence.'''
+    changes = changes or {}
+    rows = {r["vehicle_id"]: r for r in vehicles if r.get("vehicle_id")}
+    if not rows and not changes:
+        return
+    store = store if store is not None else memo_store()
+    transaction = getattr(type(store), "_transaction", None)
+    # Reuse the engine's validation, enrichment and period stamps without nested file writes.
+    with (store._transaction(None) if transaction else nullcontext()) as snapshot:
+        dest = store
+        if transaction:
+            dest = copy(store)
+            dest._transaction = lambda now: nullcontext(snapshot)
+        for row in rows.values():
+            dest.record_owned_vehicle(**row)
+        for method, (args, kwargs) in changes.items():
+            getattr(dest, method)(*args, **kwargs)
+
+
+@contextmanager
+def pick_session(data_root=None, league="", rule=None):
+    if active := current_pick.get():
+        yield active
+        return
+    active = MpPick(data_root, league, rule)
+    token = current_pick.set(active)
+    try:
+        yield active
+    finally:
+        current_pick.reset(token)
+        try:
+            record_owned_vehicles_batch(active.owned.values(), changes=active.changes)
+            active.columns.flush()
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("选车记忆暂未保存", exc_info=True)
+
+
+def classic_session(select):
+    '''Direct legacy clients have the same write boundary as a chart-driven selection.'''
+    from functools import wraps
+
+    @wraps(select)
+    def wrapped(context, player_league, **kwargs):
+        source = getattr(kwargs.get("capture_fn"), "__self__", context)
+        with pick_session(getattr(source, "data_root", None), player_league.label):
+            return select(context, player_league, **kwargs)
+    return wrapped
+
+
+def trial_session(select):
+    from functools import wraps
+    from .policy import TrialCarPolicy
+
+    @wraps(select)
+    def wrapped(picker, run=None, *, arrival=None):
+        if not isinstance(picker.policy, TrialCarPolicy) or current_pick.get():
+            return select(picker, run, arrival=arrival)
+        source = getattr(picker.tap_fn, "__self__", None)
+        with pick_session(getattr(source, "data_root", None), picker.policy.player_league, picker.policy.rule):
+            return select(picker, run, arrival=arrival)
+    return wrapped
+
+
+def classic_tile_evidence(evidence, card):
+    from ...vehicle_screen import card_region, fuel_fraction
+    from .card_reader import _blueprints, _BLOCKED
+    box = card.box
+    labels = "".join(w.text for w in evidence.region(card_region(box, 0, 0, 454, 227), .85))
+    labels = labels.upper().replace("已解锁", "").replace("UNLOCKED", "")
+    locked = bool(_BLOCKED.search(labels) or _blueprints(evidence, box)
+                  or any(s in labels for s in ("LOCKED", "UNLOCK", "BLUEPRINT")))
+    fractions = {pair for word in evidence.region(card_region(box, 6, 177, 97, 224), .90)
+                 if (pair := fuel_fraction(word.text))}
+    ready = card.fuel_status == "HAS_OIL"
+    fuel, tank = fractions.pop() if len(fractions) == 1 else (int(ready), None)
+    return locked, fuel, tank

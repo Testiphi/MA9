@@ -267,11 +267,10 @@ def test_classic_onnx_visible_owned(monkeypatch, store):
     nav = SimpleNamespace(frame=frame, rows=ocr(frame))
     scan = ClassicRankScan({"_stock_ranks": stock_ranks(ROOT)}, max_rank_catalog(ROOT), None, None)
     host = SimpleNamespace(root=ROOT, read_line=lambda f, r, **kw: ocr(f, r, only_rec=True, **kw))
-    page = adapter._classic_cards(host, nav, League.ELITE, scan)
+    with adapter.pick_session():
+        page = adapter._classic_cards(host, nav, League.ELITE, scan)
     assert any(c.score == 4709 and c.capacity == c.fuel == 4 for c in page)
     assert not any(raw.is_event_free_try for raw in page.values())
-    for c in page:
-        adapter.record_owned(c)
     assert vehicle_info("FORD TEAM FORDZILLA P1")["id"] in store.owned_vehicles
 
 
@@ -290,3 +289,234 @@ def test_locked_targets_do_not_trigger_wait():
     assert MpCarPolicy(rule, None).decide([locked, car("KTM")], summary()) is None
     assert match_priority_rank("chIRON pur sport", {"ordered_titles": ["PS龙"]}) == 0
     assert not is_blacklisted("LEGO Technic Bugatti Chiron Pur Sport", {"blacklisted_titles": ["PS龙"]})
+
+
+@pytest.mark.parametrize("preferred", [False, True])
+def test_arrival_picks_without_rewind_or_swipe(monkeypatch, store, preferred):
+    config = {"mp1": {"bronze": {"ordered_titles": ["KTM", "电驴"]}}} if preferred else {}
+    visible = [car("电驴", 950), car("KTM", 800)]
+    pages = Mock(side_effect=AssertionError("no rewind"))
+    memo, opened = setup_classic(monkeypatch, visible, pages, config)
+    assert mp_flow._pick_with_rules(Mock(), memo).choice == Choice.READY
+    nav = opened.call_args.args[1]
+    assert opened.call_args.args[3] == visible[int(preferred)]
+    assert nav.drag.call_count == nav.anchor.call_count == 0
+    pages.assert_not_called()
+
+
+def test_persisted_aim_and_garage_recalibration(tmp_path, monkeypatch, store):
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent.engine.car_picker.column_memory import MpColumnMemory
+    from ma9_agent import mp_classic_screen
+    state = tmp_path / "state"
+    state.mkdir()
+    anchor = state / "account_memo.json"
+    anchor.write_text(json.dumps(dict(garage_anchor=dict(total_cars=32))))
+    start, target = car("电驴", slot=1), car("KTM", 975, slot=17)
+    pool = "classic:青铜"
+    with adapter.pick_session(tmp_path) as active:
+        active.classic("青铜", {start: None})
+        active.classic("青铜", {target: None})
+    assert (state / "mp_column_memory.json").exists()
+    rule = parse_rule({"ordered_titles": ["KTM"]})
+    monkeypatch.setattr(mp_classic_screen, "selected_league", lambda frame: League.BRONZE)
+    nav = Mock()
+    def drag(reverse, wide, tier):
+        assert not reverse
+        return (940 if wide else 470), tier
+    nav.drag.side_effect = drag
+    def landing(*args):
+        return {target: None} if nav.drag.call_count == 5 else {}
+    monkeypatch.setattr(adapter, "_classic_cards", landing)
+    with adapter.pick_session(tmp_path, rule=rule) as active:
+        active.classic("青铜", {replace(start, slot=None): None})
+        assert active.columns.distance(pool, parse_rule({}), set()) == 8
+        result = list(mp_fastnav.probe_classic(active, None, nav, League.BRONZE, None))
+        assert result == [{target: None}]
+        assert [c.args[1] for c in nav.drag.call_args_list] == [True, True, True, False, False]
+        assert nav.drag.call_count < 8
+        assert active.columns.distance(pool, rule, {target.vehicle_id}) is None
+    anchor.write_text(json.dumps(dict(garage_anchor=dict(total_cars=33))))
+    assert not MpColumnMemory(tmp_path).pools
+
+
+def test_trial_first_visible_rejects_overlap_and_blacklist(store):
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent.engine.car_picker.picker import CarPicker
+    rule = parse_rule(dict(preferred_titles=["KTM", "莲花"], blacklisted_titles=["电驴"]))
+    dry, ready, blocked = car("KTM", 999, 0), car("莲花", 920), car("电驴", 999)
+    picker = Mock(policy=TrialCarPolicy("小白", rule=rule), max_swipes=8, on_page=None,
+                  dry=set(), fuel_skipped=set(), blocked_skipped=set(), tap_skipped=set())
+    picker._exclude.side_effect = lambda v: CarPicker._exclude(picker, v)
+    picker._visible.return_value = [replace(dry, fuel=1, playable=True, reason="ready"), ready, blocked]
+    with adapter.pick_session(rule=rule) as active:
+        mp_fastnav.trial_page(picker, [dry, replace(blocked, reason="locked_or_upgrade", playable=False)])
+        assert dry.vehicle_id in active.session_skip_set
+        assert blocked.vehicle_id in active.session_skip_set
+        mp_fastnav.trial_fast(picker, None, Mock())
+        assert picker._reconfirm_and_tap_card.call_args.args[1] == ready
+        picker.scroller.seek_step.assert_not_called()
+
+
+def test_owned_batch_single_atomic_merge_across_pages(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent import mp_event_selection
+    from test_mp_runtime import _make_list_frame
+
+    writes = []
+    class AtomicStore:
+        @contextmanager
+        def _transaction(self, now):
+            data = {}
+            yield data, now
+            temp = tmp_path / "new.json"
+            temp.write_text(json.dumps(data))
+            writes.append(temp.replace(tmp_path / "owned.json"))
+
+        def record_owned_vehicle(self, **row):
+            with self._transaction(None) as (data, _):
+                data[row["vehicle_id"]] = row
+
+    monkeypatch.setattr(adapter, "memo_store", lambda: AtomicStore())
+    monkeypatch.setattr(mp_card_screen, "is_owned_filter_enabled_visual", lambda _: True)
+    monkeypatch.setattr(mp_event_selection, "card_warning", lambda _, x, y: x == 222)
+    frame = _make_list_frame(League.BRONZE)
+    def tile(name, x, **kw):
+        return mp_card_screen.MPCardVisual(0, (x, 195, 450, 227), True, "HAS_OIL", 1000, False, False,
+                                           3, 6, 2800, (x+110, 300), vehicle_title=name, **kw)
+    a, b, c = tile("KTM", 100), tile("电驴", 550), tile("莲花", 550)
+    with adapter.pick_session() as active:
+        for page in ([a, b, tile("PS龙", 222)], [b, c, tile("五菱", 120), tile("Prag R1", 730)]):
+            page = [replace(r, is_event_free_try=True) if r.vehicle_title == "五菱" else r for r in page]
+            mp_fastnav.observe_legacy(frame, page, League.BRONZE, Mock(catalog=None), active.session_skip_set)
+        assert not writes
+    assert len(writes) == 1
+    rows = json.loads(writes[0].read_text())
+    assert set(rows) == {vehicle_info(k)["id"] for k in ("KTM", "电驴", "莲花")}
+    assert all(r["rank"] == 2800 and r["stars"] == 3 for r in rows.values())
+
+
+def test_stale_target_and_detail_rejection_force_new_read(monkeypatch, store):
+    from ma9_agent import mp_car_selection as mp
+    from ma9_agent.mp_classic_screen import MPDetailStatus
+    from test_mp_runtime import _FakeContext, _FakeController, _make_detail_frame, _make_list_frame
+    from test_v039_mp_low_garage_and_picker_fastpath import card, plate
+    frame = _make_list_frame(League.BRONZE)
+    ctrl = _FakeController()
+    a, b = car("KTM").title, car("电驴").title
+    old = card(a, 3960, x=330)
+    dry = card(a, 3960, x=510)
+    shifted = card(a, 3960, x=355)
+    fresh = card(b, 3890, x=795)
+    def scan(*args, **kwargs):
+        if ctrl.actions:
+            return dict(cards=[shifted, fresh], dividers=[])
+        return dict(cards=[old if scan_count() == 1 else dry, card(b, 3890, x=850)], dividers=[])
+    scan_count = Mock(side_effect=iter(range(1, 12)))
+    monkeypatch.setattr(mp, "scan_mp_viewport", scan)
+    monkeypatch.setattr(mp, "anchor_league_right_end", Mock(side_effect=AssertionError("unexpected rewind")))
+    monkeypatch.setattr(mp, "_return_to_list", Mock(return_value=True))
+    monkeypatch.setattr(mp, "poll_classic_detail", Mock(side_effect=[
+        (_make_detail_frame(), plate(a, 3960), MPDetailStatus(True, "PLAY", False, None, 0, 6, True, False), False),
+        (_make_detail_frame(), plate(b, 3890), MPDetailStatus(True, "PLAY", False, None, 2, 6, True, True), False)]))
+    with adapter.pick_session() as active:
+        result = mp.select_mp_car_smart(_FakeContext(ctrl), League.BRONZE, capture_fn=lambda _: frame.copy(),
+                                        ocr_fn=lambda *_: [], sleep=lambda _: None, selection_strategy={})
+        assert car("KTM").vehicle_id in active.session_skip_set
+    assert result["status"] == "selected_ready"
+    assert ctrl.actions == [("click", 510, 300), ("click", 795, 300)]
+
+
+def test_detail_guards_and_transient_marker(monkeypatch):
+    from ma9_agent.engine import classic_detail_reader as detail
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent.mp_classic_screen import MPDetailStatus
+    from test_mp_runtime import _make_detail_frame, _make_list_frame
+    from test_v039_mp_low_garage_and_picker_fastpath import plate
+    frame = _make_detail_frame()
+    assert not detail.is_same_list_semantic(_make_list_frame(League.BRONZE), League.BRONZE, is_dimmed_fn=lambda _: True)
+    rows = plate("Mitsubishi Lancer Evolution", 2300)
+    seen = SimpleNamespace(facts={}, obs=SimpleNamespace(rows=rows, frame=frame))
+    assert mp_fastnav.detail_conflict(car("KTM"), seen)
+    assert not mp_fastnav.detail_conflict(car("KTM"), SimpleNamespace(facts={"vehicle_title": "KTM"}))
+    lock = MPDetailStatus(True, "升星", True, "forbidden_button:升星", 2, 6, True, False)
+    ready = MPDetailStatus(True, "PLAY", False, None, 2, 6, True, True)
+    for sequence in ((lock, ready), (lock, lock), (ready,), (replace(ready, playable=False, fuel_cur=0),),
+                     (replace(lock, blocked_reason="currency_guard:price_on_play_button"),)):
+        reader = Mock(side_effect=sequence)
+        monkeypatch.setattr(detail, "read_mp_detail_status", reader)
+        result = detail.poll_classic_detail(None, frame, capture_fn=lambda _: frame.copy(), ocr_fn=lambda *_: rows,
+                                            sleep=lambda _: None, require_verified_fuel=True, is_stopping=lambda _: False)
+        assert reader.call_count == len(sequence)
+        assert result[2] == sequence[-1]
+    run = SimpleNamespace(inputs=1, memo=SimpleNamespace(lobby={"league": "青铜"}), streak=1)
+    now = SimpleNamespace(risk=SimpleNamespace(level=mp_flow.Risk.CLEAR))
+    assert isinstance(mp_flow.lobby_detail(run, now), mp_flow.Wait)
+    run.streak = 2
+    assert isinstance(mp_flow.lobby_detail(run, now), mp_flow.Press)
+
+
+
+def test_direct_detail_respects_exclusion_and_first_choice():
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent.engine.car_picker.types import PickerStatus
+    from test_v039_mp_low_garage_and_picker_fastpath import ticket
+    policy = SimpleNamespace(priority_cars=["KTM", "电驴"], excluded=[], slot_order=(), min_score=0, required_keys=None)
+    picker = Mock(policy=policy, fuel_skipped=set())
+    detail = ticket()
+    def attempt(title, **facts):
+        read = replace(detail.read, facts=dict(detail.facts, vehicle_title=title, **facts))
+        return mp_fastnav.direct_detail(picker, replace(detail, read=read)).status
+    assert attempt("电驴") == PickerStatus.UNSURE
+    assert attempt("KTM X-Bow GTX") == PickerStatus.READY
+    policy.excluded = [car("KTM").vehicle_id]
+    assert attempt("KTM") == PickerStatus.UNSURE
+    assert attempt("电驴", single_car_pool=True) == PickerStatus.READY
+
+
+def test_legacy_wrong_detail_never_selected_or_charged(monkeypatch, store):
+    from ma9_agent import mp_car_selection as mp
+    from ma9_agent.mp_classic_screen import MPDetailStatus
+    from test_mp_runtime import _FakeContext, _FakeController, _make_detail_frame, _make_list_frame
+    from test_v039_mp_low_garage_and_picker_fastpath import card, plate
+    frame = _make_list_frame(League.BRONZE)
+    ctrl = _FakeController()
+    expected = car("KTM").title
+    def scan(*args, **kwargs):
+        return dict(cards=[card(expected, 3950, x=320 if not ctrl.actions else 810)], dividers=[])
+    monkeypatch.setattr(mp, "scan_mp_viewport", scan)
+    back = Mock(return_value=True)
+    monkeypatch.setattr(mp, "_return_to_list", back)
+    ready = MPDetailStatus(True, "PLAY", False, None, 3, 6, True, True)
+    monkeypatch.setattr(mp, "poll_classic_detail", Mock(side_effect=[
+        (_make_detail_frame(), plate("Mitsubishi Lancer Evolution", 3950), ready, False),
+        (_make_detail_frame(), plate(expected, 3950), ready, False)]))
+    result = mp.select_mp_car_smart(_FakeContext(ctrl), League.BRONZE, capture_fn=lambda _: frame.copy(),
+                                    ocr_fn=lambda *_: [], sleep=lambda _: None, selection_strategy={})
+    assert result["status"] == "selected_ready" and not result["starts_race"]
+    assert result["attempts"][0]["strength"]["reason"] == "detail_identity_mismatch"
+    assert ctrl.actions == [("click", 320, 300), ("click", 810, 300)]
+    back.assert_called_once()
+
+
+def test_wide_step_restores_fine_alignment_and_short_return():
+    from ma9_agent.engine.car_picker import mp_fastnav
+    from ma9_agent.engine.car_picker.scroll_driver import GarageScrollDriver
+    from test_mp_runtime import _make_list_frame
+    frame = _make_list_frame(League.BRONZE)
+    planner = lambda *_: ((900, 430), (440, 430), 410)
+    driver = GarageScrollDriver(Mock(), Mock(), Mock(), swipe_planner=planner)
+    def drag(direction, *, wide, before):
+        start, end, duration = driver.swipe_planner(frame, direction, wide)
+        return abs(start[0]-end[0]), duration
+    driver.step = drag
+    wide = driver.seek_step("next", wide=True, before=None)
+    near = driver.seek_step("next", wide=False, before=None)
+    assert wide[0] > near[0] and wide[1] < near[1]
+    assert driver.swipe_planner is planner
+    picker = Mock(scroller=driver, detail_pages={"detail"})
+    picker.gateway.look.return_value = SimpleNamespace(page="garage", obs=SimpleNamespace(frame=frame))
+    picker.clock.monotonic.return_value = 1.0
+    mp_fastnav.wait_return(picker)
+    assert sum(call.args[0] for call in picker.clock.sleep.call_args_list) == pytest.approx(.2)

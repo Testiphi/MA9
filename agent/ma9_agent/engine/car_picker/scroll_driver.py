@@ -454,6 +454,18 @@ class GarageScrollDriver:
         at_left = self.at_origin(after) or (direction == "prev" and not moved)
         return moved, at_left, direction == "next" and not moved
 
+    def seek_step(self, direction, *, wide, before):
+        from .column_memory import jump_plan
+        planner = self.swipe_planner
+        try:
+            if wide:
+                self.swipe_planner = jump_plan(2, planner)
+            self._fast_jump = wide
+            return self.step(direction, wide=wide, before=before)
+        finally:
+            self.swipe_planner = planner
+            self._fast_jump = False
+
     def _drag(self, start, end, dur):
         try:
             ok = bool(self.swipe_fn(start, end, dur))
@@ -462,4 +474,4 @@ class GarageScrollDriver:
             self.gateway.foreign_input()
         if not ok:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
-        return self.wait_settled_garage(after_drag=True)
+        return self.wait_settled_garage(after_drag=True, poll_s=.08 if getattr(self, "_fast_jump", False) else .16)
