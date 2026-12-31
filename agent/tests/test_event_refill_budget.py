@@ -67,11 +67,11 @@ class EventRefillBudgetTests(unittest.TestCase):
                 refill_budget_for(dict(opt, **override), "daily_events", "D", self.root)
         with self.assertRaises(TicketRefillError):
             refill_budget_for(dict(mode="race", refill=True), "daily_events", "D", self.root)
-        for mode, limit in (("blue", 0), ("free", 1), ("free", -1), ("blue", 100), ("blue", -2),
+        for mode, limit in (("blue", 0), ("free", 1), ("free", -1), ("blue", 10000), ("blue", -2),
                             ("blue", 1.0), ("blue", "1"), ("free", False), ("blue", True), ("paid", 1)):
             with self.subTest(mode=mode, limit=limit), self.assertRaises(TicketRefillError):
                 self.budget(mode, limit)
-        for limit in (1, 99, -1):
+        for limit in (1, 99, 100, 1500, 9999, -1):
             self.assertEqual(self.budget("blue", limit).limit, limit)
 
     def test_only_left_all_tickets_kinds_and_integer_prices(self):

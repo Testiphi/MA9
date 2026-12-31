@@ -47,9 +47,22 @@ class QueueRunPolicyTest {
             assertFalse(paced.more(proof(1)))
             assertEquals(rounds, paced.completed)
         }
-        val ledger = LootRunLedger(999) { _, _, _ -> }
-        assertTrue(ledger.confirmed("test", 999, 5000, 0))
-        assertFalse(ledger.confirmed("test", 1000, 5000, 0))
+        val ledger = LootRunLedger(9999) { _, _, _ -> }
+        assertTrue(ledger.confirmed("test", 9999, 5000, 0))
+        assertFalse(ledger.confirmed("test", 10000, 5000, 0))
+    }
+
+    @Test fun customRoundsReachBatchAndSettlement() {
+        val params = JSONObject().put("mode", "race").put("rounds", -1).put("custom_rounds", 1500)
+        val task = OverlayConfigStore.QueuedTask("daily_events", params)
+        val batches = RaceBatches(task, 0)
+        assertEquals(1500, batches.next().params.getInt("custom_rounds"))
+        assertFalse(batches.more(proof(1500)))
+        assertEquals(1500, batches.completed)
+        val ledger = LootRunLedger(1500) { _, _, _ -> }
+        assertTrue(ledger.confirmed("test", 1500, 5000, 0))
+        assertFalse(ledger.confirmed("test", 1501, 5000, 0))
+        assertFalse(LootRunLedger(10000) { _, _, _ -> }.confirmed("test", 1, 5000, 0))
     }
 
     @Test fun pacingKeepsOnePaidAllowanceAcrossBatches() {

@@ -10,12 +10,13 @@ from ma9_agent.race_limits import android_round_limit
 class Ux2MpOptionsTests(unittest.TestCase):
     def test_custom_rounds_accepted_in_race_mode_while_raw_invalid_rounds_rejected(self):
         self.assertEqual(android_round_limit({"mode": "race", "rounds": -1, "custom_rounds": 15}), 15)
-        self.assertEqual(android_round_limit({"mode": "race", "rounds": -1, "custom_rounds": 999}), 999)
+        for n in (999, 1000, 1500, 9999):
+            self.assertEqual(android_round_limit({"mode": "race", "rounds": -1, "custom_rounds": n}), n)
         self.assertIsNone(android_round_limit({"mode": "race", "rounds": -1}))
         for bad in (
             {"mode": "race", "rounds": 2},
             {"mode": "race", "rounds": -1, "custom_rounds": 0},
-            {"mode": "race", "rounds": -1, "custom_rounds": 1000},
+            {"mode": "race", "rounds": -1, "custom_rounds": 10000},
             {"mode": "race", "rounds": -1, "custom_rounds": True},
             {"mode": "preview", "rounds": 1, "custom_rounds": 5},
         ):

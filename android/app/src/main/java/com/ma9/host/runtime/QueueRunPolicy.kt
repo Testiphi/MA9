@@ -261,7 +261,7 @@ internal class RaceBatches(
             require(OverlayConfigStore.validRounds(requested) && (!ranked || requested > 0))
             require(OverlayConfigStore.validHuntRank(task, p))
             if (p.has("custom_rounds")) require(p.opt("rounds") == -1 && p.opt("custom_rounds") is Int &&
-                requested in 1..999 && task in setOf("daily_events", "season_events", "multiplayer"))
+                requested in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS && task in setOf("daily_events", "season_events", "multiplayer"))
         }
     }
     fun next(): OverlayConfigStore.QueuedTask {
@@ -354,7 +354,7 @@ internal class LootRunLedger(
 
     fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {
         if (id !is String || id.isBlank() || session != null && id != session || settled !is Int ||
-            settled < 0 || requested != -1 && (requested !in 1..999 || settled > requested)) return false
+            settled < 0 || requested != -1 && (requested !in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS || settled > requested)) return false
         if (settled <= rounds) return true
         val delta = settled - rounds
         val amount = (earned as? Int)?.takeIf { it >= coins && it.toLong()-coins <= 20_000L * delta }
