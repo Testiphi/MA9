@@ -44,7 +44,7 @@ internal fun addTicketRefillControls(
         when (key) {
             "off" -> choose(null)
             "free" -> choose(0)
-            "blue" -> choose(config.refillChoice(taskId, event)?.takeIf { it != 0 } ?: 1)
+            "blue" -> choose(config.savedRefillLimit(taskId, event)?.takeIf { it > 0 } ?: 1)
         }
     }
     host.addView(options)
@@ -65,12 +65,12 @@ internal fun addTicketRefillControls(
     val cost = OverlayWidgets.makeNote(context, "", OverlayTheme.STATE_PAUSED_TEXT)
     fun showCost(count: Int?) {
         cost.text = when (count) {
-            null -> "请输入 1 至 99 的整数。当前不补票。"
+            null -> "请输入 1 至 ${OverlayConfigStore.MAX_TICKET_REFILL_LIMIT} 的整数。当前不补票。"
             else -> when (val cap = config.ticketRefillLimit(taskId, event)) {
                 null -> "未启用补票"
                 -1 -> "每次最多 50 蓝币，本次任务不设总额上限。"
                 0 -> "预算不足 50 蓝币，仅免费补满。"
-                else -> "按每次 50 蓝币预留，最多 $cap 次，共 ${cap * 50} 蓝币。"
+                else -> "按每次 50 蓝币预留，最多 $cap 次，共 ${cap * OverlayConfigStore.BLUE_PER_REFILL} 蓝币。"
             }
         }
     }
@@ -109,13 +109,18 @@ private fun refillCountInput(
     isSingleLine = true
     isSaveEnabled = false
     setRawInputType(InputType.TYPE_CLASS_NUMBER)
+    // Reject overlong pasted amounts as a whole instead of accepting a paid prefix.
+    val digits = OverlayConfigStore.MAX_TICKET_REFILL_LIMIT.toString().length
+    filters = arrayOf(android.text.InputFilter { _, start, end, dest, from, to ->
+        if (dest.length - (to - from) + end - start > digits) dest.subSequence(from, to) else null
+    })
     imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-    contentDescription = "本次蓝币补票次数，1 至 99"
+    contentDescription = "本次蓝币补票次数，1 至 ${OverlayConfigStore.MAX_TICKET_REFILL_LIMIT}"
     minWidth = OverlayTheme.dp(context, 66f)
     minHeight = OverlayTheme.dp(context, 34f)
     gravity = Gravity.CENTER
     textSize = 13f
-    hint = "1–99"
+    hint = "1–${OverlayConfigStore.MAX_TICKET_REFILL_LIMIT}"
     setSelectAllOnFocus(true)
     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
     setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))

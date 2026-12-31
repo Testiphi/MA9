@@ -30,6 +30,9 @@ internal fun LinearLayout.field(
         inputType = if (max == null) InputType.TYPE_CLASS_TEXT else InputType.TYPE_CLASS_NUMBER
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setSelectAllOnFocus(true)
+        if (max != null && max != Int.MAX_VALUE) {
+            filters = arrayOf(android.text.InputFilter.LengthFilter(max.toString().length))
+        }
         setText(initial)
         setOnTouchListener { v, event ->
             if (event.action == MotionEvent.ACTION_UP) actions.onSetImeFocusable(true, v)

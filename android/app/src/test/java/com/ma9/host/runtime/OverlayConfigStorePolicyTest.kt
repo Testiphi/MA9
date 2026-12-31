@@ -326,7 +326,7 @@ class OverlayConfigStorePolicyTest {
         store.selectTicketRefill(id, "special", -1)
         store.selectRaceRounds(id, 999)
         store.specialStage = 30
-        assertTrue(runCatching { store.specialStage = 31 }.isFailure)
+        assertTrue(runCatching { store.specialStage = 100 }.isFailure)
         for ((budget, limit) in mapOf("" to -1, "49" to 0, "127" to 2, "oops" to 0, "50" to 1)) {
             store.blueBudget(id, "special", budget)
             val params = store.buildParamsFor(id)
@@ -453,15 +453,15 @@ class OverlayConfigStorePolicyTest {
     fun customPaidCountRejectsZeroUnlimitedAndMalformedInputWithoutKeepingOldLimit() {
         val store = OverlayConfigStore(InMemorySharedPreferences())
         store.pickLive("daily_events", "C")
-        for (n in 1..99) assertEquals(n, OverlayConfigStore.parseBlueRefillLimit(n.toString()))
-        for (raw in listOf("", "0", "01", "-1", "-5", "100", "999999999999", "2.5", " 3", "+4", "1 次", "２")) {
+        for (n in 1..9999) assertEquals(n, OverlayConfigStore.parseBlueRefillLimit(n.toString()))
+        for (raw in listOf("", "0", "01", "-1", "-5", "10000", "999999999999", "2.5", " 3", "+4", "1 次", "２")) {
             store.selectTicketRefill("daily_events", "C", 8)
             val value = OverlayConfigStore.parseBlueRefillLimit(raw)
             assertEquals(null, value)
             store.selectTicketRefill("daily_events", "C", value)
             assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
         }
-        for (limit in listOf(-2, 100, Int.MAX_VALUE)) {
+        for (limit in listOf(-2, 10000, Int.MAX_VALUE)) {
             store.selectTicketRefill("daily_events", "C", limit)
             assertFalse(store.buildParamsFor("daily_events").has("ticket_refill"))
         }
@@ -533,7 +533,7 @@ class OverlayConfigStorePolicyTest {
         val saved = prefs.all
         val limitKey = saved.keys.single { it.endsWith(".limit") }
         val selectionKey = saved.keys.single { it.endsWith(".selected") }
-        for (invalid in listOf("9", 9L, true, -2, 100)) {
+        for (invalid in listOf("9", 9L, true, -2, 10000)) {
             val broken = OverlayConfigStore(InMemorySharedPreferences(saved + (limitKey to invalid)))
             assertFalse(broken.buildParamsFor("daily_events").has("ticket_refill"))
         }
@@ -649,7 +649,7 @@ class OverlayConfigStorePolicyTest {
         for (id in listOf("daily_loot", "mp_classic", "season_events"))
             assertEquals("race", store.buildParamsFor(id).getString("mode"))
         assertFalse("preview" in OverlayConfigCodec.exportJson(store, overlay))
-        assertTrue(load(31).ok)
+        assertTrue(load(100).ok)
         assertFalse(store.isTaskChecked("season_events"))
     }
 }

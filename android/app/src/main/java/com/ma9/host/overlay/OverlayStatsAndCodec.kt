@@ -498,6 +498,16 @@ internal object OverlayConfigCodec {
         val diffs: List<String> = emptyList(),
     )
 
+    private fun exportRaceLimits(config: OverlayConfigStore, id: String, race: JSONObject) {
+        val event = race.getString("event")
+        race.put("rounds", config.raceRounds(id))
+        race.put("budget_minutes", config.taskBudgetMinutes(id))
+        if (event == "special") race.put("stage", config.stageFor(id))
+        if (config.canRefill(id, event)) config.savedRefillLimit(id, event)?.let {
+            race.put("refill_preference", JSONObject().put("limit", it).put("blue_budget", config.blueBudget(id, event)))
+        }
+    }
+
     fun exportJson(config: OverlayConfigStore, prefs: OverlayPrefs): String {
         val root = JSONObject()
         root.put("schema", SCHEMA)
@@ -514,6 +524,7 @@ internal object OverlayConfigCodec {
                     .put("mode", config.mpMode(id))
                     .put("rounds_mode", config.mpRoundsMode(id))
                     .put("custom_rounds", config.mpCustomRounds(id))
+                    .put("budget_minutes", config.taskBudgetMinutes(id))
                 when (id) {
                     "mp_classic" -> {
                         mp.put("stop_rule", config.mpClassicStopRule)
@@ -542,9 +553,8 @@ internal object OverlayConfigCodec {
                 if (grades.size in 2..4) race.put("cup_grades", org.json.JSONArray(grades))
                 race.put("cups_continue_for_packs", config.cupsContinueForPacks)
             }
-            if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
+            exportRaceLimits(config, id, race)
             if (id in OverlayConfigStore.DAILY_TASK_IDS) {
-                race.put("rounds", config.raceRounds(id))
                 if (id == "daily_condition") race.put("event_keyword", config.conditionTarget)
                 if (id == "daily_hunt") race.put("hunt_strategy", config.option(id, "hunt_strategy"))
                     .put("hunt_target", config.option(id, "hunt_target"))
@@ -554,6 +564,13 @@ internal object OverlayConfigCodec {
                 if (spec.isNotEmpty() || id in OverlayConfigStore.DAILY_TASK_IDS) race.put("car_slot_spec", spec)
             }
             root.put(id, race)
+        }
+        for (slot in config.taskSlots()) {
+            val card = config.card(slot.taskId) ?: continue
+            if (card.category == "treasure") continue
+            val race = JSONObject().put("event", card.eventKey)
+            exportRaceLimits(config, card.slotId, race)
+            root.put(card.slotId, race)
         }
         root.put("queue", queue)
         root.put("task_order", org.json.JSONArray(config.orderedBusinessTaskIds()))
@@ -617,6 +634,29 @@ internal object OverlayConfigCodec {
         }
 
         val diffs = mutableListOf<String>()
+        fun importBudget(id: String, data: JSONObject) {
+            val minutes = data.opt("budget_minutes") as? Int ?: return
+            if (minutes in 0..OverlayConfigStore.MAX_BUDGET_MINUTES && minutes != config.taskBudgetMinutes(id)) {
+                config.setTaskBudgetMinutes(id, minutes)
+                diffs.add(config.defaultTitleFor(id) + "时限改为 " + if (minutes == 0) "不限" else "$minutes 分钟")
+            }
+        }
+        fun importRaceLimits(id: String, event: String, data: JSONObject) {
+            val rounds = data.opt("rounds") as? Int
+            if (rounds != null && OverlayConfigStore.validRounds(rounds) && event !in setOf("credits", "hunt_rank") &&
+                (id != "gauntlet" || rounds > 0) && rounds != config.raceRounds(id)) {
+                config.selectRaceRounds(id, rounds)
+                diffs.add(config.defaultTitleFor(id) + "局数改为 " + roundsLabel(rounds))
+            }
+            importBudget(id, data)
+            val refill = data.optJSONObject("refill_preference") ?: return
+            val limit = refill.opt("limit") as? Int ?: return
+            val budget = refill.opt("blue_budget") as? String ?: return
+            if (config.importRefillPreference(id, event, limit, budget)) {
+                diffs.add(config.defaultTitleFor(id) + "补票偏好已保存，需手动启用")
+            }
+        }
+
         val queue = obj.optJSONObject("queue")
         if (queue?.opt("mp_lower") == true) queue.put("mp_weekend", true)
         if (!obj.has("mp_weekend")) obj.optJSONObject("mp_lower")?.let { obj.put("mp_weekend", it) }
@@ -687,6 +727,7 @@ internal object OverlayConfigCodec {
                     }
                 }
                 obj.optJSONObject(mpId)?.let { mp ->
+                    importBudget(mpId, mp)
                     if (mp.has("rounds_mode")) {
                         val rm = mp.optString("rounds_mode", "1")
                         if (rm in OverlayConfigStore.MP_ROUND_MODES && rm != config.mpRoundsMode(mpId)) {
@@ -694,12 +735,10 @@ internal object OverlayConfigCodec {
                             diffs.add("${label}局数档位已更新")
                         }
                     }
-                    if (mp.has("custom_rounds")) {
-                        val cr = mp.optInt("custom_rounds", config.mpCustomRounds(mpId)).coerceIn(1, 999)
-                        if (cr != config.mpCustomRounds(mpId)) {
-                            config.setMpCustomRounds(mpId, cr)
-                            diffs.add("${label}自定义局数改为 $cr")
-                        }
+                    val cr = mp.opt("custom_rounds") as? Int
+                    if (cr != null && cr in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS && cr != config.mpCustomRounds(mpId)) {
+                        config.setMpCustomRounds(mpId, cr)
+                        diffs.add("${label}自定义局数改为 $cr")
                     }
                     when (mpId) {
                         "mp_classic" -> {
@@ -821,11 +860,8 @@ internal object OverlayConfigCodec {
                     config.mpAllowLowerLeagueFallback = it
                 }
             }
-            if (valid && event != null && id in OverlayConfigStore.DAILY_TASK_IDS) {
-                val rounds = event.opt("rounds") as? Int
-                if (rounds != null && OverlayConfigStore.validRounds(rounds) && selected !in setOf("credits", "hunt_rank")) {
-                    config.selectRaceRounds(id, rounds)
-                }
+            if (valid && event != null) {
+                importRaceLimits(id, selected, event)
                 if (id == "daily_condition" && event.has("event_keyword")) config.conditionTarget = event.optString("event_keyword")
                 if (id == "daily_hunt" && event.has("hunt_strategy")) {
                     config.option(id, "hunt_strategy", event.optString("hunt_strategy"))
@@ -839,6 +875,20 @@ internal object OverlayConfigCodec {
                     diffs.add("${slot.title}顺位：${nextSpec.ifEmpty { "自动" }}")
                 }
             }
+        }
+        for (slot in config.taskSlots()) {
+            val card = config.card(slot.taskId) ?: continue
+            val data = obj.optJSONObject(card.slotId) ?: continue
+            if (card.category == "treasure" || data.opt("event") != card.eventKey) continue
+            if (card.eventKey == "special") {
+                val stage = data.opt("stage") as? Int ?: continue
+                if (stage !in 0..OverlayConfigStore.MAX_SPECIAL_STAGE) continue
+                if (config.stageFor(card.slotId) != stage) {
+                    config.setStageFor(card.slotId, stage)
+                    diffs.add(card.title + "改为" + config.stageLabel(card.slotId))
+                }
+            }
+            importRaceLimits(card.slotId, card.eventKey, data)
         }
         obj.optJSONObject("free_rewards")?.let { fr ->
             if (fr.has("mode")) {
@@ -863,19 +913,12 @@ internal object OverlayConfigCodec {
                     config.dailyLootMode = next
                 }
             }
-            if (dl.has("rounds")) {
-                val r = dl.optInt("rounds", config.dailyLootRounds)
-                val clean = if (r == -1) -1 else r.coerceIn(1, 999)
-                if (clean != config.dailyLootRounds) {
-                    diffs.add("战利品局数：${roundsLabel(config.dailyLootRounds)} → ${roundsLabel(clean)}")
-                    config.dailyLootRounds = clean
-                }
+            val rounds = dl.opt("rounds") as? Int
+            if (rounds != null && OverlayConfigStore.validRounds(rounds) && rounds != config.dailyLootRounds) {
+                diffs.add("战利品局数：${roundsLabel(config.dailyLootRounds)} → ${roundsLabel(rounds)}")
+                config.dailyLootRounds = rounds
             }
-            val budget = dl.optInt("budget_minutes", config.lootBudgetMinutes)
-            if (budget >= 0 && budget != config.lootBudgetMinutes) {
-                diffs.add("战利品发车时限改为 " + if (budget == 0) "不限" else "$budget 分钟")
-                config.lootBudgetMinutes = budget
-            }
+            importBudget("daily_loot", dl)
             applyBool(diffs, "战利品·耗尽后继续", config.skipLootCooldown, dl, "skip_cooldown") {
                 config.skipLootCooldown = it
             }

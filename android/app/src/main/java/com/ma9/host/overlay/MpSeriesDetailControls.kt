@@ -18,7 +18,7 @@ import android.view.inputmethod.EditorInfo
  * - `mp_weekend` (周末对决)
  *
  * Keeps `OverlayConsoleTabs.kt` compact while giving each multiplayer series its own
- * independent round limit (including custom 1~999), stop target, and car selection options.
+ * independent round limit (including custom counts), stop target, and car selection options.
  */
 internal object MpSeriesDetailControls {
     fun append(
@@ -145,19 +145,19 @@ internal object MpSeriesDetailControls {
             gravity = Gravity.CENTER_VERTICAL
         }
         row.addView(
-            OverlayWidgets.makeNote(context, "自定义局数（1~999）："),
+            OverlayWidgets.makeNote(context, "自定义局数（1~${OverlayConfigStore.MAX_CUSTOM_ROUNDS}）："),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
         val edit = EditText(context).apply {
             setText(config.mpCustomRounds(taskId).toString())
-            hint = "1~999"
+            hint = "1~${OverlayConfigStore.MAX_CUSTOM_ROUNDS}"
             textSize = 11.5f
             setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
             setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_NUMBER
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            filters = arrayOf(InputFilter.LengthFilter(3))
+            filters = arrayOf(InputFilter.LengthFilter(OverlayConfigStore.MAX_CUSTOM_ROUNDS.toString().length))
             gravity = Gravity.CENTER
             background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 7f, OverlayTheme.BORDER_SUBTLE, 1f)
             val hp = OverlayTheme.dp(context, 8f)
@@ -181,7 +181,7 @@ internal object MpSeriesDetailControls {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
                     val v = s?.toString()?.trim()?.toIntOrNull()
-                    if (v != null && v in 1..999) {
+                    if (v != null && v in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS) {
                         config.setMpCustomRounds(taskId, v)
                         onChanged()
                     }
