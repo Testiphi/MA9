@@ -973,12 +973,10 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
 
 
 def _receipt_identity(image, rows, det):
-    """Prove a single receipt page. No title or visible button grants an action by itself."""
     from .gauntlet_guard import Halt
     from .mp_event_rewards import rating_offer, reward_layout, settlement_button
     from .screen_evidence import merged
     from .screen_risk import receipt_control_veto, reward_prompt_veto, risk_words, spend_text
-
     reason = det.reason
     if det.metadata.get("hall_reward"):
         return det.metadata["hall_reward"]
@@ -1008,13 +1006,16 @@ def _receipt_identity(image, rows, det):
         except Halt:
             return None
     elif not offer and reason in ("bottom_right_settlement_continue", "fullscreen_settlement_tap_continue"):
+        from .engine.menu_evidence import GIFT_TITLE, Observation, gift_letter
+        if GIFT_TITLE.search(merged(rows)):
+            gift = gift_letter(Observation(0, 0., image, tuple(rows)))
+            return merged(rows) if gift and gift.controls["继续"].point == det.target else None
         return merged(rows) or None
     return None
 
 
 def recheck_dismissal(context, frame, words, det, *, capture_fn, ocr_fn, sleep,
                       allow_settlement=False, allow_generic_close_x=True, dynamic_reward_picker=None):
-    """Compare fresh evidence before a generic receipt, close-X or defer click."""
     receipt = det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and det.action == PopupActionKind.CLICK_TARGET
     if (not receipt and det.action != PopupActionKind.CLICK_CLOSE_X
             and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK):
@@ -1024,7 +1025,6 @@ def recheck_dismissal(context, frame, words, det, *, capture_fn, ocr_fn, sleep,
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
     from .viewport import snapshot_canvas
     from .vision import changed_fraction, stable_control
-
     def proof(image, rows):
         if (image is None or is_forbidden_purchase_visual(image) or store_grid(rows, frame=image)
                 or mp_navigation_blocked(image, rows)):

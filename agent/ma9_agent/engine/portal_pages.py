@@ -5,13 +5,15 @@ from dataclasses import replace
 from functools import lru_cache, partial
 import re
 
+import cv2
+
 from ..popup_vision import modal_close_evidence
 from ..screen_evidence import center, compact, home_icon_point, only
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, capture_overlay
 from .common_pages import _back, _home, _home_tab_controls, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, frozen
-from .menu_evidence import button_risk, positive_spend_modal
+from .menu_evidence import EVENT_BODY, button_risk, extract_garage_total_cars_from_texts, positive_spend_modal
 from .page_pack import PagePack
 
 PORTALS = {"duel_lobby": "duel.lobby", "shop_packs": "shop.packs",
@@ -23,14 +25,58 @@ _ENDED = re.compile("已结束|未开放|尚未开始|即将开始|敬请期待|
 DEEP_MENUS = frozenset({"detail", "lobby", "series", "garage"})
 
 
+def _car_icon(obs, layout):
+    """The compact header has a front-facing white car followed by the fleet count."""
+    count = extract_garage_total_cars_from_texts(obs.evidence.words, obs.frame)
+    if count is None:
+        return None
+    left, top, right, bottom = layout.bounds_ltrb_to_canvas((0, 0, 215, 58), "left", v_anchor="top")
+    counters = [w for w in obs.evidence.region((left, top, right, bottom), .97) if w.text == str(count)]
+    if not (number := only(counters)):
+        return None
+    ink = (obs.frame[top:bottom, left:right].min(axis=2) > 165).astype("uint8")
+    scale = layout.canvas_height / 720
+    icons = []
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(ink)[2][1:].tolist():
+        if not (40*scale <= w <= 59*scale and 24*scale <= h <= 37*scale and .42 < area/(w*h) < .72
+                and .4*w < number.x-left-x-w/2 < 1.8*w and abs(number.y-top-y-h/2) < .4*h):
+            continue
+        mask = ink[y:y+h, x:x+w]
+        # Dark windshield above a broad bonnet, with a roof and two wheel ends.
+        if (mask[:h//3, w//3:2*w//3].mean() < .25 and mask[0:h//6].any()
+                and mask[h//3:4*h//5, w//3:2*w//3].mean() > .85
+                and mask[-h//8:, :w//5].any() and mask[-h//8:, -w//5:].any()):
+            icons.append(Control("车库", (left+x+w//2, top+y+h//2), (w, h)))
+    return only(icons)
+
+
+def garage_controls(obs):
+    layout = action_layout(obs.frame)
+    if (not layout or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or obs.once(positive_spend_modal) or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR):
+        return {}
+    button = obs.button({"车库", "我的车库", "GARAGE"}, (0, 0, 460, 135), threshold=.93)
+    button = button or _car_icon(obs, layout)
+    if not button or button_risk(obs, button.point, label=button.label, size=button.size):
+        return {}
+    return {"车库": button}
+
+
 def with_navigation_controls(seen, root):
     """Publish only verified shortcuts on a non-modal deep menu, including on Gateway rechecks."""
     obs = seen.obs
-    if (seen.page not in DEEP_MENUS or not seen.complete or obs.ocr_reused or obs.reused_from is not None
+    if (seen.page == "menu" and {"返回", "主页"} <= seen.read.controls.keys() and EVENT_BODY.search(obs.text)
+            and (layout := action_layout(obs.frame)) and layout.is_ultrawide):
+        # The graph prefers Home on cost. Partial event evidence only authorizes Back.
+        exits = {k: v for k, v in seen.read.controls.items() if k != "主页"}
+        return replace(seen, read=replace(seen.read, controls=frozen(exits)))
+    if (seen.page not in DEEP_MENUS | {"hub"} or not seen.complete or obs.ocr_reused or obs.reused_from is not None
             or not seen.spec or seen.spec.modal or seen.spec.hazard or seen.read.provisional
             or seen.raw.level >= Risk.OFFER or seen.risk.level >= Risk.OFFER
             or not action_layout(obs.frame) or obs.once(positive_spend_modal)):
         return seen
+    if seen.page == "hub":
+        return replace(seen, read=replace(seen.read, controls=frozen({**seen.read.controls, **garage_controls(obs)})))
     extra = _home(obs, root) if "主页" not in seen.read.controls else {}
     if obs.once(_tabs) >= 3:
         extra.update(_home_tab_controls(obs))
@@ -179,6 +225,10 @@ def portal_node(obs):
         return None
     if obs.once(_store_grid) or obs.once(_category_shelf):
         return "shop.packs" if obs.once(_shop_surface) is not None else None
+    if (re.search("我的车库|车库等级|车辆收藏|GARAGE", obs.text)
+            and re.search("已拥有|筛选|排序|车辆总数", obs.text)
+            and not re.search("车辆选择|TOUCHDRIVE|对手信息", obs.text)):
+        return "garage.hub"
     if not re.search("擂|决|赛区|防守|卡|商|通行|传奇|俱乐|声望|里程碑|成员", obs.text):
         return None
     labels = obs.once(_labels)

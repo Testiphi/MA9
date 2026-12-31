@@ -25,8 +25,8 @@ NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
 # Exact navigation controls emitted by each core PageSpec. Any NavEdge naming a control
 # absent from its source page's set is rejected statically as a phantom edge.
 _BASE_CONTROLS = {
-    "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人", "探索赛事"}),
-    "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决", "对决"}),
+    "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人", "探索赛事", "车库"}),
+    "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决", "对决", "车库"}),
     **dict.fromkeys(PORTALS, frozenset({"返回", "主页"})),
     "lobby": frozenset({"选车", "返回"}),
     "series": frozenset({"返回", "主页"}),
@@ -313,8 +313,8 @@ class NavGraph:
         return issues
 
 
-def build_default_nav_graph() -> NavGraph:
-    nodes: list[NavNode] = [
+def _default_nodes() -> list[NavNode]:
+    return [
         *(NavNode(nid, "home", title, has_home_icon=False, is_home_tab=True) for nid, _, title in HOME_TABS),
         NavNode("mp.hub", "hub", "多人游戏·模式大厅", has_home_icon=False, is_home_tab=True),
         NavNode("mp.classic_lobby", "lobby", "多人上·世界系列赛大厅", has_home_icon=True),
@@ -324,6 +324,7 @@ def build_default_nav_graph() -> NavGraph:
         NavNode("daily.gallery", "daily_gallery", "每日赛事·赛事画廊", has_home_icon=True),
         NavNode("daily.loot_hub", "loot_hub", "每日赛事·车辆战利品入口", has_home_icon=True),
         NavNode("loot.garage", "loot_garage", "车辆战利品·车辆列表", has_home_icon=True),
+        NavNode("garage.hub", "menu", "顶栏·全局车库列表", has_home_icon=True),
         # Exit-only / activity-entered sub-screens: safe zero-spend exit via HOME_ICON or BACK_STACK.
         NavNode("daily.condition_hub", "condition_event_hub", "每日赛事·条件赛事入口", has_home_icon=True, exit_only=True),
         NavNode("daily.hunt_hub", "daily_hunt_hub", "每日赛事·寻车赛事入口", has_home_icon=True, exit_only=True),
@@ -337,12 +338,14 @@ def build_default_nav_graph() -> NavGraph:
         NavNode("pass.rewards", "pass_rewards", "传奇通行证·奖励页", has_home_icon=True, exit_only=True),
         NavNode("club.hub", "club_hub", "我的俱乐部·详情页", has_home_icon=True, exit_only=True),
         NavNode("career.hub", "menu", "单人模式·生涯章节页", has_home_icon=True, exit_only=True),
-        NavNode("garage.hub", "menu", "顶栏·全局车库列表", has_home_icon=True, exit_only=True),
         NavNode("shop.packs", "shop_packs", "顶栏·商城免费包与卡包", has_home_icon=True, exit_only=True),
         NavNode("profile.hub", "menu", "顶栏·玩家档案", has_home_icon=True, exit_only=True),
         NavNode("menu.subpage", "menu", "通用带返回子页面", has_home_icon=True, exit_only=True),
     ]
 
+
+def build_default_nav_graph() -> NavGraph:
+    nodes = _default_nodes()
     edges: list[NavEdge] = []
     # 1. DIRECT edges: strictly controls actually emitted by PageSpecs (home, hub, lobby).
     for src_id, _, _ in HOME_TABS:
@@ -350,12 +353,14 @@ def build_default_nav_graph() -> NavGraph:
             if src_id != dst_id and dst_id != "home.multiplayer":
                 edges.append(NavEdge(src_id, dst_id, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
         edges.append(NavEdge(src_id, "mp.hub", EdgeKind.DIRECT, "多人", Effect.OPEN, cost=1.0))
+        edges.append(NavEdge(src_id, "garage.hub", EdgeKind.DIRECT, "车库", Effect.OPEN, cost=1.0))
 
     for dst_id, ctrl, _ in HOME_TABS:
         if dst_id != "home.multiplayer":
             edges.append(NavEdge("mp.hub", dst_id, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
 
     direct_entries = (
+        ("mp.hub", "garage.hub", "车库"),
         ("mp.hub", "mp.classic_lobby", "经典系列赛"),
         ("mp.hub", "mp.trial_lobby", "试驾挑战"),
         ("mp.hub", "mp.weekend_lobby", "周末对决"),

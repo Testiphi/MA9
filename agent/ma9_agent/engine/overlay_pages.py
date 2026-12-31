@@ -342,7 +342,6 @@ def _ticket_prompt(obs):
 
 def _gallery_cancel_noise(obs):
     """Require blank pixels under an isolated weak OCR read below a verified reward paragraph."""
-    from .evidence import assess_risk
     from .gallery_semantics import carousel_slots, passive_reward_row
     from .menu_evidence import _button_face
 
@@ -458,8 +457,12 @@ def _notice_safe(obs: Observation, *, centered=False) -> bool:
     return not (_CONTINUE_FORBID.search(text.upper()) or SPEND.search(spend_text(obs.rows, frame=obs.frame))
                 or store_grid(obs.rows, frame=obs.frame))
 
+def gift_safe(obs):
+    return (_notice_safe(obs) and not PRICE_OR_CONFIRMATION.search(obs.text.upper())
+            and not re.search("费用|付费|补充|订阅|刷新|开通|交易|燃油|金币|钻石|元(?!旦|宵)|円", obs.text)
+            and not obs.once(positive_spend_modal) and assess_risk(obs.rows, obs.frame).level == Risk.CLEAR)
+
 def _continue_play_notice(obs: Observation) -> PageRead | None:
-    """Safe idle check-in prompt ('是否继续游玩' / '是否继续') — only taps 继续游戏 or 继续游玩."""
     if not _CONTINUE_PLAY.search(obs.text) or not _notice_safe(obs):
         return None
     btn = obs.button({"继续游戏", "继续游玩"}, (320, 420, 960, 620), anchor="center", v_anchor="center", threshold=0.80)
@@ -469,8 +472,7 @@ def _continue_play_notice(obs: Observation) -> PageRead | None:
     body = "".join(w.text for w in obs.evidence.words if w.score >= .80 and w.y < btn.point[1] - btn.size[1] / 2)
     if not _CONTINUE_PLAY.search(body):
         return None
-    return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"),
-                    {"关闭": Control(btn.label, btn.point, btn.size)})
+    return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"), {"关闭": btn})
 
 def _exit_confirm_notice(obs: Observation) -> PageRead | None:
     """Exit confirmation dialog — strictly selects '再玩一会'/'再玩一会儿' to stay in game."""
@@ -479,8 +481,7 @@ def _exit_confirm_notice(obs: Observation) -> PageRead | None:
     btn = obs.button({"再玩一会", "再玩一会儿"}, (220, 380, 1060, 650), anchor="center", v_anchor="center", threshold=0.82)
     if btn is None or (obs.frame is not None and not _safe_close_point(obs.frame, btn.point)):
         return None
-    return PageRead(("exit_confirm_stay", btn.label), dict(kind="exit_confirm_stay"),
-                    {"关闭": Control(btn.label, btn.point, btn.size)})
+    return PageRead(("exit_confirm_stay", btn.label), dict(kind="exit_confirm_stay"), {"关闭": btn})
 
 def _no_more_rewards_notice(obs: Observation) -> PageRead | None:
     """'目前没有更多可获得奖励' prompt: expose 仍然挑战 and safe dismiss controls for task-goal routing."""
@@ -596,5 +597,4 @@ OVERLAY_PAGES: tuple[PageSpec, ...] = (
 
 
 def build_overlay_page_pack() -> PagePack:
-    """Global modal interruption and channel splash pages shared across all modes."""
     return PagePack("overlays", OVERLAY_PAGES, "Global modal interruptions, hazard popups, and channel splash ads")

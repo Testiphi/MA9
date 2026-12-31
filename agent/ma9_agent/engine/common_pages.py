@@ -1,8 +1,4 @@
-"""Common pages shared across modes: home/menu, race lifecycle, and free reward settlements.
-
-Modal overlays live in ``overlay_pages.py`` (re-exported here for compatibility), while
-mode-specific lobbies and car lists live in ``mp_pages.py`` or future mode page packs.
-"""
+"""Shared menu, race and settlement pages. Modal overlays live in overlay_pages."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -201,6 +197,7 @@ def _daily_explore_control(obs: Observation, root: Path | None, active: str | No
     return {}
 
 def home(obs: Observation, root: Path | None = None, *, read_line=None):
+    from .portal_pages import garage_controls
     if obs.once(_tabs) < 3:
         return None
     controls = _home_tab_controls(obs)
@@ -214,6 +211,7 @@ def home(obs: Observation, root: Path | None = None, *, read_line=None):
         active = "home.multiplayer"
         controls.pop("多人", None)
     controls.update(_daily_explore_control(obs, root, active))
+    controls.update(garage_controls(obs))
     ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
     return PageRead(ident, dict(page_wallet(obs, obs.once(_wallet), read_line), active_tab=active), controls)
 
@@ -420,6 +418,9 @@ def _token_titles(obs: Observation) -> tuple:
     return _rows_of(obs, (title for title, _ in obs.once(token_awards)))
 
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
+    from .menu_evidence import GIFT_TITLE, gift_letter
+    if GIFT_TITLE.search(obs.text) and not _RECEIPT.search(obs.text):
+        return obs.once(gift_letter) if obs.once(_tabs) < 3 and not obs.once(_result).confirmed else None
     short = "蓝币" in obs.text and re.search("获得奖励|已获得|收下|确定", obs.text)
     if not (short or _RECEIPT.search(obs.text)) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
@@ -588,8 +589,7 @@ def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack
     if read_line is not None:
         readers.update(rewards=partial(rewards, read_line=read_line), offer=partial(offer, read_line=read_line))
     base = tuple(replace(spec, read=readers[spec.name]) if spec.name in readers else spec for spec in COMMON_BASE_PAGES)
-    # The bundle-backed catalogs include the MP garage. A card's pink artwork can
-    # match its league underline. The standalone common pack has no garage dependency.
+    # Pink card artwork can match a league underline in bundle-backed catalogs.
     covered = frozenset({"garage"}) if root is not None else frozenset()
     pages = base + (
         PageSpec("receipt", partial(receipt, root=root, read_line=read_line), rotating=True, covers=covered),

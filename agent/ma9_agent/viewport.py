@@ -183,20 +183,28 @@ class ViewportLayout:
         ar = min(cw, max(al + 1, int(round(raw_r * scale_x))))
         return cls(w, h, cw, REF_HEIGHT, al, ar, safe_inset_left, safe_inset_right)
 
+    def safe_content_bounds(self) -> tuple[int, int]:
+        """Half-open canvas span. Insets already exclude any detected pillarbox."""
+        left = self.active_left + self.safe_inset_left
+        right = self.active_right - self.safe_inset_right
+        if not 0 <= self.active_left <= left < right <= self.active_right <= self.canvas_width:
+            return 0, 0
+        return left, right
+
     def x_to_canvas(self, x_ref: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return self.active_left + self.safe_inset_left + x_ref
+            return self.safe_content_bounds()[0] + x_ref
         if anchor == "right":
-            return self.active_right - self.safe_inset_right - (REF_WIDTH - x_ref)
+            return self.safe_content_bounds()[1] - (REF_WIDTH - x_ref)
         if anchor == "center":
             return self.active_left + self.extra_width / 2.0 + x_ref
         return self.active_left + x_ref * (self.active_width / REF_WIDTH)
 
     def x_from_canvas(self, x_canvas: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return x_canvas - self.active_left - self.safe_inset_left
+            return x_canvas - self.safe_content_bounds()[0]
         if anchor == "right":
-            return REF_WIDTH - (self.active_right - self.safe_inset_right - x_canvas)
+            return REF_WIDTH - (self.safe_content_bounds()[1] - x_canvas)
         if anchor == "center":
             return x_canvas - self.active_left - self.extra_width / 2.0
         return (x_canvas - self.active_left) * (REF_WIDTH / self.active_width)
@@ -458,8 +466,7 @@ def action_layout(frame: np.ndarray | None) -> ViewportLayout | None:
     layout = layout_of_frame(frame)
     if frame.shape[:2] != (layout.canvas_height, layout.canvas_width):
         return None
-    if (layout.active_width < REF_WIDTH or min(layout.safe_inset_left, layout.safe_inset_right) < 0
-            or layout.safe_inset_left + layout.safe_inset_right >= layout.active_width):
+    if layout.active_width < REF_WIDTH or layout.safe_content_bounds() == (0, 0):
         return None
     return layout
 
@@ -490,13 +497,8 @@ def ocr_bounds_for_frame(frame: np.ndarray | None) -> tuple[int, int]:
     return (max(REF_WIDTH, w, layout.canvas_width), max(REF_HEIGHT, h, layout.canvas_height))
 
 
-def infer_row_bounds(
-    rows: object,
-    frame: np.ndarray | None = None,
-    *,
-    cap_width: int = 2560,
-    cap_height: int = 1440,
-) -> tuple[int, int]:
+def infer_row_bounds(rows: object, frame: np.ndarray | None = None, *,
+                     cap_width: int = 2560, cap_height: int = 1440) -> tuple[int, int]:
     """Compute ``(max_width, max_height)`` for OCR box validation across 16:9 / 16:10 / 3:2 / 20:9."""
     mw, mh = ocr_bounds_for_frame(frame)
     if frame is None and rows is not None:

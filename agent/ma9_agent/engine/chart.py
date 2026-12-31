@@ -1,9 +1,4 @@
-"""The state machine execution engine.
-
-Declarative state/graph types live in ``chart_spec.py`` and are re-exported here.
-``Engine._start`` is the sole place that dispatches a race start, checking caller
-effects, transaction ``ActionIntent``, permit, stop signal, deadline, balance, and latest frames.
-"""
+"""Execute checked state charts. Only Engine._start may dispatch a race start."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -15,8 +10,8 @@ from .chart_spec import (Budget, Chart, ChartError, Decision, Fail, Finish, Go, 
 from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
-from .observer import DimScreenPause, _failure_category
-from .purse import Purse, verified_cost
+from .observer import DimScreenPause, _failure_category, poll_frame
+from .purse import TICKET_RECHECK, Purse, delegated_evidence, match_fuel_evidence, request_issue, review_tickets
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, midnight_wait_seconds, storage_failed
 from .solo_finish import SoloFinish
 
@@ -29,12 +24,11 @@ class State(_State):
 
 
 class Run:
-    """What handlers and activities may use: evidence and requests, never the device or the ledger itself."""
-
     def __init__(self, engine: "Engine", job: str, memo: Any):
         self._engine, self._ledger = engine, engine.ledger
         self.job, self.memo, self.clock, self.log = job, memo, engine.clock, engine.journal
         self.permit: Permit | None = None
+        self.opened_cost: int | None = None
         self.car: Car | None = None               # The one that the start was asked for.
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
         self.input_unconfirmed = False
@@ -85,18 +79,18 @@ class Run:
     def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None, pages: frozenset[str] = frozenset(),
                car: Car | None = None, shown: Any = None, **facts) -> Dispatch:
         """Authorize a delegated activity's Start tap through Gateway and StartLedger."""
-        if car is not None or shown is not None:
-            seen = self._engine.gateway.observer.identify(shown) if shown is not None else None
-            read = Car.of(seen.facts) if seen else car
-            if seen and seen.page not in pages or car and read.doubt(car) == "another_car":
-                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_confirmed")
-            car = read.or_else(car) if car else read
-            if car.figures is None and not verified_cost(facts):
-                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_identified")
-        result = self._engine._start(self, dict(facts, car=car), self._engine._delegated,
-                                     lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
+        engine, gate = self._engine, self._engine.gateway
+        facts["car"] = car
+        if shown is not None and (issue := delegated_evidence(gate.observer.identify(shown), pages, facts)):
+            result = Dispatch(Verdict.HOLD, issue)
+        else:
+            result = engine._start(self, facts, engine._delegated, lambda p: gate.start_at(at, pages, p, send))
         if not result.dispatched:
-            spending = result.verdict is Verdict.VETO and result.reason in self._engine.gateway.SPENDING
+            if result.reason in TICKET_RECHECK:
+                gate.look(force_ocr=True, force_full=True)
+            if result.reason == "tickets_exhausted":
+                raise StartWithheld(result.reason)
+            spending = result.verdict is Verdict.VETO and result.reason in gate.SPENDING
             raise FaultError(Fault.SPENDING if spending else Fault.TRANSIENT, f"start_not_proven:{result.reason}")
         return result
 
@@ -111,8 +105,7 @@ class Run:
 def _state_handler(state: State, now: Sighting):
     if now.page in state.on:
         return state.on[now.page]
-    # A non-modal plugin page (e.g. daily_gallery covering generic menu) may appear in a shared
-    # multi-mode catalog; delegate to its unique covered handler when unambiguous.
+    # Shared catalogs may supply a stricter page with a unique covered handler.
     if now.spec is not None and not now.spec.modal and not now.spec.hazard:
         covered = [state.on[p] for p in now.spec.covers if p in state.on]
         if len(covered) == 1:
@@ -144,11 +137,7 @@ class Engine:
         self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
 
     def run(self, job: str, memo=None) -> Outcome:
-        """One round. Whatever went wrong, the last question is whether somebody else took the account over.
-
-        An activity can meet that dialog as well and call it something else. The client may be restarted for most
-        faults, and for an event that is missing, and that would sign in again without any wait.
-        """
+        """Recheck account takeover after failures that may mask that dialog."""
         outcome = self._round(job, memo)
         if self.chart.taken and (outcome.fault in SYMPTOMS or outcome.result == "missing"):
             try:
@@ -231,6 +220,9 @@ class Engine:
 
     def _withheld(self, reason: str) -> Outcome:
         """The run is ending, or whatever is started next has to be looked up again first."""
+        if reason.removeprefix("not_sent:") == "tickets_exhausted" and not self.ledger.in_flight:
+            return self._end(Outcome("finished", "empty", self._name, facts=frozen(
+                dict(reason="insufficient_tickets", cause="tickets_exhausted"))))
         return self._end(Outcome("finished", "withheld", self._name, facts=frozen(dict(reason=reason))))
 
     def _start(self, run: Run, facts: Mapping[str, Any], effects: frozenset[Effect],
@@ -243,16 +235,13 @@ class Engine:
         self.gateway.observer.check()
         if self.clock.monotonic() >= self._deadline:
             raise FaultError(Fault.STUCK, "run_deadline")   # Of this run. The campaign goes on, so it must count.
+        if issue := request_issue(facts, run.opened_cost, run.permit):
+            return Dispatch(Verdict.HOLD, issue)
         if self.intent is not None and (violation := self.intent.validate_facts(facts)):
             fault = Fault.SPENDING if violation in ("unexpected_ticket_cost", "unexpected_debit_amount") else Fault.TRANSIENT
             raise FaultError(fault, violation)
-        before = facts.get("before")
-        if not verified_cost(facts) and (not before or None in before):
-            raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
+        before, price = facts.get("before"), facts.get("price")
         run.purse.check(before)
-        price = facts.get("price")
-        if price and not verified_cost(facts):
-            raise FaultError(Fault.TRANSIENT, "tickets_missing")
         run.car = facts.get("car")
         if run.permit is None:
             run.permit = self.gateway.ledger.reserve(run.job, session=run.purse.session, **facts)
@@ -267,12 +256,14 @@ class Engine:
         return result
 
     def _expired(self, run: Run) -> str | None:
-        """Why this permit is worth nothing any more, whatever the page shows. An event, its track and its reward belong
-        to the day on which this run began to look them up."""
+        """Permits expire with the deadline, session or game day."""
         if self.clock.monotonic() >= self._deadline:
             return "run_deadline"
         if run.permit.entry.facts.get("session") != run.purse.session:
             return "another_session"
+        now = self.gateway.tracker.last
+        if run.permit.used and now and review_tickets(now, run.permit.facts) == "tickets_exhausted":
+            return "tickets_exhausted"
         return "another_day" if run.day != game_day(self.clock.wall()) else None
 
     @staticmethod
@@ -283,23 +274,10 @@ class Engine:
             return "another_session"
         if facts.get("touchdrive") is not True:
             return "touchdrive_not_on"
-        free = run.permit.facts.get("zero_ticket_verified") is True
-        if (type(car.fuel) is not int or car.fuel <= 0 or
-                (not free and car.tank is not None and (type(car.tank) is not int or car.fuel > car.tank))):
-            return "fuel_not_confirmed"
-        if not free and (doubt := car.doubt(run.car or car)):
+        if doubt := review_tickets(seen, run.permit.facts):
             return doubt
-        price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
-        if (type(price) is not int or price not in (0, 1, 2) or (facts.get("price") or 0) != price
-                or (facts.get("price") is not None and type(facts["price"]) is not int)):
-            return "another_price"
-        if free and (price or facts.get("zero_ticket_verified") is not True):
-            return "zero_ticket_unconfirmed"
-        if price and run.permit.facts.get("ticket_button_verified") is True:
-            if type(facts.get("price")) is not int:
-                return "ticket_button_unconfirmed"
-        elif price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
-            return "tickets_not_confirmed"
+        if doubt := match_fuel_evidence(car, run.car, facts, run.permit.facts):
+            return doubt
         if facts.get("playable") is not True:
             return PULSE if facts.get("pulse") is True else "start_not_usable"
         run.car = run.car or car
@@ -318,7 +296,8 @@ class Engine:
                 return self._withheld(reason)
             run.entered = clock.monotonic()
             run.inputs = 0
-            self._hazard_no_control = 0
+            self._hazard_no_control = self._holds = 0
+            self._recheck = False
             run.last_input_at = float("-inf")
             run.state_visits += 1
             carried = self._can_preserve_handoff(run)
@@ -397,7 +376,7 @@ class Engine:
 
     def _dispatch_press(self, run: Run, state: State, now: Sighting, decision: Press, allowed: frozenset[Effect],
                         interrupt: Interrupt | None, inputs: int, held: int, dismissed_hazard):
-        """Deliver one verified ``Press`` through ``Gateway`` (or ``_start``) and update counters."""
+        """Dispatch through Gateway and update the per-visit counters."""
         key = now.key, decision.control, decision.effect
         if (run.last_press and run.last_press[0] == key
                 and now.obs.at - run.last_press[1] < self.REPEAT_GAP):
@@ -405,6 +384,8 @@ class Engine:
         if decision.effect is Effect.START_RACE:
             result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
                 decision.control, Effect.START_RACE, permit))
+        elif decision.effect is Effect.OPEN and decision.control == "选车":
+            result = run.purse.open_selection(run, now, lambda: self.gateway.press(decision.control, decision.effect))
         else:
             result = self.gateway.press(decision.control, decision.effect)
         if result.verdict is Verdict.VETO:
@@ -413,6 +394,18 @@ class Engine:
             return Fail(fault, f"{now.page}:{result.reason}"), inputs, held, dismissed_hazard
         if result.verdict is Verdict.HOLD:
             held += 1
+            self._holds += 1
+            if result.reason == "tickets_exhausted":
+                raise StartWithheld(result.reason)
+            if result.reason in TICKET_RECHECK:
+                self._recheck = True
+            if self._holds == 8:
+                self._recheck = True
+                self.journal("safety_review", reason=result.reason, message="页面信息不完整或有弹窗，正在重新核对画面，请稍候。")
+            if self._holds >= 24 and result.reason.startswith("risk:"):
+                message = "多次复核仍无法确认操作安全，已停止。请检查当前弹窗后重新启动任务。"
+                self.journal("safety_stop", reason=result.reason, message=message)
+                return Fail(Fault.INPUT, message), inputs, held, dismissed_hazard
             if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                 self.journal("hold", state=state.name, page=now.page, reason=result.reason)
             if now.spec is not None and now.spec.hazard and result.reason.startswith("no_control"):
@@ -422,7 +415,7 @@ class Engine:
             else:
                 self._hazard_no_control = 0
             return None, inputs, held, dismissed_hazard
-        self._hazard_no_control = 0
+        self._hazard_no_control = self._holds = 0
         run.last_press = key, self.clock.monotonic()
         if result.verdict is Verdict.UNSURE and run.race is not None:
             run.input_unconfirmed = True
@@ -450,7 +443,6 @@ class Engine:
         return None, inputs, held, dismissed_hazard
 
     def _wait_midnight_refresh(self, run: Run, state: State) -> Decision | None:
-        """Only a live unattended loop opts into the Beijing 23:58..00:02 pause."""
         if not self.midnight_silence or self.preview or self.ledger.in_flight or run.launched:
             return None
         wait = midnight_wait_seconds(self.clock.wall())
@@ -467,7 +459,7 @@ class Engine:
         run.day = game_day(self.clock.wall())
         self.gateway.foreign_input()
         self.ledger.cancel_unarmed("midnight_refresh")
-        run.permit = run.car = None
+        run.permit = run.car = run.opened_cost = None
         if state.name != self.chart.start:
             self._relocating = True
             return Go(self.chart.start)
@@ -478,7 +470,6 @@ class Engine:
             self.gateway.observer.set_probe_pages(tuple(dict.fromkeys(pages)))
 
     def _stay(self, run: Run, state: State):
-        """Remain in one state until something decides to leave it."""
         self._relocating = False
         self._scope = getattr(state, "local_interrupts", ()) + getattr(state, "priority_pages", ())
         prioritize = getattr(self.gateway.observer, "prioritize", None)
@@ -494,6 +485,7 @@ class Engine:
 
     def _poll(self, run: Run, state: State):
         polls = inputs = held = 0
+        waiting = False
         last_seen, known = None, run.entered
         owner, since, latest = None, 0.0, None
         unknown_frame = frozen_since = dismissed_hazard = None
@@ -513,7 +505,12 @@ class Engine:
             if polls:
                 self.clock.sleep(state.poll)
             polls += 1
-            now = self.gateway.look(force_ocr=Effect.START_RACE in state.effects)
+            now = poll_frame(self.gateway, starting=Effect.START_RACE in state.effects,
+                             recheck=self._recheck, waiting=waiting and not (self.ledger.in_flight or run.permit))
+            self._recheck = False
+            if now.obs.ocr_reused:
+                continue
+            waiting = now.page in state.waits
             if now.page in self._scope:
                 self.scoped_hits += 1
             streak = self.gateway.tracker.streak
@@ -521,7 +518,7 @@ class Engine:
                 self._hazard_no_control = 0
             if (now.page, now.note) != last_seen:
                 if last_seen and now.page != last_seen[0]:
-                    owner = None  # A shared handler cannot carry its watched time across pages.
+                    owner, self._holds = None, 0
                 last_seen = now.page, now.note
                 self.journal("page", page=now.page, note=now.note, risk=now.risk.level.name, words=list(now.risk.words))
             if now.page is not None and streak >= 2:
@@ -551,7 +548,9 @@ class Engine:
                 continue
             decision = handler(run, now)
             if isinstance(decision, Wait):
-                self._hazard_no_control = 0
+                waiting = decision.reason in ("", "nav_control_unavailable", "unknown_nav_node", "entering_garage",
+                                              "waiting_mp_garage", "something_is_loading", "league_transition")
+                self._hazard_no_control = self._holds = 0
                 continue
             if isinstance(decision, (Go, Fail, Finish)):
                 if interrupt is not None and isinstance(decision, Go):
@@ -574,7 +573,6 @@ class Engine:
         self._relocating = True
 
     def _relocate(self, run: Run, now: Sighting):
-        """A known page this state did not expect. Start over from where the game actually is."""
         self.journal("relocated", state=self._name, page=now.page)
         if self.ledger.in_flight:
             if self._name == self.chart.reconcile:
@@ -587,7 +585,7 @@ class Engine:
         if self._relocated > self.chart.relocations or self._name == self.chart.start:
             return Fail(Fault.LOST, f"unexpected:{now.page}")
         self.ledger.cancel_unarmed("relocated")
-        run.permit = run.car = None
+        run.permit = run.car = run.opened_cost = None
         self._relocating = True
         return Go(self.chart.start)
 

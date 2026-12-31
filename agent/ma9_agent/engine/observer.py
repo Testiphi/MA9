@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import math
 import re
+from zlib import crc32
 from typing import Any, Callable, Sequence
 
 import cv2
@@ -79,6 +80,20 @@ class Outdated(RuntimeError):
 
 class Stopped(RuntimeError):
     """Raised when the host requests cooperative cancellation."""
+
+
+def poll_frame(gateway, *, starting, recheck, waiting):
+    """Only state-machine waits opt the pause-aware Gateway observer into reuse."""
+    observer = gateway.observer
+    if recheck:
+        return gateway.look(force_ocr=True, force_full=True)
+    if starting or not isinstance(observer, Observer):
+        return gateway.look(force_ocr=starting)
+    observer._menu_poll = waiting
+    try:
+        return gateway.look(force_ocr=False)
+    finally:
+        observer._menu_poll = None
 
 
 class Observer:
@@ -204,33 +219,38 @@ class Observer:
         self._roi_misses = 0
         self._full_only: str | None = None
         self._deferred_probe = False
-        self._confirmation: Sighting | None = None
+        self._menu_sample = None
+        self._menu_poll = None
 
     def confirm_next_capture(self, seen: Sighting) -> None:
-        """Allow one exact match against fresh evidence, never a chain of reuse."""
-        if (seen.obs.seq == self.seq and seen.complete and not seen.obs.ocr_reused
-                and seen.obs.reused_from is None and seen.obs.ocr_done is not None
-                and seen.spec and not seen.spec.hazard and not seen.spec.modal
-                and seen.raw.level == seen.risk.level == Risk.CLEAR and not seen.read.provisional
-                and self._roi_hint == seen.page and not self._needs_full(seen) and not probe_has_prompt(seen)):
-            self._confirmation = seen
+        """An explicit second opinion must always run independent recognition."""
+        self._menu_sample = None
 
-    def _confirmed_capture(self, seen: Sighting, shot: Observation) -> Sighting | None:
+    def _signature(self, frame):
         from ..viewport import action_layout, capture_overlay
 
+        if not isinstance(frame, np.ndarray) or not (layout := action_layout(frame)) or self._grid[1] is None:
+            return None
+        # Area averages catch changes between nearest-neighbour brightness samples.
+        # Hash the active pixels too, including small captions and price icons.
+        active = frame[:, layout.active_left:layout.active_right]
+        color = cv2.resize(active, (64, 36), interpolation=cv2.INTER_AREA)
+        return (layout, capture_overlay(frame), self._probe_pages, id(self.catalog), crc32(self._grid[1]), crc32(color),
+                crc32(np.ascontiguousarray(active)))
+
+    def _reuse_menu(self, sample, shot):
+        seen, signature = sample
         old = seen.obs
         if (shot.seq != old.seq + 1 or self.seq != shot.seq or not shot.complete or shot.apart(old)
-                or not 0 <= self.clock.monotonic() - old.ocr_done <= .30
-                or self._probe_pages != (seen.page,) or self._full_only is not None
-                or not isinstance(shot.frame, np.ndarray) or not isinstance(old.frame, np.ndarray)
-                or np.shares_memory(old.frame, shot.frame) or capture_overlay(shot.frame) or capture_overlay(old.frame)
-                or not action_layout(shot.frame) or action_layout(shot.frame) != action_layout(old.frame)
-                or not np.array_equal(old.frame, shot.frame)):
+                or not 0 <= self.clock.monotonic() - old.ocr_done <= 1.
+                or self._full_only is not None or self._signature(shot.frame) != signature):
             return None
         self.ocr_skips += 1
-        self.reading, self.last_pixel_ratio, self.last_roi_mode = 0., 0., "confirmed"
-        return replace(seen, obs=replace(shot, rows=old.rows, ocr_done=old.ocr_done,
-                                         ocr_reused=True, reused_from=old.seq))
+        self.reading, self.last_pixel_ratio, self.last_roi_mode = 0., 0., "stable_menu"
+        # No controls, wallet values or independent votes can come from a waiting hint.
+        hint = replace(seen.read, controls={}, facts={}, provisional=True)
+        return replace(seen, read=hint, obs=replace(shot, rows=old.rows, complete=False,
+                                                   ocr_reused=True, reused_from=old.seq))
 
     def _is_covered(self, page: str) -> bool:
         return page == GENERIC_MENU
@@ -387,13 +407,25 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+        from .menu_evidence import passive_menu
+
+        poll, self._menu_poll = self._menu_poll, None
+        sample, self._menu_sample = self._menu_sample, None
+        poll = (poll and not force_full and self.maintenance.pending is None and not self.dim_hold
+                and shot.seq != self._highlight_seq and not self.expired(shot) and shot.frame is not None)
+        if poll and sample and (hint := self._reuse_menu(sample, shot)):
+            return hint
         seen = self._read_capture(shot, force_full=force_full or self.maintenance.pending is not None)
         seen = self.maintenance.verify(self, shot, seen)
         self._observe_account(seen)
+        if (poll and seen.complete and seen.obs.seq == self.seq and seen.obs.ocr_done is not None
+                and not seen.obs.ocr_reused and seen.obs.reused_from is None and not self._needs_full(seen)
+                and not seen.read.incomplete_fields() and passive_menu(seen)
+                and (signature := self._signature(shot.frame)) is not None):
+            self._menu_sample = seen, signature
         return seen
 
     def _read_capture(self, shot: Observation, *, force_full: bool) -> Sighting:
-        confirmation, self._confirmation = self._confirmation, None
         if shot.seq == self._highlight_seq:
             self._highlight_seq = None
             seen = self._read_full(shot)
@@ -410,8 +442,6 @@ class Observer:
         if shot.frame is None:
             return Sighting(shot, note="unknown")
         if not force_full:
-            if confirmation and (verified := self._confirmed_capture(confirmation, shot)):
-                return verified
             if (roi_seen := self._try_roi_read(shot)) is not None:
                 return roi_seen
             if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
@@ -462,8 +492,11 @@ class Observer:
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
-        del force_ocr  # Always take a fresh capture. Only an explicit one-shot confirmation can avoid OCR.
-        return self.read(self.glance(), force_full=force_full)
+        self._menu_poll = self._menu_poll is not False and not force_ocr and not force_full
+        try:
+            return self.read(self.glance(), force_full=force_full)
+        finally:
+            self._menu_poll = None
 
     def identify_after_hud_gap(
         self, frame: Any, *, fallback: Callable[[Any], Sighting] | None = None,
