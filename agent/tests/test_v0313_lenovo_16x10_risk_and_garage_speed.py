@@ -11,10 +11,13 @@ from ma9_agent.account_memo import AccountMemoStore
 from ma9_agent.engine import account_memo, garage_scan as scan, menu_evidence as menu, mp_pages
 from ma9_agent.engine.account_memo_boundaries import LENOVO_PACKAGE, register_android_channels
 from ma9_agent.engine.channel_login_overlay import needs_consent
+from ma9_agent.engine.car_picker.picker import CarPicker
+from ma9_agent.engine.cycle_bridge import format_android_mp_result
 from ma9_agent.engine.evidence import Control, Observation, PageCatalog, Risk
 from ma9_agent.engine.garage_scan_fast import confirmation_roi, stationary
 from ma9_agent.engine.route_recorder import LiveRouteActions, recording_status_text
 from ma9_agent.viewport import capture_canvas
+from test_v0312_mp_widescreen_and_garage_scan import replay
 
 
 def word(text, x, y, score=.99):
@@ -67,7 +70,7 @@ def tablet(request):
     frame[:50] = 245
     for x, y in ((32, 28), (42, 16), (42, 40)):
         frame[y:y+4, x:x+4] = 4
-    frame[132, 560] = (100, 0, 240)
+    frame[132:135, 546:574] = (100, 0, 240)
     return frame
 
 
@@ -97,13 +100,76 @@ def test_static_wallet(tablet, page):
 
 @pytest.mark.parametrize("page", ["lobby", "garage"])
 def test_checkout_always_vetoes(tablet, page):
-    for text in ("¥68", "￥6.00", "6元", "RMB", "立即购买", "充值", "50蓝币", "代币100", "确认支付", "花费代币"):
+    for text in ("¥68", "￥6.00", "6元", "RMB", "立即购买", "充值", "50蓝币", "代币100", "确认支付", "花费代币",
+                 "购买50代币", "花费30蓝币", "充值6元", "消耗10点券", "购买：50", "购买蓝币"):
         seen = observe(tablet, page, word(text, 675, 540, .15))
         assert menu.navigation_modal(seen), text
         assert menu.navigation_risk(seen, Control("返回", (40, 30))).level == Risk.DIALOG
         assert menu.vehicle_card_tap_risk(seen, None, (340, 340))
     seen = observe(tablet, page, word("购", 655, 460), word("买", 704, 460), word("取消", 300, 560))
     assert menu.navigation_modal(seen)
+
+
+def test_wallet_and_negative_rank_are_not_a_dialog(tablet):
+    balance = word("蓝币1234", 840, 50)
+    for status in ("排名未确定", "未确定", "不确定", "待确定", "未确认"):
+        seen = observe(tablet, "lobby", balance, word(status, 650, 390))
+        assert not menu.navigation_modal(seen) and seen.risk.level == Risk.CLEAR
+        assert seen.raw.level == Risk.DIALOG
+    assert not menu.navigation_modal(observe(tablet, "lobby", balance, word("取消", 650, 390)))
+    assert menu.navigation_modal(observe(tablet, "lobby", balance, word("购买此包", 650, 315),
+                                         word("确定", 680, 525)))
+    for x, y in ((680, 494), (1150, 728)):
+        frame = tablet.copy()
+        frame[y:y+18, x:x+18] = (222, 126, 15)
+        assert menu.navigation_modal(observe(frame, "lobby", balance))
+
+
+def test_picker_only_accepts_proven_garage_and_clear_contact(tablet):
+    seen = observe(tablet, "garage")
+    assert CarPicker._clean(seen) and seen.raw.level == Risk.OFFER
+    assert not CarPicker._clean(replace(seen, page="detail"))
+    for page in ("daily_event_garage", "loot_garage"):
+        assert CarPicker._clean(replace(seen, page=page))
+    assert not CarPicker._clean(replace(seen, read=replace(seen.read, explained=())))
+    for attr in ("modal", "hazard"):
+        assert not CarPicker._clean(replace(seen, spec=replace(seen.spec, **{attr: True})))
+    card = NS(box=(120, 240, 440, 220), fuel=3, vehicle_id="A", uncertain=False)
+    for x, y in ((331, 331), (491, 413)):
+        frame = tablet.copy()
+        frame[y:y+18, x:x+18] = (220, 130, 20)
+        assert menu.vehicle_card_tap_risk(replace(seen, obs=Observation(2, 1., frame)), card, (340, 340))
+    tablet[280:440, 180:520] = (220, 130, 20)
+    assert not menu.vehicle_card_tap_risk(observe(tablet, "garage"), card, (340, 340))
+
+
+@pytest.mark.parametrize("starts,flight,phase,pending", [
+    (1, False, "navigation", False), (2, False, "navigation", True),
+    (1, True, "navigation", True), (1, False, "cycle_unsettled_start", True)])
+def test_settled_batch_followed_by_failed_navigation(starts, flight, phase, pending):
+    summary = NS(booked_rounds=1, starts_sent=starts, race_in_flight=flight, booked_coins=50,
+                 facts={"phase": phase}, terminal="cycle_withheld", status_code="blocked",
+                 report=NS(status="failed", reason="navigation"))
+    report = format_android_mp_result(NS(_emit_log=lambda _: None), "classic", "经典", live=True, started=0,
+                                      summary=summary, port_error={}, cycle=None, pilot=None, evidence_fn=None,
+                                      result_cls=lambda *args: args[-1])
+    assert report["rounds_settled"] == 1 and report.get("suspected_start", False) is pending
+    assert ("guard_detail" in report) != pending
+
+
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_page_change_rechecks_full_frames_before_restoring_filter(replay, monkeypatch, unsafe):
+    reads = []
+    def interrupted(run):
+        assert replay.owned
+        replay.ocr = lambda frame, roi: reads.append(roi) or [word("购买" if unsafe else "车库", 310, 400)]
+        raise scan._Stop("page_changed")
+
+    monkeypatch.setattr(scan._Scan, "scroll_pair", interrupted)
+    result = scan.run_android_garage_scan(replay, channel_package="nine")
+    assert reads and all(roi is None for roi in reads)
+    assert result["status"] == ("risk_veto" if unsafe else "page_changed")
+    assert result["filter_restore_pending"] is replay.owned is unsafe
 
 
 def test_unverified_background_and_price_contact(tablet):

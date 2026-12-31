@@ -419,6 +419,9 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         "starts_sent": summary.starts_sent, "facts": facts, "race_in_flight": summary.race_in_flight,
         "start_attempted": summary.starts_sent > 0, "start_sent": summary.starts_sent > 0,
     }
+    is_unsettled = term == "cycle_withheld" and str(facts.get("phase") or "") == "cycle_unsettled_start"
+    if is_unsettled or summary.race_in_flight or summary.starts_sent > done:
+        base["suspected_start"] = True
     if summary.report.status == "stopped":
         return result_cls(True, "multiplayer", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, base)
 
@@ -430,7 +433,6 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
                           f"{label} · 车辆或油量未确认，没有发车，已暂停核对",
                           "selection_recognition_uncertain", elapsed, base)
 
-    is_unsettled = term == "cycle_withheld" and str(facts.get("phase") or "") == "cycle_unsettled_start"
     is_cycle_hold = (not is_unsettled) and (
         term == "cycle_withheld" or (term == "withheld" and "cycle_" in str(facts.get("reason")))
     )
@@ -453,9 +455,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
                               None, elapsed, base)
 
     reason = "cycle_unsettled_start" if is_unsettled else (summary.report.reason or summary.status_code)
-    if is_unsettled or summary.starts_sent > 0 or summary.race_in_flight:
-        base["suspected_start"] = True
-    elif not err_avail:
+    if not base.get("suspected_start") and not err_avail:
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
         base["guard_detail"] = guard
         session._task_guard = guard

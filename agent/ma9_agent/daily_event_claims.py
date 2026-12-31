@@ -9,7 +9,7 @@ import cv2
 from . import daily_event_screen as screen
 from .daily_loot import require
 from .engine.evidence import Observation
-from .engine.gallery_claim_helpers import claim_region
+from .engine.gallery_claim_helpers import claim_region, clear_claim_face
 from .engine.rank_claim_gallery import _marker, _untimed
 from .engine.rank_claim_hub import _action
 from .viewport import action_layout, layout_of_frame
@@ -70,6 +70,15 @@ def rank_labels(rows):
     return screen.ranked_reward_labels(rows, closed=True)
 
 
+def _clear_footer(frame, rows, bounds, labels):
+    """The template search area covers the whole button plus its trailing price badge."""
+    evidence = Observation(0, 0., frame, tuple(rows)).evidence
+    left, top, right, bottom = bounds
+    words = tuple(evidence.region(bounds, 0))
+    return (len(words) == 1 and words[0].text in labels and clear_claim_face(
+        frame, evidence, words[0], (left, top, right-left, bottom-top), margin=0))
+
+
 def ranking(frame, rows, directory, *, claimed=False):
     from .daily_events import read_balances
     layout = action_layout(frame)
@@ -87,7 +96,8 @@ def ranking(frame, rows, directory, *, claimed=False):
             or screen.ticket_cost(frame, directory) or risk(frame, rank_labels(rows))):
         return None
     valid, point = _action(Observation(0, 0., frame, tuple(rows)), layout, directory, claimed)
-    if not valid:
+    if not valid or not claimed and not _clear_footer(
+            frame, rows, claim_region(layout, (945, 610), (1270, 714), "right", v_anchor="bottom"), {"领取", "领取奖励"}):
         return None
     rank = screen.text_in(rows, footer((332, 654), (427, 711)), .85)
     timer = screen.text_in(rows, footer((428, 655), (617, 703)), .84).replace("：", ":")
@@ -144,7 +154,7 @@ def prize(session, award):
             or not session.match("prize_next", footer, .93)):
         return None
     button = session.button("继续", footer)
-    if not button:
+    if not button or not _clear_footer(frame, rows, footer, {"继续"}):
         return None
     layouts = ((258, 660), (660, 258)) if award.coins else ((258, None), (660, None), (640, None))
     for tx, cx in layouts:

@@ -2,6 +2,7 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import cv2
@@ -93,6 +94,11 @@ def test_width_anchored_card_and_small_caption(size):
     point = 640, len(obs.frame)-50
     assert legacy.claim_tiles(obs.frame, obs.rows) == [(True, *point)]
     assert gallery_claim(obs).controls["领取结算入口"].point == point
+    wallet = replace(obs, rows=(*obs.rows, label("蓝币1234", 860, 32), label("充值+", 1020, 32)))
+    assert gallery_claim(wallet).controls["领取结算入口"].point == point
+    for row in (label("蓝币1234", 860, 330), label("充值+", 400, 35), label("充值6元", 940, 32),
+                label("充值+", 900, 40, score=.22)):
+        assert gallery_claim(replace(wallet, rows=(*wallet.rows, row))) is None
     danger = replace(obs, rows=(*obs.rows, word("￥6", 735, point[1], .08, 24)))
     assert not legacy.claim_tiles(danger.frame, danger.rows)
     assert gallery_claim(danger) is None
@@ -173,8 +179,31 @@ def test_legacy_rank_uses_measured_template_center():
             "ma9_agent.daily_events.read_balances", return_value=(500, 600)):
         award = legacy.ranking(taller, rows, IMAGES)
         assert 1080 < award.point[0] < 1105 and 730 < award.point[1] < 755
+        for x in (award.point[0]+30, 1250):
+            unsafe = taller.copy()
+            unsafe[737:745, x:x+8] = (220, 130, 20)
+            assert legacy.ranking(unsafe, rows, IMAGES) is None
+        assert legacy.ranking(taller, [*rows, label("价格", 1250, 745, score=.1)], IMAGES) is None
         taller[740, 1030] = (255, 120, 0)
         assert not legacy.ranking(taller, rows, IMAGES)
+
+
+def test_prize_vetoes_token_or_price_across_whole_footer():
+    from test_rank_claim_task import receipt
+
+    obs = receipt(height=800)
+    button = (1152, 741)
+    session = NS(frame=obs.frame, rows=obs.rows, text=obs.text, directory=IMAGES,
+                 match=lambda *args: True, button=lambda *args: button)
+    award = NS(tokens=150, coins=0)
+    assert legacy.prize(session, award) == button
+    session.rows = (*obs.rows, label("价格", 1260, 745, score=.12))
+    assert legacy.prize(session, award) is None
+    session.rows = obs.rows
+    for x in (1182, 1250):
+        session.frame = obs.frame.copy()
+        session.frame[737:745, x:x+8] = (220, 130, 20)
+        assert legacy.prize(session, award) is None
 
 
 def test_standard_event_contracts():

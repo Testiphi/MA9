@@ -278,6 +278,33 @@ class V0313OverlayAndQueueProofTest {
         assertNotNull(viewport.normalize(1399, 230))
     }
 
+    @Test fun manualReentryRequiresAConfirmedSameChannelEngineReceipt() {
+        val storage = InMemorySharedPreferences()
+        val guard = TaskExecutionGuard(storage)
+        guard.execute(lenovo, "a", params()) {
+            JSONObject().put("starts_sent", 1).put("rounds_settled", 1).put("race_in_flight", false)
+        }
+        assertNull(guard.recoverInterrupted(lenovo, true) { error("no pending ledger") })
+        for (manualRestart in listOf(true, false)) {
+            guard.execute(lenovo, "a", params()) { JSONObject().put("race_in_flight", true) }
+            val next = TaskExecutionGuard(storage)
+            val report = JSONObject().put("starts_sent", 0).put("archived", manualRestart)
+            val result = JSONObject().put("ok", true).put("status", "completed")
+                .put("task_id", "clear_interrupted").put("report", report)
+            assertTrue(runCatching { next.recoverInterrupted(mi, manualRestart) { result } }.isFailure)
+            for (bad in listOf(JSONObject(), JSONObject(result.toString()).put("ok", false),
+                JSONObject(result.toString()).put("suspected_start", true))) {
+                assertTrue(runCatching { next.recoverInterrupted(lenovo, manualRestart) { bad } }.isFailure)
+                assertTrue(runCatching { next.execute(lenovo, "b", params()) { JSONObject() } }.isFailure)
+            }
+            next.recoverInterrupted(lenovo, manualRestart) {
+                assertTrue(runCatching { guard.execute(lenovo, "b", params()) { JSONObject() } }.isFailure)
+                result
+            }
+            next.execute(lenovo, "b", params()) { JSONObject() }
+        }
+    }
+
     @Test fun staleAcknowledgementCannotClearANewerPendingResult() {
         val storage = InMemorySharedPreferences()
         val original = TaskExecutionGuard(storage)

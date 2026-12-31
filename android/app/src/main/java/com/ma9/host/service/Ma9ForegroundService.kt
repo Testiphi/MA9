@@ -1934,6 +1934,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                 }
                 val execution = TaskExecutionGuard(getSharedPreferences("queue_execution", MODE_PRIVATE))
+                var manualReentry = !scheduledStart && manualStartAt != null && (fromOverlay || fromTaskPicker || replay)
                 for ((idx, item) in dispatch) {
                     val requiresInput = taskRequiresInput(item.taskId, item.params)
                     inputSuspendController.beginRun(requiresInput)
@@ -2056,7 +2057,17 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         params.put("account_conflict_policy", cyclePolicy)
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
-                    val rawResult = execution.execute(channelPackage, item.taskInstanceId, params) {
+                    val recovery = if (recoverInterrupted || manualReentry && live && !recovering) {
+                        execution.recoverInterrupted(channelPackage, onlyIfPending = !recoverInterrupted) {
+                            bridge.runTask("clear_interrupted")
+                        }
+                    } else null
+                    manualReentry = false
+                    if (!recoverInterrupted && recovery != null) {
+                        broadcastLog("[上局核对] " + recovery.optString("summary"))
+                        if (EmergencyStopBus.isStopping()) break
+                    }
+                    val rawResult = if (recoverInterrupted) checkNotNull(recovery) else execution.execute(channelPackage, item.taskInstanceId, params) {
                         try {
                             policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
                         } catch (error: Exception) {

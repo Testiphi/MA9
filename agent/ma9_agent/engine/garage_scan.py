@@ -513,7 +513,7 @@ class _Scan:
         self.until += _RESTORE_GRACE
         self.check()
         if view is None:
-            # A timeout may have interrupted a transition. Never reuse its coordinates.
+            # pair() forces two fresh full-frame OCR reads, never the scroll crop or stale coordinates.
             _, view = self.pair("list", "filter")
         self.filtered(view, "off")
         self.changed = False
@@ -527,7 +527,7 @@ class _Scan:
         try:
             view, origin = self.survey(view, catalog)
         except _Stop as exc:
-            if self.changed and str(exc) in ("timeout", "page_limit", "unverified_page"):
+            if self.changed and str(exc) in ("timeout", "page_limit", "unverified_page", "page_changed"):
                 self.restore()
             raise
         if self.changed:

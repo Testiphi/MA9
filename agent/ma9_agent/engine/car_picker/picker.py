@@ -11,6 +11,7 @@ from ..chart import Run
 from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
 from ..menu_evidence import button_risk, navigation_blocked
+from ..menu_evidence_helpers import GARAGE_PAGES, tablet_layout
 from ..recovery import Fault, FaultError
 from . import scroll_driver, mp_fastnav
 from .card_reader import CardReader
@@ -68,7 +69,7 @@ class CarPicker:
         if issue := scroll_driver.ticket_issue(fresh):
             raise issue
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
-                or max(fresh.risk.level, fresh.raw.level) >= Risk.OFFER
+                or max(fresh.risk.level, fresh.raw.level) >= Risk.OFFER and not self._clean(fresh)
                 or fresh.facts.get("price") or (same_column and fresh.risk.level != Risk.CLEAR)
                 or not fresh.complete or fresh.obs.ocr_reused or fresh.obs.reused_from is not None or fresh.read.provisional
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0
@@ -103,7 +104,7 @@ class CarPicker:
         if not point or not previous or max(abs(a-b) for a, b in zip(previous, point)) > 14:
             return False
         card_tap_fn = getattr(menu_evidence, "vehicle_card_tap_risk", None)
-        garage = fresh.page in {"garage", "loot_garage", "daily_event_garage"}
+        garage = fresh.page in GARAGE_PAGES
         if button_risk is not menu_evidence.button_risk or not card_tap_fn and not garage:
             unsafe = button_risk(fresh.obs, point, size=(90, 56), artwork=True)
         elif card_tap_fn:
@@ -123,7 +124,10 @@ class CarPicker:
 
     @staticmethod
     def _clean(seen):
-        return (seen.spec and not navigation_blocked(seen) and seen.raw.level == seen.risk.level == Risk.CLEAR
+        scoped = (seen.page in GARAGE_PAGES and Risk.CLEAR < seen.raw.level <= Risk.OFFER and seen.read.explained
+                  and tablet_layout(menu_evidence.action_layout(seen.obs.frame)) and not seen.facts.get("price"))
+        return (seen.spec and not navigation_blocked(seen) and seen.risk.level == Risk.CLEAR
+                and (seen.raw.level == Risk.CLEAR or scoped)
                 and seen.complete and not seen.obs.ocr_reused and seen.obs.reused_from is None and not seen.read.provisional)
 
     def _can_hand_off(self, seen: Sighting, car: Car) -> bool:
@@ -166,7 +170,7 @@ class CarPicker:
                 if seen.page is None or seen.page not in self.scroller.garage_pages:
                     parked.clear()
                     continue
-                if navigation_blocked(seen) or max(seen.risk.level, seen.raw.level) >= Risk.OFFER:
+                if navigation_blocked(seen) or max(seen.risk.level, seen.raw.level) >= Risk.OFFER and not self._clean(seen):
                     return PickerResult(PickerStatus.UNSURE, "garage_overlay:offer", fault=Fault.SPENDING)
                 if stationary_garage(parked, seen):
                     if retried or candidate.uncertain:

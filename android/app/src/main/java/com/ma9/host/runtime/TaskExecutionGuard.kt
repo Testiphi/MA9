@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /**
  * One engine binding per queue instance. Split batches may re-enter the same implementation
- * sequentially. A pending start survives a new queue/service and permits only its own settlement.
+ * sequentially. Pending starts require matching settlement or verified engine reentry.
  * This marker is an interlock, never a substitute for the engine-owned StartLedger.
  */
 internal class TaskExecutionGuard(private val storage: SharedPreferences) {
@@ -15,6 +15,34 @@ internal class TaskExecutionGuard(private val storage: SharedPreferences) {
 
     private fun owner(channel: String, id: String, params: JSONObject) = JSONArray()
         .put(channel).put(id).put(params.optString("event")).put(params.optBoolean("use_state_engine")).toString()
+
+    // Only the host can request this check. A task named clear_interrupted has no special privileges.
+    fun recoverInterrupted(channel: String, onlyIfPending: Boolean, probe: () -> JSONObject): JSONObject? {
+        val pending = synchronized(lock) {
+            check(active == null) { "任务仍在运行，不能清除中断锁" }
+            val saved = storage.getString(PENDING, null)
+            if (saved == null && onlyIfPending) return null
+            check(saved == null || JSONArray(saved).opt(0) == channel) { "请切回上局游戏渠道核对中断记录" }
+            recoveryCandidate = null
+            active = "clear_interrupted"
+            saved
+        }
+        try {
+            val result = probe()
+            val report = result.optJSONObject("report")
+            check(result.opt("task_id") == "clear_interrupted" && result.opt("ok") == true &&
+                result.opt("status") == "completed" && report?.opt("archived") is Boolean &&
+                report.opt("starts_sent") == 0 && QueueResultProof.safeWithoutSpend(result)
+            ) { "未确认上局已结清，请回到游戏菜单后核对中断记录" }
+            synchronized(lock) {
+                check(storage.getString(PENDING, null) == pending)
+                if (pending != null) check(storage.edit().remove(PENDING).commit())
+            }
+            return result
+        } finally {
+            synchronized(lock) { active = null }
+        }
+    }
 
     fun execute(channel: String, id: String, params: JSONObject, run: () -> JSONObject): JSONObject {
         val key = owner(channel, id, params)

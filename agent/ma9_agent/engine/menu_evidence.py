@@ -13,8 +13,8 @@ from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_canvas, capture_overlay
 from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purchase_visual
 from .page_rois import MODAL_GUARD_ROIS
-from .menu_evidence_helpers import (complete_hub_crops, extract_garage_total_cars_from_texts,
-                                    home_garage_total, tablet_background, tablet_checkout)
+from .menu_evidence_helpers import (GARAGE_PAGES, complete_hub_crops, extract_garage_total_cars_from_texts,
+                                    home_garage_total, tablet_background, tablet_checkout, token_icon)
 
 
 def menu_pixels(frame):
@@ -244,7 +244,7 @@ def card_overlay_risk(cover, box, point, size=(90, 56)):
 def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int, int] = (90, 56)) -> bool:
     """Only a verified garage card can explain paint at the measured tap."""
     obs = getattr(seen, "obs", seen)
-    if getattr(seen, "page", None) not in {"loot_garage", "daily_event_garage", "garage"}:
+    if getattr(seen, "page", None) not in GARAGE_PAGES:
         return True
     layout = action_layout(obs.frame)
     if (not layout or navigation_blocked(seen) or (getattr(seen, "facts", None) or {}).get("price")
@@ -269,6 +269,8 @@ def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int
             text = ("|".join(w.text for w in words) + "|" + "".join(w.text for w in words)).upper()
             return bool(SPEND.search(text) or _PROMPT.search(text)
                         or re.search(r"[¥￥$€£]|解锁|锁定|未拥有|缺少|钥匙|购买|充值|付费", text)
+                        or token_icon(obs.frame, bounds)
+                        or token_icon(obs.frame, (bx, by+bh*2//3, bx+bw, by+bh))
                         or _contact_risk(obs, bounds, "", artwork=True, preview=True))
     return button_risk(obs, point, size=size, artwork=True)
 

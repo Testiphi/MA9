@@ -20,6 +20,7 @@ from .gallery_claim_helpers import claim_region, clear_claim_face
 from ..vision import best_template_peak, control_pixels
 from .evidence import Control, Observation, Risk, assess_risk
 from .hunt_ranking import hunt_gallery_title
+from .menu_evidence_helpers import wallet_row
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,7 @@ def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
         if caption is not None:
             explained = (caption,)
     explained += _refill_countdown(obs, layout, directory)
+    explained += tuple(row for row in obs.rows if wallet_row(row, layout))
     kept = [row for row in obs.rows if not any(row is known for known in explained)]
     if receipt_control_veto(kept, obs.frame) or assess_risk(kept, obs.frame).level != Risk.CLEAR:
         return None

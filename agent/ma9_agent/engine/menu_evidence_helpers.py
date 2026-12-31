@@ -2,6 +2,9 @@
 from dataclasses import replace
 import re
 
+import cv2
+
+from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..popup_vision import modal_close_evidence
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text
@@ -66,26 +69,79 @@ def complete_hub_crops(frame, rects):
 # payment amount, verb with a price, or unknown box is never a wallet label.
 _BALANCE = re.compile(r"(?:蓝币|代币|金币)(?:[:：]?\d[\d,]*)?[+＋]?|[+＋]?充值[+＋]?")
 _PROMOTION = re.compile(r"(?:多人|赛季|段位)?通行证礼包|段位礼包")
+GARAGE_PAGES = frozenset({"garage", "loot_garage", "daily_event_garage"})
 _COST = re.compile(r"RMB|[¥￥$€£]|\d[元円]|立即购买|确认(?:支付|购买|充值)|支付|付款|消耗|花费")
 _CTA = re.compile(r"充值|购买|蓝币|代币|点券|TOKENS?|PURCHASE|\bBUY\b")
 _BUTTON = re.compile(r"(?:[+＋]?充值[+＋]?|购买|PURCHASE|BUY|元|(?:\d+)?(?:蓝币|代币|点券|TOKENS?)(?:[:：]?\d+)?)")
-_CONFIRM = re.compile(r"确认|确定|取消|是否|CONFIRM|CANCEL")
+_CONFIRM = re.compile(r"(?<!未)确认|(?<![未不待])确定|取消|是否|CONFIRM|CANCEL")
+_NEGATIVE = re.compile(r"(?:排名)?(?:未确定|不确定|待确定|未确认)")
+_PURCHASE = re.compile(r"(?:购买|充值|花费|消耗)[:：+＋]?(?:\d|金额|蓝币|代币|点券)")
 
 
 def tablet_layout(layout):
     return layout is not None and 1.57 <= layout.active_width/layout.canvas_height <= 1.63
 
 
+def wallet_row(row, layout):
+    if (not _BALANCE.fullmatch(compact(row.get("text"))) or confidence(row) < .90
+            or not center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)):
+        return False
+    left, right = layout.safe_content_bounds()
+    x, y, w, h = row["box"]
+    return (left + .48*(right-left) <= x and x+w <= right and w <= 210
+            and 0 < h <= 36 and y+h <= layout.y_to_canvas(70, "stretch"))
+
+
+def token_icon(frame, bounds):
+    """Separate compact token icons from broad blue bodywork and thin trim."""
+    l, t, r, b = bounds
+    if not has_blue_token_pixels(frame, (l, t, r-l, b-t), step_x=3, step_y=3, min_hits=4)[0]:
+        return False
+    patch = frame[max(0, t):b, max(0, l):r]
+    blue, _, red = cv2.split(patch)
+    mask = cv2.inRange(patch, (165, 0, 0), (255, 255, 75))
+    mask[cv2.subtract(blue, red) < 95] = 0
+    return any(8 <= min(w, h) and max(w, h) <= 48 and .7*h <= w <= 1.45*h and area >= .35*w*h
+               for _, _, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:].tolist())
+
+
+def _award_titles(obs):
+    """Only a passive title may be explained. Never remove the amount or any button evidence."""
+    from .overlay_pages import REVEAL_PROMPTS
+    from .receipt_trade import single_receipt_continue
+    from .screen_risk import reveal_awards
+
+    if obs.button(REVEAL_PROMPTS, (420, 600, 860, 712), anchor="center", v_anchor="bottom", threshold=.84):
+        return obs.once(reveal_awards)
+    if (obs.complete and not obs.ocr_reused and obs.reused_from is None
+            and obs.word({"恭喜", "恭喜!"}, (510, 22, 770, 68), anchor="center")
+            and obs.word("你获得了这些奖励", (469, 64, 811, 140), anchor="center", threshold=.90)):
+        button = obs.button("继续", (1020, 610, 1270, 714), anchor="right", v_anchor="bottom", threshold=.90)
+        if button and single_receipt_continue(obs, button):
+            title = obs.word("蓝币", (280, 205, 807, 278), anchor="center", v_anchor="center")
+            if title:
+                return tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"
+                             and center(r.get("box")) == title.point)
+    return ()
+
+
 def tablet_checkout(obs, layout, raw, bounds):
     """Full rows and split OCR lines both vote, including a lone central CTA."""
     if not tablet_layout(layout):
         return False
-    cues = raw.upper() + "|" + "|".join(compact(r.get("text")).upper() for r in obs.rows)
-    if _COST.search(cues) or (_CONFIRM.search(cues) and _CTA.search(cues)):
+    rows = [row for row in obs.rows if not wallet_row(row, layout)]
+    lines = raw if len(rows) == len(obs.rows) else spend_text(rows, frame=obs.frame)
+    cues = lines.upper() + "|" + "|".join(compact(r.get("text")).upper() for r in rows)
+    area = layout.active_left, round(layout.y_to_canvas(70, "stretch")), layout.active_right, layout.canvas_height
+    if (_COST.search(cues) or _PURCHASE.search(cues) or _CONFIRM.search(cues) and _CTA.search(cues)
+            or token_icon(obs.frame, area)):
         return True
     left, top, right, bottom = bounds
     body = []
-    for row in obs.rows:
+    awards = obs.once(_award_titles) if "蓝币" in cues else ()
+    for row in rows:
+        if any(row is award for award in awards):
+            continue
         p = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if not p or left <= p[0] < right and top <= p[1] < bottom:
             body.append(row)
@@ -98,9 +154,32 @@ def tablet_checkout(obs, layout, raw, bounds):
 
 def tablet_background(seen, catalog, modal, two_buttons):
     """Only the navigation vote changes. Start permits always retain raw risk."""
-    if (seen.page not in {"lobby", "garage", "hub", "menu", "series"} or not seen.spec
+    if seen.raw.level <= Risk.OFFER:
+        return _scope_background(seen, catalog, modal, two_buttons)
+    # The generic popup reader sees 确定 inside a negative rank status. Require
+    # an independent lobby classification with every wallet and price row intact.
+    if seen.page != "lobby" and not (seen.page == "purchase" and not seen.read.controls
+                                     and seen.facts.get("reason") == "unresolved_spend_overlay"):
+        return seen
+    obs = seen.obs
+    negatives = tuple(r for r in obs.rows if _NEGATIVE.fullmatch(compact(r.get("text"))))
+    layout = action_layout(obs.frame)
+    if not negatives or not tablet_layout(layout) or modal(seen):
+        return seen
+    retry = catalog.read(replace(obs, rows=tuple(r for r in obs.rows if r not in negatives)))
+    if retry.page != "lobby" or retry.raw.level > Risk.OFFER:
+        return seen
+    scoped = _scope_background(retry, catalog, modal, two_buttons)
+    if scoped.risk.level != Risk.CLEAR or not any(wallet_row(r, layout) for r in scoped.read.explained):
+        return seen
+    return replace(scoped, obs=obs, raw=seen.raw,
+                   read=replace(scoped.read, explained=(*scoped.read.explained, *negatives)))
+
+
+def _scope_background(seen, catalog, modal, two_buttons):
+    if (seen.page not in GARAGE_PAGES | {"lobby", "hub", "menu", "series"} or not seen.spec
             or seen.spec.modal or seen.spec.hazard or seen.read.provisional or seen.facts.get("price")
-            or not Risk.CLEAR < seen.risk.level <= Risk.OFFER or seen.raw.level > Risk.OFFER):
+            or not Risk.CLEAR < seen.risk.level <= Risk.OFFER):
         return seen
     obs = seen.obs
     layout = action_layout(obs.frame)
@@ -124,13 +203,12 @@ def tablet_background(seen, catalog, modal, two_buttons):
         x, y, w, h = row["box"]
         if not (left <= x and x+w <= right and 0 < h <= 36):
             return seen
-        if (_BALANCE.fullmatch(text) and x >= left + .48*(right-left)
-                and w <= 210 and y+h <= layout.y_to_canvas(70, "stretch")):
+        if wallet_row(row, layout):
             explained.append(row)
         elif (seen.page in {"lobby", "hub", "series"} and _PROMOTION.fullmatch(text)
               and w <= 220 and y >= 78 and y+h <= layout.y_to_canvas(150, "stretch")):
             explained.append(row)
-        elif (seen.page == "garage" and text == "未解锁礼包" and w <= 190
+        elif (seen.page in GARAGE_PAGES and text == "未解锁礼包" and w <= 190
               and any(top <= y and y+h <= top+60 for top in car_row_tops(layout))):
             # The raw badge still vetoes the entire enclosing vehicle card.
             explained.append(row)
