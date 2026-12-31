@@ -423,7 +423,7 @@ class GallerySweep:
     def scan_cups(self, port, seen):
         """Use the chart's current full read only for movement. Recheck all taps in the host."""
         def candidate(view):
-            return (port._match_gallery_entry(view.obs) is not None
+            return (view.facts.get("gallery_claim") or port._match_gallery_entry(view.obs) is not None
                     or port.cups_rotation.preview_tile(view.obs.frame, port._ev_dir, port._inspected_tiles,
                                                        allow_slots=False, rows=list(view.obs.rows)) is not None)
 

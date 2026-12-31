@@ -292,7 +292,7 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_full=True)
-        if seen.page == "ended_daily_reward_hub" or "领取结算入口" in seen.read.controls:
+        if seen.page == "ended_daily_reward_hub" or seen.facts.get("gallery_claim"):
             return True
         if phase := gallery_failure(seen, self._sweep):
             self.last_error_facts = dict(phase=phase)
@@ -523,7 +523,7 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
     if grades and mode_key == "daily.cups":
         label, ev_arg = "/".join(grades) + "级杯", "cups"
     limit = 1 if ev_arg == "hunt_rank" else limit
-    d_opts = daily_task_options(opts, task_id, ev, session.storage.data_root)
+    d_opts = daily_task_options(opts, task_id, ev, getattr(session.storage, "data_root", None))
     refiller = d_opts.get("ticket_refiller")
     if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
         skipped.report.update(completed_runs=0, fuel_exhausted=False)

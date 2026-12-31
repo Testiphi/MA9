@@ -14,7 +14,7 @@ from .cups_rotation import cup_goals, farm_packs
 from .condition_rotation import direct_condition_car, inspect_condition_board
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, ConditionPlan, plan_condition_round
 from .daily_event_pages import arrow_detail, gallery_claim
-from .rank_claim_hub import DailyClaims, verified_pass_caption
+from .rank_claim_hub import DailyClaims, reward_overlay
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car, Risk, Sighting
 from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home
@@ -33,7 +33,8 @@ from .solo_finish import record_ticket_return, track_triple
 
 F = frozenset
 _EVENT_HUBS = ("condition_event_hub", "daily_hunt_hub", "daily_cups_hub")
-_TARGETS = {"赛事入口", "领取结算入口"}
+_CLAIM_TARGETS = {"领取结算入口", "预览结算卡"}
+_TARGETS = {"赛事入口", *_CLAIM_TARGETS}
 
 @contextmanager
 def daily_reward_controls(port, claims):
@@ -43,29 +44,25 @@ def daily_reward_controls(port, claims):
     if not isinstance(pages, dict) or not {"daily_gallery", "ended_daily_reward_hub", "purchase"} <= pages.keys():
         yield
         return
-    gallery, purchase = pages["daily_gallery"], pages["purchase"]
+    gallery = pages["daily_gallery"]
+    overlays = {k: pages[k] for k in ("notice", "purchase") if k in pages}
     images = port._ev_dir.parent if port._ev_dir else None
 
     def read_gallery(obs):
         base = gallery.read(obs)
         if not base or "领取" not in obs.text or port.preview:
             return base
-        claim = gallery_claim(obs, port.host.read_line, images=images)
+        claim = gallery_claim(obs, port.host.read_line, images=images, preview=True)
         return claims.gallery(base, claim, port._sweep.origin)
-
-    def read_purchase(obs):
-        hit = purchase.read(obs)
-        if hit and not hit.controls and hit.facts.get("reason") == "unresolved_spend_overlay":
-            if verified_pass_caption(obs, pages["ended_daily_reward_hub"].read, purchase.read):
-                return None
-        return hit
 
     try:
         pages["daily_gallery"] = replace(gallery, read=read_gallery)
-        pages["purchase"] = replace(purchase, read=read_purchase)
+        for name, spec in overlays.items():
+            pages[name] = reward_overlay(spec, pages["ended_daily_reward_hub"].read)
         yield
     finally:
-        pages["daily_gallery"], pages["purchase"] = gallery, purchase
+        pages["daily_gallery"] = gallery
+        pages.update(overlays)
 
 
 def at_ended_reward_hub(run, now):
@@ -75,8 +72,12 @@ def at_ended_reward_hub(run, now):
         return Wait("daily_reward_verifying")
     if run.permit is not None or run.launched or run.race is not None or run.memo.preview and key != "返回":
         return Fail(Fault.HOST, "daily_claim_not_allowed")
-    effect = {"返回": Effect.BACK, "单人奖励": Effect.OPEN, "领取结算入口": Effect.OPEN}.get(key, Effect.CONTINUE)
-    return Press(key, effect, on_dispatch=lambda facts, sent: claims.dispatched(key, facts, run.clock.monotonic()))
+    effect = Effect.BACK if key == "返回" else Effect.CONTINUE
+    # The long footer opens the prize panel. Keep its exact label for the gateway's face check.
+    if key in _CLAIM_TARGETS or key == "单人奖励" or (
+            key == "领取排名奖励" and now.read.controls[key].label == "领取奖励"):
+        effect = Effect.OPEN
+    return Press(key, effect, on_dispatch=lambda facts, sent: sent and claims.dispatched(key, facts, run.clock.monotonic()))
 
 class DailyEventPort(Protocol):
     def seek_gallery(self) -> bool: ...
@@ -152,13 +153,16 @@ def _at_gallery(run: Run, now: Any) -> Any:
         if effect is Effect.BACK and origin in _EVENT_HUBS and sweep:
             sweep.confirm_hub_return(now)
     controls = now.read.controls if now.read is not None else {}
-    if run.memo.claims.claimed and run.streak < 3:
+    if run.memo.claims.waiting and run.memo.claims.claimed and run.streak < 3:
         return Wait("reward_wallet_refresh")
     run.memo.claims.waiting = ""
     if "关闭引导" in controls and now.risk.level < Risk.OFFER:
         return Press("关闭引导", Effect.DISMISS)
-    if "领取结算入口" in controls and now.risk.level < Risk.OFFER:
+    if _CLAIM_TARGETS.intersection(controls) and now.risk.level < Risk.OFFER:
         return at_ended_reward_hub(run, now)
+    if (not run.memo.preview and now.obs.frame is not None
+            and run.memo.claims.wait_for_flash(now, getattr(sweep, "origin", None))):
+        return Wait("gallery_claim_flash")
     if ("赛事入口" in controls and now.risk.level <= Risk.GLYPH
             and (not isinstance(run.memo, CupsRound) or not getattr(run.memo.port, "cups_rotation", None)
                  or controls["赛事入口"].same(run.memo.port._match_gallery_entry(now.obs)))):
@@ -486,6 +490,7 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
     hub_exits = {"hunt_scan", "launch", "refill_check"} if hunt else {"launch", "condition_scan"} if condition else set()
     pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")
     transitions = solo_transitions(hub_page, "daily_event_garage")
+    transitions["daily_gallery"] += ("ended_daily_reward_hub",)
     settle = ("solo_result", "rewards", "triple_offer", "offer", *pages)
     def garage(run, now):
         if not run.memo.hub_seen:
@@ -503,7 +508,7 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
                              "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"matching", "loading", "race"}),
             exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS, budget=Budget(180, inputs=48),
-        ), probe_pages=("receipt", "reveal", "daily_gallery", hub_page, "daily_event_garage", "loot_garage", "home"),
+        ), probe_pages=("receipt", "reveal", "daily_gallery", hub_page, "ended_daily_reward_hub", "daily_event_garage", "loot_garage", "home"),
             next_probes=transitions), _TARGETS),
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
@@ -558,13 +563,14 @@ class _DailyJob:
             self.options["skipped_cars"] = set()
         intent = ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1)
         self.engine = Engine(self.chart, gateway, clock, preview=preview, intent=intent, journal=journal)
+        self.claims = DailyClaims()
 
     def run(self) -> Outcome:
         session = getattr(self.port, "hunt_session", None)
         if session and (stop := session.end_if_done()):
             return stop
         rotation = getattr(self.port, self.rotation, None) if self.rotation else None
-        claims = DailyClaims()
+        claims = self.claims
         for _ in range(self.attempts if rotation else 1):
             memo = self.round_type(self.port, claims=claims, **self.options)
             with daily_reward_controls(self.port, claims):
