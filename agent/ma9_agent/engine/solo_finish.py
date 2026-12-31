@@ -1,7 +1,7 @@
 """Evidence of a completed native single-player race, independent of its optional coin amount."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Mapping, TYPE_CHECKING
 
@@ -75,24 +75,51 @@ class CheckedResult(dict):
             checked = CheckedResult(seen.facts, entry)
             return checked, checked
         if (previous is not None and previous.entry is entry and previous.result is not None
-                and seen.page in ("offer", "triple_offer") and target.label == "错失机会"
-                and target == seen.read.controls.get("错失机会")):
-            record_result(previous.result, seen.page)(seen.facts, True)
+                and seen.page in ("offer", "triple_offer") and target is not None):
+            # The localized button label can be 领取. Match the actual verified control by key.
+            triple = target == seen.read.controls.get("免费三倍")
+            if triple or (target.label == "错失机会" and target == seen.read.controls.get("错失机会")):
+                record_result(previous.result, seen.page, triple=triple)(seen.facts, True)
         return previous if previous is not None and previous.entry is entry else None, seen.facts
 
 
-def record_result(result: dict, page: str):
+def track_triple(run, now, decision):
+    """Keep Engine's decision and callback. Only a delivered free control earns the multiplier."""
+    from .chart import Press
+
+    if not run.race or not isinstance(decision, Press) or decision.control != "免费三倍":
+        return decision
+
+    def dispatched(facts, sent):
+        if decision.on_dispatch:
+            decision.on_dispatch(facts, sent)
+        record_result(run.memo.result, now.page, triple=True)(facts, sent)
+
+    return replace(decision, on_dispatch=dispatched)
+
+
+def record_result(result: dict, page: str, *, triple=False):
     """Only the frame rechecked at a delivered result action contributes a time or race amount."""
     def record(facts: Mapping[str, Any], sent: bool) -> None:
         if not sent:
             return
         if page in ("offer", "triple_offer") and not facts.get("fading"):
+            if result.get("free_triple"):
+                return
             base = facts.get("base_coins")
             if base is None and facts.get("triple_coins"):
                 base = facts.get("coins_earned")
-            if (type(base) is int and base > 0 and facts.get("triple_coins") in (None, 3*base)
-                    and facts.get("coins_earned") in (None, base)
-                    and base >= (result.get("coins_earned") or 0)):
+            if triple and base is None:
+                base = result.get("base_coins") or result.get("coins_earned")
+            if (type(base) is not int or base <= 0 or facts.get("coins_earned") not in (None, base)
+                    or base < (result.get("coins_earned") or 0)):
+                return
+            amount = facts.get("triple_coins")
+            if triple:
+                if base <= 20_000 and amount == 3 * base and facts.get("ad_free") is not False:
+                    # Loot reconciliation uses offer_base as the confirmed payable amount.
+                    result.update(coins_earned=3 * base, offer_base=3 * base, base_coins=base, free_triple=True)
+            elif amount in (None, 3 * base):
                 result.update(coins_earned=base, base_coins=base)
             return
         if page not in _RESULTS:
@@ -109,7 +136,7 @@ def record_result(result: dict, page: str):
                 result.update(race_time=timer, finish_page=page)
         if type(facts.get("finish_rank")) is int:
             result["finish_rank"] = facts["finish_rank"]
-        if page == "rewards" and (amount := facts.get("coins_earned")) is not None:
+        if page == "rewards" and not result.get("free_triple") and (amount := facts.get("coins_earned")) is not None:
             if "coins_earned" in result and result["coins_earned"] != amount:
                 result["coins_earned"] = None
             else:

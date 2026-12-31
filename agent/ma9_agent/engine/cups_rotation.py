@@ -14,6 +14,71 @@ ALL_CUP_GRADES: tuple[str, ...] = ("D", "C", "B", "A", "S")
 _GLOBAL_STOP_REASONS = frozenset({"insufficient_tickets", "refill_unavailable"})
 
 
+def _ordered_grades(grades):
+    selected = {str(g).strip().upper() for g in grades}
+    ordered = tuple(g for g in ALL_CUP_GRADES if g in selected)
+    if not ordered:
+        raise ValueError("未选择有效杯赛级别")
+    return ordered
+
+
+def selected_grades(options):
+    grades = options.get("cup_grades")
+    return _ordered_grades(grades) if isinstance(grades, (list, tuple, set, frozenset)) and grades else ()
+
+
+def farm_packs(port):
+    return (getattr(port, "options", None) or {}).get("cups_continue_for_packs") is True
+
+
+def cup_picker(port, grade, pending, slots, drained):
+    from .car_picker import CardReader, DailyEventCarPolicy
+
+    packs = not pending and farm_packs(port)
+    if packs and grade not in ALL_CUP_GRADES:
+        raise ValueError("刷包前须确认杯赛级别")
+    policy = DailyEventCarPolicy(priority_cars=pending, slot_order=slots, drained_ids=drained,
+                                 allow_any_fallback=packs, prefer_highest_score=packs, strict_priority_order=False)
+    return policy, CardReader(port._catalog_root, grade_filter=grade if grade in ALL_CUP_GRADES else None, event_grid=True)
+
+
+def cup_goals(run, now, grade):
+    """Keep ticket grants tied to the observed grade. Pack-only rounds never buy tickets."""
+    from .chart import Wait
+    from .daily_event_refill import prepare_if_allowed
+    from .evidence import Risk
+
+    memo, facts = run.memo, now.facts
+    if grade not in ALL_CUP_GRADES or not facts.get("goals"):
+        return Wait("cups_goals_unreadable")
+    if getattr(getattr(now, "risk", None), "level", Risk.CLEAR) >= Risk.OFFER:
+        return Wait("cups_overlay")
+    run.purse.monitor(facts)
+    cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
+    if cost is not None and (type(cost) is not int or cost != 1):
+        return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
+    goals = tuple(facts["goals"])
+    pending = tuple(g.car for g in goals if g.pending and not getattr(g, "locked", False)
+                    and g.car in facts.get("pending_cars", (g.car,)) and g.car not in memo.skipped_cars)
+    if not pending and not farm_packs(memo.port):
+        return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
+    if not pending and (type(tickets) is not int or not 0 <= tickets <= 10 or cost is None):
+        return Wait("cups_tickets_unreadable")
+    if type(tickets) is int and tickets < 1:
+        ref = getattr(memo.port, "ticket_refiller", None)
+        free_only = ref is not None and getattr(ref, "scope", ())[3:4] == ("free",)
+        if ((not pending and not free_only) or memo.target_grade not in (grade, "cups")
+                or not prepare_if_allowed(run, now, grade, grade)):
+            return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
+    memo.event_identity = memo.grade = grade
+    memo.before_goals, memo.pending_cars = goals, pending
+    memo.farming_packs = not pending
+    memo.rotation_track, memo.ticket_cost = facts.get("rotation_track"), 1
+    if type(tickets) is int:
+        memo.tickets_before = tickets
+    return None
+
+
 def cup_preview(frame, directory, grade, inspected, allow_slots, rows):
     """Generic timer hits can land on the selected poster. Only preview shield-like bodies."""
     from .. import daily_event_screen as screen
@@ -188,19 +253,25 @@ class CupsRotation:
     closed: set[str] = field(default_factory=set)
     cooling: dict[str, int] = field(default_factory=dict)
 
+    target_grades: tuple[str, ...] = ALL_CUP_GRADES
+
+    def __post_init__(self):
+        self.target_grades = _ordered_grades(self.target_grades)
+
+    @property
+    def excluded(self):
+        return self.retired | (frozenset(ALL_CUP_GRADES) - set(self.target_grades))
+
     @property
     def retired(self) -> frozenset[str]:
-        return frozenset(self.completed | self.exhausted | self.closed)
+        return frozenset(self.completed | self.exhausted | self.closed).intersection(self.target_grades)
 
     def accepts(self, grade: str | None) -> bool:
-        return bool(grade and grade in ALL_CUP_GRADES and grade not in self.retired)
+        return bool(grade and grade in self.target_grades and grade not in self.retired)
 
     def _sync_report(self) -> None:
-        self.report.update(
-            completed_cup_grades=sorted(self.completed),
-            exhausted_cup_grades=sorted(self.exhausted), closed_cup_grades=sorted(self.closed),
-            played_cup_grades=sorted(self.played),
-        )
+        for name in ("completed", "exhausted", "closed", "played"):
+            self.report[name + "_cup_grades"] = [g for g in self.target_grades if g in getattr(self, name)]
 
     def record(self, memo: Any, outcome: Outcome) -> bool:
         if outcome.kind != "finished":
@@ -209,21 +280,21 @@ class CupsRotation:
         grade = str(getattr(memo, "grade", None) or facts.get("grade") or "").strip().upper()
         reason = facts.get("reason")
         if outcome.result == "round":
-            if grade in ALL_CUP_GRADES:
+            if grade in self.target_grades:
                 self.played.add(grade)
             return False
         if outcome.result not in ("goal", "empty", "closed") or reason in _GLOBAL_STOP_REASONS:
             return False
         if reason in ("all_open_cups_finished", "no_open_cups"):
             return False
-        if grade in ALL_CUP_GRADES:
+        if grade in self.target_grades:
             if outcome.result == "empty":
                 if reason != "no_car_with_fuel":
                     return False
                 ready = facts.get("next_fuel_ready_at")
                 self.cooling[grade] = int(ready or time.time() + 60 * _MINUTES[grade])
             {"goal": self.completed, "closed": self.closed, "empty": self.exhausted}[outcome.result].add(grade)
-            return len(self.retired) < len(ALL_CUP_GRADES)
+            return len(self.retired) < len(self.target_grades)
         return False
 
     def advance(self, memo: Any, outcome: Outcome, journal: Callable[..., Any]) -> bool:
@@ -245,7 +316,7 @@ class CupsRotation:
         return more
 
     def finalize(self, outcome: Outcome) -> Outcome:
-        if outcome.kind == "finished" and outcome.result != "round" and len(self.retired) >= len(ALL_CUP_GRADES):
+        if outcome.kind == "finished" and outcome.result != "round" and len(self.retired) >= len(self.target_grades):
             facts = outcome.facts if isinstance(outcome.facts, Mapping) else {}
             reason = facts.get("reason")
             if reason not in _GLOBAL_STOP_REASONS and reason not in ("all_open_cups_finished", "no_open_cups"):
@@ -257,31 +328,27 @@ class CupsRotation:
         self, frame: Any, ev_dir: Any, inspected: list[Any], *, allow_slots: bool, rows: list[Any],
     ) -> Any:
         """Scan un-retired D/C/B/A/S cup templates directly; never query a nonexistent ``cup_cups`` template."""
-        active = [g for g in ALL_CUP_GRADES if self.accepts(g)]
+        active = [g for g in self.target_grades if self.accepts(g)]
         for grade in active:
             hit = cup_preview(frame, ev_dir, grade, inspected, False, rows)
             if hit is not None:
                 return hit
-        if allow_slots and active:
+        if allow_slots and active and self.target_grades == ALL_CUP_GRADES:
             return cup_preview(frame, ev_dir, active[0], inspected, True, rows)
         return None
 
     def exhausted_search(self, *, confirmed=False) -> Finish | Fail:
-        if (not confirmed and len(self.retired) < len(ALL_CUP_GRADES)) or self.played - self.retired:
+        active = set(self.target_grades) - self.retired
+        if active and (not confirmed or self.played & active):
             return Fail(Fault.TRANSIENT, "gallery_search_unconfirmed")
         self._sync_report()
-        if self.completed or self.exhausted:
-            result = "empty" if self.exhausted else "goal"
-            return Finish(
-                result,
-                {
-                    "reason": "all_open_cups_finished",
-                    **({"next_fuel_ready_at": min(self.cooling.values())} if self.cooling else {}),
-                    "completed_cup_grades": sorted(self.completed),
-                    "exhausted_cup_grades": sorted(self.exhausted), "closed_cup_grades": sorted(self.closed),
-                    "played_cup_grades": sorted(self.played),
-                },
-            )
+        if self.retired & (self.completed | self.exhausted):
+            result = "empty" if self.retired & self.exhausted else "goal"
+            facts = dict(self.report, reason="all_open_cups_finished")
+            times = [self.cooling[g] for g in self.target_grades if g in self.cooling]
+            if times:
+                facts["next_fuel_ready_at"] = min(times)
+            return Finish(result, facts)
         return Finish("closed", {"reason": "no_open_cups"})
 
 
