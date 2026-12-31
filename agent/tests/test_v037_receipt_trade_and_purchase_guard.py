@@ -126,6 +126,14 @@ def test_cups_mixed_receipt(quantity, amount):
     assert not token_receipt_veto(obs, seen.read.controls["继续"], ())
 
 
+@pytest.mark.parametrize("price", ["£30", "6.00", "澳门币30", "选购"])
+def test_verified_badge_cannot_explain_another_price(price):
+    frame, rows = mixed_receipt()
+    obs = Observation(1, 0., frame, (*rows, word(price, 930, 480)))
+    assert not common_pages.receipt(obs)
+    assert review(CATALOG.read(obs), "继续", Effect.CONTINUE) != Verdict.SENT
+
+
 @pytest.mark.parametrize("case", ["no blue", "missing", "ambiguous", "使用", "footer", "weak", "noise",
                                   "solid red", "no T", "price", "blue spend", "confirm"])
 def test_mixed_card_proof_cannot_hide_other_risks(case):

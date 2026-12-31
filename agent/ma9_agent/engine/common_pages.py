@@ -15,7 +15,7 @@ from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, home_icon_point, navigation_template, only
-from ..screen_risk import PRICE_OR_CONFIRMATION, RECEIPT_OFFER, receipt_control_veto
+from ..screen_risk import PRICE_OR_CONFIRMATION, receipt_control_veto
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
 from ..viewport import layout_of_frame
@@ -27,7 +27,7 @@ from .overlay_pages import (
 )
 from .page_pack import PagePack
 from .receipt_trade import (ambiguous_garage_exit, receipt_stats, recover_receipt_continue, reveal_trade_pairs, settlement_caption,
-                            single_card_award, single_receipt_continue)
+                            single_card_award, single_receipt_continue, receipt_offer_veto)
 from .screen_risk import reveal_awards, token_awards, token_showcase
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -417,7 +417,7 @@ def _token_titles(obs: Observation) -> tuple:
 
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
     from .menu_evidence import GIFT_TITLE, gift_letter
-    if RECEIPT_OFFER.search(obs.text):
+    if receipt_offer_veto(obs):
         return None
     if GIFT_TITLE.search(obs.text) and not _RECEIPT.search(obs.text):
         return obs.once(gift_letter) if obs.once(_tabs) < 3 and not obs.once(_result).confirmed else None

@@ -444,6 +444,20 @@ def passive_trade_pairs(obs: Observation, *, is_passive: bool, button: Control |
     return _rows_matching_words(obs, matched)
 
 
+def receipt_offer_veto(obs):
+    """An integer trade badge needs independent card, icon and button proof."""
+    from ..receipt_ocr_risk import RECEIPT_OFFER, receipt_offer
+    from .common_pages import _RECEIPT, _continue
+
+    offer = RECEIPT_OFFER.search(obs.text)
+    if not offer:
+        return False
+    if offer.group() != "£" or "交易价格" not in obs.text or not _RECEIPT.search(obs.text):
+        return True
+    pairs = passive_trade_pairs(obs, is_passive=True, button=_continue(obs), require_card=True, hollow=True)
+    return bool(receipt_offer(obs.rows, pairs))
+
+
 def receipt_stats(obs, storage, read_line, button):
     """Retain existing optional accounting evidence. Never select, withhold or alter a control."""
     from functools import partial

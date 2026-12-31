@@ -16,8 +16,9 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 import re
 
+from ..receipt_ocr_risk import receipt_offer
 from ..screen_evidence import Evidence, compact, confidence, merged
-from ..screen_risk import (PRICE_OR_CONFIRMATION, RECEIPT_OFFER, SPEND, detect_system_shade_overlay,
+from ..screen_risk import (PRICE_OR_CONFIRMATION, SPEND, detect_system_shade_overlay,
                            price_near, spend_text, store_grid)
 
 
@@ -72,16 +73,16 @@ def purchase_visual(frame) -> bool:
     return is_forbidden_purchase_visual(frame)
 
 
-def _receipt_offer(full):
-    if re.search("继续(?!比赛|游戏|游玩)|恭喜|获得了这些奖励|礼物|赠礼|专属好礼|来信|活动说明|活动引导", full):
-        return RECEIPT_OFFER.search(full)
+def _receipt_offer(rows, proven=()):
+    if re.search("继续(?!比赛|游戏|游玩)|恭喜|获得了这些奖励|礼物|赠礼|专属好礼|来信|活动说明|活动引导", merged(rows)):
+        return receipt_offer(rows, proven)
 
 
 def assess_risk(rows, frame=None, *, explained=(), visual=None) -> RiskReport:
     """Grade negative evidence. ``explained`` are rows of this very frame whose meaning a page proved."""
     rows = tuple(rows)
     # A receipt may explain passive reward labels, never a price elsewhere on the capture.
-    offer = _receipt_offer(merged(rows))
+    offer = _receipt_offer(rows, explained)
     shade = detect_system_shade_overlay(rows)
     rows = [r for r in rows if isinstance(r, Mapping) and not any(r is e for e in explained)]
     level, words = (Risk.DIALOG, ["system_shade_overlay"]) if shade else (Risk.CLEAR, [])
@@ -311,7 +312,7 @@ class PageCatalog:
             return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
         seen = self._classify(obs)
         # Keep a recognized purchase on its hazard page, but expose no control on a vetoed receipt.
-        if _receipt_offer(obs.text):
+        if _receipt_offer(obs.rows, seen.read.explained if seen.page == "receipt" else ()):
             self._settlement.reset()
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
             if seen.page == "purchase" and seen.spec and seen.spec.hazard:

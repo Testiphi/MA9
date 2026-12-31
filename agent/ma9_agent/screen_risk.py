@@ -643,10 +643,10 @@ def reminder_conflict(evidence):
 def receipt_control_veto(rows, frame, *, decline_ad=False):
     """Negative evidence for ordinary result controls. Callers also veto visual purchases."""
     rows = list(rows)
-    aligned = spend_text(rows, frame=frame)
-    if RECEIPT_OFFER.search(merged(rows)) or _has_choice(rows) or store_grid(rows, frame=frame):
+    full = merged(rows)
+    if RECEIPT_OFFER.search(full) or _has_choice(rows) or store_grid(rows, frame=frame):
         return True
-    for text in (merged(rows), aligned):
+    for text in (full, spend_text(rows, frame=frame)):
         if (_DIALOG.search(text) or "交易" in text or CRITICAL.search(text)
                 or PRICE_OR_CONFIRMATION.search(text)):
             return True

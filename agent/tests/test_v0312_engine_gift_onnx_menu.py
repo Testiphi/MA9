@@ -223,7 +223,12 @@ def reward_frame(ocr):
                                  "人民币 6.00 限时抢购", "人民币", "港币：6.00", "台币 ６", "美元",
                                  "TWD | 6.00", "6 JPY", "eur: 5,99", "6块", "6元", "€6.00",
                                  "抢购", "限时抢购", "秒杀", "首充", "开通", "付费", "售价", "现价", "原价",
-                                 "限时优惠 | 6.00", "6,00|折扣", "SALE|5.99", "首充特卖 6.00", "立即搶購", "新臺幣 6", "HK$ 6"])
+                                 "限时优惠 | 6.00", "6,00|折扣", "SALE|5.99", "首充特卖 6.00", "立即搶購", "新臺幣 6", "HK$ 6",
+                                 "澳门币 6.00 立即选购", "6.00 圆", "NT$ 30 选购", "澳门币|30", "30澳門幣",
+                                 "6.00", "价格:6.00", "蓝币 6.00", "金币88优惠", "赛季代币88加购",
+                                 "選購", "预购", "换购", "内购", "買入", "續訂", "充", "付",
+                                 "6圓", "30塊", "MOP 30", "30 SGD", "KRW 30", "AUD 30", "CAD 30",
+                                 "£30", "₩30", "US$ 30"])
 def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cue):
     from ma9_agent.engine.common_pages import receipt
     from ma9_agent.engine.menu_evidence import gift_letter
@@ -236,7 +241,7 @@ def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cu
         assert assess_risk(bad.rows, bad.frame, explained=extra).level >= Risk.OFFER
         assert not gift_safe(bad) and not gift_letter(bad) and not receipt(bad)
         assert not legacy(clean, bad)[1]
-        if cue in ("CNY 6.00 立即订购", "人民币 6.00 限时抢购"):
+        if cue in ("澳门币 6.00 立即选购", "6.00 圆", "NT$ 30 选购", "CNY 6.00 立即订购", "人民币 6.00 限时抢购"):
             assert not legacy(bad)[1]
             gateway, _, taps = gate(bad.frame, lambda _: bad.rows)
             seen = gateway.look(force_ocr=True, force_full=True)
@@ -244,8 +249,9 @@ def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cu
             assert gateway.press("继续", Effect.CONTINUE).verdict != Verdict.SENT and not taps
 
 
-def test_race_time_and_holiday_are_not_fiat_evidence():
+@pytest.mark.parametrize("safe", ["蓝币 88", "金币 88", "赛季代币 88", "88 藍幣", "版本 1.23.45", "v0.3.12"])
+def test_race_time_and_holiday_are_not_fiat_evidence(safe):
     from ma9_agent.screen_evidence import merged
     from ma9_agent.screen_risk import RECEIPT_OFFER
-    rows = [dict(text=s) for s in ("元旦快乐", "比赛用时 01:36.00", "领取奖励", "继续")]
+    rows = [dict(text=s) for s in (safe, "元旦快乐", "比赛用时 01:36.00", "领取奖励", "继续")]
     assert not RECEIPT_OFFER.search(merged(rows))
