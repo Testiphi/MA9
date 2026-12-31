@@ -15,7 +15,8 @@ import cv2
 from .. import daily_event_screen as screen
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
 from ..screen_risk import price_near, receipt_control_veto
-from ..viewport import capture_overlay, layout_of_frame
+from ..viewport import capture_overlay, layout_of_frame, template_scales
+from .gallery_claim_helpers import claim_region, clear_claim_face
 from ..vision import best_template_peak, control_pixels
 from .evidence import Control, Observation, Risk, assess_risk
 from .hunt_ranking import hunt_gallery_title
@@ -43,6 +44,29 @@ def _covered(frame, area):
                 and overlay[1] < area[3] and overlay[3] > area[1])
 
 
+def _refill_countdown(obs, layout, directory):
+    """The split 补充: MM分SS秒 caption must be next to the verified ticket meter."""
+    from .menu_evidence import _button_face
+
+    if not directory:
+        return ()
+    prefix = only(row for row in obs.rows if compact(row.get("text")) == "补充:")
+    if not prefix:
+        return ()
+    area = claim_region(layout, (762, 71), (1060, 137), "right")
+    words = sorted(obs.evidence.region(area, 0), key=lambda w: w.x)
+    if len(words) != 2 or _covered(obs.frame, area):
+        return ()
+    label, timer = words
+    if (label.text != "补充:" or min(label.score, timer.score) < .90
+            or not re.fullmatch(r"[0-5]\d分[0-5]\d秒", timer.text)
+            or abs(label.y-timer.y) > 5 or not 0 < timer.x-label.x-(label.width+timer.width)/2 <= 32
+            or _button_face(obs.frame, *label.point) or _button_face(obs.frame, *timer.point)
+            or screen.tickets(obs.frame, obs.rows, directory) is None):
+        return ()
+    return (prefix,)
+
+
 def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
     if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not back_arrow_point(obs.frame)
             or not obs.word("精选奖励", (978, 138, 1265, 295), anchor="right", v_anchor="center")
@@ -59,6 +83,7 @@ def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
         caption = screen.gallery_reward_caption(obs.frame, obs.rows, directory, lambda roi: read_line(obs.frame, roi))
         if caption is not None:
             explained = (caption,)
+    explained += _refill_countdown(obs, layout, directory)
     kept = [row for row in obs.rows if not any(row is known for known in explained)]
     if receipt_control_veto(kept, obs.frame) or assess_risk(kept, obs.frame).level != Risk.CLEAR:
         return None
@@ -83,6 +108,18 @@ def _timer(obs, area, *, heading=False):
                for _, _, w, h, n in cv2.connectedComponentsWithStats(red)[2][1:])
 
 
+def _selection_bar(frame, layout, x, scale):
+    """Unity can anchor the strip by width while scaling the artwork by height."""
+    def ratio(factor):
+        top = round(layout.y_to_canvas(720-19*factor, "bottom"))
+        bottom = round(layout.y_to_canvas(720-14*factor, "bottom"))
+        dx = round(77*factor)
+        b, g, r = cv2.split(control_pixels(frame, frame[top:bottom, x-dx:x+dx]))
+        return ((r > 145) & (g > 200) & (b < 91) & (cv2.subtract(g, r) > 20)).mean()
+
+    return max(ratio(s) for s in template_scales(layout.canvas_height) if s <= scale)
+
+
 def _marker(obs, row, layout, scale):
     """Bind a complete gold button and the separate green selection bar to one column."""
     frame = obs.frame
@@ -94,8 +131,9 @@ def _marker(obs, row, layout, scale):
     width, height = row["box"][2:]
     px = lambda n: round(n * scale)
     left, right = layout.safe_content_bounds()
-    if (not 26 <= width <= px(68) or not 12 <= height <= px(31)
-            or not h-px(58) <= y <= h-px(34)
+    min_w, min_h = (20, 10) if layout.extra_height else (26, 12)
+    if (not min_w <= width <= px(68) or not min_h <= height <= px(31)
+            or not h-px(58) <= y <= layout.y_to_canvas(686, "bottom")
             or x-px(95) < left
             or x+px(95) > right):
         return None
@@ -105,14 +143,21 @@ def _marker(obs, row, layout, scale):
             or price_near(obs.rows, row, frame=frame)
             or _covered(frame, (bounds[0], y-px(232), bounds[2], h))):
         return None
-    b, g, r = cv2.split(control_pixels(frame, frame[y-px(10):y+px(10), x-px(83):x+px(83)]))
+    from .menu_evidence import _button_face
+    face = _button_face(frame, x, y)
+    if not face or not clear_claim_face(frame, obs.evidence, label, face):
+        return None
+    l, t, fw, fh = face
+    if (not 166 <= fw <= px(216) or not 28 <= fh <= px(58)
+            or abs(x-l-fw/2) > px(10) or abs(y-t-fh/2) > px(8)):
+        return None
+    dx = min(px(83), x-l, l+fw-x)
+    b, g, r = cv2.split(control_pixels(frame, frame[y-px(10):y+px(10), x-dx:x+dx]))
     gold = (r > 230) & (g > 183) & (b < 137)
     if (gold.mean() < .80 or gold[:, px(9):px(55)].mean() < .80
             or gold[:, -px(55):-px(9)].mean() < .80):
         return None
-    bar = frame[h-px(19):h-px(14), x-px(77):x+px(77)]
-    b, g, r = cv2.split(control_pixels(frame, bar))
-    green = ((r > 145) & (g > 200) & (b < 91) & (cv2.subtract(g, r) > 20)).mean()
+    green = _selection_bar(frame, layout, x, scale)
     if .08 < green <= .91:
         return None
     return _Marker((x, y), (round(width)+24, round(height)+16), bool(green > .91))
@@ -141,8 +186,7 @@ def _cup_emblem(frame, directory, grade, point, scale):
 
 
 def _selected_identity(obs, marker, layout, directory, vehicles, read_part):
-    scale = layout.canvas_height / 720
-    if (marker.point[1] > layout.canvas_height-round(45*scale)
+    if (marker.point[1] > layout.y_to_canvas(675, "bottom")
             or _timer(obs, layout.bounds_ltrb_to_canvas((56, 115, 350, 185), "left"), heading=True)
             or "进入" in obs.text):
         return None
@@ -154,7 +198,8 @@ def _selected_identity(obs, marker, layout, directory, vehicles, read_part):
         if "巅峰赛事" in obs.text or "寻车赛事" in obs.text or "寻车竞赛" in obs.text:
             return None
         if directory is not None:
-            if not _cup_emblem(obs.frame, directory, header.text[0], marker.point, scale):
+            if not any(_cup_emblem(obs.frame, directory, header.text[0], marker.point, s)
+                       for s in template_scales(layout.canvas_height)):
                 return None
         elif "个人排名特别赛事" not in obs.text:
             return None
@@ -164,7 +209,8 @@ def _selected_identity(obs, marker, layout, directory, vehicles, read_part):
     name = hunt_gallery_title(obs, ranking=True, vehicles=vehicles, read_part=read_part)
     # A stale hunt heading over an enlarged Cup shield is a moving selection.
     if name and directory is not None and any(
-            _cup_emblem(obs.frame, directory, grade, marker.point, scale) for grade in screen.GRADES):
+            _cup_emblem(obs.frame, directory, grade, marker.point, s)
+            for grade in screen.GRADES for s in template_scales(layout.canvas_height)):
         return None
     return ("hunt_rank", name) if name else None
 

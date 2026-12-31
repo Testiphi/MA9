@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "event_id": "daily.credits",
+      "mode_key": "daily.credits",
+      "display_name": "金币争夺战",
+      "positive_anchors": ["金币争夺战"],
+      "negative_anchors": ["充值", "排行榜", "排名奖励", "商店", "购买", "特惠", "寻车竞赛", "巅峰赛", "专属排名赛事"],
+      "allow_without_featured": true,
+      "allowed_ticket_costs": [0, 1],
+      "picker_strategy": "rating",
+      "min_rating_ratio": 1,
+      "allowed_classes": [],
+      "allowed_stars": [],
+      "priority_override_key": "credits",
+      "completion_memo_scope": "mode",
+      "yield_on_tickets_exhausted": true,
+      "playbook_id": "default"
+    },
+    {
+      "event_id": "daily.condition",
+      "mode_key": "daily.condition",
+      "display_name": "每日条件赛",
+      "positive_anchors": ["条件赛", "试驾赛事", "独家赛事", "惊艳亮相"],
+      "negative_anchors": ["充值", "排行榜", "排名奖励", "商店", "购买", "特惠", "寻车竞赛", "巅峰赛", "专属排名赛事"],
+      "allow_without_featured": true,
+      "allowed_ticket_costs": [1, 2],
+      "picker_strategy": "condition",
+      "min_rating_ratio": 1,
+      "allowed_classes": [],
+      "allowed_stars": [],
+      "priority_override_key": "condition",
+      "completion_memo_scope": "title",
+      "yield_on_tickets_exhausted": true,
+      "playbook_id": "default"
+    },
+    {
+      "event_id": "daily.cups",
+      "mode_key": "daily.cups",
+      "display_name": "每日级别杯赛",
+      "positive_anchors": ["D级杯", "C级杯", "B级杯", "A级杯", "S级杯"],
+      "negative_anchors": ["充值", "排行榜", "排名奖励", "商店", "购买", "特惠", "寻车竞赛", "巅峰赛", "专属排名赛事"],
+      "allow_without_featured": true,
+      "allowed_ticket_costs": [1],
+      "picker_strategy": "grade",
+      "min_rating_ratio": 1,
+      "allowed_classes": ["D", "C", "B", "A", "S"],
+      "allowed_stars": [],
+      "priority_override_key": "cups",
+      "completion_memo_scope": "grade",
+      "yield_on_tickets_exhausted": true,
+      "playbook_id": "default"
+    },
+    {
+      "event_id": "daily.car_hunt",
+      "mode_key": "daily.hunt",
+      "display_name": "每日寻车赛事",
+      "positive_anchors": ["寻车赛事", "史诗寻车"],
+      "negative_anchors": ["充值", "排行榜", "排名奖励", "商店", "购买", "特惠", "寻车竞赛", "巅峰赛", "专属排名赛事"],
+      "allow_without_featured": true,
+      "allowed_ticket_costs": [1, 2],
+      "picker_strategy": "hunt",
+      "min_rating_ratio": 1,
+      "allowed_classes": [],
+      "allowed_stars": [],
+      "priority_override_key": "hunt",
+      "completion_memo_scope": "vehicle",
+      "yield_on_tickets_exhausted": true,
+      "playbook_id": "default"
+    }
+  ]
+}

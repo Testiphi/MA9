@@ -14,6 +14,7 @@ from ..viewport import action_layout, capture_overlay
 from .evidence import Control, Observation, Risk, assess_risk
 from .menu_evidence import _button_face, button_risk, navigation_risk
 from .purse import balance_of
+from .gallery_claim_helpers import clear_claim_face
 from .car_picker.mp_memo_adapter import pass_evidence
 from .recovery import Fault, FaultError
 
@@ -63,7 +64,9 @@ def _clean_face(frame, face, word):
     l, t, w, h = face
     if not 2.5 <= w/h <= 5.5 or abs(word.x-l-w/2) > h*.12 or abs(word.y-t-h/2) > h*.12:
         return False
-    if not .4*h <= word.width <= 1.1*h or not .15*h <= word.height < .8*h:
+    # Small tablet OCR boxes still need two centred ink components and the exact free label.
+    min_width = .32 if action_layout(frame).extra_height else .4
+    if not min_width*h <= word.width <= 1.1*h or not .15*h <= word.height < .8*h:
         return False
     patch = frame[t:t+h, l:l+w]
     white = patch.min(axis=2) >= 180
@@ -71,7 +74,15 @@ def _clean_face(frame, face, word):
     base = white if white.mean() > lime.mean() else lime
     if base.mean() < .89:
         return False
-    ink = cv2.connectedComponentsWithStats((~base).astype(np.uint8))[2][1:]
+    # A fractional raw-to-canvas resize can leave a one-pixel rim along a whole edge.
+    # Ignore only full edges with a solid interior. The token veto still covers every pixel.
+    mask = (~base).astype(np.uint8)
+    if action_layout(frame).extra_height and min(w, h) >= 32:
+        for axis in (mask, mask.T):
+            for edge, inside in ((0, 1), (-1, -2)):
+                if axis[edge, 1:-1].all() and not axis[inside, 1:-1].any():
+                    axis[edge] = 0
+    ink = cv2.connectedComponentsWithStats(mask)[2][1:]
     letters = [(x, y, a, b) for x, y, a, b, n in ink if n >= 4]
     if len(letters) < 2:
         return False
@@ -102,12 +113,16 @@ def pure_button(frame, rows, point, *, allow_pass_free_refill=False, seen=None):
     word = only(obs.evidence.region(area, 0))
     if not word or word.text != "免费" or not .97 <= word.score <= 1:
         return False
-    return _clean_face(frame, face, word)
+    return (clear_claim_face(frame, obs.evidence, word, face, margin=0)
+            and _clean_face(frame, face, word))
 
 
 def clear_panel(frame, bounds, action_band, point):
     """Reject tokens anywhere on the panel and nonempty alternatives in its action band."""
     l, t, r, b = bounds
+    layout = action_layout(frame)
+    if not layout or not (layout.active_left <= l < r <= layout.active_right and 0 <= t < b <= layout.canvas_height):
+        return False
     cover = capture_overlay(frame)
     if cover and cover[0] < r and cover[2] > l and cover[1] < b and cover[3] > t:
         return False

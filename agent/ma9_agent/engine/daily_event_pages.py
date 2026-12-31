@@ -15,8 +15,8 @@ from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
 from .cups_rotation import aligned_cup_goals, cup_earned_card, cup_panels, cup_pass_note, pending_cup_cars, safe_cup_entry
 from .loot_wallet import page_wallet
 from .loot_pages import _has_trial_shields, _is_dimmed_claim_guide
-from .rank_claim_gallery import _clean_gallery, _marker, _preview, _timer, _untimed
-from .rank_claim_hub import _CLAIM, _ENDED, _lime_marker, _live_event, read_ended_rewards
+from .gallery_claim_helpers import gallery_claim
+from .rank_claim_hub import _CLAIM, _ENDED, _live_event, read_ended_rewards
 from .rank_claim_receipt import rank_claim_receipt
 from .daily_condition_parser import (ConditionCard, condition_header, is_excluded_condition_title,
                                      parse_daily_condition_cards, read_header_text)
@@ -474,59 +474,6 @@ def match_gallery_daily_entry(obs, *, images=None, mode_key=None, keyword=None, 
             return None
         return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
     return EventEntry("进入", btn.point, btn.size, title=hdr)
-
-def gallery_claim(obs, read_line=None, *, images=None, preview=False):
-    from ..currency_guard import has_blue_token_pixels
-
-    layout = action_layout(obs.frame)
-    candidates = [r for r in obs.rows if screen.compact(r.get("text")) == "领取"]
-    if not layout or not candidates or "可领取" in obs.text or _is_dimmed_claim_guide(obs, images, layout):
-        return None
-    directory = images / "daily_events" if images else None
-    explained = _clean_gallery(obs, layout, directory, read_line, browsing=True)
-    if explained is None:
-        return None
-    scale = layout.canvas_height / 720
-    timed = tuple(screen.timed_centers(obs.frame))
-    markers = []
-    for row in candidates:
-        m = _marker(obs, row, layout, scale) or _lime_marker(obs, row, layout, scale)
-        if not m or not _untimed(obs, m, scale, timed):
-            continue
-        x, y = m.point
-        w, h = round(89*scale), round(23*scale)
-        if not has_blue_token_pixels(obs.frame, (x-w, y-h, 2*w, 2*h), step_x=1, step_y=1, min_hits=1)[0]:
-            markers.append(m)
-    selected = [m for m in markers if m.selected]
-    if len(selected) > 1:
-        return None
-    choices = []
-    if selected:
-        left, top, right, bottom = screen.event_heading_bounds(layout, True)
-        countdown = left, 2*top-bottom, left + (right-left)*2//5, top
-        # A literal end caption replaces the timer on some cups. Preserve timer pixels and all other rows.
-        rows = tuple(r for r in obs.rows if not _ENDED.fullmatch(screen.compact(r.get("text"))))
-        heading = replace(obs, rows=rows) if len(rows) < len(obs.rows) else obs
-        if _timer(heading, countdown, heading=True):
-            return None
-        m = selected[0]
-        choices.append(("领取结算入口", Control("领取", m.point, m.size, navigates=True)))
-    # Credits supplies the event assets and shares this reader without a scrolling sweep.
-    if preview or directory:
-        choices.extend(("预览结算卡", target) for m in markers if not m.selected
-                       and (target := _preview(obs, m, scale)))
-    if not choices:
-        return None
-
-    def candidate(key, target):
-        facts = dict(gallery_claim=True, claim_x=target.point[0])
-        return PageRead((key, target.point), facts, {key: target}, explained)
-    first = candidate(*choices[0])
-    facts = dict(page_wallet(obs, obs.once(_wallet), read_line), **first.facts)
-    if len(choices) > 1:
-        facts["alternatives"] = tuple(candidate(*pair) for pair in choices[1:])
-    return replace(first, facts=facts)
-
 
 def ended_daily_reward_hub(obs, *, root=None, data_root=None, images=None, vehicles=(), read_line=None, read_part=None):
     images = images or _event_images(root, data_root)

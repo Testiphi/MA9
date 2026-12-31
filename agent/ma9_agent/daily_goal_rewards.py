@@ -7,7 +7,8 @@ import re
 import cv2
 import numpy as np
 
-from .currency_guard import has_blue_token_pixels
+from .engine.gallery_claim_helpers import claim_region, clear_claim_face
+from .engine.menu_evidence import _button_face
 from .milestone_archive import record_session_event
 from .nav_index import NavEdge
 from .popup_vision import find_modal_pink_close_x
@@ -50,7 +51,7 @@ class GoalPanel:
         return (before is not None and self.close.stable_with(before.close)
                 and self.remaining == before.remaining and self.bad_claim == before.bad_claim
                 and self.claimed_titles == before.claimed_titles and len(self.goals) == len(before.goals)
-                and all(now.progress == old.progress and now.control.stable_with(old.control)
+                and all(now.title == old.title and now.progress == old.progress and now.control.stable_with(old.control)
                         for now, old in zip(self.goals, before.goals)))
 
 
@@ -59,9 +60,8 @@ def daily_goals_entry(frame, rows, obs):
     layout = action_layout(frame)
     if layout is None or not obs.is_home or not obs.has_top_bar:
         return None
-    left = round(layout.x_to_canvas(230, "left"))
-    right = round(layout.x_to_canvas(680, "left"))
-    strip = frame[3:70, left:right]
+    left, top, right, bottom = claim_region(layout, (230, 3), (680, 70), "left")
+    strip = frame[top:bottom, left:right]
     gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
     points = []
     for mask in (gray < 76, gray > 188):
@@ -77,7 +77,7 @@ def daily_goals_entry(frame, rows, obs):
             if ((normalized == _CLIPBOARD_BODY).mean() < .88
                     or (normalized[check] == _CLIPBOARD_BODY[check]).mean() < .84):
                 continue
-            points.append((left + int(x+width/2), 3 + int(y+height/2)))
+            points.append((left + int(x+width/2), top + int(y+height/2)))
     point = only(points)
     return checked(frame, rows, obs, "daily_goals_entry", point, radius=(35, 21))
 
@@ -92,7 +92,7 @@ def _panel_anchors(frame, evidence, obs):
         return None
     tab, heading = names
     cross = find_modal_pink_close_x(frame)
-    if (not cross or not 50 <= tab.y <= 192 + layout.extra_height/2
+    if (not cross or not 50 <= tab.y <= layout.y_to_canvas(192, "center")
             or not 50 <= heading.y - tab.y <= 131 or abs(cross[1]-tab.y) > 29
             or cross[0]-tab.x < 400):
         return None
@@ -119,14 +119,21 @@ def _completion_row(words, button, column):
     return (title.text, fraction) if 0 < fraction[1] <= fraction[0] else None
 
 
-def _gold_button(frame, point):
-    abs_x, abs_y = point
-    patch = frame[abs_y-20:abs_y+20, abs_x-49:abs_x+41]
-    if patch.shape != (40, 90, 3):
+def _gold_button(frame, evidence, button):
+    face = _button_face(frame, *button.point)
+    if not face or not clear_claim_face(frame, evidence, button, face):
+        return False
+    x, y, w, h = face
+    if (not 100 <= w <= 245 or not 32 <= h <= 78 or not 2 <= w/h <= 6
+            or abs(button.x-x-w/2) > .14*w or abs(button.y-y-h/2) > .20*h):
+        return False
+    patch = frame[y:y+h, x:x+w]
+    if not patch.size:
         return False
     blue, green, red = patch.astype(np.int16).transpose(2, 0, 1)
     gold = (red >= 170) & (green >= 130) & (red-green >= -2) & (red-blue >= 67) & (green-blue >= 40)
-    return min(gold[:10].mean(), gold[-10:].mean()) >= .74 and gold.mean() >= .70
+    edge = h//4
+    return min(gold[:edge].mean(), gold[-edge:].mean()) >= .74 and gold.mean() >= .70
 
 
 def read_daily_goals(frame, rows, obs):
@@ -142,7 +149,7 @@ def read_daily_goals(frame, rows, obs):
                                lambda text: int(match[1]) if (match := _REMAINING.fullmatch(text)) else None,
                                threshold=.90)
     area = (cross[0]-190, column.y+51, cross[0]+24, frame.shape[0]-9)
-    buttons = sorted((w for w in evidence.region(area, .75) if w.text in ("领取", "已领取")), key=lambda w: w.y)
+    buttons = sorted((w for w in evidence.region(area, .75) if w.text in ("领取", "领取奖励", "已领取")), key=lambda w: w.y)
     goals, claimed_titles, bad_claim = [], [], False
     for button in buttons:
         identity = _completion_row(evidence.words, button, column)
@@ -155,8 +162,7 @@ def read_daily_goals(frame, rows, obs):
         target = checked(frame, rows, obs, "daily_goal_claim", button.point,
                          identity=identity, radius=(72, 25)) if identity else None
         if (not target or button.score < .90 or tuple(evidence.region(label_area, 0)) != (button,)
-                or not _gold_button(frame, button.point)
-                or has_blue_token_pixels(frame, (x-72, y-25, 130, 50), min_hits=2)[0]):
+                or not _gold_button(frame, evidence, button)):
             bad_claim = True
             continue
         title, progress = identity
