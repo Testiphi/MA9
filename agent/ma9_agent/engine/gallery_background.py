@@ -60,3 +60,26 @@ def moving_poster(obs):
     slots = obs.once(carousel_slots)
     parts = poster_rows(obs, slots, credits=True)
     return bool(len(slots) >= 4 and parts and assess_risk(obs.rows, obs.frame, explained=parts).level == Risk.CLEAR)
+
+
+def poster_veto(obs):
+    from ..screen_risk import receipt_control_veto
+    from .gallery_semantics import carousel_slots, poster_rows
+
+    timer = obs.once(clipped_timer)
+    if not timer and "试驾赛事" not in obs.text and "限时充值奖励" not in obs.text:
+        return False
+    parts = poster_rows(obs, obs.once(carousel_slots)) if "限时充值奖励" in obs.text else ()
+    if "试驾赛事" in obs.text:
+        from .screen_risk import wrapped_trial_rows
+        parts = wrapped_trial_rows(obs.rows, obs.frame)
+    passive = (*parts, *timer, *hub_status(obs))
+    rest = [r for r in obs.rows if not any(r is p for p in passive)]
+    # A quantity under the previous prize column is not the adjacent currency label's amount.
+    for i, row in enumerate(rest):
+        if not i or not re.fullmatch(r"[xX×]\d+", compact(row.get("text"))):
+            continue
+        prev, box = rest[i-1].get("box") or (), row.get("box") or ()
+        if len(prev) == len(box) == 4 and prev[0]-box[0] > 4*box[2] and box[1] > prev[1]:
+            rest[i] = dict(row, text="。" + row["text"])
+    return receipt_control_veto(rest, obs.frame)

@@ -241,7 +241,7 @@ def _trial_lines(rows, layout):
 
 def wrapped_trial_rows(rows, frame):
     """Explain the matched lines only, leaving all button and modal evidence intact."""
-    from ..screen_risk import control_veto
+    from .gallery_background import clipped_timer
     layout = action_layout(frame)
     if not layout or not (parts := _trial_lines(rows, layout)):
         return ()
@@ -249,13 +249,14 @@ def wrapped_trial_rows(rows, frame):
     x, y, _, h = parts[0]["box"]
     right = max(a+w for a, _, w, _ in (r["box"] for r in parts))
     bottom = max(b+height for _, b, _, height in (r["box"] for r in parts))
-    rest = tuple(r for r in rows if not any(r is part for part in parts))
+    passive = (*parts, *obs.once(clipped_timer))
+    rest = tuple(r for r in rows if not any(r is part for part in passive))
     local = Observation(0, 0., frame, rest)
     if (not any(t.text.endswith("试驾赛事") and t.score >= .8 and x <= t.x <= right
                 and h < y-t.y < 3*h for t in obs.evidence.words)
             or not any(t.text == "精选奖励" and t.score >= .8 and t.x > right and 0 < y-t.y < 5*h
                        for t in obs.evidence.words)
-            or control_veto(rest, frame) or positive_spend_modal(obs) or _two_buttons(frame, layout)
+            or receipt_control_veto(rest, frame) or positive_spend_modal(obs) or _two_buttons(frame, layout)
             or modal_close_evidence(frame).candidate or not back_arrow_point(frame) or len(carousel_slots(obs)) < 3):
         return ()
     band = (x-h, y-h/2, layout.active_left+.7*layout.active_width, bottom+h/2)

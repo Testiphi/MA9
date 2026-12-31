@@ -83,6 +83,17 @@ def test_each_route_and_price_controls(model):
         assert reader.read(bad).risk.level >= Risk.OFFER
 
 
+@pytest.mark.parametrize("name", ["scan0", "mp_end"])
+def test_residual_price(model, name):
+    reader = catalog(model, "daily.loot")
+    obs = capture(model, name)
+    assert reader.read(obs).risk.level == Risk.CLEAR
+    for cue in ("人民币 6.00 立即选购", "30（澳门币）"):
+        bad = replace(obs, rows=(*obs.rows, dict(text=cue, confidence=.08, box=[550, 335, 180, 30])))
+        seen = reader.read(bad)
+        assert seen.risk.level >= Risk.OFFER and not seen.read.controls and not can_scroll_gallery(seen)
+
+
 def test_garage_sequence(model, tmp_path, monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setenv("MA9_ACCOUNT_MEMO_PATH", str(tmp_path / "account_memo.json"))

@@ -314,6 +314,12 @@ class PageCatalog:
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
             return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
         seen = self._classify(obs)
+        if seen.page == "daily_gallery":
+            from .gallery_background import poster_veto
+            if poster_veto(obs):
+                self._settlement.reset()
+                risk = RiskReport(max(Risk.OFFER, seen.raw.level), (*seen.raw.words, "poster_spend"))
+                return Sighting(obs, risk=risk, raw=risk, note="poster_spend_veto")
         if seen.page == "purchase" and not seen.read.controls and "限时充值奖励" in obs.text:
             from .gallery_background import moving_poster
             if moving_poster(obs):
