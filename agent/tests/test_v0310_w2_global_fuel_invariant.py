@@ -36,6 +36,7 @@ def _image(path):
 def ocr(request):
     if request.param == "android":
         return AndroidReplayOcr(MODELS)
+    pytest.importorskip("rapidocr_onnxruntime")
     from rapidocr_onnxruntime import rapid_ocr_api as api, utils
     from onnxruntime import SessionOptions
 
