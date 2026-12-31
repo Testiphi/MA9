@@ -18,6 +18,7 @@ from .mp_flow import (
     entered, go, loaded, press, result, returned,
 )
 from .nav import make_navigate_state
+from .solo_memo_and_priority import observe_finish, record_event_memo, should_skip_solo_event
 from .solo_finish import track_triple
 from .recovery import Fault, FaultError
 from .loot_fastpick import (
@@ -461,6 +462,10 @@ class LootJob:
 
         if not self.engine.ledger.in_flight and (reason := self.boundary.reason()):
             return Outcome("finished", "goal", "done", facts=dict(reason=reason))
+        if (not self.preview and not self.engine.ledger.in_flight
+                and not getattr(self.port, "options", {}).get("credit_sink_mode")
+                and should_skip_solo_event("loot", "daily.loot", port=self.port, journal=self.engine.journal)):
+            return Outcome("finished", "closed", "done", facts=dict(reason="solo_memo_skip"))
         port_settled = getattr(self.port, "on_settled", None)
         extra_settled = self.on_settled
 
@@ -500,5 +505,9 @@ class LootJob:
         error = getattr(self.port, "route_info", {}).get("error")
         if error == "input_unconfirmed" and result.kind == "finished":
             return Outcome("failed", error, result.state, Fault.HOST, facts=result.facts)
+        observe_finish(self.port, memo, result)
+        if (not self.preview and result.kind == "finished" and result.facts.get("reason") == "no_more_rewards"
+                and getattr(self.port, "event_context_verified", False) is True and not memo.has_remaining_goal):
+            record_event_memo("loot", "daily.loot", "reward_exhausted", port=self.port)
         self.boundary.record(result)
         return result

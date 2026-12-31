@@ -11,7 +11,9 @@ from ..screen_probe import DetailProbe, fresh_read
 from .menu_evidence import button_risk, navigation_blocked, navigation_risk
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .cups_rotation import cup_goals, farm_packs
-from .condition_rotation import direct_condition_car, inspect_condition_board
+from .condition_rotation import direct_condition_car, inspect_condition_board, _gallery_title, event_title
+from .solo_memo_and_priority import (remember_hunt, observe_finish, record_event_memo, remember_reward_notice,
+                                     should_skip_solo_event)
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, plan_condition_round
 from .daily_event_pages import arrow_detail, gallery_claim
 from .rank_claim_hub import DailyClaims, reward_overlay
@@ -98,6 +100,9 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if plan.all_done:
         if rotation and plan.pending_locked and not memo.board_visible:
             return Wait("condition_board_unconfirmed")
+        if (not memo.preview and memo.surveyed and cards and all(not c.pending for c in cards)
+                and not getattr(rotation, "depleted", {}).get(memo.event_identity)):
+            record_event_memo("condition", memo.event_identity, "reward_exhausted", port=memo.port)
         reason = "no_more_obtainable_rewards" if memo.stop_loss.blocked_cars else "conditions_completed"
         return Finish("goal", dict(reason=reason, title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
@@ -133,10 +138,12 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
         title = now.facts.get("car_title")
         if title and not rotation.active_key and now.facts.get("event_kind", "hunt") == "hunt":
             key = hunt_key(title, getattr(now, "obs", None), gallery=False)
-            if not rotation.accepts(key):
+            if not rotation.accepts(key) or should_skip_solo_event("hunt", key, port=run.memo.port):
                 return Press("返回", Effect.BACK, then="approach")
             rotation.active_key = key
     result = hunt_hub(run, now)
+    if isinstance(result, Finish) and result.facts.get("reason") == "hunt_car_maxed":
+        run.memo.car_title = now.facts.get("car_title")
     if (isinstance(result, Finish) and result.facts.get("reason") == "pass_required"
             and (rotation or now.risk.level == Risk.OFFER)):
         if not fresh_read(now):
@@ -362,6 +369,26 @@ def _event_purchase(run, now):
 _EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error, frames=3),
                          purchase=Interrupt(_event_purchase, exits=F({"tickets_empty"}), limit=6))
 
+def _solo_gallery(run, now):
+    decision = _at_gallery(run, now)
+    if not isinstance(decision, Press) or decision.control != "赛事入口":
+        return decision
+    memo, port = run.memo, run.memo.port
+    rotation = getattr(port, "condition_rotation", None)
+    if isinstance(memo, ConditionRound) and rotation and now.obs.frame is not None:
+        key = event_title(_gallery_title(now.obs), rotation.rules)
+        if should_skip_solo_event("condition", key, port=port):
+            return Go("gallery_seek")
+    if isinstance(memo, HuntRound) and (session := getattr(port, "hunt_session", None)) and not session.ranked:
+        title = getattr(now.read.controls["赛事入口"], "title", None)
+        if title:
+            key = hunt_key(title, now.obs, gallery=True)
+            if should_skip_solo_event("hunt", key, port=port):
+                return Go("gallery_seek")
+            port._solo_hunt_key = key
+    return decision
+
+
 def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, return_handler: Callable = _returned_event) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
     detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
@@ -380,8 +407,8 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
     preflight = State("check_car", on={"detail": _check_car}, exits=F({"choose", "refill_check", "start"}), effects=F({Effect.BACK}))
     states = {s.name: s for s in (
         gallery_approach(replace(make_navigate_state(
-            "approach", "daily.gallery", on_target=_at_gallery,
-            extra_on=dict(_EVENT_RESULTS, **rewards, daily_gallery=_at_gallery,
+            "approach", "daily.gallery", on_target=_solo_gallery,
+            extra_on=dict(_EVENT_RESULTS, **rewards, daily_gallery=_solo_gallery,
                           **{page: _event_back for page in _EVENT_HUBS if page != hub_page},
                           **{hub_page: go("hub"), "daily_event_garage": press("返回", Effect.BACK),
                              "loot_garage": press("返回", Effect.BACK)}),
@@ -454,6 +481,16 @@ class _DailyJob:
         if session and (stop := session.end_if_done()):
             return stop
         rotation = getattr(self.port, self.rotation, None) if self.rotation else None
+        if (self.round_type is CupsRound and getattr(self.port, "host", None) is not None
+                and not self.engine.ledger.in_flight and not self.preview
+                and not farm_packs(self.port)):
+            grades = rotation.target_grades if rotation else (self.options.get("target_grade"),)
+            skipped = {g for g in grades if g and g != "cups" and should_skip_solo_event(
+                "cups", "cup_" + g.lower(), port=self.port, journal=self.engine.journal)}
+            if rotation:
+                rotation.remembered = skipped
+            if skipped and len(skipped) == len(grades):
+                return Outcome("finished", "closed", "done", facts=dict(reason="solo_memo_skip"))
         claims = self.claims
         for _ in range(self.attempts if rotation else 1):
             if not self.engine.ledger.in_flight and (reason := self.boundary.reason()):
@@ -461,6 +498,11 @@ class _DailyJob:
             memo = self.round_type(self.port, claims=claims, **self.options)
             with daily_reward_controls(self.port, claims):
                 outcome = self.engine.run(self.name, memo)
+            observe_finish(self.port, memo, outcome)
+            if isinstance(memo, HuntRound):
+                remember_hunt(memo, outcome)
+            elif outcome.kind == "finished" and outcome.facts.get("reason") == "no_more_rewards":
+                remember_reward_notice(memo)
             self.boundary.record(outcome)
             if outcome.facts.get("reason") == "task_slice_reached":
                 return outcome

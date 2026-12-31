@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
-from .car_picker import (CarPicker, CardReader, LootCarPolicy, PickerResult, PickerStatus, PolicyAction,
+from .solo_memo_and_priority import SoloCards
+from .car_picker import (CarPicker, LootCarPolicy, PickerResult, PickerStatus, PolicyAction,
                          candidate_keys, canonical_car_key)
 from .car_picker.card_reader import _read_card_fuel
 from .car_picker.types import SwipeOpenedDetail
@@ -172,7 +173,7 @@ def dry_keys(keys, score):
     return set(keys) | ({f"score:{score}"} if type(score) is int and score > 0 else set())
 
 
-class _LootCards(CardReader):
+class _LootCards(SoloCards):
     """Retain independent score and fuel readings even when the small name is missing."""
 
     def _candidates(self, frame, ev, records, tmpl_hits, read_num, slot_offset):
@@ -205,7 +206,9 @@ class _LootPolicy(LootCarPolicy):
         if not super().is_eligible(candidate):
             return False
         if not self.credit_sink_mode and candidate.tier not in (None, "D"):
-            if not self.allow_cross_grade or not self.repeat and candidate.tier not in ("C", "B"):
+            priority = getattr(self, "solo", None)
+            requested = priority and priority.rank(candidate) is not None
+            if not self.allow_cross_grade or not requested and not self.repeat and candidate.tier not in ("C", "B"):
                 return False
         if self.min_score and (type(candidate.score) is not int or candidate.score < self.min_score):
             return False
@@ -255,9 +258,11 @@ class _LootPolicy(LootCarPolicy):
 
 
 class LootPicker(CarPicker):
-    """Forward-only, starting on the actual viewport. Never seek a stale bookmark."""
+    """Default to forward-only farming. Explicit model priorities may need a full survey."""
 
     def _begin(self, run, arrival):
+        if getattr(self.policy, "solo", None):
+            return super()._begin(run, arrival)
         seen = arrival
         if not seen or seen.page not in self.scroller.garage_pages or not self._clean(seen):
             seen = self.scroller.wait_settled_garage()
@@ -273,6 +278,9 @@ class LootPicker(CarPicker):
         return self._survey(run, seen, origin, discovery=True)
 
     def _visible(self, seen):
+        if getattr(self.policy, "solo", None):
+            return self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
+                                            read_line=self.read_line)
         cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, priority_only=True,
                                          read_line=self.read_line)
         if not any(c.uncertain for c in cards) or (

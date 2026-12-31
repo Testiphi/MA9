@@ -36,6 +36,7 @@ from .car_picker import (
     canonical_car_key,
     parse_car_slot_spec,
 )
+from .solo_memo_and_priority import observe_pick, ordered_policy
 from .loot_fastpick import _LootCards, _CreditSinkPicker, _LootPolicy, LootPicker, dry_keys
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
@@ -78,7 +79,12 @@ def empty_pool_result(picked, policy, memory, event_key):
     rows = memory.events.get(event_key, ())
     eligible = replace(policy, drained_ids=frozenset())
     times = []
-    for car in picked.summary.candidates_seen:
+    priority = getattr(policy, "solo", None)
+    pool = picked.summary.candidates_seen
+    if priority and priority.wait and (selected := tuple(c for c in pool if priority.dry(c, policy))):
+        pool = selected
+        picked = replace(picked, facts=dict(picked.facts, waiting_selected=True))
+    for car in pool:
         if (car.reason not in ("no_fuel", "empty", "fuel_temporarily_skipped", "")
                 or car.fuel != 0 and car.reason != "fuel_temporarily_skipped"
                 or policy.slot_order and car.slot not in policy.slot_order
@@ -224,6 +230,9 @@ class LootHost:
         )
         if not self.options.get("cars"):
             policy = events.apply_policy(policy, events.loot(self.host), self.host, loot_mode=True)
+        policy = ordered_policy(policy, "loot", self)
+        custom = getattr(policy, "solo", None)
+        self._card_reader.unowned_only = None
         scroller = GarageScrollDriver(
             self.host.gateway,
             self.host.clock,
@@ -237,7 +246,7 @@ class LootHost:
             self._card_reader,
             scroller,
             policy,
-            max_swipes=2,
+            max_swipes=24 if custom else 2,
             tap_fn=self.host.tap,
             fuel_popup=picker_popup(self.host.gateway, lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen,
@@ -250,19 +259,20 @@ class LootHost:
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
             on_page=surveyed.extend,
-            column_memory=self._column_memory,
+            column_memory=None if custom else self._column_memory,
             event_key="daily.loot",
         )
         if run.memo.garage_arrival is None or run.memo.garage_arrival.page != "loot_garage":
             self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)
+        observe_pick(self, "loot", "daily.loot", picked, self._card_reader)
         picked = empty_pool_result(picked, policy, self._column_memory, "daily.loot")
         if picked.candidate and picked.status is PickerStatus.READY:
             card = picked.candidate
             picked = replace(picked, facts=dict(picked.facts, tier=card.tier, card_score=card.score))
         self._last_car_facts = dict(picked.facts)
         if picked.status is PickerStatus.READY:
-            if not slot_order and not picker.at_bound:
+            if not custom and not slot_order and not picker.at_bound:
                 self._remember_priority(policy, picked, surveyed)
         else:
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}

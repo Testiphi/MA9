@@ -32,7 +32,8 @@ def farm_packs(port):
 
 
 def cup_picker(port, grade, pending, slots, drained):
-    from .car_picker import CardReader, DailyEventCarPolicy
+    from .car_picker import DailyEventCarPolicy
+    from .solo_memo_and_priority import SoloCards as CardReader
 
     packs = not pending and farm_packs(port)
     if packs and grade not in ALL_CUP_GRADES:
@@ -61,6 +62,10 @@ def cup_goals(run, now, grade):
     pending = tuple(g.car for g in goals if g.pending and not getattr(g, "locked", False)
                     and g.car in facts.get("pending_cars", (g.car,)) and g.car not in memo.skipped_cars)
     if not pending and not farm_packs(memo.port):
+        if (len(goals) == 3 and all(not g.pending and g.total > 0 and g.done == g.total for g in goals)
+                and not getattr(memo, "preview", False)):
+            from .solo_memo_and_priority import record_event_memo
+            record_event_memo("cups", "cup_" + grade.lower(), "reward_exhausted", port=memo.port)
         return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
     if not pending and (type(tickets) is not int or not 0 <= tickets <= 10 or cost is None):
         return Wait("cups_tickets_unreadable")
@@ -254,6 +259,7 @@ class CupsRotation:
     cooling: dict[str, int] = field(default_factory=dict)
 
     target_grades: tuple[str, ...] = ALL_CUP_GRADES
+    remembered: set[str] = field(default_factory=set)
 
     def __post_init__(self):
         self.target_grades = _ordered_grades(self.target_grades)
@@ -264,7 +270,7 @@ class CupsRotation:
 
     @property
     def retired(self) -> frozenset[str]:
-        return frozenset(self.completed | self.exhausted | self.closed).intersection(self.target_grades)
+        return frozenset(self.completed | self.exhausted | self.closed | self.remembered).intersection(self.target_grades)
 
     def accepts(self, grade: str | None) -> bool:
         return bool(grade and grade in self.target_grades and grade not in self.retired)

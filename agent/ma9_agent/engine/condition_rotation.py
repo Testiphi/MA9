@@ -21,6 +21,7 @@ from .live_events import DEFAULT_LIVE_EVENTS, LiveEventsRules
 from .menu_evidence import button_risk, navigation_blocked
 from .classic_selection import switch_detail_touchdrive_on
 from .recovery import Fault
+from .solo_memo_and_priority import should_skip_solo_event, observe_vehicle
 
 from . import event_runtime as events
 
@@ -74,7 +75,8 @@ class ConditionRotation:
         if not now.facts.get("title"):
             return Wait("condition_title_unreadable")
         identity = event_title(now.facts.get("title"), self.rules)
-        if (not identity or not self.accepts(identity) or self.pending and self.pending != identity
+        if (not identity or not self.accepts(identity) or should_skip_solo_event("condition", identity, port=memo.port)
+                or self.pending and self.pending != identity
                 or memo.surveyed and memo.event_identity != identity):
             self.pending = ""
             memo.surveyed = None
@@ -107,7 +109,8 @@ class ConditionRotation:
         if outcome.result not in ("empty", "goal", "closed") or reason in ("insufficient_tickets", "refill_unavailable"):
             return False
         if (outcome.result == "empty" and memo.plan and memo.plan.priority_cars and not memo.plan.general_pending
-                and reason == "no_car_with_fuel" and getattr(memo, "board_visible", False)):
+                and reason == "no_car_with_fuel" and not outcome.facts.get("waiting_selected")
+                and getattr(memo, "board_visible", False)):
             # One visible car may be drained while a different car has goals beyond the viewport.
             self.depleted.setdefault(identity, set()).update(memo.plan.priority_cars)
             return True
@@ -138,11 +141,12 @@ class ConditionRotation:
     def tag(self, identity):
         return self.rules.tag(identity)
 
-    def _enter(self, obs):
+    def _enter(self, obs, port=None):
         raw = _gallery_title(obs)
         title = event_title(raw, self.rules)
         if title:
-            if (not self.accepts(title) or not self.keyword and not self.rules.is_known_identity(title)
+            if (not self.accepts(title) or should_skip_solo_event("condition", title, port=port)
+                    or not self.keyword and not self.rules.is_known_identity(title)
                     and not self.rules.has_condition_keyword(title) and not title.startswith("独家赛事:")):
                 return None
         elif self.prefer_neighbour or not (self.rules.matches_gallery_prefix(raw) and "巅峰" not in obs.text
@@ -185,7 +189,7 @@ class ConditionRotation:
     def _next(self, port, seen):
         if seen.page != "daily_gallery" or navigation_blocked(seen) or seen.facts.get("guide"):
             return None
-        if active := self._enter(seen.obs):
+        if active := self._enter(seen.obs, port):
             control, title = active
             if _selectable(seen, control):
                 return control, title, None
@@ -341,6 +345,7 @@ def direct_condition_car(run, now):
         return Wait("waiting_for_prescribed_car")
     if type(car.fuel) is not int or car.fuel <= 0:
         return Wait("condition_fuel_unreadable")
+    observe_vehicle(memo.port, tank=car.tank)  # A prescribed loaner alone does not prove ownership.
     facts = {"vehicle_title": prescribed_car, "score": car.score, "fuel": car.fuel, "tank": car.tank}
     memo.selection = PickerResult(PickerStatus.READY, "prescribed", car=car, facts=facts)
     memo.port._last_car_facts = facts
