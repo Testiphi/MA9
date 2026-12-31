@@ -1,16 +1,21 @@
-"""Resume a verified trial garage with all exclusions from this round."""
+"""Dispatch multiplayer selection and resume a verified trial list with round exclusions."""
+from os import PathLike
+from typing import Mapping
+
+from ..mp_event_pool import Event
 from ..mp_detail_match import detail_identity
 from .canvas_gestures import swipe_canvas
 from .car_picker import (CarPicker, GarageScrollDriver, PickerStatus, TrialCarPolicy, canonical_car_key,
                          is_trial_left_origin, trial_swipe_points)
 from .evidence import Car, Risk
+from .mp_flow_helpers import Choice, Selection
+from .mp_pages import CLASSIC
 from .mp_preview_explain import with_preview
 from .picker import RotatingTrialReader
 
 
 def retry_trial(memo):
     from .classic_selection import switch_detail_touchdrive_on
-    from .mp_flow import Choice, Selection
 
     host, league = getattr(memo.port, "host", None), memo.lobby["league"]
     if not host or memo.selection is not None:
@@ -53,3 +58,41 @@ def retry_trial(memo):
                  access="free_try" if candidate.regulated else "own",
                  weak_fallback=car.score * 10 <= candidate.max_score * 9)
     return with_preview(Selection(Choice.READY, "selected_ready", car.score, facts, car=car), result)
+
+
+def _host_path(host, name):
+    value = getattr(host, name, None)
+    return value if isinstance(value, (str, PathLike)) else None
+
+
+def dispatch_pick(run, memo, active, pick_car, retry_trial):
+    from .car_picker.priority_selector import LEAGUES, is_blacklisted, match_priority_rank, priority_rule, trial_context
+    from .trial_selection import choose_classic_with_memo, wait_for_selected
+    port, league = memo.port, memo.lobby["league"]
+    host = getattr(port, "host", None)
+    options = getattr(port, "selection_options", None) or getattr(port, "options", None)
+    explicit = options.get("car_priority_overrides") if isinstance(options, Mapping) else None
+    if host and (memo.series == Event.TRIAL.value or
+                 memo.series == CLASSIC and league in LEAGUES and isinstance(getattr(port, "_strategy", None), dict)):
+        trial = memo.series == Event.TRIAL.value
+        rule = priority_rule("mp2_trial" if trial else "mp1", "" if trial else league, explicit,
+                             data_dir=_host_path(host, "data_root"), root=_host_path(host, "root"))
+        active.rule = rule
+        if not trial:
+            return choose_classic_with_memo(memo, rule, lambda msg: run.log("choice", message=msg))
+        token = trial_context.set(rule)
+        try:
+            picked = retry_trial(memo) if memo.rejected_trial else pick_car(memo)
+            dry = [k for k, confirmed in memo.rejected_trial.items() if confirmed
+                   and match_priority_rank(k, rule) is not None and not is_blacklisted(k, rule)]
+            if ((picked.reason == "wait_selected" and not picked.facts.get("availability")) or
+                    (dry and rule.empty_fuel_behavior == "wait_selected" and picked.reason == "trial_exhaustion_unverified")):
+                if memo.rejected_trial and not dry:
+                    return Selection(Choice.UNSURE, "trial_exhaustion_unverified")
+                waiting = wait_for_selected(True, dry)
+                port.last_error_facts = dict(waiting.facts)
+                return waiting
+            return picked
+        finally:
+            trial_context.reset(token)
+    return retry_trial(memo) if memo.rejected_trial else pick_car(memo)

@@ -22,7 +22,7 @@ from .policy import (DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPol
 from .scroll_driver import (GarageScrollDriver, ViewportMemory, card_contact_blocked, carousel_distance,
                             favorite_control, favorite_heart, main_card_point, owned_view, stationary_garage)
 from .slot_ranges import SlotIndexTracker, survey_decision
-from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary, SwipeOpenedDetail
+from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary, SwipeOpenedDetail, detail_diagnostics
 
 
 class CarPicker:
@@ -162,7 +162,7 @@ class CarPicker:
                 return PickerResult(PickerStatus.UNSURE, f"detail_hazard:{seen.page}", fault=Fault.SPENDING)
             if seen.page not in self.detail_pages:
                 previous_detail = None
-                last_diag = {"page": seen.page, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
+                last_diag = detail_diagnostics(seen, self.gateway.tracker.streak)
                 if seen.page is None or seen.page not in self.scroller.garage_pages:
                     parked.clear()
                     continue
@@ -202,9 +202,7 @@ class CarPicker:
                     return PickerResult(PickerStatus.UNSURE, "touchdrive_switch_failed")
                 self.gateway.foreign_input()
                 continue
-            last_diag = dict(page=seen.page, streak=self.gateway.tracker.streak, td=seen.facts.get("touchdrive"),
-                             fuel=car.fuel, tank=car.tank, score=car.score, has_figures=car.figures is not None,
-                             risk=seen.risk.level.name)
+            last_diag = detail_diagnostics(seen, self.gateway.tracker.streak, car)
             if (seen.facts.get("touchdrive") is True and type(car.fuel) is int and car.fuel > 0
                     and (not candidate.uncertain or self._clean(seen) and not seen.facts.get("price") and seen.facts.get("playable"))
                     and (isinstance(self.policy, LootCarPolicy) or car.figures is not None
@@ -218,14 +216,8 @@ class CarPicker:
                     return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate, summary=summary)
                 if isinstance(self.policy, TrialCarPolicy):
                     record_owned(self.policy.verified(candidate, car), self.policy.rule.root)
-                facts = dict(extra, vehicle_id=candidate.vehicle_id, vehicle_title=candidate.title,
-                             score=car.score or candidate.score, fuel=car.fuel, tank=car.tank, swipes=summary.swipes)
-                return PickerResult(PickerStatus.READY, "selected_ready", candidate=candidate, car=car,
-                                    summary=summary, facts=facts, detail_sighting=seen if handoff else None)
-        tag = (f"page={last_diag.get('page')},streak={last_diag.get('streak')},td={last_diag.get('td')},"
-               f"fuel={last_diag.get('fuel')}/{last_diag.get('tank')},fig={last_diag.get('has_figures')}")
-        return PickerResult(PickerStatus.UNSURE, f"detail_not_confirmed:{tag}",
-                            candidate=candidate, summary=summary, facts=last_diag)
+                return PickerResult.verified(candidate, car, summary, extra, seen if handoff else None)
+        return PickerResult.unconfirmed(candidate, summary, last_diag)
 
     @trial_session
     def pick(self, run: Run | None = None, *, arrival: Sighting | None = None) -> PickerResult:
@@ -254,7 +246,7 @@ class CarPicker:
             if self.column_memory and found.status is PickerStatus.READY and found.candidate and found.car:
                 self.column_memory.observe(self.event_key, [replace(found.candidate, fuel=found.car.fuel,
                                                                     capacity=found.car.tank)])
-            found = replace(found, facts={**found.facts, "picker_counts": dict(self.counts)})
+            found = found.with_survey(self.counts, rejected=bool(backs))
             if found.detail_sighting is not None and isinstance(run, Run) and isinstance(self.policy, DailyEventCarPolicy):
                 run.carry_sighting(found.detail_sighting)
             if self.tap_skipped and (found.status is PickerStatus.EMPTY or found.reason == "max_swipes_exceeded"):
@@ -331,10 +323,7 @@ class CarPicker:
             seen.obs.frame, seen.obs.rows, priority_only=True, read_line=self.read_line or self.reread_roi)
         if daily and not visible:
             return self._survey(run, seen, self.scroller.at_origin(seen), initial=(), discovery=True)
-        memory = ViewportMemory()
-        count = memory.observe(0, visible, is_eligible=self.policy.is_eligible)
-        snapshot = ScanSummary(0, False, False, False, count, tuple(memory.resolved), tuple(memory.fuelled),
-                               candidates_seen=memory.resolved_candidates())
+        snapshot = ScanSummary.snapshot(ViewportMemory(), visible, self.policy.is_eligible)
         action, target, reason = self.policy.decide(visible, snapshot)
         accept = self.policy.is_eligible if daily else self.policy.preferred
         if action != PolicyAction.PICK or not target or not accept(target):
@@ -359,17 +348,15 @@ class CarPicker:
             visible = self._visible(seen) if isinstance(self.policy, TrialCarPolicy) else self.reader.read_visible(
                 seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line)
         visible = tuple(self._exclude(visible))
-        mem = ViewportMemory()
-        uncertain = mem.observe(swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None))
-        snap = ScanSummary(swipes, self.scroller.at_origin(seen), False, False, uncertain,
-                           tuple(mem.resolved), tuple(mem.fuelled), candidates_seen=mem.resolved_candidates())
+        snap = ScanSummary.snapshot(ViewportMemory(), visible, getattr(self.policy, "is_eligible", None),
+                                    swipes, self.scroller.at_origin(seen))
         if self.column_memory.observe(self.event_key, visible):
             bm = self.column_memory.target(self.event_key, self.policy, self.fuel_skipped) or bm
         cand, zone = match_in_columns(visible, bm, allow_adjacent_viewport=allow_adjacent_viewport)
         if cand is None or not self.policy.is_eligible(cand) or seen.facts.get("price") or navigation_blocked(seen):
             return None, "", snap, bm
         if (bm.survey_complete and abs(cand.point[1]-bm.row_y) <= 14
-                and not uncertain and self._clean(seen) and type(cand.fuel) is int and cand.fuel > 0
+                and not snap.uncertain_count and self._clean(seen) and type(cand.fuel) is int and cand.fuel > 0
                 and cand.playable and (not bm.candidate or cand.score == bm.candidate.score)):
             snap = replace(snap, swept_to_end=True)
         decision = replace(snap, seen_ids=snap.seen_ids + self.column_memory.cooling(self.event_key))
