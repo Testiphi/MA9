@@ -14,6 +14,17 @@ internal fun GauntletDefensePolicy.Risk.colorHex() = when (this) {
     GauntletDefensePolicy.Risk.RECOMMENDED -> OverlayTheme.STATE_RUNNING_TEXT
 }
 
+internal fun addSandbagControl(host: LinearLayout, config: OverlayConfigStore, changed: () -> Unit) {
+    host.addView(OverlayWidgets.makeSwitchRow(host.context,
+        title = "🧪 下防打擂台（实验性 · 3胜保底控分）",
+        subtitle = "实验性功能：开启后按控分互刷策略每日拿满 3 胜保底奖励即收手、不主动冲高排名，配合弱防方便组内互刷擂台币；首次启用建议观察 1 轮对局表现。",
+        checked = config.gauntletSandbagExperimental,
+    ) {
+        config.gauntletSandbagExperimental = it
+        changed()
+    })
+}
+
 internal fun addGauntletDefenseControls(
     host: LinearLayout, config: OverlayConfigStore, actions: OverlayConsoleTabs.TabActions,
 ) {

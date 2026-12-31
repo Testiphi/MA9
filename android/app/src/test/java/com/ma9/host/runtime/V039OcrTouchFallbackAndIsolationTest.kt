@@ -91,6 +91,145 @@ class V039OcrTouchFallbackAndIsolationTest {
         assertEquals("low_garage_auto", store.mpClassicRankFallbackPolicy)
     }
 
+    @Test fun sandbagIsExplicitAndOnlyAffectsRankedAttacks() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val original = store.buildParamsFor("gauntlet")
+        assertFalse(original.has("sandbag_mode") || original.has("finish_at_three"))
+        store.gauntletSandbagExperimental = true
+        assertTrue(prefs.getBoolean("gauntlet_sandbag_experimental", false))
+        val ranked = OverlayConfigStore(prefs).buildParamsFor("gauntlet")
+        assertEquals("ranked", ranked.getString("event"))
+        assertTrue(ranked.getBoolean("sandbag_mode") && ranked.getBoolean("finish_at_three"))
+        assertEquals(original.getString("run_limit"), ranked.getString("run_limit"))
+        assertFalse(store.buildParamsFor("mp_classic").has("sandbag_mode"))
+        store.gauntletSandbagExperimental = false
+        assertEquals(original.toString(), store.buildParamsFor("gauntlet").toString())
+    }
+
+    @Test fun passPerksCoverEveryRaceWithoutGrantingPaidRefills() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val key = "allow_pass_free_refill"
+        val ids = listOf("daily_loot", "daily_events", "multiplayer") +
+            OverlayConfigStore.DAILY_TASK_IDS + OverlayConfigStore.MP_SERIES_TASK_IDS
+        for (id in ids) assertFalse(id, store.buildParamsFor(id).has(key))
+        store.passFreePerksEnabled = true
+        assertTrue(OverlayConfigStore(prefs).passFreeFuelEnabled)
+        for (id in ids) {
+            val params = store.buildParamsFor(id)
+            assertTrue(id, params.getBoolean(key))
+            assertFalse(id, params.has("ticket_refill"))
+        }
+        for (event in OverlayConfigStore.DAILY_EVENTS.keys) {
+            store.selectRaceEvent("daily_events", event)
+            assertTrue(event, store.buildParamsFor("daily_events").getBoolean(key))
+        }
+        for (preset in OverlayConfigStore.HomePreset.values()) assertTrue(store.homeTask(preset).params.getBoolean(key))
+        assertFalse(store.dailySettlementParams("D").has(key))
+        assertFalse(store.buildParamsFor("gauntlet").has(key))
+        assertFalse(store.buildParamsFor("season_events").has(key))
+        store.dailyLootMode = "inspect"
+        assertFalse(store.buildParamsFor("daily_loot").has(key))
+        store.passFreeFuelEnabled = false
+        assertFalse(store.passFreePerksEnabled)
+        assertFalse(store.buildParamsFor("daily_cups").has(key))
+    }
+
+    @Test fun allNonemptyCupCombinationsPersistInGradeOrder() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val grades = listOf("D", "C", "B", "A", "S")
+        for (mask in 1..31) {
+            val selected = grades.filterIndexed { i, _ -> mask and (1 shl i) != 0 }
+            store.dailyCupGrades = selected.reversed().toSet()
+            val restored = OverlayConfigStore(prefs)
+            assertEquals(selected, restored.dailyCupGrades.toList())
+            val params = restored.buildParamsFor("daily_cups")
+            assertEquals(selected.singleOrNull() ?: "cups_all", params.getString("event"))
+            if (selected.size in 2..4) assertEquals(selected, OverlayConfigStore.cupSubset(params))
+            else assertFalse(params.has("cup_grades"))
+            assertFalse(params.has("cups_continue_for_packs"))
+            val event = params.getString("event")
+            restored.selectTicketRefill("daily_cups", event, 0)
+            assertFalse(TicketRefillPolicy.request("daily_events", restored.buildParamsFor("daily_cups"))!!.paid)
+        }
+        store.dailyCupGrades = setOf("S", "A")
+        store.selectDailyCupGrade("cups_all")
+        assertEquals(grades, store.dailyCupGrades.toList())
+        store.selectDailyCupGrade("A")
+        assertEquals("A", store.buildParamsFor("daily_cups").getString("event"))
+        assertThrows(IllegalArgumentException::class.java) { store.dailyCupGrades = emptySet() }
+        assertThrows(IllegalArgumentException::class.java) { store.dailyCupGrades = setOf("X") }
+    }
+
+    @Test fun paidRefillNamesExactSubsetAndDoesNotTransferBetweenCombinations() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.selectTicketRefill("daily_cups", "cups_all", -1)
+        store.dailyCupGrades = setOf("S", "A")
+        assertFalse(store.buildParamsFor("daily_cups").has("ticket_refill"))
+        store.selectTicketRefill("daily_cups", "cups_all", 2)
+        store.cupsContinueForPacks = true
+        store.setTaskChecked("daily_cups", true)
+        val queue = OverlayConfigStore.deserializeQueue(OverlayConfigStore.serializeQueue(store.buildCheckedQueue()))
+        val item = queue.single { it.params.opt("event") == "cups_all" }
+        assertEquals("""["A","S"]""", item.params.getJSONArray("cup_grades").toString())
+        assertTrue(item.params.getBoolean("cups_continue_for_packs"))
+        val grant = TicketRefillPolicy.requests(listOf(item), true, store::ticketRefillLimit).single()
+        assertEquals("开放杯赛（A/S杯） · 最多 2 次，最多 100 蓝币", grant.display)
+        assertFalse(QueueHotSync.isHotInsertAllowed(item))
+        assertFalse(QueueRunPolicy.canReuseRequests(listOf(grant), null))
+        assertTrue(store.validCupSelection(item))
+        store.dailyCupGrades = setOf("D", "C")
+        assertFalse(store.buildParamsFor("daily_cups").has("ticket_refill"))
+        store.selectTicketRefill("daily_cups", "cups_all", 2)
+        assertFalse(store.validCupSelection(item))
+        store.selectDailyCupGrade("A")
+        assertTrue(store.buildParamsFor("daily_cups").getBoolean("cups_continue_for_packs"))
+        assertFalse(store.buildParamsFor("daily_condition").has("cups_continue_for_packs"))
+        store.cupsContinueForPacks = false
+        assertFalse(store.buildParamsFor("daily_cups").has("cups_continue_for_packs"))
+    }
+
+    @Test fun malformedCupListsCannotExpandToAllCupsOrRequestPayment() {
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        store.selectTicketRefill("daily_cups", "cups_all", 1)
+        for (raw in listOf("[]", """["S"]""", """["A","A"]""", """["D","X"]""", """["A","S","D"]""")) {
+            val params = store.buildParamsFor("daily_cups").put("cup_grades", org.json.JSONArray(raw))
+            val item = OverlayConfigStore.QueuedTask("daily_events", params)
+            assertFalse(store.validCupSelection(item))
+            assertTrue(runCatching { TicketRefillPolicy.request(item.taskId, params) }.isFailure)
+        }
+    }
+
+    @Test fun waveTwoOptionsRoundTripWithoutImportingSpendingAuthority() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        store.passFreePerksEnabled = true
+        store.gauntletSandbagExperimental = true
+        store.dailyCupGrades = setOf("S", "A")
+        store.cupsContinueForPacks = true
+        store.selectTicketRefill("daily_cups", "cups_all", 1)
+        val raw = OverlayConfigCodec.exportJson(store, OverlayPrefs(prefs))
+        val other = InMemorySharedPreferences()
+        val restored = OverlayConfigStore(other)
+        assertTrue(OverlayConfigCodec.importJson(raw, restored, OverlayPrefs(other)).ok)
+        assertTrue(restored.gauntletSandbagExperimental && restored.passFreePerksEnabled)
+        assertEquals(listOf("A", "S"), restored.dailyCupGrades.toList())
+        assertTrue(restored.cupsContinueForPacks)
+        assertFalse(restored.buildParamsFor("daily_cups").has("ticket_refill"))
+    }
+
+    @Test fun quickGuardRestoresChosenBatteryThreshold() {
+        val prefs = InMemorySharedPreferences()
+        val guard = OverlayPrefs(prefs)
+        assertEquals(20, guard.preferredBatteryThreshold)
+        guard.lowBatteryStopPct = 37
+        guard.lowBatteryStopPct = 0
+        assertEquals(0, guard.lowBatteryStopPct)
+        assertEquals(37, OverlayPrefs(prefs).preferredBatteryThreshold)
+    }
+
     private fun clean() = JSONObject().put("race_in_flight", false).put("starts_sent", 0).put("rounds_settled", 0)
 
     private fun isolate(

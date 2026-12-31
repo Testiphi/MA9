@@ -4,10 +4,14 @@ import org.json.JSONObject
 
 /** An event preference is not a blanket permission for another task, queue or launch. */
 internal object TicketRefillPolicy {
-    data class Request(val task: String, val event: String, val limit: Int, val slot: String = task) {
+    data class Request(
+        val task: String, val event: String, val limit: Int, val slot: String = task,
+        val cupGrades: List<String> = emptyList(),
+    ) {
         val paid: Boolean get() = limit != 0
         val display: String get() {
-            val name = OverlayConfigStore.RACE_OPTIONS.getValue(task).events.getValue(event) +
+            val name = (if (cupGrades.isNotEmpty()) OverlayConfigStore.cupLabel(cupGrades)
+                else OverlayConfigStore.RACE_OPTIONS.getValue(task).events.getValue(event)) +
                 if (slot.startsWith("live:")) " · ${slot.removePrefix("live:")}" else ""
             return when (limit) {
                 0 -> "$name · 仅免费补满"
@@ -29,7 +33,7 @@ internal object TicketRefillPolicy {
             grant.opt("mode") == if (limit == 0) "free" else "blue") { "补票设置与本次赛事不符" }
         val slot = (params.opt("live_card_id") as? String)?.let { "live:$it" }
             ?: if (task == "season_events" && event == "rampage") "season_rampage" else task
-        return Request(task, event, limit, slot)
+        return Request(task, event, limit, slot, OverlayConfigStore.cupSubset(params))
     }
 
     fun requests(

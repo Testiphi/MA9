@@ -228,6 +228,20 @@ internal object OverlayWidgets {
             setPadding(0, OverlayTheme.dp(context, 4f), 0, OverlayTheme.dp(context, 4f))
         }
 
+    fun addChoiceChip(row: LinearLayout, label: String, active: Boolean, weight: Float = 1f, click: () -> Unit) {
+        val context = row.context
+        val button = makeButton(context, label,
+            if (active) OverlayTheme.ACCENT_PRIMARY else OverlayTheme.BTN_SECONDARY,
+            OverlayTheme.ACCENT_PRIMARY_PRESSED,
+            if (active) "#FFFFFFFF" else OverlayTheme.TEXT_SECONDARY,
+            heightDp = 32f, hPadDp = 2f, radiusDp = 16f, textSizeSp = 11f, onClick = click)
+        button.isSelected = active
+        button.contentDescription = "$label，" + if (active) "已选中" else "未选中"
+        row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
+            if (row.childCount > 0) marginStart = OverlayTheme.dp(context, 3f)
+        })
+    }
+
     fun makeSwitchRow(
         context: Context,
         title: String,

@@ -23,7 +23,8 @@ internal fun addTicketRefillControls(
 ) {
     if (!config.canRefill(taskId, event)) return
     val context = host.context
-    val name = requireNotNull(config.raceOptions(taskId)).events.getValue(event)
+    val name = if (taskId == "daily_cups") OverlayConfigStore.cupLabel(config.dailyCupGrades)
+        else requireNotNull(config.raceOptions(taskId)).events.getValue(event)
     val limit = config.refillChoice(taskId, event)
     val mode = when (limit) {
         null -> "off"
@@ -53,7 +54,9 @@ internal fun addTicketRefillControls(
         "blue" -> "只点左侧补满，优先用免费次数。"
         else -> return
     }
-    host.addView(OverlayWidgets.makeNote(context, left + "右侧一律不点，包括免费单票和广告。"))
+    val pass = config.passFreePerksEnabled && config.runtimeId(taskId) == "daily_events"
+    host.addView(OverlayWidgets.makeNote(context, left +
+        if (pass) "通行证仅补免广告免费单票，蓝币补满仍需单独授权。" else "右侧一律不点，包括免费单票和广告。"))
     if (mode != "blue" || limit == null) return
 
     host.addView(OverlayWidgets.makeSwitchRow(

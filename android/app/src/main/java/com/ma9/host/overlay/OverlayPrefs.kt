@@ -90,11 +90,17 @@ internal class OverlayPrefs internal constructor(
         get() = prefs.getInt("rest_seconds", 0).coerceIn(0, 300)
         set(value) = prefs.edit().putInt("rest_seconds", value.coerceIn(0, 300)).apply()
 
+    val preferredBatteryThreshold: Int
+        get() = lowBatteryStopPct.takeIf { it > 0 }
+            ?: prefs.getInt("last_battery_threshold", 20).takeIf { it in 10..60 } ?: 20
+
     var lowBatteryStopPct: Int
         get() = prefs.getInt(KEY_LOW_BATTERY_PCT, 0).takeIf { it in 10..60 } ?: 0
         set(value) {
             val clean = if (value in 10..60) value else 0
-            prefs.edit().putInt(KEY_LOW_BATTERY_PCT, clean).apply()
+            val edit = prefs.edit().putInt(KEY_LOW_BATTERY_PCT, clean)
+            if (clean == 0 && lowBatteryStopPct > 0) edit.putInt("last_battery_threshold", lowBatteryStopPct)
+            edit.apply()
         }
 
     var accountConflictPolicy: String

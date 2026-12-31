@@ -92,6 +92,8 @@ internal class OverlayConsoleTabs(
     private var taskListContainer: LinearLayout? = null
     private var taskListScroll: ScrollView? = null
     private var reorderableTaskList: ReorderableTaskList? = null
+    private var passControls: LinearLayout? = null
+    private var guardBar: LinearLayout? = null
     private var taskDetailContainer: LinearLayout? = null
     private var lastDetailId: String? = null
     private val expandedDetails = mutableMapOf<String, Boolean>()
@@ -256,9 +258,11 @@ internal class OverlayConsoleTabs(
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, OverlayTheme.dp(context, 4f), OverlayTheme.dp(context, 4f))
         }
+        passControls = LinearLayout(context).also { content.addView(it) }
         content.addView(listHost)
         listScroll.addView(content)
         leftCol.addView(listScroll)
+        guardBar = leftCol.inlineRow()
         taskListScroll = listScroll
         taskListContainer = listHost
         reorderableTaskList = ReorderableTaskList(
@@ -349,9 +353,40 @@ internal class OverlayConsoleTabs(
         } else refreshTasksUi()
     }
 
+    private fun refreshGuardBar() {
+        val row = guardBar ?: return
+        row.removeAllViews()
+        fun commit() {
+            refreshGuardBar()
+            refreshSettingsUi()
+            actions.onConfigMutated()
+        }
+        OverlayWidgets.addChoiceChip(row, "🌙 挂机暗屏护屏", prefs.dimScreenOnRun) {
+            prefs.dimScreenOnRun = !prefs.dimScreenOnRun
+            commit()
+        }
+        val pct = prefs.lowBatteryStopPct
+        val label = if (pct > 0) "🔋 低电自动停机 $pct%" else "🔋 低电自动停机"
+        OverlayWidgets.addChoiceChip(row, label, pct > 0) {
+            prefs.lowBatteryStopPct = if (prefs.lowBatteryStopPct > 0) 0 else prefs.preferredBatteryThreshold
+            commit()
+        }
+    }
+
     fun refreshTasksUi() {
         if (reorderableTaskList?.dragActive == true) return
         val listHost = taskListContainer ?: return
+        refreshGuardBar()
+        passControls?.apply {
+            removeAllViews()
+            addView(OverlayWidgets.makeSwitchRow(context, "👑 至尊通行证免广告权益",
+                "仅限已开通至尊通行证：自动点击纯免费回油、纯免费补1票与赛后免广告3倍金币；严守零看广告、零花蓝币",
+                config.passFreePerksEnabled) {
+                config.passFreePerksEnabled = it
+                renderSelectedTaskDetail()
+                actions.onConfigMutated()
+            })
+        }
         ensureValidSelectedTask()
         selectedSummary = null
         reorderableTaskList?.render(listHost)
@@ -484,7 +519,7 @@ internal class OverlayConsoleTabs(
             "gauntlet" -> "使用现有挑战券"
             "daily_credits" -> "每日 1 次自动选最高分有油车刷金币争夺战"
             "season_events", in OverlayConfigStore.DAILY_TASK_IDS -> when (config.raceEvent(slot.taskId)) {
-                "cups_all" -> "自动巡检大厅全部开放的 D/C/B/A/S 杯赛并依次连刷，目标已满/油尽/未开放自动切换下一杯，0蓝币补油。"
+                "cups_all" -> "按 D 到 S 的顺序轮流刷所选杯赛，目标已满、油尽或未开放时切换下一杯。"
                 "hunt" -> "建议从目标赛事详情页或奖励页启动。优先拿图纸，再刷无限包。需通行证时跳过。"
                 "hunt_rank" -> "建议从目标赛事详情页或奖励页启动。已有成绩或需通行证时跳过，否则只跑 1 局保底。"
                 else -> "只用现有燃油，各赛事单独设置补票"
@@ -625,6 +660,7 @@ internal class OverlayConsoleTabs(
 
             "gauntlet" -> {
                 rounds()
+                addSandbagControl(host, config, ::updated)
                 timeLimit(continuous = false)
                 val sunday = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) == java.util.Calendar.SUNDAY
                 val custom = config.gauntletLeadSeconds != com.ma9.host.runtime.GauntletDefensePolicy.DEFAULT_LEAD
@@ -638,15 +674,10 @@ internal class OverlayConsoleTabs(
                 val events = requireNotNull(config.raceOptions(id)).events.filterKeys {
                     id != "season_events" || it == "special" || it == selected
                 }
-                if (events.size > 1) host.addView(OverlayWidgets.makeFieldLabel(context, "选择赛事"))
-                val eventRows = if (id == "daily_cups") {
-                    listOf(
-                        listOf("cups_all" to events.getValue("cups_all")),
-                        listOf("D", "C", "B", "A", "S").mapNotNull { k -> events[k]?.let { k to it } },
-                    ).filter { it.isNotEmpty() }
-                } else {
-                    events.toList().chunked(5).filter { events.size > 1 }
-                }
+                val eventRows = if (id != "daily_cups" && events.size > 1) {
+                    host.addView(OverlayWidgets.makeFieldLabel(context, "选择赛事"))
+                    events.toList().chunked(5)
+                } else emptyList()
                 for (row in eventRows) {
                     host.addView(OverlayWidgets.makeSegmentedControl(context, row, selected) { key ->
                         editingRounds = false
@@ -1394,6 +1425,7 @@ internal class OverlayConsoleTabs(
                 checked = prefs.dimScreenOnRun,
             ) {
                 prefs.dimScreenOnRun = it
+                refreshGuardBar()
                 actions.onConfigMutated()
             },
             OverlayWidgets.vMargin(context, bottomDp = 8f),
@@ -1421,15 +1453,19 @@ internal class OverlayConsoleTabs(
         batHeader.addView(batLive)
         guardCard.addView(batHeader, OverlayWidgets.vMargin(context, bottomDp = 5f))
 
-        var threshold = prefs.lowBatteryStopPct.takeIf { it > 0 } ?: 20
+        var threshold = prefs.preferredBatteryThreshold
         val battery = LinearLayout(context)
         battery.visibility = if (prefs.lowBatteryStopPct > 0) View.VISIBLE else View.GONE
         guardCard.addView(OverlayWidgets.makeSwitchRow(context, "开启低电量保护", checked = prefs.lowBatteryStopPct > 0) {
             prefs.lowBatteryStopPct = if (it) threshold else 0
+            refreshGuardBar()
             battery.visibility = if (it) View.VISIBLE else View.GONE
             actions.onConfigMutated()
         })
-        battery.slider(10..60, threshold, "%") { threshold = it; prefs.lowBatteryStopPct = it }
+        battery.slider(10..60, threshold, "%", onRelease = { refreshGuardBar() }) {
+            threshold = it
+            prefs.lowBatteryStopPct = it
+        }
         guardCard.addView(battery)
         guardCard.addView(OverlayWidgets.makeFieldLabel(context, "任务切换 / 单局间休息（0 秒连续运行）"))
         guardCard.slider(0..300, prefs.restSeconds, " 秒") { prefs.restSeconds = it }

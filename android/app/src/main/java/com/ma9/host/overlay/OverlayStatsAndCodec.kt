@@ -525,6 +525,12 @@ internal object OverlayConfigCodec {
             if (id !in OverlayConfigStore.RACE_OPTIONS) continue
             queue.put(id, config.isTaskChecked(id))
             val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
+            if (id == "gauntlet") race.put("sandbag_mode", config.gauntletSandbagExperimental)
+            if (id == "daily_cups") {
+                val grades = config.dailyCupGrades
+                if (grades.size in 2..4) race.put("cup_grades", org.json.JSONArray(grades))
+                race.put("cups_continue_for_packs", config.cupsContinueForPacks)
+            }
             if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
             if (id in OverlayConfigStore.DAILY_TASK_IDS) {
                 race.put("rounds", config.raceRounds(id))
@@ -571,6 +577,7 @@ internal object OverlayConfigCodec {
         host.put("panel_alpha", ((config.panelAlpha * 100f).toInt() / 100.0))
         host.put("dock_mode", prefs.dockMode)
         host.put("dim_on_run", prefs.dimScreenOnRun)
+        host.put("allow_pass_free_refill", config.passFreePerksEnabled)
         host.put("low_battery_pct", prefs.lowBatteryStopPct)
         host.put("account_conflict_policy", prefs.accountConflictPolicy)
         host.put("auto_reset_stats", prefs.autoResetDailyStats)
@@ -754,7 +761,11 @@ internal object OverlayConfigCodec {
             val selected = event?.optString("event").orEmpty()
             val special = id == "season_events" && selected == "special"
             val target = if (special && event?.has("stage") == true) event.opt("stage") else 0
-            val valid = selected in options && target is Int && target in 0..OverlayConfigStore.MAX_SPECIAL_STAGE
+            val subset = if (id == "daily_cups" && event != null)
+                runCatching { OverlayConfigStore.cupSubset(event) }.getOrNull() else emptyList()
+            val valid = selected in options && target is Int && target in 0..OverlayConfigStore.MAX_SPECIAL_STAGE &&
+                subset != null
+            if (subset == null) diffs.add("杯赛组合无效，已取消勾选杯赛")
             if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
             val oldEvent = config.raceEvent(id)
             val changedToRank = id == "daily_hunt" && selected == "hunt_rank" && selected != oldEvent
@@ -763,9 +774,24 @@ internal object OverlayConfigCodec {
                 config.setTaskChecked(id, checked)
                 diffs.add("队列·" + slot.title + if (checked) "已勾选" else "已取消")
             }
-            if (valid && selected != oldEvent) {
+            if (valid && id == "daily_cups" && event != null) {
+                val grades = if (selected == "cups_all") subset.orEmpty().ifEmpty { OverlayConfigStore.CUP_GRADES }
+                    else listOf(selected)
+                if (config.dailyCupGrades != grades.toSet()) {
+                    config.dailyCupGrades = grades.toSet()
+                    diffs.add("杯赛改为 " + OverlayConfigStore.cupLabel(grades))
+                }
+                applyBool(diffs, "杯赛蓝币满后续刷卡包", config.cupsContinueForPacks, event, "cups_continue_for_packs") {
+                    config.cupsContinueForPacks = it
+                }
+            } else if (valid && selected != oldEvent) {
                 diffs.add(slot.title + "改为 " + options[selected])
                 config.selectRaceEvent(id, selected)
+            }
+            if (valid && id == "gauntlet" && event != null) {
+                applyBool(diffs, "下防打擂台（实验性）", config.gauntletSandbagExperimental, event, "sandbag_mode") {
+                    config.gauntletSandbagExperimental = it
+                }
             }
             val changedStage = special && valid && config.specialStage != target
             if (changedStage) {
@@ -863,6 +889,9 @@ internal object OverlayConfigCodec {
                     diffs.add("面板透明度：${(config.panelAlpha * 100).toInt()}% → ${(a * 100).toInt()}%")
                     config.panelAlpha = a
                 }
+            }
+            applyBool(diffs, "至尊通行证免广告权益", config.passFreePerksEnabled, ov, "allow_pass_free_refill") {
+                config.passFreePerksEnabled = it
             }
             applyBool(diffs, "挂机调暗背光", prefs.dimScreenOnRun, ov, "dim_on_run") {
                 prefs.dimScreenOnRun = it

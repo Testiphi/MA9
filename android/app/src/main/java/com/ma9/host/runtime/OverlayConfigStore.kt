@@ -50,6 +50,7 @@ class OverlayConfigStore internal constructor(
     // Home shortcuts run one independent task. Never replace the saved overlay selection.
     fun homeTask(preset: HomePreset): QueuedTask = QueuedTask(preset.taskId, JSONObject().apply {
         put("mode", "race")
+        addPassPerks(preset.taskId, this)
         if (detailArrow) put("car_browse_mode", "detail_arrow")
         preset.event?.let {
             put("event", it)
@@ -106,6 +107,23 @@ class OverlayConfigStore internal constructor(
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
         const val DEFAULT_CONFLICT_POLICY = "30m"
         private const val KEY_ALLOW_FREE_FUEL = "allow_free_fuel_fast_forward"
+        private const val KEY_CUP_GRADES = "daily_cup_grades"
+        val CUP_GRADES = listOf("D", "C", "B", "A", "S")
+
+        internal fun cupSubset(params: JSONObject): List<String> {
+            if (!params.has("cup_grades")) return emptyList()
+            val array = requireNotNull(params.optJSONArray("cup_grades"))
+            require(params.opt("event") == "cups_all" && array.length() in 2..4)
+            val grades = List(array.length()) { array.getString(it) }
+            require(grades == CUP_GRADES.filter { it in grades })
+            return grades
+        }
+
+        internal fun cupLabel(grades: Collection<String>) = when (grades.size) {
+            1 -> "${grades.first()}杯"
+            in 2..4 -> "开放杯赛（${grades.joinToString("/")}杯）"
+            else -> DAILY_EVENTS.getValue("cups_all")
+        }
         private const val KEY_LOOT_CAR_SLOTS = "car_slots_daily_loot"
         private const val KEY_DAILY_CAR_SLOTS = "car_slots_daily_events"
         private const val KEY_SEASON_CAR_SLOTS = "car_slots_season_events"
@@ -273,7 +291,7 @@ class OverlayConfigStore internal constructor(
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
             TaskSlot("free_rewards", "免费福利", "福利", unlocked = true),
-            TaskSlot("daily_loot", "每日车辆战利品", "战利品", unlocked = true),
+            TaskSlot("daily_loot", "车辆战利品（0票刷金币）", "战利品", unlocked = true),
             TaskSlot("daily_hunt", "寻车赛事", "每日", unlocked = true),
             TaskSlot("daily_condition", "每日条件赛事", "每日", unlocked = true),
             TaskSlot("daily_cups", "杯赛蓝币（D~S杯）", "每日", unlocked = true),
@@ -344,6 +362,10 @@ class OverlayConfigStore internal constructor(
             return out
         }
     }
+
+    var gauntletSandbagExperimental: Boolean
+        get() = prefs.getBoolean("gauntlet_sandbag_experimental", false)
+        set(value) = prefs.edit().putBoolean("gauntlet_sandbag_experimental", value).apply()
 
     var gauntletLeadSeconds: Int
         get() = (prefs.all["gauntlet_lead_seconds"] as? Int)?.takeIf { it in GauntletDefensePolicy.validLeads }
@@ -553,6 +575,23 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_PASS, false)
         set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, value).apply()
 
+    var passFreePerksEnabled: Boolean
+        get() = prefs.getBoolean("pass_free_perks_enabled", false)
+        set(value) = prefs.edit().putBoolean("pass_free_perks_enabled", value).apply()
+
+    var passFreeFuelEnabled: Boolean
+        get() = passFreePerksEnabled
+        set(value) { passFreePerksEnabled = value }
+
+    internal fun addPassPerks(task: String, params: JSONObject) {
+        if (passFreePerksEnabled && params.opt("mode") == "race" &&
+            task in setOf("daily_loot", "daily_events", "multiplayer")) {
+            params.put("allow_pass_free_refill", true)
+            if (task == "daily_loot" || task == "daily_events" && params.opt("event") != "credits")
+                params.put("allow_free_fuel_fast_forward", true)
+        }
+    }
+
     /** Opt-in free 1-barrel fuel fast-forward (default OFF). */
     var allowFreeFuelFastForward: Boolean
         get() = prefs.getBoolean(KEY_ALLOW_FREE_FUEL, false)
@@ -729,9 +768,44 @@ class OverlayConfigStore internal constructor(
         return prefs.getString(choice.key, null)?.takeIf { it in choice.events } ?: choice.events.keys.first()
     }
 
+    var cupsContinueForPacks: Boolean
+        get() = prefs.getBoolean("cups_continue_for_packs", false)
+        set(value) = prefs.edit().putBoolean("cups_continue_for_packs", value).apply()
+
+    var dailyCupGrades: Set<String>
+        get() {
+            val event = raceEvent("daily_cups")
+            if (event != "cups_all") return setOf(event)
+            val saved = prefs.getStringSet(KEY_CUP_GRADES, null).orEmpty()
+            return CUP_GRADES.filterTo(linkedSetOf()) { it in saved }.ifEmpty { CUP_GRADES.toSet() }
+        }
+        set(value) {
+            require(value.isNotEmpty() && CUP_GRADES.containsAll(value))
+            val event = value.singleOrNull() ?: "cups_all"
+            val edit = prefs.edit().putString("daily_cups", event)
+            if (value.size in 2..4) edit.putStringSet(KEY_CUP_GRADES, value.toSet())
+            else edit.remove(KEY_CUP_GRADES)
+            if (dailyCupGrades != value) edit.putString(refillSelectionKey("daily_cups"), event)
+            edit.apply()
+        }
+
+    fun selectDailyCupGrade(grade: String) {
+        dailyCupGrades = if (grade == "cups_all") CUP_GRADES.toSet() else setOf(grade)
+    }
+
+    // A changed subset still has event=cups_all and may even have the same paid limit.
+    internal fun validCupSelection(item: QueuedTask): Boolean {
+        val p = item.params
+        if (p.has("cup_grades") && (item.taskId != "daily_events" || p.has("live_card_id"))) return false
+        val subset = runCatching { cupSubset(p) }.getOrNull() ?: return false
+        return p.opt("event") != "cups_all" || p.has("live_card_id") || !p.has("ticket_refill") ||
+            dailyCupGrades.toList() == subset.ifEmpty { CUP_GRADES }
+    }
+
     fun selectRaceEvent(taskId: String, value: String) {
         val choice = requireNotNull(raceOptions(taskId))
         require(value in choice.events)
+        if (taskId == "daily_cups") return selectDailyCupGrade(value)
         val update = prefs.edit().putString(choice.key, value)
         if (taskId == "daily_events") {
             val checked = isTaskChecked(taskId)
@@ -818,7 +892,12 @@ class OverlayConfigStore internal constructor(
     }
 
     private fun refillSelectionKey(taskId: String) = "overlay_ticket_refill_v1.$taskId.selected"
-    private fun refillLimitKey(taskId: String, event: String) = "overlay_ticket_refill_v1.$taskId.$event.limit"
+    private fun refillLimitKey(taskId: String, event: String): String {
+        // Keep the original all-cups and single-cup keys. Subsets own independent limits and budgets.
+        val grades = if (taskId == "daily_cups" && event == "cups_all") dailyCupGrades else emptySet()
+        val scope = if (grades.size in 2..4) "cups_all." + grades.joinToString("") else event
+        return "overlay_ticket_refill_v1.$taskId.$scope.limit"
+    }
 
     /** Per-event preference only. Payment approval belongs to the service for each invocation. */
     fun blueBudget(taskId: String, event: String) = prefs.getString(refillLimitKey(taskId, event) + ".budget", "").orEmpty()
@@ -1453,6 +1532,15 @@ class OverlayConfigStore internal constructor(
                 }
                 if (taskId == "gauntlet") {
                     put("run_limit", raceRounds(taskId).toString())
+                    if (gauntletSandbagExperimental) {
+                        put("sandbag_mode", true)
+                        put("finish_at_three", true)
+                    }
+                }
+                if (taskId == "daily_cups") {
+                    val grades = dailyCupGrades
+                    if (grades.size in 2..4) put("cup_grades", JSONArray(grades))
+                    if (cupsContinueForPacks) put("cups_continue_for_packs", true)
                 }
                 if (optInt("rounds") !in setOf(1, 5, -1) && taskId != "gauntlet") {
                     put("custom_rounds", getInt("rounds"))
@@ -1501,6 +1589,7 @@ class OverlayConfigStore internal constructor(
         "screen_probe" -> JSONObject()
         else -> JSONObject()
     }.also {
+        addPassPerks(runtimeId(taskId), it)
         if (detailArrow && runtimeId(taskId) in setOf("multiplayer", "daily_events", "season_events", "daily_loot"))
             it.put("car_browse_mode", "detail_arrow")
     }
@@ -1625,6 +1714,7 @@ class OverlayConfigStore internal constructor(
         }
         in RACE_OPTIONS, card(taskId)?.slotId -> (card(taskId)?.subtitle?.ifBlank { "赛季活动" }
             ?: if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
+            else if (taskId == "daily_cups") cupLabel(dailyCupGrades) + if (cupsContinueForPacks) " · 续刷卡包" else ""
             else requireNotNull(raceOptions(taskId)).events.getValue(raceEvent(taskId))) +
             ticketBadge(taskId) +
             (if (taskId == "daily_condition")

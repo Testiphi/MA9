@@ -209,7 +209,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val name = when (params?.opt("event")) {
                         "condition" -> "每日条件赛事"
                         "credits" -> "每日金币赛"
-                        "cups_all" -> "全部杯赛连刷"
+                        "cups_all" -> if (params.has("cup_grades")) runCatching {
+                            OverlayConfigStore.cupLabel(OverlayConfigStore.cupSubset(params))
+                        }.getOrDefault("杯赛组合无效") else "全部杯赛连刷"
                         "D", "C", "B", "A", "S" -> "${params.optString("event")}杯蓝币"
                         "hunt_rank" -> "寻车排名"
                         "hunt" -> "寻车条件"
@@ -1229,6 +1231,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
         // Skip closed slots before opening the game or asking for a paid refill grant.
         val store = OverlayConfigStore(this)
+        if (!requested.all(store::validCupSelection)) {
+            broadcastLog("[杯赛] 杯赛组合无效或补票范围已变化，请重新选择")
+            return
+        }
         val launchTime = Instant.now()
         val items = requested.filterNot { item ->
             val closed = store.isClosed(item, launchTime)
@@ -1659,6 +1665,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                 continue
                             }
                             val task = OverlayConfigStore.QueuedTask(next.getString("task_id"), next.getJSONObject("params"))
+                            store.addPassPerks(task.taskId, task.params)
                             if (store.detailArrow) task.params.put("car_browse_mode", "detail_arrow")
                             if (task.taskId == "multiplayer") {
                                 val series = OverlayConfigStore.MP_EVENT_TO_TASK[task.params.optString("event")]

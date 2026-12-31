@@ -79,6 +79,30 @@ internal fun addRaceTargetControls(
     changed: () -> Unit,
 ) {
     val context = host.context
+    if (taskId == "daily_cups") {
+        val grades = config.dailyCupGrades
+        val all = OverlayConfigStore.CUP_GRADES
+        host.addView(OverlayWidgets.makeFieldLabel(context, "选择杯赛 · 可多选，至少保留一杯"))
+        val row = host.inlineRow()
+        OverlayWidgets.addChoiceChip(row, "全选(D~S)", grades.size == all.size, 2.6f) {
+            config.selectDailyCupGrade("cups_all")
+            changed()
+        }
+        for (grade in all) {
+            OverlayWidgets.addChoiceChip(row, grade, grade in grades) {
+                val next = if (grade in grades) grades - grade else grades + grade
+                if (next.isNotEmpty()) {
+                    config.dailyCupGrades = next
+                    changed()
+                }
+            }
+        }
+        host.addView(OverlayWidgets.makeSwitchRow(context, "蓝币拿满后继续刷卡牌包",
+            checked = config.cupsContinueForPacks) {
+            config.cupsContinueForPacks = it
+            changed()
+        })
+    }
     if (taskId == "daily_condition" && selected == "condition") {
         host.addView(OverlayWidgets.makeFieldLabel(context, "条件赛范围"))
         host.addView(OverlayWidgets.makeSegmentedControl(
