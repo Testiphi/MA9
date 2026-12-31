@@ -7,8 +7,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker.picker import picker_diagnostics
 from .car_picker import PickerResult, PickerStatus, CarCandidate, ScanSummary, canonical_car_key
-from ..screen_probe import DetailProbe, detail_vehicle
-from .menu_evidence import button_risk, navigation_blocked
+from ..screen_probe import DetailProbe, detail_vehicle, fresh_read
+from .menu_evidence import button_risk, navigation_blocked, navigation_risk
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .cups_rotation import cup_goals, farm_packs
 from .condition_rotation import direct_condition_car, inspect_condition_board
@@ -248,6 +248,18 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     return _open_garage(run, now.read.controls if now.read else {})
 
+def _event_back(run, now):
+    # A pass banner can make the hub OFFER. Require independent proof for the top bar.
+    if (run.launched or run.permit or not now.read or not fresh_read(now)
+            or now.risk.level > Risk.OFFER or navigation_blocked(now)
+            or now.risk.level == Risk.OFFER and not now.facts.get("pass_locked")):
+        return Wait("event_exit_unverified")
+    for key in ("返回", "主页"):
+        button = now.read.controls.get(key)
+        if button and button.label == key and navigation_risk(now, button).level == Risk.CLEAR:
+            return Press(key, Effect.BACK)
+    return Wait("event_exit_unverified")
+
 def at_hunt_hub(run: Run, now: Any) -> Any:
     rotation = getattr(run.memo.port, "hunt_rotation", None)
     if rotation:
@@ -260,7 +272,16 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
             if not rotation.accepts(key):
                 return Press("返回", Effect.BACK, then="approach")
             rotation.active_key = key
-    return hunt_hub(run, now)
+    result = hunt_hub(run, now)
+    if (isinstance(result, Finish) and result.facts.get("reason") == "pass_required"
+            and (rotation or now.risk.level == Risk.OFFER)):
+        if not fresh_read(now):
+            return Wait("confirm_pass_exit")
+        back = _event_back(run, now)
+        if isinstance(back, Press) and back.control == "返回":
+            run.memo.car_title = result.facts.get("car_title")
+            return replace(back, then="pass_exit")
+    return result
 
 
 def _direct_hunt_detail(run: Run, now: Any) -> Any:
@@ -300,6 +321,31 @@ def _at_hub_menu(run: Run, now: Any) -> Any:
         return hub_home(run, now)
     return Wait("entering_event_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
 
+def _choose_condition(run, plan):
+    # The fast picker can lose its tap recheck before logging any card counts.
+    # Re-discover from a new garage frame only, never replay a tap or a swipe.
+    port = run.memo.port
+    picked = port.choose(run, plan)
+    for retry in (1, 2):
+        scan = picked.summary
+        if (picked.status is not PickerStatus.UNSURE or picked.reason != "car_not_ready"
+                or picked.fault != Fault.TRANSIENT or picked.candidate or picked.car
+                or any((picked.facts.get("picker_counts") or {}).values())
+                or scan and (scan.swipes or scan.rewinds or scan.swept_to_end)):
+            break
+        host = getattr(port, "host", None)
+        if not host:
+            break
+        run.clock.sleep(.35)
+        seen = host.gateway.look(force_ocr=True, force_full=True)
+        if (seen.page not in ("daily_event_garage", "loot_garage") or not fresh_read(seen)
+                or seen.raw.level != Risk.CLEAR or seen.risk.level != Risk.CLEAR
+                or seen.facts.get("price") or navigation_blocked(seen)):
+            break
+        run.log("condition_garage_retry", attempt=retry, page=seen.page)
+        picked = port.choose(run, plan)
+    return picked
+
 def _choose_event(run: Run) -> Any:
     if not (memo := run.memo).hub_seen:
         return Go("hub")
@@ -315,7 +361,8 @@ def _choose_event(run: Run) -> Any:
             return Fail(Fault.HOST, "hunt_garage_unconfirmed")
         args = (memo.car_title,)
     else:
-        args = (memo.plan or plan_condition_round(memo.before_cards),)
+        memo.selection = _choose_condition(run, memo.plan or plan_condition_round(memo.before_cards))
+        return _handle_picker_outcome(run, memo.selection, from_garage=True)
     memo.selection = memo.port.choose(run, *args)
     if isinstance(memo, CupsRound) and memo.refill_request and memo.farming_packs:
         # Bind the free refill check to the picked, grade-filtered pack car, never the whole garage.
@@ -517,7 +564,7 @@ _EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(dismiss_server_error
 def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, return_handler: Callable = _returned_event) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
     detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
-    hub_exits = {"hunt_scan", "launch", "refill_check"} if hunt else {"launch", "condition_scan"} if condition else set()
+    hub_exits = {"hunt_scan", "launch", "refill_check", "pass_exit"} if hunt else {"launch", "condition_scan"} if condition else set()
     pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")
     transitions = solo_transitions(hub_page, "daily_event_garage")
     transitions["daily_gallery"] += ("ended_daily_reward_hub",)
@@ -534,11 +581,12 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
         gallery_approach(replace(make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
             extra_on=dict(_EVENT_RESULTS, **rewards, daily_gallery=_at_gallery,
+                          **{page: _event_back for page in _EVENT_HUBS if page != hub_page},
                           **{hub_page: go("hub"), "daily_event_garage": press("返回", Effect.BACK),
                              "loot_garage": press("返回", Effect.BACK)}),
             pages=_EVENT_ALL_MENUS, waits=F({"matching", "loading", "race"}),
             exits=F({"hub", "gallery_seek"}), extra_effects=SETTLE_EFFECTS, budget=Budget(180, inputs=48),
-        ), probe_pages=("receipt", "reveal", "daily_gallery", hub_page, "ended_daily_reward_hub", "daily_event_garage", "loot_garage", "home"),
+        ), probe_pages=("receipt", "reveal", "daily_gallery", *_EVENT_HUBS, "ended_daily_reward_hub", "daily_event_garage", "loot_garage", "home"),
             next_probes=transitions), _TARGETS),
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
@@ -569,6 +617,10 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
               exits=F({"drive", "settle"}), budget=Budget(120), exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4),
     )}
     if hunt:
+        states["pass_exit"] = State("pass_exit", on={
+            "daily_hunt_hub": lambda run, now: Wait("leaving_pass_hunt"),
+            "daily_gallery": lambda run, now: Finish("closed", dict(reason="pass_required", car_title=run.memo.car_title)),
+        }, budget=Budget(20), exhausted=Fail(Fault.TRANSIENT, "pass_exit_unconfirmed"))
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
     if condition:
         states["condition_scan"] = State("condition_scan", run=inspect_condition_board, exits=F({"hub"}))
