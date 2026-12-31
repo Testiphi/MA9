@@ -24,7 +24,7 @@ from ..screen_evidence import center, compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import capture_overlay, layout_of_frame
 from .closeup import add_rows
-from .mp_pages_helpers import _zero_digit, _zero_fields, _zero_safe
+from .mp_pages_helpers import _ended_hub, _zero_digit, _zero_fields, _zero_safe
 from . import common_pages
 from .menu_evidence import menu_observation, navigation_modal
 from .start_button_readiness import start_lit
@@ -153,7 +153,7 @@ def hub(obs: Observation):
     series_word = only(w for w in words.region(area((60, 380, 1240, 500), "stretch", v_anchor="center"), .90)
                        if w.text == "世界系列赛")
     if not series_word:
-        return None
+        return _ended_hub(obs, layout)
     column = [w for w in words.words if abs(w.x - series_word.x) <= 60 and w.y < series_word.y]
     title = only(w for w in column if 19 <= series_word.y - w.y <= 55 and w.score >= .90)
     if not title or title.text.isdigit():

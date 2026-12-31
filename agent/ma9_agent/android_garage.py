@@ -23,10 +23,11 @@ def scan_task(host, options, result_cls):
     try:
         if bridge.waitIfPausedOrStopping():
             return result_cls(False, task, "stopped", "已停止扫描")
+        bridge.setOverlayStealth(True)
         if host._probe_live_account_conflict():
             return result_cls(False, task, "safety_stopped", "检测到账号冲突")
         result = run_android_garage_scan(
-            host, channel_package=channel_package, max_seconds=110.0,
+            host, channel_package=channel_package, max_seconds=240.0,
             on_progress=progress, should_stop=bridge.isStopping,
         )
         stopped = bool(bridge.isStopping())

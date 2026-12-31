@@ -1,4 +1,4 @@
-"""Independent badge checks for a free start on the shared car detail page."""
+"""Independent checks for ended multiplayer cards and free-start badges."""
 from pathlib import Path
 import re
 
@@ -7,6 +7,53 @@ from ..daily_event_screen import _scaled_template
 from ..screen_evidence import compact, confidence, only
 from ..viewport import capture_overlay
 from .menu_evidence import navigation_modal
+
+
+def _ended_hub(obs, layout):
+    """A season reward replaces the title. Never turn its claim button into a series entry."""
+    from ..mp_hub import _countdown
+    from . import common_pages as home, mp_pages as mp
+    from .evidence import Control, PageRead, Risk, assess_risk
+
+    if not obs.complete or "世界系列赛" in obs.text:
+        return None
+    band = layout.bounds_ltrb_to_canvas((60, 60, 1220, 590), "stretch", v_anchor="center")
+    words = tuple(obs.evidence.region(band, .85))
+    ended = [w for w in words if re.search("赛事结束|奖励已就绪", w.text)]
+    if not ended:
+        return None
+    active = home._active_home_tab(obs.frame)
+    # The Android export toast can cover the labels but leave the white tab tops exposed.
+    if active is None and any(w.score >= .90 and w.text.startswith("已保存到下载/MA9/")
+                              and w.y > layout.canvas_height - 85 for w in obs.evidence.words):
+        active = home._active_home_tab(obs.frame, exposed_height=7)
+    if (active != "home.multiplayer"
+            or re.search("车辆选择|选择参与此赛事的车辆|TOUCHDRIVE|比赛结果|比赛奖励|结算|确定|取消", obs.text)
+            or obs.once(navigation_modal) or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR
+            or obs.once(home._popup) or obs.once(home._result).confirmed or mp.garage(obs)):
+        return None
+    badge = any(re.search("菜鸟|青铜|白银|黄金|白金|传奇|精英|大师|新秀|职业|联赛", w.text)
+                and any(w is not e and abs(w.x - e.x) <= 140 for e in ended) for w in words)
+    duel = any(w.text == "对决" and any(v.text.startswith("赛区") and abs(v.x - w.x) <= 140 for v in words)
+               for w in words)
+    cards = {mp.CLASSIC: "closed"}
+    for event in mp.Event:
+        rot = mp._rotating_card(obs, event)
+        # With no World title locate_entry lacks its left anchor. Require the Trial's own live clock.
+        if rot is None and event is mp.Event.TRIAL:
+            trial = only(w for w in words if w.text == "试驾系列赛" and w.score >= .90)
+            if (trial and not mp.card_unavailable(obs.rows, trial.x, frame=obs.frame)
+                    and _countdown((w.text, *w.point) for w in words if w.score >= .90
+                                   and abs(w.x - trial.x) <= 45 and trial.y - w.y >= 300)):
+                rot = Control(trial.text, trial.point, (160, 40))
+        cards[event.value] = rot if isinstance(rot, Control) else "closed"
+    if not (badge or duel or mp.duel_controls(obs) or any(isinstance(c, Control) for c in cards.values())):
+        return None
+    cards["试驾系列赛"] = cards[mp.Event.TRIAL.value]
+    closed = tuple(name for name, card in cards.items() if card == "closed")
+    controls = home._home_tab_controls(obs, exclude=("多人",))
+    controls.update({k: c for k, c in cards.items() if isinstance(c, Control)})
+    return PageRead(("赛事结束", ended[0].point[0] // 12, True), dict(mp._mp_wallet(obs), closed=closed), controls)
 
 
 def _zero_digit(frame, images: Path, peak) -> bool:
