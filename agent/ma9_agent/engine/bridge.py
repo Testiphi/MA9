@@ -39,7 +39,8 @@ from .telemetry_channel import stopped as report_stop
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 ANDROID_UI_OPTIONS = ("car_browse_mode", "inter_race_rest_sec", "min_car_score", "preferred_car_keywords",
-                      "hunt_stop_on_finite_done", "condition_keyword", "allow_pass_free_refill")
+                      "hunt_stop_on_finite_done", "condition_keyword", "allow_pass_free_refill",
+                      "cup_grades", "cups_continue_for_packs", "sandbag_mode", "finish_at_three")
 DEFAULT_ENGINE_GRAY_CONFIG = {"enabled": True, "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True}}
 
 _STATE_PHASE = {
@@ -331,6 +332,8 @@ def _build_mode_job(
         raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
     else:
         raise ValueError(f"unsupported bridged mode: {mode_key}")
+    if mode_key == "classic" or mode_key.startswith("series."):
+        port.options = {"allow_pass_free_refill": not preview and (selection_options or {}).get("allow_pass_free_refill") is True}
     return port, raw_job, loot_meta
 
 
@@ -338,13 +341,11 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         max_rounds: int | None = 1, wait_when_parked: bool = False, hours: float = 2.0,
                         goal: Goal = Goal(), use_default_series_goal: bool = True, protect_rating: bool = False,
                         conflict: str = "30m", retry_refused: bool = True,
-                        strategy_override: Mapping[str, Any] | None = None,
-                        selection_options: Mapping[str, Any] | None = None,
+                        strategy_override: Mapping[str, Any] | None = None, selection_options: Mapping[str, Any] | None = None,
                         daily_options: Mapping[str, Any] | None = None, daily_event_arg: str | None = None,
                         allow_weak: bool = True, cycle: Any = None, require_post_lobby: bool = False,
                         on_loot_progress: Callable[..., Any] | None = None,
-                        emit_log: Callable[[str], None] | None = None,
-                        strict_rounds: bool = False) -> BridgeSummary:
+                        emit_log: Callable[[str], None] | None = None, strict_rounds: bool = False) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
@@ -417,11 +418,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         booked_coins=bounded.booked_coins, starts_sent=len(new_starts),
         report=report, facts=dict(bounded.terminal_facts),
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
-        port_error=dict(getattr(port, "last_error_facts", None) or {}),
-        loot_meta=loot_meta,
+        port_error=dict(getattr(port, "last_error_facts", None) or {}), loot_meta=loot_meta,
         settled_facts=tuple(row.facts for row in bounded.history if row.result in ("round", "uncredited")),
-        race_in_flight=host.ledger.in_flight,
-        session=f"engine-{time.time_ns()}",
+        race_in_flight=host.ledger.in_flight, session=f"engine-{time.time_ns()}",
     )
 
 
@@ -575,6 +574,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
                     "allow_rank_fallback": bool(opts.get("allow_rank_fallback")) if "allow_rank_fallback" in opts else False,
                     "rank_fallback_policy": opts.get("rank_fallback_policy"),
                     "rank_fallback_explicit": "allow_rank_fallback" in opts, "auto_enable_td": live,
+                    "allow_pass_free_refill": bool(live and opts.get("allow_pass_free_refill") is True),
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
