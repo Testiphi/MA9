@@ -3,6 +3,14 @@ package com.ma9.host.runtime
 import org.json.JSONObject
 
 internal object QueueResultProof {
+    // These checks may only veto a receipt. All mode-specific proofs below remain mandatory.
+    fun pendingLedger(result: JSONObject) = SettlementSafety.pendingLedger(result)
+
+    fun violation(task: String, params: JSONObject, result: JSONObject) =
+        SettlementSafety.violation(task, params, result)
+
+    fun safeWithoutSpend(report: JSONObject) = SettlementSafety.safeWithoutSpend(report)
+
     private val rankedStops = setOf(
         "stop_no_tickets", "stop_daily_done", "stop_saved_tickets", "stop_event_ended", "stop_unranked",
     )
@@ -23,6 +31,7 @@ internal object QueueResultProof {
         if (report == null || (report.opt("session") as? String).isNullOrBlank() ||
             report.opt("event") != params.opt("event") || report.opt("mode") != params.opt("mode") ||
             status !in setOf("completed", "skipped")) return false
+        if (violation(task, params, report) != null) return false
         if (params.opt("event") == "rank_rewards" || params.opt("mode") == "claim") {
             return isRankRewardsRequest(task, params) && rankRewards(report, status)
         }

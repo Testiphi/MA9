@@ -24,6 +24,7 @@ internal class HumanRouteGestureSampler(
         val top: Int = 0,
         val bottom: Int = 0,
         val canvas: Canvas? = null,
+        val overlay: () -> IntArray? = { null },
     ) {
         private val w = if (rotation % 180 == 0) width else height
         private val h = if (rotation % 180 == 0) height else width
@@ -35,6 +36,10 @@ internal class HumanRouteGestureSampler(
         }
 
         fun normalize(x: Long, y: Long): Pair<Double, Double>? {
+            // Ignore the floating controls, including the tap which requests a manual finish.
+            overlay()?.let { (left, top, width, height) ->
+                if (x >= left && x < left + width && y >= top && y < top + height) return null
+            }
             val (u, v) = when (rotation) {
                 90 -> (height - 1 - y) to x
                 180 -> (width - 1 - x) to (height - 1 - y)

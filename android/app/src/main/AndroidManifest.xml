@@ -22,6 +22,7 @@
         <package android:name="roro.stellar.manager" />
         <package android:name="com.aligames.kuang.kybc" />
         <package android:name="com.aligames.kuang.kybc.samsung" />
+        <package android:name="com.aligames.kuang.kybc.lenovo" />
         <package android:name="com.aligames.kuang.kybc.huawei" />
         <package android:name="com.aligames.kuang.kybc.nearme.gamecenter" />
         <package android:name="com.aligames.kuang.kybc.mi" />

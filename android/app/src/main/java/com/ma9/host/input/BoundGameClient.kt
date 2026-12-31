@@ -160,6 +160,7 @@ internal class BoundGameClient(
         val MAINLAND_CHANNELS: Map<String, ChannelSpec> = linkedMapOf(
             "com.aligames.kuang.kybc" to ChannelSpec("com.aligames.kuang.kybc", "灵犀官服", ".MainActivity"),
             "com.aligames.kuang.kybc.samsung" to ChannelSpec("com.aligames.kuang.kybc.samsung", "三星", ".MainActivity"),
+            "com.aligames.kuang.kybc.lenovo" to ChannelSpec("com.aligames.kuang.kybc.lenovo", "联想", ".MainActivity"),
             HUAWEI_GAME to ChannelSpec(
                 pkg = HUAWEI_GAME,
                 labelZh = "华为",

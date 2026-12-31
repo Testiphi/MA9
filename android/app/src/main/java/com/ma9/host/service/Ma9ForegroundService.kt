@@ -39,6 +39,8 @@ import com.ma9.host.runtime.GauntletDefensePolicy
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.LightweightRouteRecorder
+import com.ma9.host.runtime.RecordingSession
+import com.ma9.host.runtime.TaskExecutionGuard
 import com.ma9.host.runtime.CustomEventTapeManager
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
@@ -1096,17 +1098,20 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private fun startHumanRecording(eventId: String?) {
         val channel = Ma9Application.inputRouter.humanInput()
-        if (channel == null || !windowReady() || !runningFlag.compareAndSet(false, true)) {
-            Toast.makeText(this, if (channel == null) com.ma9.host.overlay.OverlayRouteShareUi.NEED_SHELL
-                else "请先结束其他任务并开启画面采集", Toast.LENGTH_LONG).show()
+        val missing = RecordingSession.missing(isProjectionReady && captureManager.isActive(),
+            Ma9AccessibilityService.isConnected(), channel != null)
+        if (missing != null || channel == null || !windowReady() || !runningFlag.compareAndSet(false, true)) {
+            Toast.makeText(this, missing ?: "请先结束当前任务或等待启动检查完成，再点开启录制", Toast.LENGTH_LONG).show()
             return
         }
+        val control = RecordingSession(overlayController::recordingStatus)
         activeTaskId = "human_record"
         isTaskRunning = true
         EmergencyStopBus.resetForNewRun()
         overlayController.prepareRun()
         overlayController.beginTelemetry("录制", 1)
-        publishState(HostRunState.RUNNING, "等待加载页，请手动开跑")
+        control.arm()
+        publishState(HostRunState.RUNNING, "待进局录制，请在游戏内手动开跑")
         worker.execute {
             val recording = LightweightRouteRecorder(android.os.SystemClock::uptimeMillis)
             val steps = mutableListOf<CustomEventTapeManager.Step>()
@@ -1114,20 +1119,38 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 check(steps.size < 4096)
                 steps.add(step)
             }
+            var failure = "未取得完整路线，请在进入加载页前开启录制并保持游戏在前台"
             val result = runCatching {
                 EmergencyStopBus.awaitComposition()
                 if (!::sandbox.isInitialized) sandbox = AssetBundleExtractor(this).ensurePrepared()
-                val game = Ma9Application.shizukuBackend.recoveryWindow(EmergencyStopBus.captureEpoch())
-                check(game in BoundGameClient.MAINLAND_CHANNELS)
-                PythonBridge(sandbox, captureManager, ocrEngine, inputBackend,
+                val deadline = android.os.SystemClock.uptimeMillis() + 120_000
+                var game: String? = null
+                while (control.phase == RecordingSession.Phase.ARMED && !EmergencyStopBus.isStopping() &&
+                    android.os.SystemClock.uptimeMillis() < deadline) {
+                    game = Ma9Application.shizukuBackend.recoveryWindow(EmergencyStopBus.captureEpoch())
+                    if (game in BoundGameClient.MAINLAND_CHANNELS) break
+                    Thread.sleep(300)
+                }
+                check(game in BoundGameClient.MAINLAND_CHANNELS && !EmergencyStopBus.isStopping()) { "game_missing" }
+                val engine = ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
+                PythonBridge(sandbox, captureManager, engine, inputBackend,
                     prioritySource = { OverlayConfigStore(this).carPriorityOverridesJson }, boundGame = checkNotNull(game), requiresInput = false,
                     observing = true, overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
                     actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                     captureStealth = overlayController::isCaptureStealth,
                     raceInFlightChanged = ::updateRaceInFlight, hudProgress = overlayController::hudProgress,
                     onRaceStart = { _, track -> overlayController.raceTrack(track) }, onLogMessage = {})
-                    .recordHuman(recording, channel)
-            }.onFailure { diagnostic(it.javaClass.simpleName) }.getOrNull()?.takeIf {
+                    .recordHuman(recording, channel, control) {
+                        if (eventId == null) recording.eventCount() else steps.size
+                    }
+            }.onFailure {
+                diagnostic(it.javaClass.simpleName)
+                failure = when (it.message) {
+                    "sampling_failed" -> "未能读取触控，请重新连接 Shizuku 再录制"
+                    "game_missing" -> "未检测到游戏，请切到国服游戏菜单后重新开启录制"
+                    else -> failure
+                }
+            }.getOrNull()?.takeIf {
                 it.optBoolean("ok") && !EmergencyStopBus.isStopping() && (eventId == null || steps.isNotEmpty())
             }
             updateRaceInFlight(false)
@@ -1137,7 +1160,16 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 pendingRoute = result
             }
             isTaskRunning = false
-            val message = if (result != null) "本局录制完成" else "录制已结束，未取得完整路线。请在加载前开启并保持游戏在前台"
+            val message = when {
+                result != null -> "本局录制完成"
+                control.phase == RecordingSession.Phase.CANCELLED -> "已取消待命录制"
+                projectionLost -> "截屏授权已断开，请回 MA9 首页重新授权"
+                control.phase == RecordingSession.Phase.FINISHING && steps.isEmpty() && eventId != null ->
+                    "尚未记录到操作，请重新录制并在进局后手动操作"
+                else -> failure
+            }
+            control.close()
+            overlayController.recordingStatus(null)
             EmergencyStopBus.markStopped(message)
             runningFlag.set(false)
             mainHandler.post {
@@ -1248,6 +1280,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
         if (requested.isEmpty()) {
             broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
+            return
+        }
+        if (requested.distinctBy { it.taskInstanceId }.size != requested.size) {
+            windowStatus("同一任务重复加入队列，请检查任务列表")
             return
         }
         val recoverInterrupted = requested.any { it.taskId == "clear_interrupted" }
@@ -1897,6 +1933,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         }
                     }
                 }
+                val execution = TaskExecutionGuard(getSharedPreferences("queue_execution", MODE_PRIVATE))
                 for ((idx, item) in dispatch) {
                     val requiresInput = taskRequiresInput(item.taskId, item.params)
                     inputSuspendController.beginRun(requiresInput)
@@ -2019,15 +2056,28 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         params.put("account_conflict_policy", cyclePolicy)
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
-                    val rawResult = try {
-                        policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
-                    } catch (error: Exception) {
-                        // A capture interrupted by the file signal may unwind without a Python receipt.
-                        if (EmergencyStopBus.isStopping() || !guard.interruptTask()) throw error
-                        diagnostic(error.javaClass.simpleName)
-                        JSONObject().put("task_id", item.taskId).put("ok", false).put("status", "stopped")
-                    } finally {
-                        updateRaceInFlight(false)
+                    val rawResult = execution.execute(channelPackage, item.taskInstanceId, params) {
+                        try {
+                            policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
+                        } catch (error: Exception) {
+                            // Only an interrupted engine call can be normalized for maintenance.
+                            if (EmergencyStopBus.isStopping() || !guard.interruptTask()) throw error
+                            diagnostic(error.javaClass.simpleName)
+                            JSONObject().put("task_id", item.taskId).put("ok", false).put("status", "stopped")
+                        } finally {
+                            updateRaceInFlight(false)
+                        }
+                    }
+                    val violation = QueueResultProof.violation(item.taskId, params, rawResult)
+                    if (violation != null) {
+                        EmergencyStopBus.triggerStop(violation)
+                        lastStopReason = violation
+                        rotationEmergency = true
+                        rotationStopReason = violation
+                        runCatching { rotation?.callAttr("emergency_stop", violation) }
+                        finalDetail = violation
+                        broadcastLog("[安全停机] $violation")
+                        break
                     }
                     if (!EmergencyStopBus.isStopping() && guard.taskNotice(rawResult)) {
                         val resumed = maintenanceBoundary()
@@ -2146,6 +2196,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         }
                         break
                     }
+                    if (recovering && proof) execution.verifiedSettlement(channelPackage, item.taskInstanceId, params)
                     offerHold = scheduledStart && defense?.event == GauntletDefensePolicy.PREPARE &&
                         status == "completed" && report?.opt("hold_screen") == true
                     verified = report.takeIf { status == "completed" || status == "skipped" }

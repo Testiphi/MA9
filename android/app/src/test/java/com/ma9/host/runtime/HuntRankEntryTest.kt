@@ -122,7 +122,7 @@ class HuntRankEntryTest {
         row.put("solo_finish", false)
         assertFalse(matches())
         row.put("solo_finish", true).put("blue_delta", -1)
-        assertTrue(matches())
+        assertFalse(matches())
         row.put("blue_delta", 0).put("coins", 0)
         assertTrue(matches())
         row.put("coins", JSONObject.NULL)

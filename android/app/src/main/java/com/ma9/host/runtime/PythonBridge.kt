@@ -365,7 +365,10 @@ class PythonBridge(
             .callAttr("maintenance_probe", sandbox.bundleRoot.absolutePath, KotlinHostCallbacks()).toString()
     }
 
-    internal fun recordHuman(recorder: LightweightRouteRecorder, channel: LightweightRouteRecorder.HumanInput): JSONObject {
+    internal fun recordHuman(
+        recorder: LightweightRouteRecorder, channel: LightweightRouteRecorder.HumanInput,
+        control: RecordingSession, count: () -> Int,
+    ): JSONObject {
         check(observing)
         val callbacks = KotlinHostCallbacks()
         val session = Python.getInstance().getModule("ma9_companion").callAttr("Companion",
@@ -376,7 +379,8 @@ class PythonBridge(
         val finish = HumanFinish()
         var geometry = captureManager.frameGeometry
         try {
-            while (!EmergencyStopBus.isStopping() && clock() < deadline) {
+            while (!EmergencyStopBus.isStopping() && clock() < deadline &&
+                control.phase != RecordingSession.Phase.CANCELLED) {
                 val meta = callbacks.captureFrameMeta()
                 val now = clock()
                 val sample = JSONObject(session.callAttr("observe", callbacks.takeLastRgbaBytes(), meta, now).toString())
@@ -399,17 +403,20 @@ class PythonBridge(
                     val view = HumanRouteGestureSampler.Viewport(width, captureManager.displayHeight,
                         (canvas.activeLeft + field("safe_inset_left")) * width / canvas.width,
                         (canvas.width - canvas.activeRight + field("safe_inset_right")) * width / canvas.width,
-                        canvas = canvas)
-                    check(recorder.startHuman(city, track, view, p, channel))
+                        canvas = canvas, overlay = overlayDisplayBoundsProvider)
+                    if (control.phase == RecordingSession.Phase.CANCELLED) break
+                    check(recorder.startHuman(city, track, view, p, channel)) { "sampling_failed" }
                     start = now
                     raceInFlightChanged(true)
                     onRaceStart(city, track)
                 }
                 check(geometry == captureManager.frameGeometry && recorder.onHudProgress(p, now))
                 if (p in 0..100) hudProgress(p)
-                if (finish.reached(p, sample.getBoolean("alive"), now)) {
+                control.sampled(count())
+                val manual = control.phase == RecordingSession.Phase.FINISHING
+                if (manual || finish.reached(p, sample.getBoolean("alive"), now)) {
                     val (city, track) = recorder.currentTrack()
-                    val ms = finish.lastHud - start
+                    val ms = (if (manual) now else finish.lastHud) - start
                     raceInFlightChanged(false)
                     val steps = recorder.stop()
                     check(!EmergencyStopBus.isStopping())

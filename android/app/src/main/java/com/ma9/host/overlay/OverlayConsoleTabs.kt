@@ -97,7 +97,7 @@ internal class OverlayConsoleTabs(
     // Tab 1 refs
     private lateinit var tasksPane: LinearLayout
     private var picker: VehiclePriorityPickerDialog? = null
-    private var openingPicker = false
+    private var pickerRequest = 0
     private var taskListContainer: LinearLayout? = null
     private var taskListScroll: ScrollView? = null
     private var reorderableTaskList: ReorderableTaskList? = null
@@ -321,6 +321,8 @@ internal class OverlayConsoleTabs(
             actions = actions,
             parentScroll = listScroll,
             onSelectionOrListChanged = { refreshTasksUi() },
+            carLabel = ::carLabel,
+            openCars = ::openCars,
             onSummaryViewBound = { taskId, view ->
                 if (taskId == config.selectedTaskId) selectedSummary = view
             },
@@ -364,34 +366,84 @@ internal class OverlayConsoleTabs(
         return tasksPane
     }
 
+    private var priorityCache: Pair<String, CarPriorityOverrides>? = null
+
+    private fun carLabel(taskId: String): String? {
+        val id = OverlayConfigStore.storageId(taskId)
+        val mode = TaskCarChip.mode(id, config.card(id)?.category) ?: return null
+        val json = config.carPriorityOverridesJson
+        val data = priorityCache?.takeIf { it.first == json }?.second ?:
+            CarPriorityOverrides.decode(JSONObject(json)).also { priorityCache = json to it }
+        val custom = mode == "mp1" && (MpCarListStore(rawContext).hasOverrides() ||
+            MpLeagueSlotStore(rawContext).hasOverrides())
+        val slots = if (id in setOf("daily_credits", "mp_classic", "mp_trial")) "" else config.carSlotSpecFor(id)
+        return TaskCarChip.label(mode, data, slots, custom, config.runtimeId(id) == "season_events")
+    }
+
+    private fun openCars(taskId: String) {
+        val id = OverlayConfigStore.storageId(taskId)
+        val mode = TaskCarChip.mode(id, config.card(id)?.category) ?: return
+        actions.onSetImeFocusable(false)
+        config.selectedTaskId = taskId
+        refreshTasksUi()
+        // Trial uses its own priority/blacklist, never the classic league file.
+        if (mode != "mp1" && mode != "slots") return openPicker(mode)
+        val host = taskDetailContainer ?: return
+        host.safeRemoveAllViews()
+        (host.parent as? ScrollView)?.scrollTo(0, 0)
+        host.addView(makePresetChip("‹ 返回 · " + config.displayTitleFor(taskId)) {
+            actions.onSetImeFocusable(false)
+            refreshTasksUi()
+        })
+        if (mode == "mp1") {
+            host.addView(makePresetChip("按段位设置优先车辆") { openPicker(mode) })
+            host.addView(MpCarListPanel(context, rawContext, actions, ::carsChanged).build(expanded = true))
+        } else if (id == "mp_weekend") {
+            MpCarListPanel.weekend(host, config, actions, ::carsChanged)
+        } else {
+            addCarSlotSpecInput(host, "选车顺位（留空自动）", config.carSlotSpecFor(id),
+                actions::onSetImeFocusable, {
+                    config.setCarSlotSpecFor(id, it)
+                    carsChanged()
+                }, maxSlot = if (id == "season_rampage") 200 else 500)
+        }
+    }
+
+    private fun carsChanged() {
+        reorderableTaskList?.refreshCars()
+        actions.onConfigMutated()
+    }
+
     fun closePicker() {
-        openingPicker = false
+        pickerRequest++
         val active = picker ?: return
         active.releaseInput()
         picker = null
         tasksPane.removeViewAt(1)
         tasksPane.getChildAt(0).visibility = View.VISIBLE
-        renderSelectedTaskDetail()
+        refreshTasksUi()
     }
 
     private fun openPicker(mode: String) {
-        if (openingPicker || picker != null) return
+        if (picker != null) return
         actions.onSetImeFocusable(false)
-        openingPicker = true
+        val request = ++pickerRequest
         val task = config.selectedTaskId
         Thread {
             val catalog = runCatching { VehicleCatalogRepository.load(rawContext) }
             tasksPane.post {
-                if (!openingPicker) return@post
-                openingPicker = false
+                if (request != pickerRequest) return@post
                 if (!tasksPane.isShown || task != config.selectedTaskId) return@post
                 val cars = catalog.getOrNull()
                 if (cars == null) {
                     Toast.makeText(context, "无法读取内置车表，请检查资源包", Toast.LENGTH_SHORT).show()
                     return@post
                 }
-                val panel = VehiclePriorityPickerDialog(context, config, actions, mode, cars, ::closePicker)
-                tasksPane.addView(panel.build(), LinearLayout.LayoutParams(-1, -1))
+                val panel = VehiclePriorityPickerDialog(context, config, actions, mode, cars, ::closePicker,
+                    onSaved = ::carsChanged)
+                val content = if (mode == "mp1" || mode == "mp2_trial")
+                    MpCarListPanel.priorityPanel(context, mode, panel) else panel.build()
+                tasksPane.addView(content, LinearLayout.LayoutParams(-1, -1))
                 tasksPane.getChildAt(0).visibility = View.GONE
                 picker = panel
             }
@@ -416,7 +468,6 @@ internal class OverlayConsoleTabs(
                 } else config.enableTape(id, it == "local")
                 renderSelectedTaskDetail()
             })
-            addView(makePresetChip(if (saved == null) "🔴 录制一局" else "🔴 重录") { record() })
             if (saved != null) {
                 addView(OverlayWidgets.makeNote(context, "  已存录制(${saved.count}步/${saved.seconds}s)  "))
                 addView(makePresetChip("清除") {
@@ -432,6 +483,9 @@ internal class OverlayConsoleTabs(
                 })
             }
         }
+        host.addView(OverlayWidgets.makeButton(context, if (saved == null) "● 开启录制" else "● 重新录制",
+            OverlayTheme.ACCENT_SKY_SOFT, OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY) { record() })
+        host.addView(OverlayWidgets.makeNote(context, "发车前开启 → 手动进局开跑 → 冲线或点悬浮球旁的状态条，确认保存"))
         host.addView(android.widget.HorizontalScrollView(context).apply { addView(row) })
     }
 
@@ -556,20 +610,7 @@ internal class OverlayConsoleTabs(
                 updated()
             }
         }
-        val priorityMode = when (id) {
-            "daily_loot" -> "loot"
-            "daily_credits" -> "credits"
-            "daily_cups" -> "cups"
-            "daily_hunt" -> "hunt"
-            "daily_condition", "season_events" -> "condition"
-            "mp_classic" -> "mp1"
-            "mp_trial" -> "mp2_trial"
-            else -> when (live?.category) {
-                "hunt", "hunt_rank" -> "hunt"
-                "condition", "special" -> "condition"
-                else -> null
-            }
-        }
+        val priorityMode = TaskCarChip.mode(id, live?.category)?.takeUnless { it == "slots" }
         fun advanced(
             custom: Boolean, initiallyOpen: Boolean = false, title: String = "高级设置", body: () -> Unit = {},
         ) {
@@ -661,6 +702,7 @@ internal class OverlayConsoleTabs(
             addCarSlotSpecInput(host, "选车顺位（留空自动）", config.carSlotSpecFor(id),
                 actions::onSetImeFocusable, { spec ->
                     config.setCarSlotSpecFor(id, spec)
+                    reorderableTaskList?.refreshCars()
                     updated()
                 }, maxSlot = if (slot.runtimeTaskId == "season_events") 200 else 500)
         }
@@ -712,7 +754,9 @@ internal class OverlayConsoleTabs(
 
         if (id == "daily_loot" || id in OverlayConfigStore.DAILY_TASK_IDS ||
             id in setOf("season_events", "season_rampage") || live?.category in setOf("hunt", "hunt_rank", "condition", "special")) {
-            CustomEventTapeManager.taskKey(config.runtimeId(id), config.buildParamsFor(id))?.let { tapeControls(host, it) }
+            // Recording is manual, even when the automation card is still in inspection mode.
+            val keyParams = config.buildParamsFor(id).put("mode", "race")
+            CustomEventTapeManager.taskKey(config.runtimeId(id), keyParams)?.let { tapeControls(host, it) }
         }
         when (slot.taskId) {
             "free_rewards" -> {
@@ -809,7 +853,7 @@ internal class OverlayConsoleTabs(
                         "mp_weekend" -> carSlots()
                         "mp_classic" -> {
                             recovery("multiplayer", JSONObject().put("event", "classic").put("mode", "settle").put("rounds", 0))
-                            host.addView(MpCarListPanel(context, rawContext, actions).build())
+                            host.addView(MpCarListPanel(context, rawContext, actions, ::carsChanged).build())
                             host.addView(rewardSelector.create(), OverlayWidgets.vMargin(context, topDp = 8f))
                         }
                         "mp_trial" -> OverlayCycleHelper.appendMultiplayerCycleSection(context, host, config,

@@ -20,6 +20,7 @@ internal class MpCarListPanel(
     private val context: Context,
     rawContext: Context,
     private val actions: OverlayConsoleTabs.TabActions,
+    private val changed: () -> Unit = {},
 ) {
     private val config = com.ma9.host.runtime.OverlayConfigStore(rawContext)
     private val setImeFocusable = actions::onSetImeFocusable
@@ -50,11 +51,12 @@ internal class MpCarListPanel(
     private val status = note("")
     private lateinit var search: EditText
 
-    fun build(): LinearLayout = column().apply {
+    fun build(expanded: Boolean = false): LinearLayout = column().apply {
         addView(OverlayWidgets.makeSectionHeader(context, "我的多人车单"))
-        addView(button("打开车单") { toggle(body) })
+        if (!expanded) addView(button("打开车单") { toggle(body) })
         addView(status)
         addView(body.apply { visibility = View.GONE })
+        if (expanded) toggle(body)
     }
 
     private fun toggle(panel: View) {
@@ -166,6 +168,7 @@ internal class MpCarListPanel(
                     setImeFocusable(false, null)
                     runCatching {
                         val saved = slotStore.saveLeagueSpec(league, etSlots.text.toString())
+                        changed()
                         previewTv.text = saved.summaryZh
                         showStatus(
                             if (saved.slots.isEmpty()) "已清空「$league」顺位，恢复按车名选车"
@@ -261,6 +264,7 @@ internal class MpCarListPanel(
         runCatching {
             store.save(lists, next)
             lists = next
+            changed()
             preview.safeRemoveAllViews()
             renderOrder()
             renderSearch()
@@ -446,7 +450,30 @@ internal class MpCarListPanel(
 
     private fun dp(value: Int): Int = OverlayTheme.dp(context, value.toFloat())
 
-    private companion object {
-        const val MAX_SHARE_SIZE = 128 * 1024
+    companion object {
+        // Trial has no leagues. Keep its ranked preferences and blacklist in the shared picker.
+        fun priorityPanel(context: Context, mode: String, picker: VehiclePriorityPickerDialog): View {
+            val title = when (mode) {
+                "mp1" -> "多人上 · 分段优先车"
+                "mp2_trial" -> "多人中 · 试驾车单"
+                else -> error("Unknown multiplayer picker")
+            }
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(OverlayWidgets.makeFieldLabel(context, title))
+                addView(picker.build(), LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+        }
+
+        fun weekend(host: LinearLayout, config: com.ma9.host.runtime.OverlayConfigStore,
+                    actions: OverlayConsoleTabs.TabActions, changed: () -> Unit) {
+            addCarSlotSpecInput(host, "周末对决 · 选车顺位（留空自动）", config.mpWeekendCarSlotSpec,
+                actions::onSetImeFocusable, {
+                    config.mpWeekendCarSlotSpec = it
+                    changed()
+                })
+        }
+
+        private const val MAX_SHARE_SIZE = 128 * 1024
     }
 }
