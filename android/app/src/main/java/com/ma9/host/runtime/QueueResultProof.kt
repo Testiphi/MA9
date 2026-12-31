@@ -36,14 +36,11 @@ internal object QueueResultProof {
             if (task != "daily_events" || mode != "race" || params.opt("rounds") != 1 ||
                 params.has("custom_rounds") || params.has("ticket_refill") || report.has("ticket_refill")) return false
             val rows = objectRows(report, "ticket_reconciliations") ?: return false
-            if (status == "skipped") return starts == 0 && settled == 0 && rows.isEmpty()
+            if (status == "skipped") return starts == 0 && settled == 0 && rows.isEmpty() &&
+                noPendingSpend(report) && (!report.has("cost_unconfirmed") || report.opt("cost_unconfirmed") == false)
             val row = rows.singleOrNull() ?: return false
             val cost = row.opt("ticket_cost") as? Int ?: return false
-            val verified = when (cost) {
-                1 -> row.opt("zero_ticket_verified") != true && report.opt("zero_ticket_verified") != true
-                0 -> verifiedFreeCredits(report, row)
-                else -> false
-            }
+            val verified = cost in 0..1 && verifiedCredits(report, row, cost)
             return starts == 1 && settled == 1 && verified && row.opt("solo_finish") == true &&
                 (row.opt("coins_known") == false || (row.opt("coins") as? Int ?: 0) > 0)
         }
@@ -78,29 +75,34 @@ internal object QueueResultProof {
                 "race_in_flight").none { data.has(it) && data.opt(it) != false } &&
             listOf("paid_used", "blue_spent", "blue_tokens_spent").none { data.has(it) && data.opt(it) != 0 }
 
-    private fun consistentFreeMeter(data: JSONObject): Boolean {
-        if (data.has("tickets_spent_net") && data.opt("tickets_spent_net") !in setOf(-1, 0)) return false
-        if (data.isNull("tickets_before") && data.isNull("tickets_after")) return true
+    private fun consistentMeter(data: JSONObject, cost: Int): Boolean {
+        val net = data.opt("tickets_spent_net")
+        if (data.has("tickets_spent_net") && (net !is Int || net !in (cost - 1)..cost)) return false
+        if (!data.has("tickets_before") && !data.has("tickets_after")) return true
         val before = data.opt("tickets_before") as? Int ?: return false
         val after = data.opt("tickets_after") as? Int ?: return false
-        return before in 0..10 && after in before..minOf(10, before + 1) &&
-            (!data.has("tickets_spent_net") || data.opt("tickets_spent_net") == before - after)
+        return before in cost..10 && after in 0..10 && before - after in (cost - 1)..cost &&
+            (net == null || net == before - after)
     }
 
-    private fun verifiedFreeCredits(report: JSONObject, row: JSONObject): Boolean {
-        // The meter alone cannot distinguish a free start from a ticket regenerated during the race.
+    private fun verifiedCredits(report: JSONObject, row: JSONObject, cost: Int): Boolean {
+        // Net debit alone cannot distinguish a free start from an in-race ticket regeneration.
         val proof = "zero_ticket_verified"
-        if (row.opt(proof) != true && report.opt(proof) != true) return false
-        val phases = listOf("booked", "settled", "SETTLED")
+        if (cost == 0 && row.opt(proof) != true && report.opt(proof) != true) return false
+        val phases = setOf("booked", "settled", "SETTLED")
         if (report.opt("rounds_settled") != 1 && row.opt("ledger_phase") !in phases &&
             report.opt("ledger_phase") !in phases) return false
+        if (listOf("ledger_phase", "tickets_before", "tickets_after", "tickets_spent_net").any {
+                row.has(it) && report.has(it) && row.opt(it) != report.opt(it)
+            }) return false
         return listOf(report, row).all { data ->
-            noPendingSpend(data) && (!data.has(proof) || data.opt(proof) == true) &&
+            noPendingSpend(data) && (!data.has(proof) || data.opt(proof) == (cost == 0)) &&
                 (!data.has("ledger_phase") || data.opt("ledger_phase") in phases) &&
                 (!data.has("ok") || data.opt("ok") == true) &&
-                listOf("ticket_cost", "tickets_used", "blue_delta").none { data.has(it) && data.opt(it) != 0 } &&
+                (!data.has("blue_delta") || data.opt("blue_delta") == 0) &&
+                listOf("ticket_cost", "tickets_used").none { data.has(it) && data.opt(it) != cost } &&
                 (!data.has("cost_unconfirmed") || data.opt("cost_unconfirmed") == false) &&
-                consistentFreeMeter(data)
+                consistentMeter(data, cost)
         }
     }
 

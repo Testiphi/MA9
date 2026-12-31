@@ -87,6 +87,22 @@ class V0312TicketContractTest {
         assertFalse(QueueResultProof.matches(task, params("hunt"), report("hunt", free()), "completed"))
     }
 
+    @Test fun oneTicketRejectsContradictoryOrPendingEvidenceAtEitherLevel() {
+        fun paid() = row(1).put("ledger_phase", "booked").put("tickets_before", 6)
+            .put("tickets_after", 5).put("tickets_spent_net", 1).put("blue_delta", 0)
+        assertTrue(matches(report(receipt = paid())))
+        assertTrue(matches(report(receipt = paid().put("tickets_after", 6).put("tickets_spent_net", 0))))
+        for ((key, bad) in listOf("cost_unconfirmed" to true, "blue_delta" to -1, "pending_debit" to true,
+            "pending_charge" to true, "refill_pending" to true, "paid_used" to 1, "spending_conflict" to true,
+            "ledger_phase" to "pressed", "ledger_phase" to JSONObject.NULL, "tickets_spent_net" to -1,
+            "tickets_used" to 0, "tickets_after" to 4, "ok" to false, "blue_delta" to "0",
+            "zero_ticket_verified" to true, "race_in_flight" to true, "ticket_refill" to JSONObject())) {
+            assertFalse(key, matches(report(receipt = paid()).put(key, bad)))
+            assertFalse(key, matches(report(receipt = paid().put(key, bad))))
+        }
+        assertFalse(matches(report(receipt = paid()).put("ledger_phase", "settled")))
+    }
+
     private fun failure(report: JSONObject) = JSONObject().put("task_id", task)
         .put("ok", false).put("status", "safety_stopped").put("report", report)
 

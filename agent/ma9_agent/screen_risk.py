@@ -8,6 +8,9 @@ from .screen_evidence import Evidence, center, compact, confidence, merged, only
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
 PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
+RECEIPT_OFFER = re.compile(
+    r"订购|购买|充值|直购|订阅|支付|付款|特惠礼包[:：]?\d|(?:CNY|RMB|USD|HKD|[¥$])[:：]?\d|\d(?:CNY|RMB|USD|HKD|[¥$]|元(?!旦|宵))"
+)
 BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
     r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
@@ -26,11 +29,9 @@ _SHADE_CONTROLS = ("WLAN", "蓝牙", "飞行模式", "自动旋转|方向锁定"
                    "移动数据", "手电筒", "免打扰", "个人热点", "护眼模式")
 _CHANNEL = re.compile("渠道|第三方|SDK|灵犀互娱|九游|华为|小米|OPPO|VIVO|应用宝|微信|QQ|游戏中心|[账帐][号户]")
 
-
 def _viewport():
     from . import viewport  # Pure-data semantic validation only needs the regexes.
     return viewport
-
 
 def _overlay_text(source):
     """Join OCR wraps, including unlocated text. Never filter the purchase evidence."""
@@ -39,7 +40,6 @@ def _overlay_text(source):
         rows = (source,) if isinstance(source, Mapping) else source or ()
         source = "".join(compact(r.get("text") if isinstance(r, Mapping) else getattr(r, "text", r)) for r in rows)
     return compact(source).upper().replace("M9", "")
-
 
 def detect_system_shade_overlay(texts_or_evidence) -> bool:
     text = _overlay_text(texts_or_evidence)
@@ -646,7 +646,7 @@ def receipt_control_veto(rows, frame, *, decline_ad=False):
     """Negative evidence for ordinary result controls. Callers also veto visual purchases."""
     rows = list(rows)
     aligned = spend_text(rows, frame=frame)
-    if _has_choice(rows) or store_grid(rows, frame=frame):
+    if RECEIPT_OFFER.search(merged(rows)) or _has_choice(rows) or store_grid(rows, frame=frame):
         return True
     for text in (merged(rows), aligned):
         if (_DIALOG.search(text) or "交易" in text or CRITICAL.search(text)

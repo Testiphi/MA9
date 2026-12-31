@@ -72,9 +72,20 @@ def test_wide_hub_real_ticket_art_and_conflict(price):
     assert hub and hub.facts["tickets"] == 3
     assert credits.displaced_meter(replace(obs, rows=obs.rows+(word("5/10", tx+105, ty+14),)), IMAGES) is None
     assert hub and hub.facts["ticket_cost"] == price and hub.facts["goals"] == goals()
+    from ma9_agent.engine.purse import ticket_admission
+    assert hub.facts["zero_ticket_verified"] is (price == 0)
+    assert ticket_admission(hub.facts) is None
+    if price == 0:
+        missing = dict(hub.facts, zero_ticket_verified=False)
+        assert ticket_admission(missing) == "zero_ticket_unconfirmed"
+        assert ticket_admission(dict(missing, free_play_verified=True)) == "zero_ticket_unconfirmed"
+        assert ticket_admission(missing, hub.facts) == "zero_ticket_unconfirmed"
     assert credits.credit_cost(replace(obs, rows=obs.rows+(word("2", x+15, y+9),)), IMAGES, price or None) is None
     wide[y:y+h, x:x+w] = 27
     assert credits.credit_cost(obs, IMAGES, None) is None
+    unidentified = credits.daily_credits_hub(replace(obs, seq=3), root=ROOT)
+    assert "选车" not in unidentified.controls
+    assert not unidentified.facts["zero_ticket_verified"] and ticket_admission(unidentified.facts)
 
 
 def rig_for(screen, tap):
@@ -318,9 +329,10 @@ def test_wide_entry_survives_gateway_recheck():
 def test_ticket_prompt_resolves_only_current_unaccepted_launch():
     from ma9_agent.engine.ledger import PRESSED, REJECTED, ENTERED
 
-    entry = NS(id=5, phase=PRESSED)
-    run = NS(race=entry, start=5, permit=object(), saw=Mock())
-    prompt = NS(facts={"reason": "event_tickets_empty"})
+    entry = NS(id=5, phase=PRESSED, facts={"price": 1})
+    run = NS(race=entry, start=5, idle_until=0., permit=NS(entry=entry, used=True, price=1), saw=Mock())
+    prompt = Sighting(replace(wide_gallery(), at=1.), "purchase", PageRead(
+        facts=dict(reason="event_tickets_empty", ticket_panel_verified=True, tickets=0), controls={"X": object()}))
     close = flow._event_purchase(run, prompt)
     assert close.control == "X" and close.then == "tickets_empty"
     run.saw.assert_called_once_with(REJECTED, code="insufficient_tickets")

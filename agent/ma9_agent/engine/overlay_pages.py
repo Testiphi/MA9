@@ -15,7 +15,7 @@ from ..popup_marks import activity_notice
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
 from ..screen_evidence import center, compact, merged, only
-from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, RECEIPT_OFFER, SPEND, spend_text, store_grid
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
@@ -458,7 +458,7 @@ def _notice_safe(obs: Observation, *, centered=False) -> bool:
                 or store_grid(obs.rows, frame=obs.frame))
 
 def gift_safe(obs):
-    return (_notice_safe(obs) and not PRICE_OR_CONFIRMATION.search(obs.text.upper())
+    return (not RECEIPT_OFFER.search(obs.text) and _notice_safe(obs) and not PRICE_OR_CONFIRMATION.search(obs.text.upper())
             and not re.search("费用|付费|补充|订阅|刷新|开通|交易|燃油|金币|钻石|元(?!旦|宵)|円", obs.text)
             and not obs.once(positive_spend_modal) and assess_risk(obs.rows, obs.frame).level == Risk.CLEAR)
 

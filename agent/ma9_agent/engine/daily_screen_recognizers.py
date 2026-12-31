@@ -563,13 +563,16 @@ def ticket_prompt_reader(spec, images):
 
     def read(obs):
         base = spec.read(obs)
-        if (not base or base.identity != ("ticket_prompt_unconfirmed",) or not images
+        if (not base or base.identity not in (("ticket_prompt_unconfirmed",), ("event_tickets_empty",)) or not images
                 or not obs.complete or obs.ocr_reused or obs.reused_from is not None):
             return base
         panel = read_ticket_panel(obs.frame, obs.rows, images=images)
         if not panel or not panel.close_point:
             return base
-        return PageRead(("event_tickets_empty", panel.close_point), dict(reason="event_tickets_empty"),
+        # A refill panel is also reachable manually. Bind its fresh meter to the
+        # stable modal identity so a full/unknown meter cannot vote for a refusal.
+        return PageRead(("ticket_panel", panel.close_point, panel.tickets),
+                        dict(reason="event_tickets_empty", ticket_panel_verified=True, tickets=panel.tickets),
                         {"X": _icon("X", panel.close_point)})
 
     return replace(spec, read=read)

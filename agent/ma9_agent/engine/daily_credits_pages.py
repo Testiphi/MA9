@@ -310,11 +310,11 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
     empty = credit.no_best_time(obs.frame, obs.rows)
     play = _play_button(obs)
     controls = {**_back(obs), **_home(obs, root)}
-    if play and not button_risk(obs, play.point, label=play.label, size=play.size):
+    if cost is not None and play and not button_risk(obs, play.point, label=play.label, size=play.size):
         controls["选车"] = play
     wallet = credit_wallet(obs, read_line)
     facts = dict(wallet, title=title, event_kind="credits", goals=goals, best_time=best, empty_record=empty,
-                 tickets=left, ticket_cost=cost, zero_ticket_verified=cost == 0)
+                 tickets=left, ticket_cost=cost, zero_ticket_verified=type(cost) is int and cost == 0)
     return PageRead((title, goals, best, empty, cost, left, balance_of(facts)), facts, controls,
                     prefer_full_ocr=not (best or empty) or cost is None or left is None)
 
@@ -336,7 +336,8 @@ def at_credits_hub(run, now):
     if f.get("best_time") or any(g.done for g in goals):
         return Finish("goal", dict(reason="already_attempted"))
     cost, left = f.get("ticket_cost"), f.get("tickets")
-    if type(cost) is not int or cost not in (0, 1) or f.get("empty_record") is not True:
+    if (type(cost) is not int or cost not in (0, 1) or f.get("empty_record") is not True
+            or f.get("cost_unconfirmed") or f.get("zero_ticket_verified", False) is not (cost == 0)):
         return Wait("credits_record_or_cost_unconfirmed")
     if type(left) is not int or not 0 <= left <= 10:
         return Wait("credits_meter_unconfirmed")
@@ -348,6 +349,7 @@ def at_credits_hub(run, now):
     def selected(_facts, sent):
         if sent:
             memo.hub_seen, memo.event_identity, memo.ticket_cost, memo.tickets_before = True, title, cost, left
+            memo.zero_ticket_verified = f.get("zero_ticket_verified") is True
             memo.before_goals, memo.before = goals, before
 
     return Press("选车", Effect.OPEN, on_dispatch=selected)
@@ -365,7 +367,8 @@ def credits_start(run, now):
     if price is None or facts.get("cost_unconfirmed"):
         return Wait("credits_cost_unconfirmed")
     if (type(price) is not int or price not in (0, 1) or price != memo.ticket_cost
-            or (facts.get("zero_ticket_verified") is True) != (price == 0)):
+            or getattr(memo, "zero_ticket_verified", False) is not (price == 0)
+            or facts.get("zero_ticket_verified", False) is not (price == 0)):
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if price == 0 and left is None:
         # The shared free-detail reader does not parse the meter. Retain the last hub reading for reconciliation.
@@ -388,7 +391,7 @@ def credits_start(run, now):
         return Finish("preview", dict(facts, selection=memo.selection.facts))
     return Press(button, Effect.START_RACE, then="drive", facts=dict(
         before=memo.before, car=car, score=car.score, price=price, tickets=left, day=run.day,
-        event_identity=memo.event_identity, zero_ticket_verified=price == 0,
+        event_identity=memo.event_identity, zero_ticket_verified=memo.zero_ticket_verified,
         vehicle_title=memo.selection.facts.get("vehicle_title")))
 
 

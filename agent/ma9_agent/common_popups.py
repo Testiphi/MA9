@@ -29,7 +29,6 @@ from .selection_runtime import frame_of, ocr_roi
 from .track_recognizer import mp_navigation_blocked
 from .viewport import full_frame_roi, layout_of_frame, ocr_bounds_for_frame, try_to_height_720p
 
-
 def club_later(frame, words, popup):
     """The club milestone first appears with a flare and no controls. Never tap a fallback."""
     from .currency_guard import is_forbidden_purchase_visual
@@ -61,7 +60,6 @@ def club_later(frame, words, popup):
     b, g, r = canvas[gy:gy + gh, gx:gx + gw].transpose(2, 0, 1)
     if (white.min(axis=2) >= 225).mean() >= .80 and ((b < 145) & (g > 205) & (r > 120)).mean() >= .78:
         return later.point
-
 
 def navigation_wait(frame, words, popup):
     """Wait-only evidence. Never mark a suspicious frame clean or supply a target."""
@@ -976,7 +974,9 @@ def _receipt_identity(image, rows, det):
     from .gauntlet_guard import Halt
     from .mp_event_rewards import rating_offer, reward_layout, settlement_button
     from .screen_evidence import merged
-    from .screen_risk import receipt_control_veto, reward_prompt_veto, risk_words, spend_text
+    from .screen_risk import RECEIPT_OFFER, receipt_control_veto, reward_prompt_veto, risk_words, spend_text
+    if RECEIPT_OFFER.search(merged(rows)):
+        return None
     reason = det.reason
     if det.metadata.get("hall_reward"):
         return det.metadata["hall_reward"]

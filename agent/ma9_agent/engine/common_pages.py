@@ -15,7 +15,7 @@ from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, home_icon_point, navigation_template, only
-from ..screen_risk import PRICE_OR_CONFIRMATION, receipt_control_veto
+from ..screen_risk import PRICE_OR_CONFIRMATION, RECEIPT_OFFER, receipt_control_veto
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
 from ..viewport import layout_of_frame
@@ -129,7 +129,6 @@ def _storage(root: Path) -> StoragePaths:
     p = Path(root)
     return StoragePaths.android(p, p) if (p / "resource/image").is_dir() else StoragePaths.desktop(p)
 
-
 _HOME_TAB_SPECS: tuple[tuple[str, str, set[str], tuple[int, int, int, int], tuple[int, int, int, int]], ...] = (
     ("通行证", "home.pass", {"通行证", "传奇通行证"}, (20, 605, 225, 720), (55, 630, 120, 55)),
     ("赛季", "home.season", {"赛季", "赛季赛事"}, (220, 605, 430, 720), (265, 630, 120, 55)),
@@ -214,7 +213,6 @@ def home(obs: Observation, root: Path | None = None, *, read_line=None):
     controls.update(garage_controls(obs))
     ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
     return PageRead(ident, dict(page_wallet(obs, obs.once(_wallet), read_line), active_tab=active), controls)
-
 
 def blueprint_panel(obs: Observation):
     """Only a verified exit belongs to the source list. Keep every offer as risk evidence."""
@@ -419,6 +417,8 @@ def _token_titles(obs: Observation) -> tuple:
 
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
     from .menu_evidence import GIFT_TITLE, gift_letter
+    if RECEIPT_OFFER.search(obs.text):
+        return None
     if GIFT_TITLE.search(obs.text) and not _RECEIPT.search(obs.text):
         return obs.once(gift_letter) if obs.once(_tabs) < 3 and not obs.once(_result).confirmed else None
     short = "蓝币" in obs.text and re.search("获得奖励|已获得|收下|确定", obs.text)

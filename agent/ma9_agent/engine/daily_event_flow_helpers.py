@@ -165,6 +165,21 @@ def _seek_gallery(run: Run) -> Any:
         return Finish("closed", dict(reason="daily_event_unavailable"))
     return Go("approach")
 
+def confirmed_ticket_refusal(run, now, entry):
+    """Only a new, physically verified modal with insufficient stock can release this start."""
+    from .ledger import ARMED, PRESSED
+    permit = run.permit
+    if (entry.phase not in (ARMED, PRESSED) or entry.id != run.start
+            or getattr(permit, "entry", None) is not entry or not permit.used
+            or now.facts.get("ticket_panel_verified") is not True or now.page != "purchase"
+            or not fresh_read(now) or now.obs.at <= run.idle_until or "X" not in now.read.controls):
+        return False
+    cost, left = entry.facts.get("price"), now.facts.get("tickets")
+    return (type(cost) is int and cost in (1, 2) and type(permit.price) is int and permit.price == cost
+            and not entry.facts.get("cost_unconfirmed") and not entry.facts.get("zero_ticket_verified")
+            and type(left) is int and 0 <= left < cost)
+
+
 def ticket_shortage(run, now, field="ticket_cost"):
     memo, cost, left = run.memo, now.facts.get(field), now.facts.get("tickets")
     if (getattr(memo.port, "ticket_refiller", None) is not None

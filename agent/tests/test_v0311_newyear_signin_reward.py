@@ -25,7 +25,7 @@ from tools.replay_android_ocr import AndroidReplayOcr
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = next((p / "debug/codex_pipeline/runs/v0311_wave1/newyear_signin_reward.jpg"
               for p in (ROOT, *ROOT.parents) if (p / "debug/codex_pipeline").is_dir()), None)
-ROUNDS = {"daily.loot": loot_flow.LootRound, "daily.condition": daily.ConditionRound,
+ROUNDS = {"daily.credits": daily.CreditsRound, "daily.loot": loot_flow.LootRound, "daily.condition": daily.ConditionRound,
           "daily.hunt": daily.HuntRound, "daily.hunt_native": daily.HuntRound, "daily.cups": daily.CupsRound}
 
 

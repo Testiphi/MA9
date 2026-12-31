@@ -209,3 +209,32 @@ def test_chart_waits_never_vote_with_cached_evidence(reason, skips):
     assert outcome.result == "budget" and not taps
     assert recognize.call_count == 10 - skips and gateway.observer.ocr_skips == skips
     assert all(call.args[1].complete for call in handler.call_args_list)
+
+
+@pytest.fixture(scope="module")
+def reward_frame(ocr):
+    frame = image("newyear_signin_reward.jpg")
+    return Observation(1, 0., frame, tuple(ocr(frame)))
+
+
+@pytest.mark.parametrize("cue", ["CNY 6.00 立即订购", "cny 6.00", "6 RMB", "USD 1.49", "HKD 12",
+                                 "￥6", "¥ 6", "$9", "6.00 元", "立即订购", "立即购买", "确认购买",
+                                 "充值", "直购", "订阅", "特惠礼包 6.00", "ＵＳＤ|９．９９"])
+def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cue):
+    from ma9_agent.engine.common_pages import receipt
+    from ma9_agent.engine.menu_evidence import gift_letter
+    from ma9_agent.engine.overlay_pages import gift_safe
+    from ma9_agent.engine.evidence import assess_risk
+    for clean in (gift, reward_frame):
+        extra = tuple(dict(text=text, box=[9, 48+i*30, 155, 26], confidence=.09)
+                      for i, text in enumerate(cue.split("|")))
+        bad = replace(clean, rows=clean.rows+extra)
+        assert assess_risk(bad.rows, bad.frame, explained=extra).level >= Risk.OFFER
+        assert not gift_safe(bad) and not gift_letter(bad) and not receipt(bad)
+        assert not legacy(clean, bad)[1]
+        if cue == "CNY 6.00 立即订购":
+            assert not legacy(bad)[1]
+            gateway, _, taps = gate(bad.frame, lambda _: bad.rows)
+            seen = gateway.look(force_ocr=True, force_full=True)
+            assert "继续" not in seen.read.controls and seen.risk.level >= Risk.OFFER
+            assert gateway.press("继续", Effect.CONTINUE).verdict != Verdict.SENT and not taps

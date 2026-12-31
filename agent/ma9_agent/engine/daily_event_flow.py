@@ -25,7 +25,7 @@ from .daily_event_refill import check_detail, perform_refill, prepare_if_allowed
 from .evidence import Risk
 from .gallery_navigation import gallery_approach, gallery_search, hub_home, hunt_key
 from .gateway import Effect
-from .ledger import ARMED, PRESSED, REJECTED
+from .ledger import REJECTED
 from .loot_cycle_bridge import RoundBoundary, condition_pool_result
 from .loot_flow import confirm_detail_exit, reward_notice_controls, solo_transitions
 from .hunt_session import hunt_hub, reward_page, scan_hunt
@@ -37,7 +37,7 @@ from .solo_finish import record_ticket_return, track_triple
 from .daily_event_flow_helpers import (
     _EVENT_HUBS as OTHER_HUBS, _CLAIM_TARGETS, at_ended_reward_hub, DailyEventPort, ConditionEventPort, HuntEventPort,
     CupsEventPort, _DailyRoundBase, ConditionRound, HuntRound, CupsRound, _at_gallery, _seek_gallery,
-    _at_ticketed_detail, ticket_shortage, picker_shortage, direct_bound_car, _open_garage,
+    _at_ticketed_detail, confirmed_ticket_refusal, ticket_shortage, picker_shortage, direct_bound_car, _open_garage,
 )
 
 _EVENT_HUBS = (*OTHER_HUBS, CREDIT_HUB)
@@ -390,7 +390,6 @@ def _award(run, now):
 def _award_transition(run, now):
     reward_page(run, now)
     return Go("settle")
-
 _EVENT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE),
                       triple_offer=lambda run, now: track_triple(run, now, RESULTS["triple_offer"](run, now)))
 _EVENT_ALL_MENUS = (*MENUS, "daily_gallery", *_EVENT_HUBS, "daily_event_garage", "loot_garage", "menu")
@@ -399,7 +398,7 @@ def _event_purchase(run, now):
     if now.facts.get("reason") != "event_tickets_empty":
         return dismiss_purchase(run, now)
     if (entry := run.race) is not None:
-        if entry.phase not in (ARMED, PRESSED) or not run.permit or entry.id != run.start:
+        if not confirmed_ticket_refusal(run, now, entry):
             return Press("X", Effect.DISMISS)
         run.saw(REJECTED, code="insufficient_tickets")
     return Press("X", Effect.DISMISS, then="tickets_empty")
@@ -510,6 +509,7 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
                  visits=44 if condition else 24 if cups else 28)
 
 class CreditsRound(_DailyRoundBase):
+    zero_ticket_verified = False
     before_goals = ()
     before = None
 

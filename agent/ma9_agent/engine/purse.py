@@ -36,7 +36,8 @@ def ticket_admission(facts: Mapping, expected: Mapping | None = None) -> str | N
         return reason
     cost, left = facts.get("price", facts.get("ticket_cost")), facts.get("tickets")
     zero = facts.get("zero_ticket_verified") is True
-    free = facts.get("free_play_verified") is True
+    # An unpriced multiplayer Play button is never evidence of a free credits race.
+    free = facts.get("free_play_verified") is True and facts.get("event_kind") != "credits"
     if facts.get("cost_unconfirmed"):
         return "ticket_cost_unconfirmed"
     if expected is not None:

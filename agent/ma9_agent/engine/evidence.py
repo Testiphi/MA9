@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple
 import re
 
 from ..screen_evidence import Evidence, compact, confidence, merged
-from ..screen_risk import (PRICE_OR_CONFIRMATION, SPEND, detect_system_shade_overlay,
+from ..screen_risk import (PRICE_OR_CONFIRMATION, RECEIPT_OFFER, SPEND, detect_system_shade_overlay,
                            price_near, spend_text, store_grid)
 
 
@@ -72,12 +72,22 @@ def purchase_visual(frame) -> bool:
     return is_forbidden_purchase_visual(frame)
 
 
+def _receipt_offer(full):
+    if re.search("继续|恭喜|获得了这些奖励|礼物|赠礼|专属好礼|来信|活动说明|活动引导", full):
+        return RECEIPT_OFFER.search(full)
+
+
 def assess_risk(rows, frame=None, *, explained=(), visual=None) -> RiskReport:
     """Grade negative evidence. ``explained`` are rows of this very frame whose meaning a page proved."""
     rows = tuple(rows)
+    # A receipt may explain passive reward labels, never a price elsewhere on the capture.
+    offer = _receipt_offer(merged(rows))
     shade = detect_system_shade_overlay(rows)
     rows = [r for r in rows if isinstance(r, Mapping) and not any(r is e for e in explained)]
     level, words = (Risk.DIALOG, ["system_shade_overlay"]) if shade else (Risk.CLEAR, [])
+    if offer:
+        level = max(level, Risk.OFFER)
+        words.append(offer.group())
     cues = spend_text(rows, frame=frame)
     for hit in SPEND.finditer(cues):
         word = hit.group()
@@ -299,6 +309,11 @@ class PageCatalog:
             self._settlement.reset()
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
             return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
+        # Do not let an unknown/conflicting page erase a full-frame receipt veto.
+        if _receipt_offer(obs.text):
+            self._settlement.reset()
+            risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
+            return Sighting(obs, risk=risk, raw=risk, note="receipt_spend_veto")
         seen = self._classify(obs)
         if (seen.spec and seen.spec.vote_earnings and not seen.spec.rotating
                 and "coins_earned" in seen.facts and obs.seq > 0 and obs.ocr_done is not None):
