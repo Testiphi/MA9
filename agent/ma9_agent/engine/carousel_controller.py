@@ -28,8 +28,7 @@ class Motion:
 
 
 def _span(layout: ViewportLayout):
-    return (max(layout.active_left, layout.safe_inset_left),
-            min(layout.active_right, layout.canvas_width-layout.safe_inset_right))
+    return layout.safe_content_bounds()
 
 
 def column_pitch(layout, centers):

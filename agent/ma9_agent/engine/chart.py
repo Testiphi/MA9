@@ -11,7 +11,7 @@ from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
 from .observer import DimScreenPause, _failure_category, poll_frame
-from .purse import Purse, verified_cost
+from .purse import TICKET_RECHECK, Purse, delegated_evidence, match_fuel_evidence, request_issue, review_tickets
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, midnight_wait_seconds, storage_failed
 from .solo_finish import SoloFinish
 
@@ -28,6 +28,7 @@ class Run:
         self._engine, self._ledger = engine, engine.ledger
         self.job, self.memo, self.clock, self.log = job, memo, engine.clock, engine.journal
         self.permit: Permit | None = None
+        self.opened_cost: int | None = None
         self.car: Car | None = None               # The one that the start was asked for.
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
         self.input_unconfirmed = False
@@ -78,18 +79,18 @@ class Run:
     def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None, pages: frozenset[str] = frozenset(),
                car: Car | None = None, shown: Any = None, **facts) -> Dispatch:
         """Authorize a delegated activity's Start tap through Gateway and StartLedger."""
-        if car is not None or shown is not None:
-            seen = self._engine.gateway.observer.identify(shown) if shown is not None else None
-            read = Car.of(seen.facts) if seen else car
-            if seen and seen.page not in pages or car and read.doubt(car) == "another_car":
-                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_confirmed")
-            car = read.or_else(car) if car else read
-            if car.figures is None and not verified_cost(facts):
-                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_identified")
-        result = self._engine._start(self, dict(facts, car=car), self._engine._delegated,
-                                     lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
+        engine, gate = self._engine, self._engine.gateway
+        facts["car"] = car
+        if shown is not None and (issue := delegated_evidence(gate.observer.identify(shown), pages, facts)):
+            result = Dispatch(Verdict.HOLD, issue)
+        else:
+            result = engine._start(self, facts, engine._delegated, lambda p: gate.start_at(at, pages, p, send))
         if not result.dispatched:
-            spending = result.verdict is Verdict.VETO and result.reason in self._engine.gateway.SPENDING
+            if result.reason in TICKET_RECHECK:
+                gate.look(force_ocr=True, force_full=True)
+            if result.reason == "tickets_exhausted":
+                raise StartWithheld(result.reason)
+            spending = result.verdict is Verdict.VETO and result.reason in gate.SPENDING
             raise FaultError(Fault.SPENDING if spending else Fault.TRANSIENT, f"start_not_proven:{result.reason}")
         return result
 
@@ -219,6 +220,9 @@ class Engine:
 
     def _withheld(self, reason: str) -> Outcome:
         """The run is ending, or whatever is started next has to be looked up again first."""
+        if reason.removeprefix("not_sent:") == "tickets_exhausted" and not self.ledger.in_flight:
+            return self._end(Outcome("finished", "empty", self._name, facts=frozen(
+                dict(reason="insufficient_tickets", cause="tickets_exhausted"))))
         return self._end(Outcome("finished", "withheld", self._name, facts=frozen(dict(reason=reason))))
 
     def _start(self, run: Run, facts: Mapping[str, Any], effects: frozenset[Effect],
@@ -231,16 +235,13 @@ class Engine:
         self.gateway.observer.check()
         if self.clock.monotonic() >= self._deadline:
             raise FaultError(Fault.STUCK, "run_deadline")   # Of this run. The campaign goes on, so it must count.
+        if issue := request_issue(facts, run.opened_cost, run.permit):
+            return Dispatch(Verdict.HOLD, issue)
         if self.intent is not None and (violation := self.intent.validate_facts(facts)):
             fault = Fault.SPENDING if violation in ("unexpected_ticket_cost", "unexpected_debit_amount") else Fault.TRANSIENT
             raise FaultError(fault, violation)
-        before = facts.get("before")
-        if not verified_cost(facts) and (not before or None in before):
-            raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
+        before, price = facts.get("before"), facts.get("price")
         run.purse.check(before)
-        price = facts.get("price")
-        if price and not verified_cost(facts):
-            raise FaultError(Fault.TRANSIENT, "tickets_missing")
         run.car = facts.get("car")
         if run.permit is None:
             run.permit = self.gateway.ledger.reserve(run.job, session=run.purse.session, **facts)
@@ -260,6 +261,9 @@ class Engine:
             return "run_deadline"
         if run.permit.entry.facts.get("session") != run.purse.session:
             return "another_session"
+        now = self.gateway.tracker.last
+        if run.permit.used and now and review_tickets(now, run.permit.facts) == "tickets_exhausted":
+            return "tickets_exhausted"
         return "another_day" if run.day != game_day(self.clock.wall()) else None
 
     @staticmethod
@@ -270,23 +274,10 @@ class Engine:
             return "another_session"
         if facts.get("touchdrive") is not True:
             return "touchdrive_not_on"
-        free = run.permit.facts.get("zero_ticket_verified") is True
-        if (type(car.fuel) is not int or car.fuel <= 0 or
-                (not free and car.tank is not None and (type(car.tank) is not int or car.fuel > car.tank))):
-            return "fuel_not_confirmed"
-        if not free and (doubt := car.doubt(run.car or car)):
+        if doubt := review_tickets(seen, run.permit.facts):
             return doubt
-        price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
-        if (type(price) is not int or price not in (0, 1, 2) or (facts.get("price") or 0) != price
-                or (facts.get("price") is not None and type(facts["price"]) is not int)):
-            return "another_price"
-        if free and (price or facts.get("zero_ticket_verified") is not True):
-            return "zero_ticket_unconfirmed"
-        if price and run.permit.facts.get("ticket_button_verified") is True:
-            if type(facts.get("price")) is not int:
-                return "ticket_button_unconfirmed"
-        elif price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
-            return "tickets_not_confirmed"
+        if doubt := match_fuel_evidence(car, run.car, facts, run.permit.facts):
+            return doubt
         if facts.get("playable") is not True:
             return PULSE if facts.get("pulse") is True else "start_not_usable"
         run.car = run.car or car
@@ -393,6 +384,8 @@ class Engine:
         if decision.effect is Effect.START_RACE:
             result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
                 decision.control, Effect.START_RACE, permit))
+        elif decision.effect is Effect.OPEN and decision.control == "选车":
+            result = run.purse.open_selection(run, now, lambda: self.gateway.press(decision.control, decision.effect))
         else:
             result = self.gateway.press(decision.control, decision.effect)
         if result.verdict is Verdict.VETO:
@@ -402,6 +395,10 @@ class Engine:
         if result.verdict is Verdict.HOLD:
             held += 1
             self._holds += 1
+            if result.reason == "tickets_exhausted":
+                raise StartWithheld(result.reason)
+            if result.reason in TICKET_RECHECK:
+                self._recheck = True
             if self._holds == 8:
                 self._recheck = True
                 self.journal("safety_review", reason=result.reason, message="页面信息不完整或有弹窗，正在重新核对画面，请稍候。")
@@ -462,7 +459,7 @@ class Engine:
         run.day = game_day(self.clock.wall())
         self.gateway.foreign_input()
         self.ledger.cancel_unarmed("midnight_refresh")
-        run.permit = run.car = None
+        run.permit = run.car = run.opened_cost = None
         if state.name != self.chart.start:
             self._relocating = True
             return Go(self.chart.start)
@@ -588,7 +585,7 @@ class Engine:
         if self._relocated > self.chart.relocations or self._name == self.chart.start:
             return Fail(Fault.LOST, f"unexpected:{now.page}")
         self.ledger.cancel_unarmed("relocated")
-        run.permit = run.car = None
+        run.permit = run.car = run.opened_cost = None
         self._relocating = True
         return Go(self.chart.start)
 

@@ -102,11 +102,10 @@ _UW_WALLET_ROIS: tuple[AnchorRoi, ...] = (
 
 def _wallet_slots(layout: ViewportLayout, shape: tuple[int, ...], slots: tuple[AnchorRoi, ...]) -> tuple[Rect, ...]:
     """The currency bar flexes inside the safe span, unlike the bottom action buttons."""
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
     if left >= right:
         return ()
-    safe = replace(layout, active_left=left, active_right=right)
+    safe = replace(layout, active_left=left, active_right=right, safe_inset_left=0, safe_inset_right=0)
     return tuple(rect for slot in slots if (rect := slot.project(safe, shape)))
 
 

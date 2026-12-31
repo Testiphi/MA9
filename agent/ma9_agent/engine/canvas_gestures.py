@@ -77,9 +77,10 @@ def horizontal_drag(frame, start, end, duration_ms, *, gallery=False):
     """Trim around overlays without ever leaving the garage gutter."""
     layout = action_layout(frame)
     x0, x1 = sorted((start[0], end[0]))
-    if (not layout or start[1] != end[1] or x1-x0 < 180 or duration_ms < 200
-            or x0 < max(layout.active_left, layout.safe_inset_left)
-            or x1 >= min(layout.active_right, layout.canvas_width-layout.safe_inset_right)):
+    if not layout or start[1] != end[1] or x1-x0 < 180 or duration_ms < 200:
+        return None
+    left, right = layout.safe_content_bounds()
+    if not left <= x0 < x1 < right:
         return None
     if gallery:
         # Between the timer ribbon and the entry buttons on the bottom row.
