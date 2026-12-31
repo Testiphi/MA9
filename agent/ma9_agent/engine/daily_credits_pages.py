@@ -24,8 +24,11 @@ from .daily_screen_recognizers import positive_fuel
 from .recovery import Fault
 from .solo_finish import clock_mark
 from .solo_memo_and_priority import record_event_memo
+from .standard_solo_plugin import StandardSoloEventPlugin
 
-JOB = "daily.credits"
+_CREDITS = StandardSoloEventPlugin.for_event("daily.credits")
+JOB = _CREDITS.profile.mode_key
+_TITLE = _CREDITS.profile.positive_anchors[0]
 HUB = "daily_credits_hub"
 
 
@@ -56,12 +59,12 @@ def _side_poster(obs, layout):
 
 
 def credit_entry(obs, read_line=None):
-    if (obs.frame is None or "金币争夺战" not in obs.text or not obs.complete
+    if (obs.frame is None or _TITLE not in obs.text or not obs.complete
             or obs.ocr_reused or obs.reused_from is not None or not (layout := action_layout(obs.frame))
             or obs.once(navigation_modal) or re.search("已结束|已截止|过期|购买通行证|车辆选择|TOUCHDRIVE", obs.text)):
         return None
     title = credit.credit_title(obs.frame, obs.rows, gallery=True)
-    if not title or not loot_clock(obs):
+    if not _CREDITS.matches_gallery(title, featured="精选奖励" in obs.text) or not loot_clock(obs):
         return None
     faces = footer_faces(obs.frame)
     if len(faces) != 1:
@@ -97,7 +100,7 @@ def preview_credits(port, seen, artwork):
         slots = obs.once(carousel_slots)
         width = round(layout.canvas_height*.08)
         top, bottom = (round(layout.y_to_canvas(y, "bottom")) for y in (542, 616))
-        titles = [w for w in obs.evidence.words if w.score >= .90 and w.text == "金币争夺战"
+        titles = [w for w in obs.evidence.words if w.score >= .90 and w.text == _TITLE
                   and top <= w.y < bottom]
         if titles:
             points = [(x, y) for x, y in slots if abs(x-titles[0].x) < width and loot_clock(obs, x)]
@@ -232,7 +235,7 @@ def credits_controls(port, pages):
     images = port._ev_dir.parent if getattr(port, "_ev_dir", None) else None
 
     def selected(obs):
-        if "金币争夺战" in obs.text or "限时充值奖励" in obs.text:
+        if _TITLE in obs.text or "限时充值奖励" in obs.text:
             return credit_gallery(obs, None, read_line)
 
     def read_gallery(obs):
@@ -278,12 +281,12 @@ def credit_cost(obs, directory, price):
     if zero:
         if price is not None or hub_ticket_conflict(obs, directory):
             return None
-        return 0
-    if type(price) is not int or price != 1:
+        return 0 if _CREDITS.accepts_ticket_cost(0) else None
+    if not _CREDITS.accepts_ticket_cost(price) or price == 0:
         return None
     for word in obs.evidence.region(area, 0):
         match = re.fullmatch(r"[今令又A票]?(\d{1,3})票?", word.text)
-        if match and match[1] != "1":
+        if match and match[1] != str(price):
             return None
     return price
 
@@ -327,7 +330,7 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
     from ..screen_risk import auto_claim_footnote_rows
     from .gallery_background import hub_status
 
-    if (obs.frame is None or "金币争夺战" not in obs.text or not action_layout(obs.frame)
+    if (obs.frame is None or _TITLE not in obs.text or not action_layout(obs.frame)
             or obs.once(_tabs) >= 3 or obs.once(_result).confirmed or obs.once(navigation_modal)
             or re.search("精选奖励|车辆选择|TOUCHDRIVE|补充票券|已结束", obs.text)):
         return None
@@ -351,8 +354,9 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
     if cost is not None and play and not button_risk(obs, play.point, label=play.label, size=play.size):
         controls["选车"] = play
     wallet = credit_wallet(obs, read_line)
-    facts = dict(wallet, title=title, event_kind="credits", goals=goals, best_time=best, empty_record=empty,
-                 tickets=left, ticket_cost=cost, zero_ticket_verified=type(cost) is int and cost == 0)
+    facts = dict(wallet, **_CREDITS.ticket_contract(), title=title, event_kind="credits", goals=goals,
+                 best_time=best, empty_record=empty, tickets=left, ticket_cost=cost,
+                 zero_ticket_verified=type(cost) is int and cost == 0)
     status = hub_status(obs)
     body = [r for r in obs.rows if r not in status]
     explained = _removed_rows(body, auto_claim_footnote_rows(body, obs.frame))
@@ -378,7 +382,7 @@ def at_credits_hub(run, now):
     if f.get("best_time") or any(g.done for g in goals):
         return Finish("goal", dict(reason="already_attempted"))
     cost, left = f.get("ticket_cost"), f.get("tickets")
-    if (type(cost) is not int or cost not in (0, 1) or f.get("empty_record") is not True
+    if (not _CREDITS.accepts_ticket_cost(cost) or f.get("empty_record") is not True
             or f.get("cost_unconfirmed") or f.get("zero_ticket_verified", False) is not (cost == 0)):
         return Wait("credits_record_or_cost_unconfirmed")
     if type(left) is not int or not 0 <= left <= 10:
@@ -408,7 +412,7 @@ def credits_start(run, now):
         price = 0
     if price is None or facts.get("cost_unconfirmed"):
         return Wait("credits_cost_unconfirmed")
-    if (type(price) is not int or price not in (0, 1) or price != memo.ticket_cost
+    if (not _CREDITS.accepts_ticket_cost(price) or price != memo.ticket_cost
             or getattr(memo, "zero_ticket_verified", False) is not (price == 0)
             or facts.get("zero_ticket_verified", False) is not (price == 0)):
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
@@ -424,7 +428,8 @@ def credits_start(run, now):
     if (facts.get("blocked") or not facts.get("playable") or facts.get("touchdrive") is not True
             or button not in now.read.controls or not positive_fuel(car.fuel, car.tank)
             or car.doubt(memo.selection.car)
-            or type(car.score) is not int or car.score < memo.before_goals[-1].rating
+            or type(car.score) is not int
+            or car.score < _CREDITS.picker_parameters(memo.before_goals[-1].rating)["min_rating"]
             or not memo.tickets_before <= left <= memo.tickets_before+1
             or run.purse.read(facts) != memo.before):
         return Wait("credits_detail_unconfirmed")
@@ -432,7 +437,8 @@ def credits_start(run, now):
     if memo.preview:
         return Finish("preview", dict(facts, selection=memo.selection.facts))
     return Press(button, Effect.START_RACE, then="drive", facts=dict(
-        before=memo.before, car=car, score=car.score, price=price, tickets=left, day=run.day,
+        **_CREDITS.ticket_contract(), before=memo.before, car=car, score=car.score,
+        price=price, tickets=left, day=run.day,
         event_identity=memo.event_identity, zero_ticket_verified=memo.zero_ticket_verified,
         vehicle_title=memo.selection.facts.get("vehicle_title")))
 
@@ -457,7 +463,7 @@ def credits_return(run, now):
         return Wait("credits_result_unconfirmed")
     if hasattr(memo.port, "credits_track"):
         pair = memo.port.credits_track
-        if not pair or "金币争夺战:" + pair[0] != start["event_identity"]:
+        if not pair or _TITLE + ":" + pair[0] != start["event_identity"]:
             return Fail(Fault.LOST, "credits_loading_track_unconfirmed")
     goals, left, price = f.get("goals") or (), f.get("tickets"), start["price"]
     if tuple(replace(g, done=0) for g in goals) != memo.before_goals:

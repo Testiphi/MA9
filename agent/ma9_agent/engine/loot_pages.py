@@ -25,6 +25,7 @@ from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
+from .gallery_claim_helpers import clear_claim_face, gold_cta_patch as _is_gold_cta_patch, gold_claim_control
 from .gallery_semantics import (
     carousel_slots, entry_control, footer_faces, gallery_context, loot_heading, poster_rows,
     loot_clock, passive_reward_row, safe_loot_preview, unlabelled_carousel,
@@ -288,6 +289,14 @@ def _gallery_entry(obs, images, read_line):
         return None, "button_occluded_by_overlay" if timed else "expired"
     if button_risk(obs, (l+w//2, t+h//2), button_rect=face, label=label):
         return None, "button_risk_vetoed" if timed else "expired"
+    if label == "领取":
+        word = only(obs.evidence.region((l, t, l+w, t+h), 0))
+        if (word and word.text != label) or not clear_claim_face(frame, obs.evidence, word, face):
+            return None, "button_risk_vetoed"
+        if (layout_of_frame(frame).extra_height and word and word.score >= .90
+                and 10 <= word.height < 14 and 20 <= word.width <= .65*w
+                and abs(word.x-l-w/2) <= .10*w and abs(word.y-t-h/2) <= .2*h):
+            return Control(label, (l+w//2, t+h//2), (w, h), navigates=True), "claim_ready"
     control, state = entry_control(obs, face, label, read_line)
     return control, state if control or timed else "expired"
 
@@ -356,54 +365,15 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     return PageRead(ident, facts, controls, tuple(explained), prefer_full_ocr=title and state != "enter_ready")
 
 
-def _is_gold_cta_patch(frame, point: tuple[int, int]) -> bool:
-    if frame is None or not hasattr(frame, "shape"):
-        return False
-    layout = layout_of_frame(frame)
-    fh, fw = frame.shape[:2]
-    scale = layout.canvas_height / 720.0
-    dx, dy = max(24, round(72 * scale)), max(12, round(20 * scale))
-    cx, cy = round(point[0]), round(point[1])
-    patch = frame[max(0, cy - dy):min(fh, cy + dy), max(0, cx - dx):min(fw, cx + dx)]
-    if patch.size == 0:
-        return False
-    b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
-    return float(((b < 95) & (g > 155) & (r > 195)).mean()) >= 0.25
-
-
-def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control | None:
-    """Verify bottom-right yellow ``自动领取`` CTA has zero digits/spend cues and zero blue-token pixels."""
-    from ..currency_guard import has_blue_token_pixels, is_forbidden_purchase_visual
+def _safe_auto_claim_button(obs, rest_rows):
+    from ..currency_guard import is_forbidden_purchase_visual
 
     if obs.frame is None or is_forbidden_purchase_visual(obs.frame, bgr=True) or store_grid(rest_rows, frame=obs.frame):
         return None
-    rest_text = "".join(compact(r.get("text")) for r in rest_rows).upper()
-    if PRICE_OR_CONFIRMATION.search(rest_text) or SPEND.search(rest_text):
+    text = "".join(compact(r.get("text")) for r in rest_rows).upper()
+    if PRICE_OR_CONFIRMATION.search(text) or SPEND.search(text):
         return None
-    btn = obs.button({"自动领取"}, (955, 615, 1240, 708), **RIGHT_BOTTOM)
-    if btn is None:
-        return None
-    layout = layout_of_frame(obs.frame)
-    area = layout.bounds_ltrb_to_canvas((955, 615, 1240, 708), "right", v_anchor="bottom")
-    if _overlap(capture_overlay(obs.frame), area):
-        return None
-    for w in obs.evidence.region(area, 0.0):
-        txt = str(w.text or "")
-        if re.search(r"\d|[¥￥$€£]", txt) or PRICE_OR_CONFIRMATION.search(txt) or SPEND.search(txt):
-            return None
-    fh, fw = obs.frame.shape[:2]
-    scale = layout.canvas_height / 720.0
-    dx, dy = max(24, round(72 * scale)), max(12, round(20 * scale))
-    cx, cy = round(btn.point[0]), round(btn.point[1])
-    y0, y1, x0, x1 = max(0, cy - dy), min(fh, cy + dy), max(0, cx - dx), min(fw, cx + dx)
-    patch = obs.frame[y0:y1, x0:x1]
-    if patch.size == 0 or has_blue_token_pixels(obs.frame, (x0, y0, x1 - x0, y1 - y0), min_hits=5)[0]:
-        return None
-    b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
-    blue_ratio = float(((b > 130) & (b - r > 40) & (b - g > 20)).mean())
-    if blue_ratio > 0.03 or not _is_gold_cta_patch(obs.frame, btn.point):
-        return None
-    return Control("自动领取", btn.point, btn.size)
+    return gold_claim_control(obs)
 
 
 def _hub_footnote(rows, frame, read_line):

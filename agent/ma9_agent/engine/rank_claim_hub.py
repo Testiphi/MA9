@@ -9,13 +9,13 @@ from typing import Any, Mapping
 import cv2
 
 from .. import daily_event_screen as screen
-from ..currency_guard import has_blue_token_pixels
 from ..popup_recognition import classify_common_popup
 from ..screen_evidence import back_arrow_point, center, merged, only
 from ..screen_risk import CRITICAL, SPEND, auto_claim_footnote_rows, event_menu_warning, spend_text
 from ..viewport import action_layout, capture_overlay
 from ..vision import AmbiguousTemplate, best_template_peak
 from .common_pages import _wallet
+from .gallery_claim_helpers import claim_region, clear_claim_face
 from .menu_evidence import _button_face, positive_spend_modal, navigation_blocked, button_risk
 from .evidence import Control, Observation, PageRead, Risk, assess_risk
 from .loot_wallet import page_wallet
@@ -187,7 +187,7 @@ def _action(obs, layout, directory, claimed):
     left, top, w, h = peak.box
     # Normalized template correlation alone is invariant under dimming.
     gold = cv2.inRange(obs.frame[top:top + h, left:left + w], (0, 170, 220), (128, 255, 255))
-    if (has_blue_token_pixels(obs.frame, peak.box, step_x=1, step_y=1, min_hits=1)[0]
+    if (not clear_claim_face(obs.frame, obs.evidence, word, peak.box)
             or button_risk(obs, word.point, label=word.text, button_rect=peak.box)
             or word.score < .89 or abs(word.x - x) > .16 * peak.box[2] or abs(word.y - y) > .31 * peak.box[3]
             or cv2.countNonZero(gold) < .65 * gold.size
@@ -289,20 +289,19 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
 
 def _footer_claim(obs, layout, label):
     """Require the complete button face, including both price margins, on the ranking footer."""
-    bottom = layout.canvas_height
-    _, right = layout.safe_content_bounds()
-    area = right-round(.30*layout.active_width), bottom-bottom//6, right, bottom
+    area = claim_region(layout, (896, 590), (1276, 720), "right", v_anchor="bottom")
     if label.score < .90 or only(obs.evidence.region(area, 0)) is not label or _obscured(obs.frame, area):
         return None
     face = _button_face(obs.frame, *label.point)
     if not face:
         return None
     x, y, w, h = face
+    min_w, min_h = (20, 10) if layout.extra_height else (24, 12)
     if (not 105 <= w <= 335 or not 34 <= h <= 94 or not 2 <= w/h <= 6
             or not area[0] <= x < x+w <= area[2] or not area[1] <= y < y+h <= area[3]
             or abs(label.x-x-w/2) > .13*w or abs(label.y-y-h/2) > .22*h
-            or not 12 <= label.height < .87*h or not 24 <= label.width < .83*w
-            or has_blue_token_pixels(obs.frame, face, step_x=1, step_y=1, min_hits=1)[0]
+            or not min_h <= label.height < .87*h or not min_w <= label.width < .83*w
+            or not clear_claim_face(obs.frame, obs.evidence, label, face, margin=8)
             or button_risk(obs, label.point, label=label.text, button_rect=face)):
         return None
     b, g, r = cv2.split(obs.frame[y:y+h, x:x+w])
@@ -393,18 +392,20 @@ def _lime_marker(obs, row, layout, scale):
     if not point:
         return None
     word = only(w for w in obs.evidence.words if w.text == "领取" and w.point == tuple(map(round, point)))
-    if not word or word.score < .89 or not 26 <= word.width <= 68*scale or not 12 <= word.height <= 31*scale:
+    min_w, min_h = (20, 10) if layout.extra_height else (26, 12)
+    if not word or word.score < .89 or not min_w <= word.width <= 68*scale or not min_h <= word.height <= 31*scale:
         return None
     x, y = word.point
     h = layout.canvas_height
-    if (not h-58*scale <= y <= h-34*scale or price_near(obs.rows, row, frame=obs.frame)
+    if (not h-58*scale <= y <= layout.y_to_canvas(686, "bottom") or price_near(obs.rows, row, frame=obs.frame)
             or not layout.active_left+95*scale <= x <= layout.active_right-95*scale):
         return None
     face = _button_face(obs.frame, x, y)
     if not face:
         return None
     l, t, w, height = face
-    if (not 160*scale <= w <= 210*scale or not 28*scale <= height <= 56*scale
+    if (not 160 <= w <= 210*scale or not 28 <= height <= 56*scale
+            or not clear_claim_face(obs.frame, obs.evidence, word, face)
             or abs(l+w/2-x) > 10*scale or abs(t+height/2-y) > 8*scale
             or tuple(obs.evidence.region((l, t, l+w, t+height), 0)) != (word,)
             or button_risk(obs, word.point, label=word.text, button_rect=face)):
@@ -415,7 +416,9 @@ def _lime_marker(obs, row, layout, scale):
     def lime(patch):
         b, g, r = patch.astype("int16").transpose(2, 0, 1)
         return ((g > 190) & (r > 120) & (b < 100) & (g-r > 18)).mean()
-    bar = lime(obs.frame[h-round(19*scale):h-round(14*scale), l+20:l+w-20])
+    from ..viewport import template_scales
+    bar = max(lime(obs.frame[h-round(19*s):h-round(14*s), l+20:l+w-20])
+              for s in template_scales(h))
     if .08 < bar <= .91 or lime(obs.frame[t:t+height, l:l+w]) < .70:
         return None
     return _Marker((x, y), (w, height), bool(bar > .91))
