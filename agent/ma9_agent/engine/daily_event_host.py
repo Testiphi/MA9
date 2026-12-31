@@ -36,7 +36,7 @@ from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
 from .hunt_objectives import gallery_blueprint_maxed
-from .evidence import Risk, Control
+from .evidence import Car, Risk, Control
 from .menu_evidence import button_risk, navigation_blocked
 from ..screen_probe import complete_card, fresh_read
 from .car_picker.scroll_driver import main_card_point, carousel_distance
@@ -98,16 +98,13 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     b_delta = (b1 - b0) if (b0 is not None and b1 is not None) else None
     c_delta = (c1 - c0) if (c0 is not None and c1 is not None) else None
     detail = out_facts.get("detail") if isinstance(out_facts.get("detail"), Mapping) else {}
-    t0 = out_facts.get("tickets_before")
-    if type(t0) is not int:
-        t0 = detail.get("tickets") if type(detail.get("tickets")) is int else None
-    t1 = out_facts.get("tickets_after") if type(out_facts.get("tickets_after")) is int else None
-    cost = out_facts.get("ticket_cost")
-    if type(cost) is not int:
-        cost = detail.get("price") if type(detail.get("price")) is int else None
+    def meter(key, fallback=None):
+        value = out_facts.get(key)
+        return value if type(value) is int else fallback if type(fallback) is int else None
+    t0, t1 = meter("tickets_before", detail.get("tickets")), meter("tickets_after")
+    cost = meter("ticket_cost", detail.get("price"))
     cup_win = out_facts.get("cup_win") if isinstance(out_facts.get("cup_win"), bool) else None
     net = (t0 - t1) if (t0 is not None and t1 is not None) else None
-
     ok = cost in ((1,) if mode == "daily.cups" else (1, 2))
     reason = "ticket_reconciled" if ok else "unexpected_ticket_cost"
     if ok and (t0 is None or t1 is None):
@@ -121,22 +118,20 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
 
 def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, rating: int | None) -> Any:
     """Compatibility adapter for callers requesting only the matching action timings."""
-    variant = events.hunt_strategy(doc, car_title, rating)
-    if variant is doc:
+    if (variant := events.hunt_strategy(doc, car_title, rating)) is doc:
         return doc
     actions = {a["id"]: a for a in variant["actions"]}
     return dict(doc, actions=[actions.get(a.get("id"), a) for a in doc["actions"]])
 
 def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tuple[str, str, str]:
-    raw = str(event or "").strip()
-    low = raw.lower()
+    low = str(event or "").strip().lower()
     if family == "daily_condition" or low == "condition":
         return "daily.condition", "条件赛事", "condition"
     if low in ("hunt", "hunt_rank"):
         return "daily.hunt", ("寻车排名" if low == "hunt_rank" else "寻车赛事"), low
     if low in ("cups", "cups_all"):
         return "daily.cups", ("全部杯赛连刷（D~S杯）" if low == "cups_all" else "杯赛蓝币"), "cups"
-    up = raw.upper()
+    up = low.upper()
     if up in _CUP_GRADES:
         return "daily.cups", f"{up}级杯", up
     raise ValueError(f"unsupported daily event route: family={family!r}, event={event!r}")
@@ -185,7 +180,6 @@ class DailyEventHost:
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
         if self.ticket_refiller is not None:
             from .daily_event_refill import matches_daily_scope
-
             if not matches_daily_scope(self.ticket_refiller, self.event_arg):
                 raise ValueError("补票授权与当前每日赛事不符")
         self._recognizer = TrackRecognizer(self.catalog)
@@ -354,14 +348,12 @@ class DailyEventHost:
         return f"{self.mode_key}:{ident}" if ident else ""
 
     def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
-        self.last_error_facts = {}
-        key = self._event_memory_key(run)
+        self.last_error_facts, key = {}, self._event_memory_key(run)
         self._drained.difference_update(self._column_memory.tracked_keys(key, getattr(self.host, "ledger", None)))
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         policy = events.apply_policy(policy, events.daily(self), self.host)
         rejected = getattr(getattr(run, "memo", None), "rejected", ())
-        scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas,
-                                      garage_pages=_EVENT_GARAGE_PAGES)
+        scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES)
         picker = CarPicker(
             self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
             fuel_popup=lambda car, seen: handle_fuel_fast_forward(
@@ -373,11 +365,21 @@ class DailyEventHost:
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
             column_memory=self._column_memory, event_key=key,
         )
-        self.host.observer.invalidate_cache()
+        tracker = getattr(self.host.gateway, "tracker", None)
+        seen = getattr(tracker, "last", None)
+        clean = (seen and seen.page in _EVENT_GARAGE_PAGES and fresh_read(seen)
+                 and seen.risk.level == seen.raw.level == Risk.CLEAR and not navigation_blocked(seen))
+        if not clean:
+            self.host.observer.invalidate_cache()
         mode = self.options.get("car_browse_mode", "swipe")
-        picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run)
+        picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run, arrival=seen if clean else None)
         if self.mode_key == "daily.cups":
             self.skipped_cup_cars.update(getattr(picker, "blocked_skipped", ()))
+        seen = getattr(tracker, "last", None)
+        if (picked.status is PickerStatus.READY and picked.detail_sighting is None and seen and seen.page == "detail"
+                and fresh_read(seen) and not navigation_blocked(seen) and seen.risk.level == seen.raw.level == Risk.CLEAR
+                and seen.facts.get("playable") and "票券发车" in seen.read.controls and Car.of(seen.facts) == picked.car):
+            picked = replace(picked, detail_sighting=seen)
         picked = empty_pool_result(picked, policy, self._column_memory, key)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
@@ -430,16 +432,14 @@ class DailyEventHost:
         return seen.page if seen.page in _DRIVE_BREAKS else None
 
     def drive(self, entered: Callable[[], None], *, joining: bool, **kwargs: Any) -> Drive:
-        grade = kwargs.get("grade")
         car_title = kwargs.get("car_title") or self._last_car_facts.get("vehicle_title")
         rating = self._last_car_facts.get("score")
-        doc, _source = (None, "joining") if joining else self._bind_loading_strategy(entered, grade=grade)
+        doc, _source = (None, "joining") if joining else self._bind_loading_strategy(entered, grade=kwargs.get("grade"))
         payload = events.route_payload(self.host, events.daily(self), doc, car_title, rating)
         if variant := events.strategy(doc, payload):
             doc, _source = variant, "event_playbook"
         record_event_route(self.host.journal, doc, _source)
-        reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
-                             detect_minimap=(doc is None))
+        reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True, detect_minimap=doc is None)
         flight = getattr(self.host.context, "race_in_flight", None)
         try:
             if callable(flight):
@@ -447,7 +447,7 @@ class DailyEventHost:
             done = run_td_strategy_race(
                 self.host.context, doc, hud_reader=reader, smart_drive_fallback=True,
                 join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
-                start_timeout_s=85.0, on_enter=entered, verify_settlement=True,
+                start_timeout_s=85.0, on_enter=entered, verify_settlement=True, enable_aerial_guard=True, car_score=rating,
                 capture_fn=self.host.capture, sleep=self.host.clock.sleep,
                 monotonic=getattr(self.host.clock, "monotonic", time.monotonic),
                 on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),

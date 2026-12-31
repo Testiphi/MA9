@@ -496,6 +496,8 @@ def run_td_strategy_race(
     *,
     hud_reader: TDHudReader | None = None,
     wait_for_icons: bool = False,
+    adaptive_td: bool | None = None,
+    car_score: int | None = None,
     enable_route_retry: bool | None = None,
     enable_aerial_guard: bool = False,
     late_drift_guard: bool = False,
@@ -526,8 +528,11 @@ def run_td_strategy_race(
     if join_in_progress and (strategy_doc is not None or manual_replay is not None
                              or not smart_drive_fallback or not verify_settlement or on_hud_gap is None):
         raise ValueError("mid-race entry requires unscripted smart driving and settlement checks")
+    if adaptive_td is None:
+        adaptive_td = bool(verify_settlement)
     controller = StrategyV2Controller(
-        strategy_doc, wait_for_icons=wait_for_icons, enable_aerial_guard=enable_aerial_guard,
+        strategy_doc, adaptive_td=adaptive_td, car_score=car_score,
+        wait_for_icons=wait_for_icons, enable_aerial_guard=enable_aerial_guard,
         late_drift_guard=late_drift_guard, low_fill_drift_guard=low_fill_drift_guard,
         drift_deadline_guard=drift_deadline_guard, smart_drive_fallback=smart_drive_fallback)
     retry_requested = route_retry_enabled(context, enable_route_retry)
@@ -536,12 +541,12 @@ def run_td_strategy_race(
     awaiting_progress = False
     outer_probe = TDRouteIconDetector(four_slots=True) if retry is not None else None
     reader = hud_reader if hud_reader is not None else TDHudReader(
-        detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
+        detect_icons=adaptive_td or wait_for_icons or enable_aerial_guard or smart_drive_fallback,
         detect_minimap=smart_drive_fallback,
     )
     if controller.needs_route_icons and isinstance(reader, TDHudReader):
         reader.enable_route_icons(four_slots=controller.needs_four_slots)
-    if retry is not None and isinstance(reader, TDHudReader) and not reader.detect_icons:
+    if (retry is not None or adaptive_td) and isinstance(reader, TDHudReader) and not reader.detect_icons:
         # Keep an externally supplied reader reusable for a subsequent off race.
         reader = copy(reader)
         reader.enable_route_icons(four_slots=False)
@@ -975,12 +980,8 @@ def resolve_track_strategy_from_params(
     params: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Resolve an optional Strategy v2 track document from CustomAction params."""
-    if not params:
-        return None
-    city = params.get("city")
-    track = params.get("track")
-    if not track:
+    if not params or not (track := params.get("track")):
         return None
     raw_statuses = params.get("allowed_statuses", DEFAULT_ALLOWED_LIVE_STATUSES)
     allowed = tuple(raw_statuses) if raw_statuses is not None else None
-    return catalog.get(city, track, allowed_statuses=allowed)
+    return catalog.get(params.get("city"), track, allowed_statuses=allowed)
