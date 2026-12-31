@@ -14,9 +14,9 @@ from ..viewport import action_layout, layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
 from .cups_rotation import aligned_cup_goals, cup_earned_card, cup_panels, cup_pass_note, pending_cup_cars, safe_cup_entry
 from .loot_wallet import page_wallet
-from .loot_pages import _has_trial_shields, _is_dimmed_claim_guide, _safe_auto_claim_button
+from .loot_pages import _has_trial_shields, _is_dimmed_claim_guide
 from .rank_claim_gallery import _clean_gallery, _marker, _preview, _timer, _untimed
-from .rank_claim_hub import read_rank_claim_hub
+from .rank_claim_hub import _live_event, read_ended_rewards
 from .rank_claim_receipt import rank_claim_receipt
 from .daily_condition_parser import (ConditionCard, condition_header, is_excluded_condition_title,
                                      parse_daily_condition_cards, read_header_text)
@@ -29,7 +29,7 @@ from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
-_PASS_LOCK_RE = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通行证")
+_PASS_LOCK_RE = re.compile(r"购买(?:赛季|至尊|传奇|每日赛事)?通行证|解锁通行证")
 _REFILL_OVERLAY_RE = re.compile(r"补充票券|补满票券|购买票券|补充活动票")
 _CUP_TITLE_RE = re.compile(r"([DCBAS])级杯")
 _EVENT_GARAGE_MARKERS = (*screen.HUNT_TITLES, "试驾赛事", "惊艳亮相", "条件赛", "每日条件",
@@ -60,10 +60,11 @@ def _uw_left_rect(layout, rect: tuple[int, int, int, int], *, v_anchor: str = "t
         l = min(max(0, layout.active_left + rect[0]), l)
     return l, t, r, b
 
-def _non_footnote_pass_locked(obs: Observation) -> tuple[bool, list[dict]]:
+def _non_footnote_pass_locked(obs: Observation, images=None) -> tuple[bool, list[dict]]:
     clean = auto_claim_footnote_rows(list(obs.rows), obs.frame)
     clean_text = "".join(screen.compact(str(r.get("text", ""))) for r in clean)
-    if _PASS_LOCK_RE.search(clean_text):
+    if _PASS_LOCK_RE.search(clean_text) and _live_event(
+            obs, layout_of_frame(obs.frame), images and images / "daily_events", obscured=False):
         play = _play_button(obs)
         if not play or obs.once(positive_spend_modal) or button_risk(obs, play.point, size=play.size):
             return True, clean
@@ -122,7 +123,7 @@ def condition_event_hub(obs: Observation, *, root=None, data_root=None, read_lin
         return None
 
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs, images)
     play = None if pass_locked else _play_button(obs)
     if play is not None:
         controls["选车"] = play
@@ -173,12 +174,12 @@ def daily_hunt_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
         car_title = m.group(1).strip()
 
     badges, key_complete = ({}, False) if rank else visible_badges(obs, veh)
-    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
+    images = _event_images(root, data_root)
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs, images)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play = None if pass_locked or (rank is not None and rank.status != "new") else _play_button(obs)
     if play is not None:
         controls["选车"] = play
-    images = _event_images(root, data_root)
     tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line, read_part=read_part)
     explained = () if pass_locked else tuple(_removed_rows(obs.rows, clean_rows))
     if rank and not pass_locked:
@@ -263,7 +264,8 @@ def daily_cups_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
         return None
     grade = m_grade.group(1)
     ranking_tab = all(tok in obs.text for tok in ("排名奖励", "排行榜", "金币", "单人奖励"))
-    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
+    images = _event_images(root, data_root)
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs, images)
 
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play: Control | None = None
@@ -278,7 +280,6 @@ def daily_cups_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
     if not controls:
         return None
 
-    images = _event_images(root, data_root)
     ev_dir = (images / "daily_events") if images is not None else None
     veh = vehicles or _load_vehicles(root)
     goals: tuple[screen.Goal, ...] = ()
@@ -396,9 +397,6 @@ def match_gallery_daily_entry(obs, *, keyword=None, car_name=None, hunt_any=Fals
     if (obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text)
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
-    if "领取" in obs.text:
-        if claim := gallery_claim(obs, read_line):
-            return claim.controls["领取结算入口"]
     layout = layout_of_frame(obs.frame)
     hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
     if not ranking and any(p in obs.text for p in ("寻车竞赛", "巅峰赛", "专属排名赛事")):
@@ -459,7 +457,8 @@ def gallery_claim(obs, read_line=None, *, images=None, preview=False):
     from ..currency_guard import has_blue_token_pixels
 
     layout = action_layout(obs.frame)
-    if not layout or "领取" not in obs.text or "可领取" in obs.text:
+    candidates = [r for r in obs.rows if screen.compact(r.get("text")) == "领取"]
+    if not layout or not candidates or "可领取" in obs.text:
         return None
     if _is_dimmed_claim_guide(obs, images, layout):
         return None
@@ -469,8 +468,8 @@ def gallery_claim(obs, read_line=None, *, images=None, preview=False):
         return None
     scale = layout.canvas_height / 720
     timed = tuple(screen.timed_centers(obs.frame))
-    markers = [m for r in obs.rows if screen.compact(r.get("text")) == "领取"
-               and (m := _marker(obs, r, layout, scale)) and _untimed(obs, m, scale, timed)]
+    markers = [m for r in candidates
+               if (m := _marker(obs, r, layout, scale)) and _untimed(obs, m, scale, timed)]
     selected = [m for m in markers if m.selected]
     if len(selected) == 1:
         left, top, right, bottom = screen.event_heading_bounds(layout, True)
@@ -489,53 +488,20 @@ def gallery_claim(obs, read_line=None, *, images=None, preview=False):
             return None
     else:
         return None
-    facts = dict(page_wallet(obs, obs.once(_wallet), read_line), gallery_claim=True)
+    facts = dict(page_wallet(obs, obs.once(_wallet), read_line), gallery_claim=True, claim_x=target.point[0])
     return PageRead((key, target.point), facts, {key: target}, explained)
 
 def ended_daily_reward_hub(obs, *, root=None, data_root=None, images=None, vehicles=(), read_line=None, read_part=None):
     images = images or _event_images(root, data_root)
 
     if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not obs.rows
-            or not any(t in obs.text for t in ("自动领取", "俱乐部奖励", "排名奖励"))
+            or not any(t in obs.text for t in ("自动领取", "俱乐部奖励", "排名奖励", "排行榜", "单人奖励"))
             or any(t in obs.text for t in ("比赛", "精选奖励", "车辆选择", "TOUCHDRIVE", "补充票券", "开赛"))
             or not (layout := action_layout(obs.frame)) or obs.once(_tabs) >= 3
             or obs.once(_result).confirmed or obs.once(positive_spend_modal)):
         return None
-    controls = _back(obs)
-    if "返回" not in controls:
-        return None
-    if "排名奖励" in obs.text and "排行榜" in obs.text:
-        rank = images and read_rank_claim_hub(obs, directory=images / "daily_events", vehicles=vehicles,
-                                                read_line=read_line, read_part=read_part)
-        if not rank:
-            return None
-        if rank.point and not rank.claimed:
-            controls["领取排名奖励"] = Control("领取", rank.point)
-        facts = dict(rank_claimed=rank.claimed, prize=rank.prize, blue_tokens=rank.balance[0], coins=rank.balance[1])
-        return PageRead((rank.title, rank.place, rank.time, rank.claimed, rank.prize), facts, controls, rank.explained)
-    h = layout.canvas_height
-    band = (layout.active_left + layout.active_width//2, h//5, layout.active_right, 2*h//5)
-    solo, club = (obs.evidence.unique(band, {name}, .9) for name in ("单人奖励", "俱乐部奖励"))
-    if not (solo or club):
-        return None
-    rows = auto_claim_footnote_rows(list(obs.rows), obs.frame)
-    explained = tuple(r for r in obs.rows if r not in rows)
-    facts = page_wallet(obs, obs.once(_wallet), read_line)
-    if "自动领取" in obs.text:
-        button = _safe_auto_claim_button(obs, rows)
-        if not button:
-            return None
-        controls["自动领取"] = button
-        facts = dict(facts, auto_claim=True)
-    elif solo and club and club.x < solo.x and abs(club.y-solo.y) < h/24:
-        target = Control(solo.text, solo.point, (round(solo.width), round(solo.height)), navigates=True)
-        if button_risk(obs, solo.point, label=solo.text, button_rect=target.box):
-            return None
-        controls["单人奖励"] = target
-        facts = dict(facts, reward_tabs=True)
-    else:
-        return None
-    return PageRead(tuple(controls), facts, controls, explained, prefer_full_ocr=True)
+    return read_ended_rewards(obs, layout, images, vehicles, read_line, read_part)
+
 
 class DailyRewardReader:
     def __init__(self, images, vehicles=(), read_line=None, read_part=None):
@@ -544,19 +510,16 @@ class DailyRewardReader:
         self.prize = None
 
     def __call__(self, obs):
-        if not obs.rows or obs.frame is None:
+        if not obs.rows or obs.frame is None or "精选奖励" in obs.text:
             return None
-        if "精选奖励" in obs.text:
-            self.prize = None
-            return gallery_claim(obs, self.read_line, images=self.images)
         if self.prize and "继续" in obs.text:
             page = rank_claim_receipt(obs, images=self.images, prize=self.prize)
             if page:
                 return page
         page = ended_daily_reward_hub(obs, images=self.images, vehicles=self.vehicles,
                          read_line=self.read_line, read_part=self.read_part)
-        if page and "领取排名奖励" in page.controls:
-            self.prize = page.facts["prize"]
+        if page:
+            self.prize = page.facts.get("prize") if "领取排名奖励" in page.controls else None
         return page
 
 def build_daily_events_page_pack(root=None, read_line=None, *, read_part=None, data_root=None, covers_loot=True) -> PagePack:
@@ -566,7 +529,7 @@ def build_daily_events_page_pack(root=None, read_line=None, *, read_part=None, d
     rewards = DailyRewardReader(_event_images(root, data_root), hub_args["vehicles"], read_line, read_part)
     covered = {"menu", "condition_event_hub", "daily_hunt_hub", "daily_cups_hub"}
     if covers_loot:
-        covered.update(("daily_gallery", "loot_hub", "receipt", "reveal"))
+        covered.update(("loot_hub", "receipt", "reveal"))
     pages = (
         PageSpec("ended_daily_reward_hub", rewards, covers=frozenset(covered), rotating=True),
         PageSpec("condition_event_hub", partial(condition_event_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),

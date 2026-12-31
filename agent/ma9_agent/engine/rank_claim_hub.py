@@ -1,21 +1,22 @@
 """Read a closed daily cup or Car Hunt Riot ranking. This reader never sends input."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
-from typing import Mapping
+from typing import Any, Mapping
 
 import cv2
 
 from .. import daily_event_screen as screen
 from ..popup_recognition import classify_common_popup
 from ..screen_evidence import back_arrow_point, merged, only
-from ..screen_risk import CRITICAL, SPEND, event_menu_warning, spend_text
+from ..screen_risk import CRITICAL, SPEND, auto_claim_footnote_rows, event_menu_warning, spend_text
 from ..viewport import action_layout, capture_overlay
 from ..vision import AmbiguousTemplate, best_template_peak
 from .common_pages import _wallet
-from .evidence import Observation, Risk, assess_risk
+from .menu_evidence import positive_spend_modal, navigation_blocked, button_risk
+from .evidence import Control, Observation, PageRead, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .purse import balance_of
 from .rank_claim_rewards import RankPrize, highlighted_band, ranked_prize
@@ -74,15 +75,15 @@ def _title(obs, layout, vehicles):
     return None
 
 
-def _live_event(obs, layout, directory):
+def _live_event(obs, layout, directory, *, obscured=True):
     """The event clock and entry tariff share a strip below the title, distinct from recovery."""
-    if screen.ticket_cost(obs.frame, directory):
+    if directory and screen.ticket_cost(obs.frame, directory):
         return True
     left, top, right, _ = layout.bounds_ltrb_to_canvas((30, 170, 420, 245), "left")
     bottom = max(245, round(layout.y_to_canvas(220, "stretch")))
     band = left, top, right, bottom
     if _obscured(obs.frame, band):
-        return True
+        return obscured
     for word in obs.evidence.region(band, 0):
         if re.search(r"小时|分钟|\d(?:日|天|时|分|秒)|\d[:：]\d|倒计时", word.text):
             return True
@@ -189,13 +190,40 @@ def _action(obs, layout, directory, claimed):
     return True, (x, y)
 
 
+def static_pass_notes(obs):
+    """The normal footnote proof requires 比赛. On closed pages bind the note to the footer instead."""
+    rows = auto_claim_footnote_rows(list(obs.rows), obs.frame)
+    if len(rows) != len(obs.rows):
+        return tuple(r for r in obs.rows if not any(r is kept for kept in rows))
+    layout = action_layout(obs.frame)
+    if (not layout or obs.once(positive_spend_modal) or "比赛" in obs.text
+            or not any(tab in obs.text for tab in ("单人奖励", "排名奖励", "俱乐部奖励"))):
+        return ()
+    h = layout.canvas_height
+    left, width = layout.active_left, layout.active_width
+    note = only(r for r in rows if "购买" in screen.compact(r.get("text")))
+    if not note or not re.fullmatch(
+            r"(?:在活动期间)?购买(?:每日赛事|至尊)通行证[，,]?(?:即可|可|以|后可|后即可|开启|激活)?自动领取(?:奖励)?[。!]?",
+            screen.compact(note.get("text"))):
+        return ()
+    word = only(w for w in obs.evidence.words if w.text == screen.compact(note["text"]))
+    if (not word or word.score < .9 or not left+width*.14 <= word.x <= left+width*.58
+            or not h*.87 <= word.y <= h*.97 or word.height > h*.055
+            or _obscured(obs.frame, (word.x-word.width/2, word.y-word.height/2,
+                                     word.x+word.width/2, word.y+word.height/2))):
+        return ()
+    return (note,)
+
+
 def _clear(obs, explained):
     """Remove only proven caption rows by identity. Preserve every other risk, including weak OCR."""
+    if "购买" in obs.text and not any("购买" in row["text"] for row in explained):
+        explained = (*explained, *obs.once(static_pass_notes))
     protected = {id(row) for row in explained}
     kept = [row for row in obs.rows if id(row) not in protected]
     text = spend_text(kept, frame=obs.frame)
     if (CRITICAL.search(text) or CRITICAL.search(merged(kept)) or SPEND.search(text)
-            or _UNSAFE.search(text) or event_menu_warning(obs.frame, obs.rows)):
+            or _UNSAFE.search(text) or event_menu_warning(obs.frame, kept)):
         return False
     return (assess_risk(obs.rows, obs.frame, explained=explained).level == Risk.CLEAR
             and not classify_common_popup(kept, frame=obs.frame, allow_settlement=False))
@@ -204,12 +232,16 @@ def _clear(obs, explained):
 def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: str | None = None,
                         vehicles=(), read_line=None, read_part=None) -> RankClaimHub | None:
     """Return one fresh ranking observation. The caller binds it to its selected gallery title."""
-    if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not directory
+    if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not directory or "比赛" in obs.text
             or "排名奖励" not in obs.text or "排行榜" not in obs.text or _FOREIGN.search(obs.text)):
         return None
     layout = action_layout(obs.frame)
     if not layout or len(obs.rows) != len(obs.evidence.words) or not back_arrow_point(obs.frame):
         return None
+    original = obs
+    notes = obs.once(static_pass_notes)
+    if notes:
+        obs = replace(obs, rows=tuple(r for r in obs.rows if r is not notes[0]))
     identity = _title(obs, layout, vehicles)
     if not identity or (expected_title is not None and expected_title != identity[1]):
         return None
@@ -227,7 +259,7 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
         if not valid:
             return None
         prize = ranked_prize(obs, layout, band, identity[0])
-        if not prize or not _clear(obs, prize[1]):
+        if not prize or not _clear(original, prize[1]):
             return None
         tickets = screen.tickets(
             obs.frame, obs.rows, directory, read_line=(lambda roi: read_line(obs.frame, roi)) if read_line else None,
@@ -238,4 +270,116 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
     wallet = balance_of(page_wallet(obs, obs.once(_wallet), read_line))
     if wallet is None or type(tickets) is not int or not 0 <= tickets <= 10:
         return None
-    return RankClaimHub(identity[1], *standing, band.claimed, point, wallet, tickets, prize[1], identity[0], prize[0])
+    return RankClaimHub(identity[1], *standing, band.claimed, point, wallet, tickets, (*prize[1], *notes), identity[0], prize[0])
+
+
+def read_ended_rewards(obs, layout, images, vehicles, read_line, read_part):
+    """Read a proven reward action, or navigate out of an expired event without a personal result."""
+    from .common_pages import _back
+    from .loot_pages import _safe_auto_claim_button
+
+    controls = _back(obs)
+    directory = images and images / "daily_events"
+    if "返回" not in controls or _live_event(obs, layout, directory):
+        return None
+    board = "排行榜" in obs.text
+    if board and "排名奖励" in obs.text and directory:
+        rank = read_rank_claim_hub(obs, directory=directory, vehicles=vehicles, read_line=read_line, read_part=read_part)
+        if rank:
+            if rank.point and not rank.claimed:
+                controls["领取排名奖励"] = Control("领取", rank.point)
+            facts = dict(rank_claimed=rank.claimed, prize=rank.prize, blue_tokens=rank.balance[0], coins=rank.balance[1])
+            return PageRead((rank.title, rank.place, rank.time, rank.claimed, rank.prize), facts, controls, rank.explained)
+    if any(w.text == "领取" for w in obs.evidence.words):
+        return None  # An unreadable claim is never evidence of an empty ranking.
+    h = layout.canvas_height
+    band = (layout.active_left + layout.active_width//2, h//5, layout.active_right, 2*h//5)
+    solo, club = (obs.evidence.unique(band, {name}, .9) for name in ("单人奖励", "俱乐部奖励"))
+    explained = obs.once(static_pass_notes)
+    rows = [r for r in obs.rows if not any(r is known for known in explained)]
+    title = _title(obs, layout, vehicles)
+    if not (solo or club or board and title):
+        return None
+    facts = page_wallet(obs, obs.once(_wallet), read_line)
+    if any(w.text == "自动领取" for w in obs.evidence.words):
+        button = _safe_auto_claim_button(obs, rows)
+        if not button:
+            return None
+        controls["自动领取"] = button
+        facts = dict(facts, auto_claim=True)
+    elif solo and (club and club.x < solo.x and abs(club.y-solo.y) < h/24
+                   or board or title and not club):
+        target = Control(solo.text, solo.point, (round(solo.width), round(solo.height)), navigates=True)
+        if button_risk(obs, solo.point, label=solo.text, button_rect=target.box):
+            return None
+        controls["单人奖励"] = target
+        facts = dict(facts, reward_tabs=True)
+    elif board and title:
+        facts = dict(facts, rank_empty=True)
+    else:
+        return None
+    return PageRead(tuple(controls), facts, controls, explained, prefer_full_ocr=True)
+
+
+@dataclass
+class DailyClaims:
+    entries: int = 0
+    claimed: int = 0
+    solo_at: float | None = None
+    waiting: str = ""
+    prize: Any = None
+    visited: list[int] = field(default_factory=list)
+
+    def gallery(self, base, claim, origin=None):
+        """Merge transient controls without changing the carousel's page identity."""
+        if not base or not claim or base.facts.get("guide") or max(self.entries, self.claimed) >= 6:
+            return base
+        slot = claim.facts["claim_x"] + (origin[1] if origin else 0)
+        if any(abs(slot-old) < 72 for old in self.visited):
+            return base
+        return replace(base, facts=dict(base.facts, gallery_claim=True, claim_slot=slot),
+                       controls={**base.controls, **claim.controls})
+
+    def action(self, seen):
+        if (not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
+                or seen.read.provisional or seen.risk.level >= Risk.OFFER or navigation_blocked(seen)):
+            return None
+        controls = seen.read.controls
+        if "rank_continue" in controls:
+            return "rank_continue" if self.prize and seen.read.identity[0] == self.prize else None
+        if seen.page in ("receipt", "reveal"):
+            return next((k for k in ("继续", "跳过") if k in controls), None)
+        if self.solo_at is not None:
+            return "返回" if seen.obs.at-self.solo_at >= 2.2 and "返回" in controls else None
+        if self.waiting == "返回" and not (seen.facts.get("gallery_claim") or seen.facts.get("guide")):
+            return None
+        if (seen.facts.get("rank_claimed") or seen.facts.get("rank_empty")) and "返回" in controls:
+            return "返回"
+        for key in ("关闭引导", "自动领取", "领取排名奖励", "单人奖励", "领取结算入口", "预览结算卡"):
+            if (key in controls and key != self.waiting and (key in ("单人奖励", "关闭引导") or self.claimed < 6)
+                    and (key != "领取结算入口" or self.entries < 6)):
+                return key
+        return None
+
+    def dispatched(self, key, facts, at):
+        self.waiting = key
+        if key == "领取结算入口":
+            self.entries += 1
+            if "claim_slot" in facts:
+                self.visited.append(facts["claim_slot"])
+        self.claimed += int(key in ("自动领取", "领取排名奖励"))
+        self.prize = facts.get("prize") if key == "领取排名奖励" else None
+        self.solo_at = at if key == "单人奖励" else None
+
+
+def verified_pass_caption(obs, read_reward, read_purchase):
+    """Only a classified, closed hub and a clean independent re-read can explain a text-only offer."""
+    notes = obs.once(static_pass_notes) if "购买" in obs.text else ()
+    if not notes:
+        return False
+    reward = read_reward(obs)
+    if not reward or not any(row is notes[0] for row in reward.explained):
+        return False
+    clean = replace(obs, rows=tuple(r for r in obs.rows if r is not notes[0]))
+    return (_clear(obs, reward.explained) and not read_purchase(clean)
+            and not positive_spend_modal(clean))

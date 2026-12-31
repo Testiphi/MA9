@@ -1,6 +1,8 @@
 """Daily claims, guarded gallery cleanup and pre-start recovery on virtual devices."""
 from dataclasses import replace
 from inspect import signature
+import os
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -9,7 +11,7 @@ import numpy as np
 import pytest
 
 from engine_kit import Rig, Screen, VirtualClock, spec
-from test_engine_rank_claim_hub import ROOT, VEHICLES, ranking, row
+from test_engine_rank_claim_hub import IMAGES, ROOT, VEHICLES, extra, ranking, read, row, stamp
 from test_loot_auto_claim import _hub_frame
 from test_rank_claim_gallery import _gallery, _mark
 from test_rank_claim_task import receipt
@@ -19,7 +21,8 @@ from ma9_agent.engine import daily_event_flow as flow, daily_event_pages as page
 from ma9_agent.engine.chart import Fail, Finish, Press
 from ma9_agent.engine.cups_rotation import CupsRotation
 from ma9_agent.engine.evidence import Control, Observation, PageRead, PageSpec, Risk, RiskReport, Sighting
-from ma9_agent.engine.gateway import Effect
+from ma9_agent.engine.gateway import Effect, _OcrCatalog
+from ma9_agent.engine.daily_event_host import DailyEventHost
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 
 
@@ -36,9 +39,13 @@ def test_real_readers(mode):
     claims = routine.DailyClaims()
     for obs, key in [(_mark(_gallery()), "领取结算入口"), (ranking(), "领取排名奖励"),
                      (receipt(coins=132000), "rank_continue"), (ranking(claimed=True), "返回"),
-                     (_mark(_gallery()), "领取结算入口"), (club(), "自动领取"), (club(False), "单人奖励")]:
+                     (_mark(_gallery(), x=880), "领取结算入口"), (club(), "自动领取"), (club(False), "单人奖励")]:
         seen = catalog.read(obs)
-        assert seen.page == "ended_daily_reward_hub", seen.note
+        if key == "领取结算入口":
+            assert seen.page == "daily_gallery", seen.note
+            seen = replace(seen, read=claims.gallery(seen.read, pages.gallery_claim(obs)))
+        else:
+            assert seen.page == "ended_daily_reward_hub", seen.note
         assert claims.action(seen) == key
         assert claims.action(replace(seen, risk=RiskReport(Risk.OFFER))) is None
         claims.dispatched(key, seen.facts, 0.)
@@ -59,7 +66,8 @@ def test_gallery_marker_and_club_vetoes():
     auto.frame[650:675, 1160:1180] = (245, 120, 5)
     assert not pages.ended_daily_reward_hub(auto, root=ROOT)
     seen = DEFAULT_REGISTRY.catalog_for(("daily.cups",), root=ROOT).read(_mark(_gallery()))
-    assert routine.DailyClaims(entries=6).action(seen) is None
+    capped = routine.DailyClaims(entries=6)
+    assert "领取结算入口" not in capped.gallery(seen.read, pages.gallery_claim(seen.obs)).controls
 
 
 @pytest.mark.parametrize("event,mode,job,hub", [
@@ -73,7 +81,7 @@ def test_chain_then_resume_target(event, mode, job, hub):
     name = "ended_daily_reward_hub"
     screens = [
         Screen("daily_gallery", dict(guide=True), buttons=("关闭#关闭引导",)),
-        Screen(name, dict(gallery_claim=True, blue_tokens=100, coins=900), buttons=("领取#领取结算入口",)),
+        Screen("daily_gallery", dict(gallery_claim=True, claim_slot=640, blue_tokens=100, coins=900), buttons=("领取#领取结算入口",)),
         Screen(name, dict(auto_claim=True), buttons=("自动领取",)),
         Screen("receipt", buttons=("继续",)),
         Screen(name, dict(wallet, reward_tabs=True), buttons=("单人奖励", "返回")),
@@ -103,7 +111,7 @@ class Gallery:
     def __init__(self):
         self.clock = VirtualClock()
         self.views = [_mark(_gallery()), ranking(), receipt(coins=132000), ranking(claimed=True),
-                      _mark(_gallery()), club(), club(False), club(False), _gallery()]
+                      _mark(_gallery(), x=880), club(), club(False), club(False), _gallery()]
         self.actions = []
 
     def capture(self, delay=0):
@@ -223,3 +231,114 @@ def test_welfare_does_not_retry_unconfirmed_input():
     with pytest.raises(RuntimeError, match="点击未确认"):
         routine.sweep_daily_rewards(ROOT, VEHICLES, g.capture, tap, session=claims, clock=g.clock.monotonic)
     assert tap.call_count == 1 and not claims.entries and not claims.claimed
+
+def cup_port():
+    catalog = _OcrCatalog(DEFAULT_REGISTRY.catalog_for(("daily.cups",), root=ROOT))
+    host = NS(observer=NS(catalog=catalog), tap=Mock(return_value=True), read_line=None,
+              gateway=Mock(), clock=VirtualClock())
+    with patch.object(DailyEventHost, "__post_init__", lambda self: None):
+        port = DailyEventHost(host, {}, event_arg="D")
+    port.cups_rotation = port.hunt_session = port.condition_rotation = None
+    port._ev_dir, port._vehicles = IMAGES, VEHICLES
+    return port, catalog
+
+
+def test_onnx_mumu_flash_then_skip_visited_and_preview_live_d():
+    from tools.replay_android_ocr import AndroidReplayOcr
+    from ma9_agent.viewport import capture_canvas
+    from ma9_agent.engine.evidence import Tracker
+
+    path = Path(r"E:\hzz\work\MA9\debug\codex_pipeline\runs\v038_wave1\v038_gallery_check.png")
+    frame = capture_canvas(cv2.imdecode(np.fromfile(path, np.uint8), 1))[0]
+    ocr = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+    white = Observation(1, 0., frame, tuple(ocr(frame)))
+    port, catalog = cup_port()
+    assert catalog.read(white).page == "daily_gallery"
+    assert "daily_gallery" not in catalog.pages["ended_daily_reward_hub"].covers
+    assert "自动领取未激活" in white.text and "03天14小时" in white.text
+    # The supplied capture is the white pulse. Simulate its gold phase on the same strip.
+    gold = _mark(replace(white, frame=frame.copy()), grade=None)
+    tracker = Tracker()
+    claims = flow.DailyClaims()
+    with flow.daily_reward_controls(port, claims):
+        for seq, obs in enumerate((white, gold, white, gold, gold), 1):
+            seen = catalog.read(replace(obs, seq=seq, at=.3*seq))
+            assert seen.page == "daily_gallery" and tracker.push(seen) == seq
+            assert ("领取结算入口" in seen.read.controls) is (obs is gold)
+        assert claims.action(seen) == "领取结算入口"
+        claims.dispatched("领取结算入口", seen.facts, 1.6)
+        claims.dispatched("返回", {}, 4.)
+        returned = catalog.read(replace(gold, seq=6, at=5.))
+        assert "领取结算入口" not in returned.read.controls
+        port.host.gateway.look.return_value = returned
+        assert port.seek_gallery()
+        port.host.tap.assert_called_once_with(1022, 575)
+        # Model the newly selected card, then require a second full observation for Enter.
+        live = replace(white, frame=frame.copy(), seq=7, at=6.,
+                       rows=(*white.rows, row("进入", 1022, 668, 44, 24), row("03天14小时", 145, 147, 88, 25)))
+        live.frame[649:688, 928:1116] = (0, 252, 164)
+        live.frame[701:706, 928:1116] = (0, 252, 164)
+        port.host.gateway.look.side_effect = [catalog.read(live), catalog.read(replace(live, seq=8, at=6.5))]
+        assert port.seek_gallery()
+        assert [call.args for call in port.host.tap.call_args_list] == [(1022, 575), (1022, 668)]
+
+
+def test_scrolled_slot_coordinates_and_repeated_unclaimed_card():
+    claims = flow.DailyClaims()
+    first = pages.gallery_claim(_mark(_gallery()))
+    base = PageRead(("browse",))
+    initial = claims.gallery(base, first, ("strip", 0))
+    claims.dispatched("领取结算入口", initial.facts, 0.)
+    shifted = pages.gallery_claim(_mark(_gallery(), x=448))
+    assert claims.gallery(base, shifted, ("strip", 192)) is base
+    assert claims.gallery(base, first, ("strip", 192)).facts["claim_slot"] == 832
+    g = Gallery()
+    g.views = [_mark(_gallery()), club(False), club(False), _mark(_gallery())]
+    assert routine.sweep_daily_rewards(ROOT, VEHICLES, g.capture, g.tap, clock=g.clock.monotonic)
+    assert g.actions == ["领取结算入口", "单人奖励", "返回"]
+
+
+def pass_note(text="购买每日赛事通行证，即可自动领取"):
+    return row("自动领取未激活", 1146, 142, 162), row(text, 421, 655, 346)
+
+
+@pytest.mark.parametrize("text", ["在活动期间购买至尊通行证，即可自动领取", "购买每日赛事通行证，即可自动领取"])
+def test_ended_rank_proves_static_note_only(text):
+    obs = extra(ranking(title="D级杯"), *pass_note(text))
+    port, catalog = cup_port()
+    original = dict(catalog.pages)
+    with flow.daily_reward_controls(port, flow.DailyClaims()):
+        assert read(obs).point is not None
+        seen = catalog.read(obs)
+        assert seen.page == "ended_daily_reward_hub" and seen.risk.level == Risk.CLEAR
+        assert "领取排名奖励" in seen.read.controls and not seen.facts.get("pass_locked")
+        for unsafe in (extra(obs, row("购买", 680, 405)), extra(obs, row("¥30", 715, 377)),
+                       extra(obs, row("确认", 725, 431), row("取消", 525, 431)),
+                       extra(ranking(), *pass_note(text+"30元")),
+                       extra(ranking(), row(text, 547, 361, 346))):
+            assert read(unsafe) is None
+            assert "领取排名奖励" not in catalog.read(unsafe).read.controls
+    assert catalog.pages == original
+
+
+def test_empty_ranking_exits_via_solo_without_closing_live_cup():
+    port, catalog = cup_port()
+    claims = flow.DailyClaims()
+    obs = replace(club(False), rows=(row("D级杯", 123, 144), row("单人奖励", 805, 200),
+                                     row("排行榜", 180, 661), row("排名奖励", 1092, 201), *pass_note()))
+    with flow.daily_reward_controls(port, claims):
+        assert not pages.daily_cups_hub(obs, root=ROOT).facts["pass_locked"]
+        seen = catalog.read(obs)
+        assert seen.page == "ended_daily_reward_hub" and claims.action(seen) == "单人奖励"
+        claims.dispatched("单人奖励", seen.facts, 0.)
+        solo = replace(obs, rows=obs.rows[:2]+pass_note())
+        assert claims.action(catalog.read(replace(solo, at=2.19))) is None
+        assert claims.action(catalog.read(replace(solo, at=2.21))) == "返回"
+        no_tab = replace(obs, rows=tuple(r for r in obs.rows if r["text"] != "单人奖励"))
+        assert flow.DailyClaims().action(catalog.read(no_tab)) == "返回"
+        timed = extra(obs, row("03天14小时", 128, 196))
+        cost = replace(obs, frame=obs.frame.copy())
+        stamp(cost.frame, "cost_one", 244, 176)
+        for live in (timed, cost):
+            assert pages.daily_cups_hub(live, root=ROOT).facts["pass_locked"]
+            assert not pages.ended_daily_reward_hub(live, root=ROOT)

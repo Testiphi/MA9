@@ -1,6 +1,7 @@
 """Daily Condition, Hunt and Cup rounds. Only a verified ticket button can start a race."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
 
@@ -11,7 +12,8 @@ from .menu_evidence import button_risk, navigation_blocked
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .condition_rotation import direct_condition_car, inspect_condition_board
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, ConditionPlan, plan_condition_round
-from .daily_event_pages import arrow_detail
+from .daily_event_pages import arrow_detail, gallery_claim
+from .rank_claim_hub import DailyClaims, verified_pass_caption
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car, Risk, Sighting
 from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home
@@ -30,50 +32,45 @@ from .solo_finish import record_ticket_return
 
 F = frozenset
 _EVENT_HUBS = ("condition_event_hub", "daily_hunt_hub", "daily_cups_hub")
-_TARGETS = {"赛事入口"}
+_TARGETS = {"赛事入口", "领取结算入口"}
 
-@dataclass
-class DailyClaims:
-    entries: int = 0
-    claimed: int = 0
-    solo_at: float | None = None
-    waiting: str = ""
-    prize: Any = None
+@contextmanager
+def daily_reward_controls(port, claims):
+    """Scope the extra readers to this host's daily job, including gateway rechecks."""
+    catalog = getattr(getattr(getattr(port, "host", None), "observer", None), "catalog", None)
+    pages = getattr(catalog, "pages", None)
+    if not isinstance(pages, dict) or not {"daily_gallery", "ended_daily_reward_hub", "purchase"} <= pages.keys():
+        yield
+        return
+    gallery, purchase = pages["daily_gallery"], pages["purchase"]
+    images = port._ev_dir.parent if port._ev_dir else None
 
-    def action(self, seen):
-        if (not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
-                or seen.read.provisional or seen.risk.level >= Risk.OFFER or navigation_blocked(seen)):
-            return None
-        controls = seen.read.controls
-        if "rank_continue" in controls:
-            return "rank_continue" if self.prize and seen.read.identity[0] == self.prize else None
-        if seen.page in ("receipt", "reveal"):
-            return next((k for k in ("继续", "跳过") if k in controls), None)
-        if self.solo_at is not None:
-            return "返回" if seen.obs.at-self.solo_at >= 2.2 and "返回" in controls else None
-        if self.waiting == "返回" and not (seen.facts.get("gallery_claim") or seen.facts.get("guide")):
-            return None
-        if seen.facts.get("rank_claimed") and "返回" in controls:
-            return "返回"
-        for key in ("关闭引导", "自动领取", "领取排名奖励", "单人奖励", "领取结算入口", "预览结算卡"):
-            if (key in controls and key != self.waiting and (key in ("单人奖励", "关闭引导") or self.claimed < 6)
-                    and (key != "领取结算入口" or self.entries < 6)):
-                return key
-        return None
+    def read_gallery(obs):
+        base = gallery.read(obs)
+        if not base or "领取" not in obs.text or port.preview:
+            return base
+        claim = gallery_claim(obs, port.host.read_line, images=images)
+        return claims.gallery(base, claim, port._sweep.origin)
 
-    def dispatched(self, key, facts, at):
-        self.waiting = key
-        self.entries += int(key == "领取结算入口")
-        self.claimed += int(key in ("自动领取", "领取排名奖励"))
-        self.prize = facts.get("prize") if key == "领取排名奖励" else None
-        self.solo_at = at if key == "单人奖励" else None
+    def read_purchase(obs):
+        hit = purchase.read(obs)
+        if hit and not hit.controls and hit.facts.get("reason") == "unresolved_spend_overlay":
+            if verified_pass_caption(obs, pages["ended_daily_reward_hub"].read, purchase.read):
+                return None
+        return hit
+
+    try:
+        pages["daily_gallery"] = replace(gallery, read=read_gallery)
+        pages["purchase"] = replace(purchase, read=read_purchase)
+        yield
+    finally:
+        pages["daily_gallery"], pages["purchase"] = gallery, purchase
+
 
 def at_ended_reward_hub(run, now):
     claims = run.memo.claims
     run.purse.read(now.facts)
-    if now.facts.get("gallery_claim") and max(claims.entries, claims.claimed) >= 6:
-        return Fail(Fault.TRANSIENT, "daily_claim_limit")
-    if run.streak < 3 or not (key := claims.action(now)):
+    if run.streak < (2 if now.page == "daily_gallery" else 3) or not (key := claims.action(now)):
         return Wait("daily_reward_verifying")
     if run.permit is not None or run.launched or run.race is not None or run.memo.preview and key != "返回":
         return Fail(Fault.HOST, "daily_claim_not_allowed")
@@ -158,6 +155,8 @@ def _at_gallery(run: Run, now: Any) -> Any:
     run.memo.claims.waiting = ""
     if "关闭引导" in controls and now.risk.level < Risk.OFFER:
         return Press("关闭引导", Effect.DISMISS)
+    if "领取结算入口" in controls and now.risk.level < Risk.OFFER:
+        return at_ended_reward_hub(run, now)
     if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
         return Press("赛事入口", Effect.OPEN)
     if run.streak < (3 if isinstance(run.memo, HuntRound) else 2):
@@ -574,7 +573,8 @@ class _DailyJob:
         claims = DailyClaims()
         for _ in range(self.attempts if rotation else 1):
             memo = self.round_type(self.port, claims=claims, **self.options)
-            outcome = self.engine.run(self.name, memo)
+            with daily_reward_controls(self.port, claims):
+                outcome = self.engine.run(self.name, memo)
             if isinstance(memo, ConditionRound):
                 outcome = condition_pool_result(outcome, memo.event_identity, self.cooling)
             if not rotation or not rotation.advance(memo, outcome, self.engine.journal):

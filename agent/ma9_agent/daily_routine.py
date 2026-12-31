@@ -320,21 +320,27 @@ def sweep_daily_rewards(root, vehicles, capture, tap, *, session=None, scroll=No
     from .daily_event_screen import image_folder
     from .daily_recovery import GallerySweep
     from .engine.common_pages import receipt, reveal
-    from .engine.evidence import Observation, PageCatalog, PageSpec, Risk
+    from .engine.evidence import Observation, PageCatalog, PageSpec, Risk, Sighting
+    from .engine.gallery_navigation import GalleryOrder
     from .engine.loot_pages import daily_gallery
     from .engine.menu_evidence import navigation_blocked
     from .engine.purse import balance_of
 
     claims = session or DailyClaims()
     reader = DailyRewardReader(image_folder(root), vehicles)
-    def reward(obs):
-        if scroll and "精选奖励" in obs.text:
-            return gallery_claim(obs, images=reader.images, preview=True)
-        return reader(obs)
+    order, origin = GalleryOrder(), None
+
+    def gallery(obs):
+        nonlocal origin
+        base = daily_gallery(obs, root=root)
+        if not base or base.facts.get("guide"):
+            return base
+        origin, _ = order.locate(Sighting(obs, "daily_gallery", base), origin, ())
+        return claims.gallery(base, gallery_claim(obs, images=reader.images, preview=bool(scroll)), origin)
 
     catalog = PageCatalog([
-        PageSpec("ended_daily_reward_hub", reward, covers=frozenset({"daily_gallery", "receipt", "reveal"})),
-        PageSpec("daily_gallery", partial(daily_gallery, root=root)),
+        PageSpec("ended_daily_reward_hub", reader, covers=frozenset({"receipt", "reveal"})),
+        PageSpec("daily_gallery", gallery),
         PageSpec("receipt", partial(receipt, root=root)), PageSpec("reveal", reveal),
     ])
     sweep = GallerySweep(-1)
@@ -356,8 +362,6 @@ def sweep_daily_rewards(root, vehicles, capture, tap, *, session=None, scroll=No
         misses = 0
         if seen.risk.level >= Risk.OFFER or navigation_blocked(seen):
             raise RuntimeError("每日领奖画面存在风险，已停止")
-        if seen.facts.get("gallery_claim") and (claims.entries >= 6 or claims.claimed >= 6):
-            return moved
         if seen.page in ("receipt", "reveal") and not moved:
             if not scroll:
                 return False

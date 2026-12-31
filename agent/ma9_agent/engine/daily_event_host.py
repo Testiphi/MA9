@@ -291,7 +291,8 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_full=True)
-        if seen.page == "ended_daily_reward_hub":
+        # Hand a newly lit card back to the chart. Only the gateway may dispatch a claim.
+        if seen.page == "ended_daily_reward_hub" or "领取结算入口" in seen.read.controls:
             return True
         if phase := gallery_failure(seen, self._sweep):
             self.last_error_facts = dict(phase=phase)
@@ -299,8 +300,7 @@ class DailyEventHost:
         self._sweep.observe(self.host, seen, self)
         if self.condition_rotation:
             return self.condition_rotation.seek(self, seen)
-        if "blue_tokens" in seen.facts or "coins" in seen.facts:
-            self.host.gateway.purse.read(seen.facts)
+        self.host.gateway.purse.read(seen.facts)
         if (ctrl := self._match_gallery_entry(seen.obs)) and ctrl.label == "进入":
             risky = button_risk(seen.obs, ctrl.point, label=ctrl.label)
             if not risky and self._tap_confirmed_gallery_entry(ctrl):
