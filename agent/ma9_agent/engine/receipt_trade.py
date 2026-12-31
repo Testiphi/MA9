@@ -9,6 +9,7 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import center, compact
+from ..screen_risk import receipt_control_veto
 from ..viewport import action_layout, capture_overlay, layout_of_frame, template_scales
 from .evidence import Control, Observation
 
@@ -71,7 +72,7 @@ def recover_receipt_continue(obs, read_line, *, exit_art=None):
     if (frame is None or (not read_line and exit_art is None) or not obs.complete
             or obs.ocr_reused or obs.reused_from is not None
             or not obs.has("获得了这些奖励", "图纸") or _FORBID_REAL_MONEY_RE.search(obs.text)
-            or re.search("蓝币|广告|花费|消耗|补充", obs.text)):
+            or re.search("广告|花费|消耗|补充", obs.text)):
         return obs
     height, width = frame.shape[:2]
     top = round(height * .83)
@@ -85,6 +86,12 @@ def recover_receipt_continue(obs, read_line, *, exit_art=None):
     if len(faces) != 1:
         return obs
     x, y, w, h = faces[0]
+    if "蓝币" in obs.text:
+        from .screen_risk import token_receipt_veto
+
+        button = Control("继续", (x+w//2, y+h//2), (w, h))
+        if token_receipt_veto(obs, button, ()):
+            return obs
     cover = capture_overlay(frame)
     if (cover and cover[0] < x+w and cover[2] > x and cover[1] < y+h and cover[3] > y
             or has_blue_token_pixels(frame, faces[0], step_x=1, step_y=1, min_hits=5)[0]):
@@ -215,18 +222,16 @@ def card_pack_continue(obs: Observation) -> tuple[int, int] | None:
 
 def single_receipt_continue(obs: Observation, button: Control) -> bool:
     """Require a single white exit and no second action in the bottom action strip."""
+    from .menu_evidence import _button_face
+
     frame = obs.frame
-    if not _is_white_continue_button(frame, button):
+    if not action_layout(frame) or not _is_white_continue_button(frame, button):
         return False
     x, y = button.point
-    top = frame.shape[0] - 110
+    top = round(layout_of_frame(frame).y_to_canvas(610, "bottom"))
     labels = [w for w in obs.evidence.words if w.y >= top]
-    # The season preview prints a passive league reminder beside the exit.
-    if len(labels) == 2 and obs.word("赛季完赛奖励", (202, 97, 460, 149)):
-        reminder = "保持该联赛级别以在赛季结束时获得超凡奖励"
-        note = obs.word({reminder, reminder+"!"}, (50, 622, 478, 720), v_anchor="bottom")
-        labels = [w for w in labels if w is not note]
-    if len(labels) != 1 or labels[0].text != "继续" or labels[0].point != button.point:
+    exits = [w for w in labels if w.text == "继续"]
+    if len(exits) != 1 or exits[0].point != button.point:
         return False
     # A second CTA may have no OCR at all. Use its solid face regardless of hue.
     bright = (frame[top:].max(axis=2) >= 145).astype(np.uint8)
@@ -236,7 +241,13 @@ def single_receipt_continue(obs: Observation, button: Control) -> bool:
     if len(faces) != 1:
         return False
     a, b, w, h = faces[0]
-    return a <= x < a+w and b <= y-top < b+h
+    if not (a <= x < a+w and b <= y-top < b+h):
+        return False
+    notes = [word for word in labels if word is not exits[0]]
+    if any(word.x+word.width/2 > a or _button_face(frame, *word.point) is not None
+           or re.search(r"领取|解锁|再抽|消费|费用|补充|元|円|^\d[\d,.]*$", word.text) for word in notes):
+        return False
+    return not receipt_control_veto(_rows_matching_words(obs, notes), frame)
 
 
 _REVEAL_AMOUNT = re.compile(r"(?:[1-9]\d{0,4}|[1-9]\d?,\d{3})")

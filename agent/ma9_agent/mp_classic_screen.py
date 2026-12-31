@@ -538,9 +538,12 @@ selected_league = mp_car_list_league
 def league_tab_point(frame, tier):
     layout = layout_of_frame(frame)
     if layout.is_ultrawide:
-        from .td_hud_ultrawide import _CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS
+        from .td_hud_ultrawide import _CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS, ultrawide_shield_centers
+        measured = ultrawide_shield_centers(frame, layout)
+        if len(measured) == len(LEAGUE_CENTERS):
+            return measured[int(tier)], 152
         centers = _CLASSIC_UW_CUTOUT_CENTERS if layout.safe_inset_left else _CLASSIC_UW_CENTERS
-        return round(centers[int(tier)] * layout.canvas_width / 1600), 152
+        return round(layout.x_to_canvas(640, "center") + centers[int(tier)] - 800), 152
     return layout.point_to_canvas((LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
 
 

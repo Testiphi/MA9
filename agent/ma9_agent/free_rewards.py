@@ -27,6 +27,7 @@ class FreeRewardsReport:
     shop_free_claimed: list[str] = field(default_factory=list)
     daily_goals_claimed: list[str] = field(default_factory=list)
     club_milestones_claimed: int = 0
+    daily_events_claimed: int = 0
     club_joined: bool | None = None
     legend_pass_claimed: bool = False
     skipped_targets: list[str] = field(default_factory=list)
@@ -502,11 +503,13 @@ class FreeRewardsSession:
             start_obs = self.explorer.navigate_to("home.*")
         self.report.start_balances = self.explorer.floor_balances
 
+        from .daily_routine import inspect_daily_rewards
         stage_handlers = (
             ("shop", self.process_shop_free_packs),
             ("daily_goals", self.process_daily_goals),
             ("club", self.process_club_milestone),
             ("pass", self.process_legend_pass_free),
+            ("daily_events", lambda: inspect_daily_rewards(self)),
         )
         for name, handler in stage_handlers:
             if name not in self.targets:
@@ -530,7 +533,7 @@ class FreeRewardsSession:
         total_claimed = (
             len(self.report.shop_free_claimed)
             + len(self.report.daily_goals_claimed)
-            + int(self.report.club_milestones_claimed)
+            + int(self.report.club_milestones_claimed) + self.report.daily_events_claimed
             + int(bool(self.report.legend_pass_claimed))
         )
         try:
@@ -555,7 +558,7 @@ def free_rewards_options(_context, raw, *, entry=None):
     save = params.get("save_pack_snapshots", True)
     if set(params) - {"mode", "save_pack_snapshots"} or mode not in ("claim", "inspect") or type(save) is not bool:
         raise ValueError("免费福利选项无效")
-    return SimpleNamespace(mode=mode, save_pack_snapshots=save, targets=("shop", "daily_goals", "club", "pass"))
+    return SimpleNamespace(mode=mode, save_pack_snapshots=save, targets=("shop", "daily_goals", "club", "pass", "daily_events"))
 
 
 def run_free_rewards_task(context, root, log, args) -> bool:

@@ -44,6 +44,7 @@ from .overlay_pages import (
 )
 from .page_pack import PagePack
 from .receipt_trade import receipt_stats, recover_receipt_continue, reveal_trade_pairs, single_receipt_continue
+from .screen_risk import reveal_awards
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -106,9 +107,7 @@ def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
     hit = home_icon_point(obs.frame, navigation_template(root))
     if hit is None:
         return {}
-    layout = layout_of_frame(obs.frame)
-    point = hit if layout.is_ultrawide else layout.point_to_canvas((1250, 30), "right", v_anchor="top")
-    return {"主页": _icon("主页", point, (46, 46))}
+    return {"主页": _icon("主页", hit, (46, 46))}
 
 
 def _storage(root: Path) -> StoragePaths:
@@ -547,6 +546,8 @@ def reveal(obs: Observation):
     explained = reveal_trade_pairs(obs)
     clean = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
     btn = _reveal_skip(clean)
+    if btn:
+        explained = (*explained, *clean.once(reveal_awards))
     return PageRead((btn.label if btn else "",), {}, {"跳过": btn} if btn else {},
                     explained if btn else (), prefer_full_ocr=btn is None)
 

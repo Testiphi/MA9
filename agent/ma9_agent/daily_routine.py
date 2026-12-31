@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .engine.daily_event_pages import DailyRewardReader, gallery_claim
+from .engine.daily_event_flow import DailyClaims
 from .device_port import as_device_port
 from .free_rewards import FreeRewardsSession, finish_reward_handoff
 from .milestone_archive import record_session_event
@@ -101,7 +103,7 @@ def run_routine_head(
     free_sess = FreeRewardsSession(
         explorer,
         mode="claim",
-        targets=("shop", "daily_goals", "club", "pass"),
+        targets=("shop", "daily_goals", "club", "pass", "daily_events"),
         shop_tabs=FreeRewardsSession.DEFAULT_SHOP_TABS,
     )
     rep = free_sess.run()
@@ -146,7 +148,7 @@ def run_routine_tail(
         free_sess = FreeRewardsSession(
             explorer,
             mode="claim",
-            targets=("shop", "daily_goals", "club", "pass"),
+            targets=("shop", "daily_goals", "club", "pass", "daily_events"),
             shop_tabs=FreeRewardsSession.DEFAULT_SHOP_TABS,
         )
         free_report = free_sess.run().to_dict()
@@ -203,7 +205,7 @@ def run_daily_routine_ticket_task(context: Any, root: Path, log: Path, opts: Rou
         fr_claimed = (
             len(fr.get("shop_free_claimed") or ())
             + len(fr.get("daily_goals_claimed") or ())
-            + int(fr.get("club_milestones_claimed") or 0)
+            + int(fr.get("club_milestones_claimed") or 0) + int(fr.get("daily_events_claimed") or 0)
             + int(bool(fr.get("legend_pass_claimed")))
         )
         _emit_mp_gui_log(
@@ -249,7 +251,7 @@ def run_daily_routine_task(context: Any, root: Path, raw_param: Any) -> bool:
             claimed = (
                 len(fr.get("shop_free_claimed") or ())
                 + len(fr.get("daily_goals_claimed") or ())
-                + int(fr.get("club_milestones_claimed") or 0)
+                + int(fr.get("club_milestones_claimed") or 0) + int(fr.get("daily_events_claimed") or 0)
                 + int(bool(fr.get("legend_pass_claimed")))
             )
             _emit_mp_gui_log(context, gui_line("免费福利", f"开局巡检完成 · 领取 {claimed} 项", level="完成"))
@@ -269,7 +271,7 @@ def run_daily_routine_task(context: Any, root: Path, raw_param: Any) -> bool:
         fr_claimed = (
             len(fr.get("shop_free_claimed") or ())
             + len(fr.get("daily_goals_claimed") or ())
-            + int(fr.get("club_milestones_claimed") or 0)
+            + int(fr.get("club_milestones_claimed") or 0) + int(fr.get("daily_events_claimed") or 0)
             + int(bool(fr.get("legend_pass_claimed")))
         )
         _emit_mp_gui_log(
@@ -282,3 +284,134 @@ def run_daily_routine_task(context: Any, root: Path, raw_param: Any) -> bool:
         return False
     finally:
         current.reset(token)
+
+
+def credits_cleanup(session):
+    from dataclasses import replace
+    claims = DailyClaims()
+
+    def capture(delay):
+        if delay:
+            session.read(delay)
+        return session.frame, session.rows
+
+    def cleanup():
+        if not session.racing or session.available_only or not any(
+                t in session.text for t in ("领取", "排名奖励", "俱乐部奖励")):
+            return False
+        if not sweep_daily_rewards(session.bundle_root, session.vehicles, capture, session.tap, session=claims):
+            return False
+        if session.base:
+            from .daily_loot import read_balances
+            balance = read_balances(session.frame, session.rows)
+            if not balance or any(a < b for a, b in zip(balance, session.base.balance)):
+                raise RuntimeError("领奖后未确认余额")
+            session.base = replace(session.base, balance=balance)
+        if not session.gallery_snapshot():
+            raise RuntimeError("领奖后未确认画廊余额和门票")
+        return True
+    return cleanup
+
+
+def sweep_daily_rewards(root, vehicles, capture, tap, *, session=None, scroll=None, clock=None):
+    """Credits and welfare use fresh full OCR and two matching votes before every input."""
+    import time
+    from functools import partial
+    from .daily_event_screen import image_folder
+    from .daily_recovery import GallerySweep
+    from .engine.common_pages import receipt, reveal
+    from .engine.evidence import Observation, PageCatalog, PageSpec, Risk
+    from .engine.loot_pages import daily_gallery
+    from .engine.menu_evidence import navigation_blocked
+    from .engine.purse import balance_of
+
+    claims = session or DailyClaims()
+    reader = DailyRewardReader(image_folder(root), vehicles)
+    def reward(obs):
+        if scroll and "精选奖励" in obs.text:
+            return gallery_claim(obs, images=reader.images, preview=True)
+        return reader(obs)
+
+    catalog = PageCatalog([
+        PageSpec("ended_daily_reward_hub", reward, covers=frozenset({"daily_gallery", "receipt", "reveal"})),
+        PageSpec("daily_gallery", partial(daily_gallery, root=root)),
+        PageSpec("receipt", partial(receipt, root=root)), PageSpec("reveal", reveal),
+    ])
+    sweep = GallerySweep(-1)
+    clock = clock or time.monotonic
+    previous = wallet = None
+    moved = False
+    misses = 0
+    for seq in range(1, 121):
+        frame, rows = capture(0 if seq == 1 else .32)
+        seen = catalog.read(Observation(seq, clock(), frame, tuple(rows)))
+        if seen.page is None:
+            if not moved and not scroll:
+                return False
+            previous = None
+            misses += 1
+            if misses > 12:
+                break
+            continue
+        misses = 0
+        if seen.risk.level >= Risk.OFFER or navigation_blocked(seen):
+            raise RuntimeError("每日领奖画面存在风险，已停止")
+        if seen.facts.get("gallery_claim") and (claims.entries >= 6 or claims.claimed >= 6):
+            return moved
+        if seen.page in ("receipt", "reveal") and not moved:
+            if not scroll:
+                return False
+            raise RuntimeError("未确认每日领奖来源，已停止")
+        key = claims.action(seen)
+        current = balance_of(seen.facts)
+        if current and wallet and any(a < b for a, b in zip(current, wallet)):
+            raise RuntimeError("每日领奖余额下降，已停止")
+        if current:
+            wallet = current
+        signature = (seen.key, key, key and seen.read.controls[key].point, current)
+        if signature != previous:
+            previous = signature
+            continue
+        if key:
+            if tap(*seen.read.controls[key].point, key) is False:
+                raise RuntimeError("每日领奖点击未确认，已停止")
+            claims.dispatched(key, seen.facts, clock())
+            previous, moved = None, True
+            sweep.reset_view()
+            continue
+        if seen.page == "daily_gallery" and not seen.facts.get("guide"):
+            claims.waiting = ""
+            if not scroll or claims.entries >= 6 or claims.claimed >= 6:
+                return moved
+            sweep.observe(frame)
+            if sweep.edges >= 2:
+                return moved
+            scroll(sweep.direction)
+            previous, moved = None, True
+        elif not moved and not scroll and seen.page != "ended_daily_reward_hub":
+            return False
+    raise RuntimeError("每日领奖未能确认返回画廊，已停止")
+
+
+def inspect_daily_rewards(session):
+    exp = session.explorer
+    if exp.navigate_to("daily.gallery").node_id != "daily.gallery":
+        session.report.skipped_targets.append("daily_events")
+        return
+
+    def capture(delay):
+        exp.sleep(delay)
+        return exp.observe()[:2]
+
+    def scroll(direction):
+        a, b = (.21, .79) if direction > 0 else (.79, .21)
+        session._swipe(a, .79, b, .79, 620)
+        exp.sleep(.8)
+
+    if session.claiming:
+        claims = DailyClaims()
+        sweep_daily_rewards(exp.bundle_root, exp.vehicles, capture, lambda x, y, _: exp.tap_canvas(x, y),
+                            session=claims, scroll=scroll)
+        session.report.daily_events_claimed = claims.claimed
+    if not exp.navigate_to("home.*").is_home:
+        session.report.status = "nav_stalled"

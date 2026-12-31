@@ -18,7 +18,7 @@ from ..mp_stats import atomic_json
 from ..player_workflow import gui_line, stop_message
 from ..race_limits import android_round_limit
 from ..runtime_config import RuntimeConfig
-from .campaign import Campaign, Plan, Report
+from .campaign import Campaign, Plan, Report, navigation_retry
 from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
 from .car_picker.column_memory import fuel_ready_at
@@ -389,7 +389,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         [plan], host.ledger, host.clock, store,
         restart=None if local_android(context) or getattr(host, "local_android", False) else host.restart,
         stopping=host.stopping, preview=preview, midnight_silence=midnight_silence,
-        retry_navigation=(daily_options or {}).get("ticket_refiller") is None,
+        retry_navigation=navigation_retry(port, (daily_options or {}).get("ticket_refiller")),
         ladders=ladders(conflict=conflict, retry_refused=retry_refused), journal=host.journal,
     )
     mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")

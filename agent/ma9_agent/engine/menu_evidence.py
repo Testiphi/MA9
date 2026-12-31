@@ -161,6 +161,7 @@ def _foreground(obs: Observation) -> bool | None:
         # The rail shifts the shelf buttons to the right. A dialog stays centered
         # even when its captions are unreadable and the rail is still visible.
         return bool(_SHOP_DECISION.search(obs.text+"|"+raw) or modal_close_evidence(obs.frame).candidate
+                    or re.search("悬浮窗|系统通知栏|控制中心", obs.text)
                     or _two_buttons(obs.frame, layout, centered=True))
     if _two_buttons(obs.frame, layout):
         lines = spend_text([row for row in rows if row["box"][1] >= bounds[1]+60], frame=obs.frame)
@@ -239,7 +240,42 @@ def trial_poster_tail(rows, frame):
 
 def navigation_blocked(seen):
     """Only an actual modal, a critical conflict or an unknown view prevents menu navigation."""
-    return bool(seen.spec and (seen.spec.hazard or seen.spec.modal)) or navigation_modal(seen)
+    spec = getattr(seen, "spec", None)
+    return bool(spec and (spec.hazard or spec.modal)) or navigation_modal(seen)
+
+
+def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int, int] = (90, 56)) -> bool:
+    """Only a verified garage card can explain paint at the measured tap."""
+    obs = getattr(seen, "obs", seen)
+    if getattr(seen, "page", None) not in {"loot_garage", "daily_event_garage", "garage"}:
+        return True
+    layout = action_layout(obs.frame)
+    if (not layout or navigation_blocked(seen) or (getattr(seen, "facts", None) or {}).get("price")
+            or getattr(getattr(seen, "risk", None), "level", Risk.CLEAR) >= Risk.OFFER):
+        return True
+    x, y = point
+    w, h = size
+    bounds = x-w//2, y-h//2, x+w//2, y+h//2
+    cover = capture_overlay(obs.frame)
+    if (not layout.active_left <= x < layout.active_right or not 0 <= y < layout.canvas_height
+            or min(size) < 2 or cover and cover[0] < bounds[2] and cover[2] > bounds[0]
+            and cover[1] < bounds[3] and cover[3] > bounds[1]):
+        return True
+    fuel, capacity = getattr(card, "fuel", None), getattr(card, "capacity", None)
+    box = getattr(card, "box", None)
+    if (card is not None and not getattr(card, "uncertain", True)
+            and (getattr(card, "vehicle_id", None) or getattr(card, "title", None))
+            and getattr(card, "reason", "") != "locked_or_upgrade" and type(fuel) is int
+            and (fuel >= 1 or fuel == 0 and type(capacity) is int and capacity > 0)
+            and isinstance(box, (tuple, list)) and len(box) == 4):
+        bx, by, bw, bh = box
+        if bx <= x < bx+bw and by <= y < by+bh:
+            words = tuple(obs.evidence.region((bx, by, bx+bw, by+bh), 0))
+            text = ("|".join(w.text for w in words) + "|" + "".join(w.text for w in words)).upper()
+            return bool(SPEND.search(text) or _PROMPT.search(text)
+                        or re.search(r"[¥￥$€£]|解锁|锁定|未拥有|缺少|钥匙|购买|充值|付费", text)
+                        or _contact_risk(obs, bounds, "", artwork=True, preview=True))
+    return button_risk(obs, point, size=size, artwork=True)
 
 
 def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=False, button_rect=None) -> bool:
@@ -261,12 +297,36 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
     if (box := capture_overlay(frame)) and box[0] < r and box[2] > l and box[1] < b and box[3] > t:
         return True
     preview = artwork and button_rect is None
+    if _contact_risk(obs, (l, t, r, b), label, artwork=artwork, preview=preview):
+        return True
+    roi = (l, t, w, h)
+    # Navy tabs and card art share token chroma. A measured button always uses both checks.
+    if not preview and has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]:
+        return True
+    patch = frame[max(0, t):b, max(0, l):r]
+    blue, green, red = np.moveaxis(patch.astype(np.int16), 2, 0)
+    token = (blue >= (225 if preview else 105)) & (blue-red >= 80) & (blue-green >= 28) & (red < 63)
+    mask = token.astype(np.uint8)
+    core = cv2.erode(mask, np.ones((6, 6), np.uint8), borderValue=0)
+    if not preview or not core.any():
+        return bool(core.any())
+    ph, pw = mask.shape
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    for i in np.unique(labels[core != 0]):
+        cx, cy, cw, ch, area = stats[i]
+        if (cx > 0 and cy > 0 and cx+cw < pw and cy+ch < ph
+                and 6 <= cw <= 38 and 6 <= ch <= 38 and 20 <= area <= 780):
+            return True
+    return False
+
+
+def _contact_risk(obs, bounds, label, *, artwork, preview):
     local = []
     for word in obs.evidence.words:
-        if not word.inside((l, t, r, b)):
+        if not word.inside(bounds):
             continue
         text = compact(word.text).upper()
-        if (preview and not icon and text == "元" and word.score < .75
+        if (artwork and text == "元" and word.score < .75 and not navigation_modal(obs)
                 and not any(re.search(r"\d", other.text) and abs(other.y-word.y) <= max(word.height, other.height)
                             and abs(other.x-word.x) <= (word.width+other.width)/2 + 2*word.height
                             for other in obs.evidence.words)):
@@ -280,14 +340,7 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
             or not preview and re.search(r"\d", text)
             or any(re.fullmatch(r"\d[\d.,，]*", value.removeprefix(label)) for _, value in local)):
         return True
-    roi = (l, t, w, h)
-    # Navy tabs and card art share token chroma. A measured button always uses both checks.
-    if not preview and has_blue_token_pixels(frame, roi, step_x=3, step_y=3, min_hits=5)[0]:
-        return True
-    patch = frame[max(0, t):b, max(0, l):r]
-    blue, green, red = np.moveaxis(patch.astype(np.int16), 2, 0)
-    token = (blue >= (225 if preview else 105)) & (blue-red >= 80) & (blue-green >= 28) & (red < 63)
-    return bool(cv2.erode(token.astype(np.uint8), np.ones((6, 6), np.uint8), borderValue=0).any())
+    return False
 
 
 def _button_face(frame, x, y):
@@ -379,7 +432,8 @@ def _pending_menu(obs):
 def navigation_risk(seen, target):
     """A page-confirmed control is scoped to its own face. Launch uses a separate permit."""
     obs, label = seen.obs, compact(target.label).upper()
-    if not action_layout(obs.frame) or seen.read.provisional or seen.spec is None:
+    layout = action_layout(obs.frame)
+    if not layout or seen.read.provisional or seen.spec is None:
         return seen.risk
     if (seen.page == "league_change" and seen.spec.modal and not seen.spec.hazard
             and label == "确定" and target == seen.read.controls.get(label)):
@@ -406,7 +460,7 @@ def navigation_risk(seen, target):
     guide = seen.page == "daily_gallery" and seen.facts.get("guide") and target == seen.read.controls.get("关闭引导")
     if (not close or guide) and (shop or navigation_modal(seen)):
         return RiskReport(Risk.DIALOG, ("purchase_panel",))
-    tile = (seen.page in {"home", "hub"} and target.point[1] >= obs.frame.shape[0]-120)
+    tile = seen.page in {"home", "hub"} and target.point[1] >= layout.y_to_canvas(600, "bottom")
     artwork = guide or label in _ART_TARGETS or tile or seen.page == "hub"
     face = target.box if seen.page == "daily_gallery" and target == seen.read.controls.get("战利品入口") else None
     if button_risk(obs, target.point, size=target.size, label=label, artwork=artwork, compact_icon=tile, button_rect=face):

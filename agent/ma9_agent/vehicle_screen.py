@@ -190,41 +190,65 @@ def _ultrawide_card_boxes(frame, partial, *, paired_layout=None):
 
 
 def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, int, int, int, bool]]:
-    """One pass over both card edges. Only the compared scan lines need signed pixels."""
+    """Measure each row on the normalized canvas, retaining a partial right edge on request."""
     frame, layout = to_height_720p(image)
     height, canvas_w = frame.shape[:2]
     if height > 730:
         return _tall_card_boxes(frame, layout, partial)
     boxes = []
-    for top in car_row_tops(layout):
-        if top < 7 or top + 232 >= height:
-            continue
-        delta = np.subtract(frame[top], frame[top-7], dtype=np.int16)
-        mask = (np.linalg.norm(delta, axis=1) > 70).astype(np.uint8)
-        mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
-        boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
-        for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
-            left, right = int(left), int(right)
-            if left < 2:
-                continue
-            width = right - left
-            full = 446 <= width <= 460 and right <= canvas_w - 2
-            if full:
-                start, end = left + 60, right - 60
-            elif partial and right >= canvas_w - 4 and 340 <= width < 446:
-                start, end = left + 50, min(canvas_w - 5, right - 20)
-            else:
-                continue
-            edge = np.subtract(frame[top+225, start:end], frame[top+232, start:end], dtype=np.int16)
-            if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
-                boxes.append((left, top, width, 227, full))
+    for ref in (194, 435):
+        center = round(layout.y_to_canvas(ref, "center"))
+        row = []
+        for top in range(center - 10, center + 11):
+            delta = np.subtract(frame[top], frame[top-7], dtype=np.int16)
+            mask = (np.linalg.norm(delta, axis=1) > 34).astype(np.uint8)
+            mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
+            boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
+            for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
+                left, right = int(left), int(right)
+                width = right - left
+                full = 412 <= width <= 472 and right <= canvas_w - 2
+                if left < 2 or not (full or partial and right >= canvas_w - 4 and 340 <= width <= 472):
+                    continue
+                if any(abs(left - other[0]) < 14 for other in row):
+                    continue
+                # Reject the falling edge of the previous row. Measure the lower edge
+                # independently so rounded or clipped corners do not set the ROI scale.
+                if delta[left+45:right-45].mean() <= 6:
+                    continue
+                nominal = (width+1)//2 if full else next((b[3] for b in row or boxes), 227)
+                lo, hi = max(215, nominal-12), min(238, nominal+12)
+                band = frame[top+lo-1:top+hi+1, left+50:right-50]
+                steps = cv2.absdiff(band[1:], band[:-1]).max(axis=2)
+                strength = (steps > 28).mean(axis=1)
+                h = lo + int(np.argmax(strength - .025 * abs(np.arange(lo, hi+1) - nominal)))
+                if (full and abs(width - 2*h) > .06*width) or strength[h-lo] < .5:
+                    continue
+                row.append((left, top, width, h, full))
+        boxes.extend(sorted(row))
     if not boxes and layout.is_ultrawide:
         return _ultrawide_card_boxes(frame, partial)
     return boxes
 
 
 def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
-    return [box[:4] for box in visible_card_boxes(image)]
+    return [box[:4] for box in visible_card_boxes(image) if box[4]]
+
+
+def fuel_fraction(text):
+    match = re.fullmatch(r"(\d{1,2})[/／](\d{1,2})", text)
+    if match:
+        cur, cap = map(int, match.groups())
+        if 0 <= cur <= cap and 3 <= cap <= 12:
+            return cur, cap
+    return None
+
+
+def column_pitch(boxes):
+    """Use only neighbouring, complete cards in the same row."""
+    gaps = [b[0]-a[0] for a in boxes for b in boxes
+            if abs(a[1]-b[1]) <= 5 and a[2] <= b[0]-a[0] <= 1.12*a[2]]
+    return round(float(np.median(gaps))) if gaps else None
 
 
 def _clear_card_edges(frame, box):
@@ -304,6 +328,7 @@ CAR_BRAND_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
 OCR_VEHICLE_KEY_FIXES: dict[str, str] = {
     "proqor1": "pragar1",
     "progor1": "pragar1",
+    "proggr1": "pragar1",
     "hyundailoniq5n": "hyundaiioniq5n",
 }
 
