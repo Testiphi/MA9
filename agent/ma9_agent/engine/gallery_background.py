@@ -69,7 +69,11 @@ def poster_veto(obs):
     timer = obs.once(clipped_timer)
     if not timer and "试驾赛事" not in obs.text and "限时充值奖励" not in obs.text:
         return False
-    parts = poster_rows(obs, obs.once(carousel_slots)) if "限时充值奖励" in obs.text else ()
+    parts = ()
+    if "限时充值奖励" in obs.text:
+        from .daily_credits_pages import _side_poster
+        layout = action_layout(obs.frame)
+        parts = (_side_poster(obs, layout) if layout else ()) or poster_rows(obs, obs.once(carousel_slots), credits=True)
     if "试驾赛事" in obs.text:
         from .screen_risk import wrapped_trial_rows
         parts = wrapped_trial_rows(obs.rows, obs.frame)
