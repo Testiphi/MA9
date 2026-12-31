@@ -10,6 +10,7 @@ from .mp_classic_screen import parse_league_from_text
 from .mp_car_exclusions import normalized_exclusions
 from .mp_card_screen import _norm_car_key, match_priority_car_index
 from .models import League
+from .mp_detail_match import list_glyph_hint, performance_gate
 from .mp_event_screen import CLASSIC_LIMIT
 
 FULL_AND_LEAGUE = "series_full_and_league"
@@ -72,6 +73,118 @@ def parse_custom_priority_cars(raw: str | Sequence[str] | None) -> list[str]:
     return out
 
 
+def resolve_rank_fallback(strategy, rank_fallback_policy: str | None = None) -> str:
+    policy = strategy.get("rank_fallback_policy") if rank_fallback_policy is None else rank_fallback_policy
+    if policy is not None:
+        if policy not in ("low_garage_auto", "strict_90", "always"):
+            raise ValueError("unknown multiplayer rank fallback policy")
+        return policy
+    legacy = strategy.get("allow_rank_fallback")
+    if legacy is True:
+        return "always"
+    if legacy is False and strategy.get("rank_fallback_explicit", True):
+        return "strict_90"
+    return "low_garage_auto"
+
+
+class ClassicRankScan:
+    """Keep first-pass ownership evidence independent of priority order and relocation."""
+
+    def __init__(self, strategy, catalog, exclusions, player, rank_fallback_policy=None):
+        self.policy = resolve_rank_fallback(strategy, rank_fallback_policy)
+        self.catalog = catalog
+        self.exclusions = exclusions
+        self.floors = strategy.get("_stock_ranks", {})
+        self.hints = {}
+        self.pool = {}  # Preserve scan order on rating ties.
+        self.ready = set()
+        self.dry = {}
+        self.weak_dry = {}
+        self.incomplete = False
+        self.counts = dict(pages=0, complete=0, fuel_known=0, has_oil=0, no_oil=0, fuel_unknown=0,
+                           below_floor=0, uncertain_detail=0, locked_or_star_up=0,
+                           above_floor_ready=0, owned_above_floor_dry=0, rank_unknown=0)
+        for (league, model), (card, at) in strategy.get("_last_units", {}).items():
+            target = card.get("league") or league
+            if (league != player or not catalog or card.get("is_event_free_try")
+                    or target != player and not strategy.get("allow_lower_league_fallback", True)
+                    or exclusions.excludes(target, model)):
+                continue
+            info = performance_gate(catalog, model, card.get("rating"))
+            if info["reason"] is None:
+                self.dry[info["model"]] = (card, at)
+            elif info["reason"] == "below_rank_floor" and self.plausible(info):
+                self.weak_dry[info["model"]] = (card, at)
+
+    def plausible(self, info):
+        rating, maximum = info["rating"], info["max_rank"]
+        base = self.floors.get(info["model"])
+        return bool(base and base <= rating <= maximum and (rating >= 1000 or rating + 1000 > maximum))
+
+    def glyph_hint(self, card):
+        if not card.vehicle_title or not card.rating or card.rating < 1000:
+            return None
+        if card.vehicle_title not in self.hints:
+            self.hints[card.vehicle_title] = list_glyph_hint(card.vehicle_title, self.catalog)
+        return self.hints[card.vehicle_title]
+
+    def performance(self, card):
+        info = performance_gate(self.catalog, card.vehicle_title, card.rating)
+        if info["reason"] == "unknown_max_rank" and (hinted := self.glyph_hint(card)):
+            info = performance_gate(self.catalog, hinted, card.rating)
+            info["list_glyph_hint"] = True
+        return info
+
+    def observe(self, cards, league):
+        counts = self.counts
+        counts["pages"] += 1
+        if not any(c.fully_visible for c in cards):
+            self.incomplete = True
+        for card in cards:
+            if not card.fully_visible:
+                continue
+            counts["complete"] += 1
+            if self.exclusions.excludes(league, card.vehicle_title):
+                continue
+            info = self.performance(card) if self.catalog and not card.is_event_free_try else None
+            if info and self.exclusions.excludes(league, info.get("model")):
+                continue
+            if card.fuel_status not in ("NO_OIL", "HAS_OIL"):
+                counts["fuel_unknown"] += 1
+                continue
+            counts["fuel_known"] += 1
+            dry = card.fuel_status == "NO_OIL"
+            counts["no_oil" if dry else "has_oil"] += 1
+            if not info:
+                continue
+            if info["reason"] not in (None, "below_rank_floor"):
+                counts["rank_unknown"] += 1
+                continue
+            model = info["model"]
+            if dry:
+                group = self.dry if info["reason"] is None else self.weak_dry
+                group.setdefault(model, (dict(card.to_dict(), vehicle_title=model), None))
+            elif info["reason"] is None:
+                self.ready.add(model)
+                self.dry.pop(model, None)
+            else:
+                self.weak_dry.pop(model, None)
+        counts.update(above_floor_ready=len(self.ready), owned_above_floor_dry=len(self.dry))
+
+    def can_fallback(self):
+        return self.policy == "always" or (self.policy == "low_garage_auto" and not (
+            self.dry or self.ready or self.incomplete or self.counts["fuel_unknown"]
+            or self.counts["rank_unknown"] or self.counts["uncertain_detail"]))
+
+    def dry_cars(self):
+        dry = dict(self.dry)
+        if self.can_fallback():
+            dry.update(self.weak_dry)
+        if dry:
+            self.counts["no_oil"] = max(self.counts["no_oil"], len(dry))
+        return list(dry.values())
+
+
 def build_effective_car_strategy(
     base_strategy: Mapping[str, Any],
     *,
@@ -79,9 +192,17 @@ def build_effective_car_strategy(
     custom_priority_cars: str | Sequence[str] | None = None,
     zero_swipe_fast_reuse: bool | None = None,
     allow_lower_league_fallback: bool | None = None,
+    rank_fallback_policy: str | None = None,
+    allow_rank_fallback: bool | None = None,
+    rank_fallback_explicit: bool | None = None,
 ) -> dict[str, Any]:
     """Build runtime car-selection strategy dict from base config + GUI overrides."""
     eff = dict(base_strategy)
+    if allow_rank_fallback is not None:
+        eff["allow_rank_fallback"] = allow_rank_fallback
+    if rank_fallback_explicit is not None:
+        eff["rank_fallback_explicit"] = rank_fallback_explicit
+    eff["rank_fallback_policy"] = resolve_rank_fallback(eff, rank_fallback_policy)
     if "disabled_by_league" in eff:
         eff["disabled_by_league"] = normalized_exclusions(eff["disabled_by_league"])
     base_leagues = eff.get("leagues") if isinstance(eff.get("leagues"), Mapping) else {}

@@ -72,6 +72,7 @@ class PageRoiSet:
     rois: tuple[AnchorRoi, ...]
     include_modal_guard: bool = True
     wallet_slots: tuple[AnchorRoi, ...] = ()
+    tablet_rois: tuple[AnchorRoi, ...] = ()
 
 
 class PageRoiProvider(Protocol):
@@ -122,6 +123,30 @@ def _band(left: float, top: float, right: float, bottom: float) -> Rect:
     """Map normalized page bands to the viewport reference before Unity anchor projection."""
     return round(left * REF_WIDTH), round(top * REF_HEIGHT), round(right * REF_WIDTH), round(bottom * REF_HEIGHT)
 
+
+# Daily carousels share the two model/fuel strips across the scrolling grid.
+_GARAGE_HEADER = (
+    WALLET_ROI,
+    AnchorRoi("garage_header", _band(.05, .094, .29, .222), "left", "top", ultrawide_stretch=True,
+              ultrawide_pad=_band(0, 0, 0, .073)),
+)
+_DAILY_GARAGE_ROIS = (
+    *_GARAGE_HEADER,
+    AnchorRoi("garage_r0_bot", _band(.02, .448, .985, .593), "stretch", "center",
+              ultrawide_pad=_band(0, 0, 0, .018)),
+    AnchorRoi("garage_r1_bot", _band(.02, .787, .985, .934), "stretch", "center",
+              ultrawide_pad=_band(0, 0, 0, .012)),
+)
+# Taller tablets show the class and fuel farther apart. Keep the two full
+# columns' regulation and score labels without scanning the entire artwork.
+_TABLET_GARAGE_ROIS = (
+    *_GARAGE_HEADER,
+    AnchorRoi("garage_r0_bot", _band(.075, .405, .985, .59), "stretch", "center"),
+    AnchorRoi("garage_r1_bot", _band(.075, .745, .985, .945), "stretch", "center"),
+    *(AnchorRoi(f"garage_r{row}_score_{col}", _band(x, y, x + .15, y + .11), "stretch", "center")
+      for row, y in enumerate((.25, .595)) for col, x in enumerate((.16, .53))),
+)
+_EVENT_GARAGE_TICKETS = AnchorRoi("ev_garage_tickets", _band(.725, .105, .975, .20), "right", "top")
 
 GENERIC_MENU = "menu"
 _REVEAL_FOOTER = AnchorRoi("reward_footer", _band(0, .828, 1, 1), "stretch", "bottom")
@@ -180,14 +205,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
         AnchorRoi("garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
-    "loot_garage": PageRoiSet("loot_garage", (
-        WALLET_ROI,
-        AnchorRoi("garage_header", (65, 68, 390, 204), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
-        AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
-        AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
-        AnchorRoi("garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
-    )),
+    "loot_garage": PageRoiSet("loot_garage", _DAILY_GARAGE_ROIS, tablet_rois=_TABLET_GARAGE_ROIS),
     "detail": PageRoiSet("detail", (
         WALLET_ROI,
         AnchorRoi("detail_title", (164, 108, 412, 176), "left", "top", ultrawide_pad=(0, 0, 0, 6)),
@@ -289,22 +307,16 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "daily_cups_hub": PageRoiSet("daily_cups_hub", (
         WALLET_ROI,
-        AnchorRoi("cups_header", (32, 108, 420, 182), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("cups_tickets", (1015, 76, 1265, 168), "right", "top"),
-        AnchorRoi("cups_tabs", (665, 162, 1228, 242), "right", "top", ultrawide_stretch=True),
-        AnchorRoi("cups_cards_band", (55, 252, 1085, 608), "stretch", "center"),
-        AnchorRoi("cups_rank_footer", (50, 620, 330, 712), "left", "bottom", ultrawide_stretch=True),
-        AnchorRoi("cups_play", (955, 610, 1250, 708), "right", "bottom"),
+        AnchorRoi("cups_header", _band(.025, .15, .23, .31), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("cups_tickets", _band(.79, .105, .99, .235), "right", "top"),
+        AnchorRoi("cups_tabs", _band(.52, .23, .96, .336), "right", "top", ultrawide_stretch=True),
+        # Prize amounts start above the counters. Keep all three rules in the same crop.
+        AnchorRoi("cups_cards_band", _band(.05, .56, .815, .815), "stretch", "center"),
+        AnchorRoi("cups_rank_footer", _band(.039, .86, .21, .989), "left", "bottom", ultrawide_stretch=True),
+        AnchorRoi("cups_play", _band(.746, .847, .977, .983), "right", "bottom"),
     )),
-    "daily_event_garage": PageRoiSet("daily_event_garage", (
-        WALLET_ROI,
-        AnchorRoi("ev_garage_header", (65, 68, 420, 186), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("ev_garage_tickets", (880, 68, 1265, 168), "right", "top"),
-        AnchorRoi("ev_garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
-        AnchorRoi("ev_garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
-        AnchorRoi("ev_garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
-        AnchorRoi("ev_garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
-    )),
+    "daily_event_garage": PageRoiSet("daily_event_garage", (*_DAILY_GARAGE_ROIS, _EVENT_GARAGE_TICKETS),
+                                     tablet_rois=(*_TABLET_GARAGE_ROIS, _EVENT_GARAGE_TICKETS)),
 }
 
 
@@ -509,7 +521,8 @@ class DefaultRoiProvider:
         if spec is None or frame is None or not hasattr(frame, "shape") or getattr(frame, "ndim", 0) < 2:
             return ()
         layout = layout_of_frame(frame)
-        items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
+        rois = spec.tablet_rois if spec.tablet_rois and layout.canvas_width <= 1.6 * layout.canvas_height else spec.rois
+        items = rois + (self._modal_guard if spec.include_modal_guard else ())
         projected: list[Rect] = []
         for item in items:
             if item is WALLET_ROI and layout.is_ultrawide:

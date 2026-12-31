@@ -448,10 +448,10 @@ _LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub")
 
 
 def solo_transitions(hub, garage):
-    # The ROI planner drops lower priorities before cropping any guard.
+    garages = (garage,) if garage == "loot_garage" else (garage, "loot_garage")
     back = (hub, "receipt", "reveal", "home", "daily_gallery", garage)
     return {"home": ("daily_gallery", hub), "daily_gallery": (hub, "daily_gallery"),
-            hub: (garage, hub), "solo_result": ("rewards", "triple_offer", "offer", *back),
+            hub: (*garages, hub), "solo_result": ("rewards", "triple_offer", "offer", *back),
             "rewards": ("triple_offer", "offer", *back), "offer": back, "triple_offer": back,
             "receipt": back, "reveal": back}
 

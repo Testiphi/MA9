@@ -242,6 +242,7 @@ class _RouteCheck:
     explicit_edge: bool
     retries: int = 2
     gap: bool = False
+    tap: tuple[int, int] | None = None
 
     def active(self, now, progress):
         return progress <= self.deadline and self.issued <= now <= self.issued + .75
@@ -249,13 +250,20 @@ class _RouteCheck:
     def observe(self, now, progress, hud, fresh):
         if not self.active(now, progress):
             return "stop"
-        if hud.icon_count and hud.icon_count != self.count:
+        if (hud.icon_count or self.direction == "tap") and hud.icon_count != self.count:
             return "stop"
         due = now >= self.issued + .28
         if not fresh or not _valid_highlight(hud):
             self.gap |= due
             return "wait"
         selected = hud.selected_icon_idx
+        if self.direction == "tap":
+            if self.gap or selected == self.goal or not hud.hud_alive:
+                return "stop"
+            if not due:
+                return "wait"
+            self.retries = 0
+            return "retry"
         sign = -1 if self.direction == "swipe_left" else 1
         if (self.goal - selected) * sign <= 0 or (selected - self.origin) * sign < 0:
             return "stop"
@@ -433,6 +441,51 @@ class _SerialDrift:
         return "emit"
 
 
+@dataclass
+class _AdaptiveTD:
+    start: tuple[float, int] | None = None
+    waits: dict[int, float] = field(default_factory=dict)
+    tracking: bool = False
+    route_p: int = -100
+    seen: bool = False
+    kind: str = ""
+    air_until: float = -1
+    charge_until: float = -1
+    charge_index: int | None = None
+
+    def observe(self, now, p, hud, score):
+        # Average accepted progress to smooth 1% HUD quantization.
+        if self.start is None or self.start[1] == p == 0:
+            self.start = now, p
+        t0, p0 = self.start
+        self.icons(hud, p)
+        return (type(score) is int and score < 3600) or (now - t0 >= .8 and p - p0 < 2.6 * (now - t0))
+
+    def icons(self, hud, p):
+        if not self.tracking:
+            return
+        if self.seen and not hud.icon_count:
+            self.tracking = False
+        elif hud.icon_count:
+            self.seen, self.route_p = True, p
+            if _valid_highlight(hud) and hud.icon_kinds:
+                self.kind = hud.icon_kinds[hud.selected_icon_idx]
+
+    def wait(self, idx, now, p, pt, end, hud):
+        if idx not in self.waits:
+            self.waits[idx] = now
+            self.tracking, self.route_p, self.seen, self.kind = True, pt["progress_gte"], False, ""
+            self.icons(hud, p)
+        return not hud.icon_count and p < end and now < self.waits[idx] + 1.3
+
+    def flat(self, point, hud):
+        # A fork can veto only its next jump. Unknown highlights are not evidence of a flat road.
+        recent = point["progress_gte"] - self.route_p <= 6
+        self.tracking, self.route_p = False, -100
+        non_ramp = self.kind not in ("", "unknown", "flat_ramp", "barrel_roll")
+        return recent and not hud.icon_count and (not self.seen or non_ramp)
+
+
 class StrategyV2Controller:
     """Stateful progress%-driven Strategy v2 controller + nitro-bar micro-rules.
 
@@ -445,6 +498,8 @@ class StrategyV2Controller:
         self,
         strategy_doc: Mapping[str, Any] | None = None,
         *,
+        adaptive_td: bool = False,
+        car_score: int | None = None,
         wait_for_icons: bool = False,
         max_progress_jump: int = 25,
         enable_aerial_guard: bool = False,
@@ -466,6 +521,7 @@ class StrategyV2Controller:
             self.policy = NitroPolicyV2()
             self.actions = []
 
+        self.adaptive_td, self.car_score = adaptive_td, car_score
         self.wait_for_icons = bool(wait_for_icons)
         self.max_progress_jump = int(max_progress_jump)
         self.enable_aerial_guard = bool(enable_aerial_guard)
@@ -476,6 +532,7 @@ class StrategyV2Controller:
         self.reset()
 
     def reset(self) -> None:
+        self._adaptive = _AdaptiveTD() if self.adaptive_td else None
         self._done_idx: set[int] = set()
         self._left_fork = _LeftFork.bind(self.doc, self.actions)
         self._missed_idx: set[int] = set()
@@ -499,9 +556,7 @@ class StrategyV2Controller:
         self._pending_nitro: list[tuple[float, str, str, int]] = []
         self._drift_index: int | None = None
         self.trace = ActionTrace()
-        self._blue_visual_t: float = -1.0
-        self._blue_fallback_t: float = -1.0
-        self._blue_expire_t: float = -1.0
+        self._blue_visual_t = self._blue_fallback_t = self._blue_expire_t = -1.0
         self._last_nitro_t: float = -10.0
         self._verify_route: _RouteCheck | None = None
         event = self.doc.get("event_id") if self.doc else None
@@ -514,8 +569,7 @@ class StrategyV2Controller:
         self._pending_ramp_kind: str = ""
         self._drift_lock_until_t: float = -1.0
         self._aerial_nitro_until_t: float = -1.0
-        self._smart_curve_streak: int = 0
-        self._smart_straight_streak: int = 0
+        self._smart_curve_streak = self._smart_straight_streak = 0
         self._smart_drift_active: bool = False
         self._last_smart_swipe_t: float = -10.0
         self._route_candidate = None
@@ -553,7 +607,7 @@ class StrategyV2Controller:
         if self._industrial_ramp is not None:
             self._industrial_ramp.seen = None
         check = self._verify_route
-        if check is not None and now >= check.issued + .28:
+        if check is not None and (check.tap or now >= check.issued + .28):
             check.gap = True
 
     def _emit_nitro_kind(
@@ -662,81 +716,46 @@ class StrategyV2Controller:
         progress_accepted_now: bool = True,
         route_retry_pending: bool = False,
     ) -> TDControlCommand:
-        """Advance state machine by one tick.
-
-        Enforces interrupt precedence, monotonic progress validation, action
-        windows, drift release, delayed/blue nitro handling, and nitro_policy.
-        """
+        """Advance one tick with screen interrupts taking precedence over strategy actions."""
         from .race_strategy_schema import (
-            DEFAULT_BLUE_FALLBACK_MS,
-            DEFAULT_MAX_DRIFT_MS,
-            DEFAULT_NOT_AFTER_MARGIN,
-            DEFAULT_PAIR_DELAY_MS,
-            DEFAULT_POST_360_DELAY_MS,
-            TDActionKind,
-            action_window_status,
-            progress_in_ranges,
-            progress_is_acceptable,
+            DEFAULT_BLUE_FALLBACK_MS, DEFAULT_MAX_DRIFT_MS, DEFAULT_NOT_AFTER_MARGIN,
+            DEFAULT_PAIR_DELAY_MS, DEFAULT_POST_360_DELAY_MS, TDActionKind,
+            action_window_status, progress_in_ranges, progress_is_acceptable,
         )
-
         self.trace.begin(tick)
         if screen is not ScreenState.RACE:
             if self._industrial_ramp is not None:
                 self._industrial_ramp = _IndustrialRamp()
-            if self._serial_drift is not None:
-                self._serial_drift = None
+            self._serial_drift = self._exit_only = self._verify_route = None
             self._blue_expire_t = -1.0
-            self._exit_only = None
-            self._verify_route = None
-        if screen in _INTERRUPTS:
             self.drift_active = False
-            return TDControlCommand(
-                interrupt=_INTERRUPTS[screen],
-                drift_cmd="release",
-                reasons=[f"interrupt:{screen.value}"],
-                source="interrupt",
-            )
-        if screen is not ScreenState.RACE:
-            self.drift_active = False
-            return TDControlCommand(
-                interrupt=ActionKind.WAIT,
-                drift_cmd="release",
-                reasons=["guard:non_race_screen"],
-                source="guard",
-            )
+            if screen in _INTERRUPTS:
+                return TDControlCommand(interrupt=_INTERRUPTS[screen], source="interrupt",
+                                        reasons=[f"interrupt:{screen.value}"])
+            return TDControlCommand(interrupt=ActionKind.WAIT, reasons=["guard:non_race_screen"], source="guard")
 
         hud_state = hud if hud is not None else TDHudSnapshot()
         smart_mode = (self.doc is None and self.smart_drive_fallback) or self.smart_drive_takeover_active
         if progress is None:
             if self.actions and not smart_mode:
                 self.note_route_gap(t_s)
-                return TDControlCommand(
-                    drift_cmd=self._guard_brake(t_s),
-                    reasons=["guard:no_progress"],
-                    source="guard:no_progress",
-                )
-            # Empty/fallback-only or smart-drive-takeover controller runs visual/nitro rules
+                return TDControlCommand(drift_cmd=self._guard_brake(t_s), reasons=["guard:no_progress"],
+                                        source="guard:no_progress")
             cur_progress = self.accepted_progress
         elif not progress_is_acceptable(self.accepted_progress, progress, max_jump=self.max_progress_jump):
             self.note_route_gap(t_s)
-            return TDControlCommand(
-                drift_cmd=self._guard_brake(t_s),
-                reasons=[f"guard:progress_rejected:{self.accepted_progress}->{progress}"],
-                source="guard:jump_rejected",
-            )
+            return TDControlCommand(drift_cmd=self._guard_brake(t_s), source="guard:jump_rejected",
+                                    reasons=[f"guard:progress_rejected:{self.accepted_progress}->{progress}"])
         else:
-            self.accepted_progress = progress
+            self.accepted_progress = cur_progress = progress
             self.has_accepted_progress = True
-            cur_progress = progress
 
-        cmd = TDControlCommand(
-            source=(
-                "smart_drive_takeover"
-                if self.smart_drive_takeover_active
-                else ("strategy_v2" if self.doc is not None else ("smart_drive" if smart_mode else "fallback"))
-            )
-        )
-
+        source = "strategy_v2" if self.doc is not None else "smart_drive" if smart_mode else "fallback"
+        cmd = TDControlCommand(source="smart_drive_takeover" if self.smart_drive_takeover_active else source)
+        adaptive = self._adaptive if not smart_mode else None
+        slow = adaptive and adaptive.observe(t_s, cur_progress, hud_state, self.car_score)
+        airborne = adaptive and t_s < adaptive.air_until
+        burning = hud_state.nitro_stage in ("purple_sw", "orange")
         # Reserve the input window before dispatch, regardless of action order.
         # A double tap would delay the swipe and invalidate a pending TD retry.
         sw_reserved = hud_state.sw_ready and (
@@ -745,6 +764,7 @@ class StrategyV2Controller:
                 and self._left_fork.start <= cur_progress <= self._left_fork.end)
             or any(i not in self._done_idx and i not in self._missed_idx
                    and a["action"] in ("swipe_left", "swipe_right", "tap", "hold_drift", "double_tap_360", "nitro_cut")
+                   and not (airborne and a["action"] == "nitro_cut" and a.get("id", "").startswith("air_cut_p"))
                    and action_window_status(a, cur_progress) == "due"
                    for i, a in enumerate(self.actions))
         )
@@ -756,39 +776,30 @@ class StrategyV2Controller:
                 sel_i = hud_state.selected_icon_idx
                 if 0 <= sel_i < len(hud_state.icon_kinds):
                     sel_kind = hud_state.icon_kinds[sel_i]
-                    if sel_kind in ("barrel_roll", "flat_ramp"):
-                        self._pending_ramp_kind = sel_kind
-                    else:
-                        self._pending_ramp_kind = ""
+                    self._pending_ramp_kind = sel_kind if sel_kind in ("barrel_roll", "flat_ramp") else ""
             elif self._prev_had_icons:
                 self._prev_had_icons = False
                 if self._pending_ramp_kind:
                     is_barrel = self._pending_ramp_kind == "barrel_roll"
                     self._pending_ramp_kind = ""
                     if self.drift_active or self._smart_drift_active:
-                        self.drift_active = False
-                        self._smart_drift_active = False
-                        cmd.drift_cmd = "release"
                         cmd.reasons.append("aerial_release_drift")
                     self._drift_lock_until_t = t_s + (3.0 if is_barrel else 2.6)
                     self._aerial_nitro_until_t = t_s + (2.8 if is_barrel else 2.4)
-                    self._smart_curve_streak = 0
-                    self._smart_straight_streak = 0
+                    self._smart_curve_streak = self._smart_straight_streak = 0
                     cmd.reasons.append("aerial_barrel_launch" if is_barrel else "aerial_ramp_launch")
 
             if t_s < self._aerial_nitro_until_t:
                 if self._serial_drift is not None:
                     self._serial_drift = None
                     self._blue_expire_t = -1.0
-                if self.drift_active or self._smart_drift_active:
-                    self.drift_active = False
-                    self._smart_drift_active = False
-                    cmd.drift_cmd = "release"
+                self.drift_active = self._smart_drift_active = False
                 if (
                     cmd.nitro_cmd == "none"
                     and not sw_reserved
                     and not (smart_mode and hud_state.sw_ready and hud_state.icon_count >= 2)
-                    and hud_state.nitro_stage not in ("purple_sw", "orange")
+                    and not burning and not (adaptive and (t_s <= adaptive.charge_until or
+                        (hud_state.nitro_fill < .12 and not hud_state.sw_ready)))
                     and (t_s - self._last_nitro_t) >= 0.32
                 ):
                     cmd.nitro_cmd = "double_tap"
@@ -876,6 +887,12 @@ class StrategyV2Controller:
         remaining_pending = []
         for due_t, nkind, reason, origin in self._pending_nitro:
             if t_s >= due_t:
+                if adaptive and nkind in ("orange", "none") and self.actions[origin]["action"] == "double_tap_360":
+                    if hud_state.nitro_fill < .12 and not hud_state.sw_ready:
+                        adaptive.charge_index, adaptive.charge_until = origin, due_t + 1.6
+                        continue
+                    if burning or nkind == "none":
+                        continue
                 if nkind == "sw" and sw_reserved:
                     self.trace.skip(origin, "sw_yield")
                 elif self._serial_drift is None and not self.drift_active and cmd.nitro_cmd == "none":
@@ -885,6 +902,11 @@ class StrategyV2Controller:
             else:
                 remaining_pending.append((due_t, nkind, reason, origin))
         self._pending_nitro = remaining_pending
+        if adaptive and adaptive.charge_index is not None and t_s <= adaptive.charge_until:
+            if (not burning and not self.drift_active and not self._serial_drift and cmd.nitro_cmd == "none"
+                    and (hud_state.nitro_fill >= .15 or hud_state.sw_ready)):
+                self._emit_nitro_kind("orange", hud_state, t_s, cmd, "aerial_360_refill", index=adaptive.charge_index)
+                adaptive.charge_index = None
 
         # 3. Dispatch due Strategy v2 progress_gte actions
         starting_serial_drift = False
@@ -897,13 +919,8 @@ class StrategyV2Controller:
                 continue
             if status == "missed":
                 self._missed_idx.add(idx)
-                self.events_log.append({
-                    "t_s": round(t_s, 3),
-                    "p": cur_progress,
-                    "idx": idx,
-                    "status": "missed",
-                    "action": pt["action"],
-                })
+                self.events_log.append(dict(t_s=round(t_s, 3), p=cur_progress, idx=idx,
+                                            status="missed", action=pt["action"]))
                 continue
 
             act = pt["action"]
@@ -927,6 +944,24 @@ class StrategyV2Controller:
             not_after_p = int(pt.get("not_after", min(100, int(pt["progress_gte"]) + DEFAULT_NOT_AFTER_MARGIN)))
 
             swipe = act in ("swipe_left", "swipe_right")
+            if adaptive:
+                if swipe or (act == "tap" and 480 <= pt["target"][0] <= 800 and 70 <= pt["target"][1] <= 190):
+                    if adaptive.wait(idx, t_s, cur_progress, pt, not_after_p, hud_state):
+                        continue
+                if act == "double_tap_360":
+                    if slow and cur_progress < min(pt["progress_gte"] + 1, not_after_p):
+                        continue
+                    if adaptive.flat(pt, hud_state):
+                        self._done_idx.add(idx)
+                        self.trace.skip(idx, "flat_360")
+                        self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:flat_nitro", index=idx)
+                        continue
+                if t_s < adaptive.air_until and act == "nitro_cut" and aid.startswith("air_cut_p"):
+                    self._done_idx.add(idx)
+                    self.trace.skip(idx, "aerial_lock")
+                    self._drift_skips += 1
+                    cmd.reasons.append(f"{aid}:aerial_lock")
+                    continue
             target = self._targets.get(idx)
             check = None
             if aid == _INDUSTRIAL_RAMP:
@@ -937,7 +972,7 @@ class StrategyV2Controller:
                     and cmd.route_cmd == "none",
                 ):
                     continue
-            elif swipe and (self.wait_for_icons or target):
+            elif swipe and (target or (self.wait_for_icons and (not adaptive or hud_state.icon_count))):
                 if smart_mode or not progress_accepted_now or not _valid_highlight(hud_state):
                     continue
                 count, origin = hud_state.icon_count, hud_state.selected_icon_idx
@@ -1006,14 +1041,7 @@ class StrategyV2Controller:
                                                     id=aid, action=act, status=reason))
                         continue
             dispatched = True
-            self.events_log.append({
-                "t_s": round(t_s, 3),
-                "p": cur_progress,
-                "idx": idx,
-                "id": aid,
-                "status": "fired",
-                "action": act,
-            })
+            self.events_log.append(dict(t_s=round(t_s, 3), p=cur_progress, idx=idx, id=aid, status="fired", action=act))
 
             if swipe:
                 self.trace.write(idx, "route", act)
@@ -1026,6 +1054,10 @@ class StrategyV2Controller:
                 self._verify_route = None
                 cmd.route_cmd = "tap"
                 cmd.route_target = (int(pt["target"][0]), int(pt["target"][1]))
+                if adaptive and idx in adaptive.waits and hud_state.icon_count == 3:
+                    goal = min(range(3), key=lambda i: abs(563 + 77*i - cmd.route_target[0]))
+                    self._verify_route = _RouteCheck("tap", t_s, not_after_p, aid, 3, goal,
+                                                     hud_state.selected_icon_idx, (), False, tap=cmd.route_target)
                 self.trace.write(idx, "route", cmd.route_target)
                 cmd.reasons.append(f"{aid}:tap@{cmd.route_target}")
             elif act == TDActionKind.HOLD_DRIFT.value:
@@ -1059,33 +1091,16 @@ class StrategyV2Controller:
                 cmd.drift_cmd = "double_tap_360"
                 cmd.reasons.append(f"{aid}:360")
                 post_n = str(pt.get("post_nitro", "none"))
-                if post_n != "none":
+                if adaptive:
+                    adaptive.air_until = t_s + 1.3 if slow else -1
+                    adaptive.charge_index, adaptive.charge_until = None, -1
+                if post_n != "none" or adaptive:
                     delay_ms = int(pt.get("post_delay_ms", DEFAULT_POST_360_DELAY_MS))
                     self._pending_nitro.append((t_s + delay_ms / 1000.0, post_n, f"{aid}:post_{post_n}", idx))
-            elif act == TDActionKind.NITRO_YELLOW.value:
-                self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:nitro_yellow", index=idx)
-            elif act == TDActionKind.NITRO_BLUE.value:
-                self._emit_nitro_kind(
-                    "blue",
-                    hud_state,
-                    t_s,
-                    cmd,
-                    f"{aid}:nitro_blue",
-                    index=idx,
-                    blue_fallback_ms=int(pt.get("blue_fallback_ms", DEFAULT_BLUE_FALLBACK_MS)),
-                )
-            elif act == TDActionKind.NITRO_ORANGE.value:
-                self._emit_nitro_kind("orange", hud_state, t_s, cmd, f"{aid}:nitro_orange", index=idx)
-            elif act == TDActionKind.NITRO_SW.value:
-                self._emit_nitro_kind(
-                    "sw",
-                    hud_state,
-                    t_s,
-                    cmd,
-                    f"{aid}:nitro_sw",
-                    index=idx,
-                    require_sw=bool(pt.get("require_sw", False)),
-                )
+            elif act in ("nitro_yellow", "nitro_blue", "nitro_orange", "nitro_sw"):
+                self._emit_nitro_kind(act.removeprefix("nitro_"), hud_state, t_s, cmd, f"{aid}:{act}", index=idx,
+                                      blue_fallback_ms=int(pt.get("blue_fallback_ms", DEFAULT_BLUE_FALLBACK_MS)),
+                                      require_sw=bool(pt.get("require_sw", False)))
             elif act == TDActionKind.NITRO_CUT.value:
                 self.drift_active = False
                 self._blue_expire_t = -1.0
@@ -1125,6 +1140,7 @@ class StrategyV2Controller:
             decision = check.observe(t_s, cur_progress, hud_state, progress_accepted_now)
             if decision == "retry":
                 cmd.route_cmd = check.direction
+                cmd.route_target = check.tap
                 cmd.reasons.append(f"{check.aid}:{check.direction}_verify_retry")
             if decision == "stop" or not check.retries:
                 self._verify_route = None
@@ -1192,39 +1208,24 @@ class StrategyV2Controller:
         any_drift_active = self.drift_active or self._smart_drift_active
         if (not starting_serial_drift and self._serial_drift is None and self._exit_only is None and not any_drift_active
                 and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80)):
-            sw_blocked = not smart_mode and progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
+            sw_blocked = not smart_mode and not airborne and progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
             blue_blocked = not smart_mode and progress_in_ranges(cur_progress, self.policy.blue_suppress_ranges)
-            if (
-                self.policy.auto_sw
-                and hud_state.sw_ready
-                and not sw_reserved
-                and cmd.drift_cmd == "release" and cmd.route_cmd == "none"
-                and hud_state.nitro_stage != "purple_sw"
-                and not sw_blocked
-                and (t_s - self._last_nitro_t) >= 0.70
-            ):
-                cmd.nitro_cmd = "double_tap"
-                self._last_nitro_t = t_s
+            elapsed = t_s - self._last_nitro_t
+            fallback = (hud_state.nitro_stage in ("partial", "yellow") and not hud_state.in_perfect_blue_zone
+                        if self.adaptive_td else hud_state.nitro_stage == "partial")
+            if (self.policy.auto_sw and hud_state.sw_ready and not sw_reserved and not sw_blocked
+                    and cmd.drift_cmd == "release" and cmd.route_cmd == "none"
+                    and not (adaptive and burning) and hud_state.nitro_stage != "purple_sw" and elapsed >= .70):
+                cmd.nitro_cmd, self._last_nitro_t = "double_tap", t_s
                 self._blue_expire_t = -1.0
                 cmd.reasons.append("auto_sw")
-            elif (
-                self.policy.auto_perfect_blue
-                and hud_state.in_perfect_blue_zone
-                and hud_state.nitro_stage not in ("purple_sw", "blue_perfect")
-                and not blue_blocked
-                and (t_s - self._last_nitro_t) >= 0.35
-            ):
-                cmd.nitro_cmd = "tap_1"
-                self._last_nitro_t = t_s
+            elif (self.policy.auto_perfect_blue and hud_state.in_perfect_blue_zone and not blue_blocked
+                  and hud_state.nitro_stage not in ("purple_sw", "blue_perfect") and elapsed >= .35):
+                cmd.nitro_cmd, self._last_nitro_t = "tap_1", t_s
                 cmd.reasons.append("auto_perfect_blue")
-            elif (
-                (t_s - self._last_nitro_t) >= (self.policy.fallback_nitro_interval_ms / 1000.0)
-                and hud_state.nitro_fill >= self.policy.min_nitro_for_fallback
-                and hud_state.nitro_stage == "partial"
-                and not sw_blocked
-            ):
-                cmd.nitro_cmd = "tap_1"
-                self._last_nitro_t = t_s
+            elif (fallback and not sw_blocked and elapsed >= self.policy.fallback_nitro_interval_ms / 1000.0
+                  and hud_state.nitro_fill >= self.policy.min_nitro_for_fallback):
+                cmd.nitro_cmd, self._last_nitro_t = "tap_1", t_s
                 cmd.reasons.append("fallback_nitro")
 
         self.trace.finish(cmd)

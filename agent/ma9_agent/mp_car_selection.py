@@ -40,7 +40,7 @@ from .mp_card_screen import (
     _same_ordered_card,
 )
 from .mp_detail_match import (detail_identity, detail_score_field, position_title, _unique_model_label, performance_gate, rolling_title,
-                              exact_make_reread, clipped_make_proof, list_make_candidate, model_glyph_evidence, list_glyph_hint)
+                              exact_make_reread, clipped_make_proof, list_make_candidate, model_glyph_evidence)
 from .common_popups import classify_common_popup, is_modal_top_bar_dimmed
 from .popup_vision import find_modal_pink_close_x
 from .models import League
@@ -48,7 +48,7 @@ from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stoppi
 from .selection_runtime import _context_layout, frame_of, ocr_roi
 from .screen_evidence import back_arrow_point, merged
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
-from .mp_car_policy import _fuel_rank
+from .mp_car_policy import ClassicRankScan, _fuel_rank
 from .mp_options import parse_favorite_group
 from .mp_car_exclusions import CarExclusions, same_weak_detail
 
@@ -433,6 +433,7 @@ def select_mp_car_smart(
     max_pages_per_league: int = 8,
     rank_catalog=None,
     selection_strategy: Mapping[str, Any] | None = None,
+    rank_fallback_policy: str | None = None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
@@ -488,13 +489,10 @@ def select_mp_car_smart(
     attempts: list[dict[str, Any]] = []
     rejected_keys: set[tuple[str, int | None]] = set()
     star_up_skips = 0
-    glyph_hints = {}
+    scan = ClassicRankScan(strat, rank_catalog, exclusions, player_league.label, rank_fallback_policy)
     fallback_target = None
-    fallback_pool = {}
-    floors = strat.get("_stock_ranks", {})
     observations = strat.get("_observations")
-    card_counts = dict(pages=0, complete=0, fuel_known=0, has_oil=0, no_oil=0, fuel_unknown=0,
-                       below_floor=0, uncertain_detail=0, locked_or_star_up=0)
+    card_counts = scan.counts
 
     def read_cards(image, **kwargs):
         from .mp_card_screen import recheck_gold_card_rating
@@ -510,21 +508,7 @@ def select_mp_car_smart(
         return page
 
     def count_cards(cards, league, *, observe_frame=None):
-        card_counts["pages"] += 1
-        for card in cards:
-            if card.fully_visible:
-                card_counts["complete"] += 1
-                if exclusions.excludes(league, card.vehicle_title):
-                    continue
-                if card.fuel_status == "HAS_OIL":
-                    card_counts["fuel_known"] += 1
-                    card_counts["has_oil"] += 1
-                elif card.fuel_status == "NO_OIL":
-                    card_counts["fuel_known"] += 1
-                    card_counts["no_oil"] += 1
-                else:
-                    card_counts["fuel_unknown"] += 1
-
+        scan.observe(cards, league)
         if observe_frame is None or observations is None or not rank_catalog:
             return
         for c in cards:
@@ -534,7 +518,7 @@ def select_mp_car_smart(
             model = info.get("model")
             if (not model or model != _norm_car_key(c.vehicle_title)
                     or info["reason"] not in (None, "below_rank_floor")
-                    or not plausible(info)):
+                    or not scan.plausible(info)):
                 continue
             observations[model] = dict(rating=c.rating, source="list", owned=None)
             # Classic OCR supplies names only. Never wait for the catalogue or guess on a collision.
@@ -546,18 +530,6 @@ def select_mp_car_smart(
                     if len(thumb_ids[model]) == 1:
                         queue_car_thumb(root or context, observe_frame, c, thumb_ids[model][0])
 
-    def plausible(info):
-        rating, maximum = info["rating"], info["max_rank"]
-        base = floors.get(info["model"])
-        return bool(base and base <= rating <= maximum and (rating >= 1000 or rating+1000 > maximum))
-
-    def glyph_hint(card):
-        if not card.vehicle_title or not card.rating or card.rating < 1000:
-            return None
-        if card.vehicle_title not in glyph_hints:
-            glyph_hints[card.vehicle_title] = list_glyph_hint(card.vehicle_title, rank_catalog)
-        return glyph_hints[card.vehicle_title]
-
     def eligible_card(card, league, page):
         # A cropped neighbour can borrow a visible car's name or fuel.
         if (not card.fully_visible or card.fuel_status != "HAS_OIL"
@@ -567,24 +539,19 @@ def select_mp_car_smart(
         if skip and (card.rating == skip["rating"] or
                      (skip["title"] and _norm_car_key(card.vehicle_title) == skip["title"])):
             return False
-        if fallback_target and not (card.fully_visible and not card.is_event_free_try
-                and card.rating == fallback_target[0]
-                and _norm_car_key(card.vehicle_title) == fallback_target[1]):
+        if fallback_target and (card.is_event_free_try or card.rating != fallback_target[0]
+                                or not card.vehicle_title or not scan.can_fallback()):
             return False
         if rank_catalog and card.vehicle_title and card.rating:
-            info = performance_gate(rank_catalog, card.vehicle_title, card.rating)
-            if info["reason"] == "unknown_max_rank" and (hinted := glyph_hint(card)):
-                info = performance_gate(rank_catalog, hinted, card.rating)
-                info["list_glyph_hint"] = True
+            info = scan.performance(card)
             if exclusions.excludes(league, info.get("model")):
                 return False
+            if fallback_target:
+                return (info["reason"] == "below_rank_floor" and scan.plausible(info)
+                        and (card.rating, info["model"], league) == fallback_target)
             if info["reason"] == "below_rank_floor":
-                if (not ordered and page >= 0 and card.fully_visible and not card.is_event_free_try
-                        and info["model"] == _norm_car_key(card.vehicle_title)
-                        and plausible(info) and strat.get("allow_rank_fallback", True) is True):
-                    if fallback_target:
-                        return True
-                    fallback_pool[(card.rating, info["model"], league)] = None
+                if page >= 0 and not card.is_event_free_try and scan.plausible(info):
+                    scan.pool[(card.rating, info["model"], league)] = None
                 card_counts["below_floor"] += 1
                 attempts.append(dict(league=league, page=page, card=card.to_dict(),
                                      strength=dict(reason="below_rank_floor", source="list"),
@@ -698,15 +665,18 @@ def select_mp_car_smart(
             if early is not None:
                 return early
             if fallback_target:
+                clipped = _norm_car_key(card.vehicle_title) != initial_title
+                names, _ = detail_identity(full_words, frame=fresh)
                 if (performance["reason"] == "below_rank_floor" and
+                        (not clipped or len({y for y, _, _ in names}) >= 2) and
                         (rank, initial_title, league_label) == fallback_target and
-                        performance["model"] == initial_title and plausible(performance)):
+                        performance["model"] == initial_title and scan.plausible(performance)):
                     performance.update(reason=None, rank_fallback=True, preferred_min=performance["min_rank"],
-                                       min_rank=floors[initial_title])
+                                       min_rank=scan.floors[initial_title])
                 else:
                     strong = False
                     strength = dict(strength, reason="fallback_identity_conflict")
-            if performance["reason"]:
+            elif performance["reason"]:
                 strong = False
                 strength = dict(strength, reason=performance["reason"])
         if slot_model:
@@ -786,7 +756,12 @@ def select_mp_car_smart(
                 detail_sink["rows"] = tuple(full_words)
             selected = dict(attempt, status="selected_ready", starts_race=False, star_up_skips=star_up_skips,
                             attempts=attempts, card=card.to_dict())
-            if performance and initial_title != _norm_car_key(card.vehicle_title):
+            if fallback_target and initial_title != _norm_car_key(card.vehicle_title):
+                # Only the exact detail nameplate + score above can expand a clipped list title.
+                selected["list_title_raw"] = card.vehicle_title
+                selected["card"]["vehicle_title"] = initial_title
+                selected["list_title_source"] = "verified_detail"
+            elif performance and initial_title != _norm_car_key(card.vehicle_title):
                 from .mp_detail_match import checked_list_title
                 from .selection_runtime import read_ocr_region
                 verified = checked_list_title(
@@ -834,7 +809,9 @@ def select_mp_car_smart(
         titles = thumbs._writer.submit(_titles, context.storage.bundle_root)
     positions = EventColumnMemory(data_root=root if not (direct or group) and strat.get("fuel_policy") != "rotate" else None)
     hint = None if direct or group else strat.get("_position_hint") or positions.classic(player_league.label)
-    if hint and exclusions.excludes(player_league.label, hint["model"]):
+    # A previous low-rank winner must go through both passes again before opening detail.
+    if hint and (exclusions.excludes(player_league.label, hint["model"]) or
+                 rank_catalog and performance_gate(rank_catalog, hint["model"], hint["rating"])["reason"] == "below_rank_floor"):
         hint = None
     # A favorite group is a separate, single-screen garage. Never reuse full-list positions.
     current = selected_league(frame)
@@ -929,7 +906,7 @@ def select_mp_car_smart(
                             or _unique_model_label(c.vehicle_title, hint["model"], rank_catalog)
                             or (c.rating == hint["rating"] and c.rating is not None
                                 and (list_make_candidate(c.vehicle_title, hint["model"], rank_catalog)
-                                     or glyph_hint(c) == hint["model"])))]
+                                     or scan.glyph_hint(c) == hint["model"])))]
             sample = dict(stage=stage, cards=len(cards), matches=len(matches))
             trace.setdefault("samples", []).append(sample)
             if len(matches) != 1:
@@ -1063,7 +1040,9 @@ def select_mp_car_smart(
                 if _is_stopping(context):
                     return "stopped"
                 fresh = capture_fn(context)
-                if selected_league(fresh) != target:
+                current_tab = selected_league(fresh)
+                if current_tab != target:
+                    scan.incomplete |= page == 0 or current_tab is None or current_tab >= target
                     break
                 while True:
                     words = ocr_fn(context, fresh, ocr_regions.on_frame(fresh, ocr_regions.CAR_LIST))
@@ -1150,7 +1129,9 @@ def select_mp_car_smart(
         for rank_idx in range(int(player_league), min_rank - 1, -1):
             yield League(rank_idx), None
         # Re-anchor and re-read. Never use old coordinates or another session's ownership.
-        for candidate in sorted(fallback_pool, key=lambda key: -key[0])[:3]:
+        for candidate in sorted(scan.pool, key=lambda key: -key[0]):
+            if not scan.can_fallback():
+                break
             yield League.from_label(candidate[2]), candidate
 
     for target_league, fallback_target in passes():
@@ -1158,15 +1139,16 @@ def select_mp_car_smart(
             return dict(status="stopped", starts_race=False, league=player_league.label,
                         star_up_skips=star_up_skips, attempts=attempts)
         prio_list = exclusions.priorities(target_league.label, leagues_map.get(target_league.label, ()))
-        if ordered:
-            if not prio_list:
+        if ordered and fallback_target is None:
+            if not prio_list and (scan.policy == "strict_90" or not scan.floors):
                 continue
             chosen = ordered_search(target_league, prio_list)
-            if chosen is None and strat.get("_car_slots"):
+            if chosen is None and prio_list and strat.get("_car_slots"):
                 chosen = numbered_search(target_league, prio_list)
             if isinstance(chosen, dict):
                 return positions.classic(player_league.label, {**chosen, "ordered_search": search_log, **position})
             if chosen == "ordered_anchor_unconfirmed" and allow_lower_fallback and int(target_league) > min_rank:
+                scan.incomplete = True
                 if selected_league(capture_fn(context)) is not None:
                     continue
             if chosen is not None:
@@ -1177,6 +1159,7 @@ def select_mp_car_smart(
                             star_up_skips=star_up_skips, attempts=attempts, ordered_search=search_log)
             continue
         anchor = anchor_league_right_end(context, target_league, capture_fn=capture_fn, sleep=sleep)
+        scan.incomplete |= anchor.get("anchored") is False
         tracker = PageTracker(repeat_limit=2)
         local_nameless: set[tuple[int, int | None]] = set()
         page = 0
@@ -1189,6 +1172,7 @@ def select_mp_car_smart(
             frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
             cur_lg = selected_league(frame)
             if cur_lg != target_league or not is_same_list_semantic(frame, target_league, is_dimmed_fn=is_modal_top_bar_dimmed):
+                scan.incomplete |= page == 0 or cur_lg is None or cur_lg >= target_league
                 break
             words = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.CAR_LIST))
             vp = read_cards(
@@ -1241,13 +1225,16 @@ def select_mp_car_smart(
                         capture_fn(context), target_league, is_dimmed_fn=is_modal_top_bar_dimmed)):
                     continue
                 if league_lost:
+                    scan.incomplete = True
                     break
 
             stall = tracker.observe((), frame=frame, bgr=True)
             if stall in (SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
                 break
             # Swipe finger left-to-right along safe gap to scan lower-rating cars toward the left
-            _grid_swipe(context, sleep)
+            if page + 1 < max_pages_per_league and not _grid_swipe(context, sleep):
+                scan.incomplete = True
+                break
             page += 1
             league_retries = 0
 
@@ -1260,5 +1247,5 @@ def select_mp_car_smart(
                             star_up_skips=star_up_skips, attempts=attempts)
 
     status = "no_complete_cards" if card_counts["pages"] and not card_counts["complete"] else "no_playable_car_found"
-    return dict(status=status, card_counts=card_counts, ordered_search=search_log, starts_race=False,
+    return dict(status=status, card_counts=card_counts, dry_cars=scan.dry_cars(), ordered_search=search_log, starts_race=False,
                 league=player_league.label, star_up_skips=star_up_skips, attempts=attempts)

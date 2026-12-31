@@ -556,13 +556,11 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
     return False
 
 
-def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float,
-                             result_cls) -> Any:
+def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float, result_cls) -> Any:
     """Unified Android task runner for ``multiplayer``, ``daily_loot``, and ``daily_events``."""
     conflict = str(opts.get("account_conflict_policy") or opts.get("conflict") or "30m")
     if task_id == "multiplayer":
         from ..basic_cycle import selection_evidence
-
         ev, live = str(opts.get("event", "classic")), opts.get("mode", "preview") == "race"
         mode_key = "classic" if ev == "classic" else f"series.{ev}"
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
@@ -574,7 +572,9 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap,
             stop_rule=opts.get("stop_rule"), stop_target_league=opts.get("stop_target_league"))
         sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
-                    "allow_rank_fallback": opts.get("allow_rank_fallback") is True, "auto_enable_td": live,
+                    "allow_rank_fallback": bool(opts.get("allow_rank_fallback")) if "allow_rank_fallback" in opts else False,
+                    "rank_fallback_policy": opts.get("rank_fallback_policy"),
+                    "rank_fallback_explicit": "allow_rank_fallback" in opts, "auto_enable_td": live,
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
