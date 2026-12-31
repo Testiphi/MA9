@@ -116,6 +116,7 @@ class OverlayConfigStore internal constructor(
 
         private const val KEY_MP_ALL_SERIES = "queue_mp_all_series"
         private const val KEY_MP_CLASSIC_STOP_RULE = "mp_classic_stop_rule"
+        private const val KEY_MP_CLASSIC_RANK_FALLBACK_POLICY = "mp_classic_rank_fallback_policy"
         private const val KEY_MP_CLASSIC_TARGET_LEAGUE = "mp_classic_target_league"
         private const val KEY_MP_TRIAL_STOP_MILESTONE = "mp_trial_stop_at_milestone"
         private const val KEY_MP_TRIAL_ALLOW_WEAK = "mp_trial_allow_weak_fallback"
@@ -156,6 +157,12 @@ class OverlayConfigStore internal constructor(
             "weekend" to "mp_weekend",
         )
         val MP_LEAGUES = listOf("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇")
+        const val DEFAULT_MP_CLASSIC_RANK_FALLBACK = "low_garage_auto"
+        val MP_CLASSIC_RANK_FALLBACK_POLICIES = linkedMapOf(
+            DEFAULT_MP_CLASSIC_RANK_FALLBACK to "自动兜底(推荐)",
+            "strict_90" to "严格90%",
+            "always" to "主力空油也兜底",
+        )
         val MP_CLASSIC_STOP_RULES = linkedMapOf(
             "series_full" to "刷满里程碑即停",
             "none" to "不设分数上限持续刷",
@@ -652,6 +659,14 @@ class OverlayConfigStore internal constructor(
         require(taskId in MP_TASK_TO_EVENT)
         prefs.edit().putInt("${taskId}_custom_rounds", rounds.coerceIn(1, 999)).apply()
     }
+
+    var mpClassicRankFallbackPolicy: String
+        get() = prefs.getString(KEY_MP_CLASSIC_RANK_FALLBACK_POLICY, null)
+            ?.takeIf { it in MP_CLASSIC_RANK_FALLBACK_POLICIES } ?: DEFAULT_MP_CLASSIC_RANK_FALLBACK
+        set(value) {
+            val policy = value.takeIf { it in MP_CLASSIC_RANK_FALLBACK_POLICIES } ?: DEFAULT_MP_CLASSIC_RANK_FALLBACK
+            prefs.edit().putString(KEY_MP_CLASSIC_RANK_FALLBACK_POLICY, policy).apply()
+        }
 
     var mpClassicStopRule: String
         get() {
@@ -1509,6 +1524,9 @@ class OverlayConfigStore internal constructor(
                 when (taskId) {
                     "mp_classic" -> {
                         put("allow_lower_league_fallback", mpAllowLowerLeagueFallback)
+                        val policy = mpClassicRankFallbackPolicy
+                        put("rank_fallback_policy", policy)
+                        put("allow_rank_fallback", policy != "strict_90")
                         when (mpClassicStopRule) {
                             "none" -> {
                                 put("continue_after_milestone", true)

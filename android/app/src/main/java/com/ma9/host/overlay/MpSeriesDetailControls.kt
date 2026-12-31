@@ -109,11 +109,21 @@ internal object MpSeriesDetailControls {
             }
         }
         when (taskId) {
-            "mp_classic" -> host.addView(OverlayWidgets.makeSwitchRow(context,
-                title = "无可用车时允许降段选车", checked = config.mpAllowLowerLeagueFallback) {
-                config.mpAllowLowerLeagueFallback = it
-                changed()
-            })
+            "mp_classic" -> {
+                host.addView(OverlayWidgets.makeSwitchRow(context,
+                    title = "无可用车时允许降段选车", checked = config.mpAllowLowerLeagueFallback) {
+                    config.mpAllowLowerLeagueFallback = it
+                    changed()
+                })
+                host.addView(OverlayWidgets.makeFieldLabel(context, "低车库兜底策略"))
+                host.addView(OverlayWidgets.makeSegmentedControl(context,
+                    OverlayConfigStore.MP_CLASSIC_RANK_FALLBACK_POLICIES.toList(), config.mpClassicRankFallbackPolicy) {
+                    config.mpClassicRankFallbackPolicy = it
+                    changed()
+                })
+                host.addView(OverlayWidgets.makeNote(context,
+                    "自动兜底：拥有90%主力车时等主力回油，全库无90%车时自动按最高分选车循环"))
+            }
             "mp_trial" -> host.addView(OverlayWidgets.makeSwitchRow(context,
                 title = "高分试驾车耗尽时允许弱车兜底", checked = config.mpTrialAllowWeakFallback) {
                 config.mpTrialAllowWeakFallback = it

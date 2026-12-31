@@ -508,6 +508,7 @@ internal object OverlayConfigCodec {
                         mp.put("stop_rule", config.mpClassicStopRule)
                         mp.put("target_league", config.mpClassicTargetLeague)
                         mp.put("allow_lower_league_fallback", config.mpAllowLowerLeagueFallback)
+                        mp.put("rank_fallback_policy", config.mpClassicRankFallbackPolicy)
                     }
                     "mp_trial" -> {
                         mp.put("stop_at_milestone", config.mpTrialStopAtMilestone)
@@ -678,6 +679,15 @@ internal object OverlayConfigCodec {
                     }
                     when (mpId) {
                         "mp_classic" -> {
+                            if (mp.has("rank_fallback_policy")) {
+                                val previous = config.mpClassicRankFallbackPolicy
+                                config.mpClassicRankFallbackPolicy = mp.optString("rank_fallback_policy")
+                                val policy = config.mpClassicRankFallbackPolicy
+                                if (policy != previous) {
+                                    diffs.add("多人上低车库兜底策略改为 " +
+                                        OverlayConfigStore.MP_CLASSIC_RANK_FALLBACK_POLICIES.getValue(policy))
+                                }
+                            }
                             if (mp.has("stop_rule")) {
                                 val sr = mp.optString("stop_rule", "series_full")
                                 if (sr in OverlayConfigStore.MP_CLASSIC_STOP_RULES && sr != config.mpClassicStopRule) {

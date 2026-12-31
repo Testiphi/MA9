@@ -597,7 +597,8 @@ internal class OverlayConsoleTabs(
                 val custom = filtersChanged() || MpSeriesDetailControls.hasAdvancedCarOptions(config, id) || when (id) {
                     "mp_weekend" -> config.mpWeekendCarSlotSpec.isNotBlank()
                     "mp_trial" -> cycleScope != OverlayCycleHelper.SCOPE_ALL
-                    else -> config.rewardChoices().length() > 0 || MpCarListStore(rawContext).hasOverrides() ||
+                    else -> config.mpClassicRankFallbackPolicy != OverlayConfigStore.DEFAULT_MP_CLASSIC_RANK_FALLBACK ||
+                        config.rewardChoices().length() > 0 || MpCarListStore(rawContext).hasOverrides() ||
                         MpLeagueSlotStore(rawContext).hasOverrides()
                 }
                 advanced(custom) {

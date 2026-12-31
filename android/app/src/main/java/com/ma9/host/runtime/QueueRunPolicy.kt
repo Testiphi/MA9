@@ -2,6 +2,9 @@ package com.ma9.host.runtime
 
 import org.json.JSONObject
 
+/** Failure fields of the Python AndroidTaskResult. The report is checked separately. */
+internal data class AndroidTaskResult(val status: String, val stopReason: String?)
+
 /** Per-worker state. A new queue must be explicitly started after an uncertain live start. */
 internal class QueueRunPolicy(private val window: ConflictWindow = processWindow) {
     /** Only verified concurrent logins consume a retry. Queue changes never reset the ten-minute window. */
@@ -13,6 +16,63 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
     companion object {
         private val processWindow = ConflictWindow()
+
+        private val isolationRisks = listOf(
+            "spending", "wallet", "currency", "purse", "purchase", "gallery_risk", "risk_blocked",
+            "hazard_page", "start_unknown", "suspected_start", "stop_safety_blocked", "refill_",
+            "account_conflict", "session:", "account_in_use", "input_channel_", "accessibility_",
+            "shizuku_required", "gestures_blocked", "frame_timeout", "no_picture", "projection_unavailable",
+            "capture_unbound", "capture_stale", "not_landscape", "landscape_required", "game_not_ready",
+            "portrait", "geometry_changed", "multiple_channels", "channel_not_selected", "ambiguous_channel",
+            "user_stopped", "cancelled",
+        )
+        private val failureEnvelopes = setOf("failed", "error", "fault", "safety_stopped", "partial", "halted")
+        private val navigationFaults = setOf("transient", "lost", "stuck")
+        private val localFailures = setOf(
+            "navigation", "navigation_failed", "navigation_blocked", "navigation_timeout", "mp_navigation_blocked",
+            "menu_navigation_failed", "menu_failed", "menu_timeout", "main_menu_not_reached", "unknown_page",
+            "ambiguous_page", "page_not_found", "event_not_found", "gallery_search_unconfirmed",
+            "lobby_unreadable", "league_unverified", "league_or_goal_unreadable", "rating_unreadable",
+            "selection_failed", "selection_failed:no_playable_car_found", "selection_recognition_uncertain",
+            "car_selection_failed", "car_not_ready", "chosen_car_not_identified", "garage_not_stationary",
+            "no_eligible_car", "no_playable_car", "no_playable_car_found", "no_available_car",
+        )
+
+        fun canIsolateTaskFailure(
+            result: AndroidTaskResult, report: JSONObject?, remainingTasks: Int,
+            isRotation: Boolean, isDefense: Boolean, isRecovering: Boolean,
+        ): Boolean {
+            if (remainingTasks <= 0 || isRotation || isDefense || isRecovering || EmergencyStopBus.isStopping()) return false
+            if (report == null || report.opt("race_in_flight") != false) return false
+            if (listOf("suspected_start", "start_attempted", "start_sent").any {
+                    report.has(it) && report.opt(it) != false
+                }) return false
+            // Even settled starts must go through normal result accounting, never a zero-start skip.
+            if (report.has("starts_sent") && report.opt("starts_sent") != 0) return false
+            if ((report.has("rounds_settled") || report.has("completed_runs")) && QueueResultProof.settled(report) != 0)
+                return false
+            if (report.has("conflict_detections") && report.opt("conflict_detections") != 0) return false
+            if (report.has("ticket_refill")) {
+                val refill = report.optJSONObject("ticket_refill") ?: return false
+                if (refill.opt("pending") != false || refill.has("paid_used") && refill.opt("paid_used") != 0 ||
+                    refill.has("blue_spent") && refill.opt("blue_spent") != 0) return false
+            }
+
+            // Campaign reports e.g. "transient: lobby_unreadable". Unknown or conflicting codes stop the queue.
+            val codes = listOf(result.status, result.stopReason, report.opt("cause"),
+                report.opt("status_code"), report.opt("fault"))
+            var local = false
+            for (raw in codes) {
+                if (raw == null || raw === JSONObject.NULL) continue
+                val code = (raw as? String)?.trim()?.lowercase() ?: return false
+                if (code.isEmpty() || code in failureEnvelopes || code in navigationFaults) continue
+                if (isolationRisks.any { it in code }) return false
+                val reason = if (code.substringBefore(':') in navigationFaults) code.substringAfter(':').trim() else code
+                if (reason !in localFailures) return false
+                local = true
+            }
+            return result.status.isNotBlank() && local
+        }
 
         fun quietAt(time: java.time.LocalTime) =
             time >= java.time.LocalTime.of(23, 58) || time < java.time.LocalTime.of(0, 5)

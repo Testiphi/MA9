@@ -18,6 +18,9 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+internal inline fun tapHoldMs(contact: Int, menuTimeout: () -> Long): Long =
+    if (contact > 0) 45L else menuTimeout()
+
 internal fun concurrentGestures(sdk: Int, scheduler: AccessibilityMultiTouchScheduler?) =
     sdk >= 26 && scheduler?.active == true
 
@@ -78,12 +81,13 @@ class AccessibilityInputBackend : InputBackend, GameLifecyclePort {
             val screen = reader.readResolvedGeometry()
             if (!screen.containsTap(x, y)) return false
             val safeY = SwipeGeometry.tapY(screen.displayHeight, y)
+            val holdMs = tapHoldMs(contact) { ViewConfiguration.getTapTimeout().toLong() }
             if (Build.VERSION.SDK_INT >= 26) {
-                val done = service.performTap(x, safeY, ViewConfiguration.getTapTimeout().toLong(), contact, epoch)
+                val done = service.performTap(x, safeY, holdMs, contact, epoch)
                 return finishAccessibilityGesture(done) { Ma9AccessibilityService.instance === service }
             }
             val path = Path().apply { moveTo(x.toFloat(), safeY.toFloat()) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, ViewConfiguration.getTapTimeout().toLong())
+            val stroke = GestureDescription.StrokeDescription(path, 0, holdMs)
             val gesture = GestureDescription.Builder().apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDisplayId(Display.DEFAULT_DISPLAY)
             }.addStroke(stroke).build()

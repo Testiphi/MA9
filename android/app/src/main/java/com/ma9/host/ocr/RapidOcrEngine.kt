@@ -47,7 +47,7 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
             cpuMaxFreqKhz: List<Int>?,
         ): Int {
             val avail = max(1, availableProcessors)
-            val fallback = min(4, max(2, avail / 2)).coerceAtMost(avail)
+            val fallback = min(6, max(2, avail - 1)).coerceAtMost(avail)
             val valid = cpuMaxFreqKhz?.filter { it > 0 }.orEmpty()
             if (valid.size < 2) return fallback
             val maxFreq = valid.max()
@@ -87,7 +87,7 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
 
         private var recInArray = FloatArray(0)
         private var recDirectBuf: FloatBuffer? = null
-        private var recStepArray = FloatArray(0)
+        private var recOutArray = FloatArray(0)
 
         fun fillDetectorInput(bgr: ByteArray, width: Int, height: Int): FloatBuffer {
             require(width > 0 && height > 0 && width.toLong() * height * 3 == bgr.size.toLong())
@@ -200,20 +200,21 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
         }
 
         fun extractLineOutput(scores: FloatBuffer, classes: Int, checkStop: () -> Unit): ByteArray {
-            val remaining = scores.remaining()
-            require(classes > 1 && remaining > 0 && remaining % classes == 0)
-            val steps = remaining / classes
-            if (recStepArray.size < classes) recStepArray = FloatArray(classes)
-            val values = recStepArray
+            val totalFloats = scores.remaining()
+            require(classes > 1 && totalFloats > 0 && totalFloats % classes == 0)
+            val steps = totalFloats / classes
+            if (recOutArray.size < totalFloats) recOutArray = FloatArray(totalFloats)
+            val buf = recOutArray
+            scores.get(buf, 0, totalFloats)
             val result = ByteBuffer.allocate(steps * 8).order(ByteOrder.LITTLE_ENDIAN)
             for (step in 0 until steps) {
                 checkStop()
-                scores.get(values, 0, classes)
+                val base = step * classes
                 var winner = 0
                 var best = -1f
                 for (i in 0 until classes) {
-                    val prob = values[i]
-                    check(prob in 0f..1.00001f) { "Invalid OCR class score" }
+                    val prob = buf[base + i]
+                    if (!(prob >= 0f && prob <= 1.00001f)) throw IllegalStateException("Invalid OCR class score")
                     if (prob > best) {
                         best = prob
                         winner = i
@@ -231,7 +232,7 @@ class RapidOcrEngine(modelDir: File) : AutoCloseable {
             detPairsBuf = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
             recInArray = FloatArray(0)
             recDirectBuf = null
-            recStepArray = FloatArray(0)
+            recOutArray = FloatArray(0)
         }
     }
 

@@ -31,8 +31,8 @@ class RapidOcrEngineTest {
         assertEquals(4, RapidOcrEngine.resolveIntraThreads(8, sd8Gen3))
 
         // Homogeneous or unavailable sysfs -> safe fallback
-        assertEquals(4, RapidOcrEngine.resolveIntraThreads(8, null))
-        assertEquals(2, RapidOcrEngine.resolveIntraThreads(4, listOf(2000000, 2000000, 2000000, 2000000)))
+        assertEquals(6, RapidOcrEngine.resolveIntraThreads(8, null))
+        assertEquals(3, RapidOcrEngine.resolveIntraThreads(4, listOf(2000000, 2000000, 2000000, 2000000)))
         assertEquals(1, RapidOcrEngine.resolveIntraThreads(1, null))
     }
 

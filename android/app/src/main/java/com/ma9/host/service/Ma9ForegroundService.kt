@@ -44,6 +44,7 @@ import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
 import com.ma9.host.runtime.QueueHotSync
 import com.ma9.host.runtime.QueueResultProof
+import com.ma9.host.runtime.AndroidTaskResult
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.runtime.RaceBatches
 import com.ma9.host.overlay.OverlayPrefs
@@ -318,7 +319,16 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     private var stopObservingQueue: (() -> Unit)? = null
     private val syncPanel = Runnable { syncRunningQueueFromConfig() }
 
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread({
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+            } catch (e: SecurityException) {
+                diagnostic("Worker priority unchanged: $e")
+            }
+            runnable.run()
+        }, "ma9-worker")
+    }
     private val focusMonitor = Executors.newSingleThreadScheduledExecutor()
 
     private val windowListener: (Boolean) -> Unit = listener@{ shade ->
@@ -1425,6 +1435,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         worker.execute {
             var focusCheck: java.util.concurrent.ScheduledFuture<*>? = null
             var finalDetail = "已结束"
+            var isolatedSkips = 0
             var huntMessage: String? = null
             var offerHold = false
             val policy = QueueRunPolicy()
@@ -1694,7 +1705,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             waitForBoundary(expired = batches::expired)
                             if (store.isClosed(original, Instant.now())) break
                         } while (!batches.expired() && !EmergencyStopBus.isStopping())
-                        if (!EmergencyStopBus.isStopping()) {
+                        if (verified != null && !EmergencyStopBus.isStopping()) {
                             val label = currentActiveLabel()
                             deferred = checkNotNull(hotQueue).deferFuel(batches)
                             if (deferred) {
@@ -1814,9 +1825,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                     val report = result.optJSONObject("report")
                     val status = result.optString("status")
+                    val receiptMatches = result.opt("task_id") == item.taskId &&
+                        TicketRefillPolicy.resultMatches(item.taskId, params, report)
                     val proof = when {
-                        result.opt("task_id") != item.taskId -> false
-                        !TicketRefillPolicy.resultMatches(item.taskId, params, report) -> false
+                        !receiptMatches -> false
                         defenseStep -> GauntletDefensePolicy.resultMatches(params, report, status)
                         loot != null -> loot.matchesFinal(report)
                         report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
@@ -1868,6 +1880,18 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         break
                     }
                     if (!ok) {
+                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - (hotQueue?.completedCount() ?: idx) - 1
+                        val failure = AndroidTaskResult(status, result.opt("stop_reason") as? String)
+                        if (receiptMatches && result.opt("ok") == false &&
+                            QueueRunPolicy.canIsolateTaskFailure(failure, report, remaining,
+                                rotation != null, defenseStep, recovering || recoverInterrupted)) {
+                            val detail = QueueRunPolicy.displaySummary(result.optString("summary"), "菜单导航或选车未完成")
+                            freezeFirstAnomalySnapshot(item.taskId, status, failure.stopReason ?: status, detail)
+                            isolatedSkips++
+                            finalDetail = "[单任务跳过] $stepLabel · $detail（零发车与消费风险，已跳过本项并继续后续任务）"
+                            broadcastLog(finalDetail)
+                            continue
+                        }
                         lastStopReason = summary
                         rotationEmergency = true
                         rotationStopReason = result.optString("stop_reason").ifBlank { status }
@@ -1878,7 +1902,6 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         if (item.taskId != "webhook_test") runCatching {
                             PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, summary, stepLabel)
                         }
-                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - (hotQueue?.completedCount() ?: idx) - 1
                         if (remaining > 0) {
                             broadcastLog("[队列] 因「$stepLabel」安全停机，已中止后续 $remaining 项任务")
                         }
@@ -1980,6 +2003,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
                 if (EmergencyStopBus.lastReason == InputChannelSuspendController.REASON_BLOCKED ||
                     inputBlockedAtExit) finalDetail = QueueRunPolicy.GESTURES_BLOCKED
+                if (isolatedSkips > 0) finalDetail += "（其中 ${isolatedSkips} 项异常已自动跳过）"
                 isTaskRunning = false
                 EmergencyStopBus.markStopped(finalDetail)
                 runningFlag.set(false)
