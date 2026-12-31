@@ -27,18 +27,16 @@ from .race_loading import read_loading_track
 from .car_picker import (
     DEFAULT_LOOT_PRIORITY,
     CarCandidate,
-    CarPicker,
-    CardReader,
     EventColumnMemory,
     GarageScrollDriver,
     LootCarPolicy,
-    PolicyAction,
     PickerResult,
     PickerStatus,
     candidate_keys,
     canonical_car_key,
     parse_car_slot_spec,
 )
+from .loot_fastpick import _LootCards, _CreditSinkPicker, _LootPolicy, LootPicker, dry_keys
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .drive_evidence import drive_evidence
@@ -132,59 +130,6 @@ def _resolve_loot_policy_config(
     return DEFAULT_LOOT_PRIORITY, ()
 
 
-class _LootCards(CardReader):
-    """Keep the whole catalogue for recognition, including locked cars past the D boundary."""
-    def read_visible(self, *args, **kwargs):
-        cards = super().read_visible(*args, **kwargs)
-        return [c if c.tier else replace(c, tier=self.catalog.get(c.vehicle_id, {}).get("class")) for c in cards]
-
-
-class _CreditSinkPicker(CarPicker):
-    """Survey the full loot roster. The regular picker masks higher classes before policy evaluation."""
-
-    def _visible(self, seen):
-        from ..mp_car_selection import queue_car_thumb
-
-        cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
-                                         read_line=self.read_line)
-        for card in cards:
-            queue_car_thumb(self.reader, seen.obs.frame, card)
-        return cards
-
-
-@dataclass(frozen=True)
-class _LootPolicy(LootCarPolicy):
-    allow_cross_grade: bool = False
-    min_score: int = 0
-    required_keys: frozenset[str] | None = None
-    credit_sink_mode: bool = False
-
-    def is_eligible(self, candidate):
-        allowed = self.credit_sink_mode or candidate.tier in (None, "D") or self.allow_cross_grade and candidate.tier == "C"
-        if self.min_score and (type(candidate.score) is not int or candidate.score < self.min_score):
-            return False
-        if self.required_keys is not None and not candidate_keys(candidate).intersection(self.required_keys):
-            return False
-        return allowed and super().is_eligible(candidate)
-
-    def preferred(self, candidate):
-        if not self.slot_order and candidate_keys(candidate).intersection(self.priority_ids):
-            return self.is_eligible(candidate)
-        return super().preferred(candidate)
-
-    def decide(self, visible, summary):
-        # Finish the D search before considering even a fully upgraded C car.
-        pool = (*summary.candidates_seen, *visible)
-        if (not self.credit_sink_mode and self.allow_cross_grade and not self.slot_order
-                and any(c.tier != "C" and self.is_eligible(c) for c in pool)):
-            return replace(self, allow_cross_grade=False).decide(visible, summary)
-        action, car, why = super().decide(visible, summary)
-        if (not self.slot_order and action is PolicyAction.UNSURE and why == "scan_not_at_end"
-                and not summary.at_right_edge and summary.swipes < summary.max_swipes):
-            return PolicyAction.SCROLL_NEXT, None, "seek_grade_boundary"
-        return action, car, why
-
-
 @dataclass
 class LootHost:
     """Pure engine host adapter for ``daily.loot`` (``LOOT_CHART``)."""
@@ -196,6 +141,8 @@ class LootHost:
     event_context_verified: bool = field(default=False, init=False)
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
+    _dry_until: dict[str, float] = field(default_factory=dict, init=False)
+    _settled: bool = field(default=False, init=False)
     _absent_priority: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
@@ -260,17 +207,20 @@ class LootHost:
 
     def choose(self, run: Run) -> PickerResult:
         """Select a fuelled Daily Car Loot vehicle via ``CarPicker`` without pressing Start."""
-        self._drained.difference_update(self._column_memory.tracked_keys("daily.loot", getattr(self.host, "ledger", None)))
+        now = self.host.clock.monotonic()
+        self._dry_until = {k: until for k, until in self._dry_until.items() if until > now}
+        self._drained = set(self._dry_until)
         self.last_error_facts = {}
         priority_ids, slot_order = _resolve_loot_policy_config(self.host, self.options)
         policy = _LootPolicy(
             credit_sink_mode=self.options.get("credit_sink_mode") is True,
-            allow_cross_grade=self.options.get("allow_cross_grade") is True,
+            repeat=self._settled,
+            allow_cross_grade=self.options.get("allow_cross_grade", True) is True,
             priority_ids=priority_ids,
             slot_order=slot_order,
             drained_ids=frozenset(self._drained),
             absent_ids=frozenset(self._absent_priority),
-            priority_swipes=2 if set(priority_ids) <= set(DEFAULT_LOOT_PRIORITY) else 3,
+            priority_swipes=2,
         )
         if not self.options.get("cars"):
             policy = events.apply_policy(policy, events.loot(self.host), self.host, loot_mode=True)
@@ -281,14 +231,13 @@ class LootHost:
             garage_pages=frozenset({"loot_garage"}),
         )
         surveyed: list[CarCandidate] = []
-        picker_type = _CreditSinkPicker if policy.credit_sink_mode else CarPicker
-        picker = picker_type(
+        picker = LootPicker(
             self.host.gateway,
             self.host.clock,
             self._card_reader,
             scroller,
             policy,
-            max_swipes=64 if policy.credit_sink_mode else 8,
+            max_swipes=2,
             tap_fn=self.host.tap,
             fuel_popup=picker_popup(self.host.gateway, lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen,
@@ -308,6 +257,9 @@ class LootHost:
             self.host.observer.invalidate_cache()
         picked = picker.pick(run, arrival=run.memo.garage_arrival)
         picked = empty_pool_result(picked, policy, self._column_memory, "daily.loot")
+        if picked.candidate and picked.status is PickerStatus.READY:
+            card = picked.candidate
+            picked = replace(picked, facts=dict(picked.facts, tier=card.tier, card_score=card.score))
         self._last_car_facts = dict(picked.facts)
         if picked.status is PickerStatus.READY:
             if not slot_order and not picker.at_bound:
@@ -398,15 +350,22 @@ class LootHost:
                           blue_delta=delta(0), passive_blue=award[0],
                           passive_coins=award[1], coin_delta=delta(1))
         sel = out_facts.get("selection") or self._last_car_facts
-        car_key = canonical_car_key(str(sel.get("vehicle_title") or sel.get("vehicle_id") or ""))
-        if not car_key:
-            return
+        self._settled = True
+        models = {canonical_car_key(sel.get(k)) for k in ("vehicle_title", "vehicle_id")} - {""}
+        from .car_picker.column_memory import _MINUTES
         fuel_before = detail.get("fuel")
-        self._column_memory.consume({car_key}, fuel_before, detail.get("tank"))
-        if fuel_before == 1:
-            self._drained.add(car_key)
+        grade = sel.get("tier") or "D"
+        keys = dry_keys(models, sel.get("card_score") or detail.get("score"))
+        if models:
+            self._column_memory.consume(models, fuel_before, detail.get("tank"))
+        if type(fuel_before) is int and fuel_before == 1:
+            until = self.host.clock.monotonic() + 60 * _MINUTES.get(grade, 5)
+            self._dry_until.update(dict.fromkeys(keys, until))
+            self._drained.update(keys)
         elif type(fuel_before) is int and fuel_before > 1:
-            self._drained.discard(car_key)
+            for key in keys:
+                self._dry_until.pop(key, None)
+            self._drained.difference_update(keys)
 
     def _bind_loading_strategy(self, entered: Callable[[], None]) -> tuple[Any, str]:
         review = {}

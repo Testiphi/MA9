@@ -2,18 +2,17 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 import re
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping
 
-from .car_picker import PickerResult, PickerStatus, canonical_car_key
-from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
-from .evidence import Car, Control, Risk, Sighting, assess_risk
-from .gallery_navigation import GalleryRecovery, gallery_approach, gallery_search, hub_home
+from .chart import Budget, Chart, Engine, Fail, Go, Interrupt, Outcome, Press, Run, State, Wait
+from .evidence import Risk, Sighting, assess_risk
+from .gallery_navigation import gallery_approach, gallery_search, hub_home
 from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
 from .loot_cycle_bridge import RoundBoundary
-from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, gallery_entry, start_barrier
+from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, gallery_entry
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
     entered, go, loaded, press, result, returned,
@@ -21,6 +20,9 @@ from .mp_flow import (
 from .nav import make_navigate_state
 from .solo_finish import track_triple
 from .recovery import Fault, FaultError
+from .loot_fastpick import (
+    LootPort, LootRound, choose_loot, at_loot_detail,
+)
 
 F = frozenset
 _APPROACH_BUDGET = Budget(360, inputs=40)
@@ -58,84 +60,6 @@ def reward_notice_controls(catalog):
         yield
     finally:
         pages["purchase"] = purchase
-
-
-class LootPort(Protocol):
-    event_context_verified: bool
-
-    def seek_gallery(self) -> bool: ...
-    def choose(self, run: Run) -> PickerResult: ...
-    def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
-    def on_settled(self, facts: Mapping[str, Any]) -> None: ...
-
-
-@dataclass
-class LootRound:
-    port: LootPort
-    preview: bool = False
-    before_launch: Callable[..., str | None] | None = None
-    on_settled: Callable[[Mapping[str, Any]], None] | None = None
-    garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
-    garage_arrival: Sighting | None = None  # Discovery only. The picker must recheck before tapping.
-    legacy_hub_entry: bool = False
-    auto_claim_dispatched: bool = False
-    auto_claim_attempts: int = 0
-    auto_claim_at: float = float("-inf")
-    auto_claim_reward_seen: bool = False
-    auto_claim_done: bool = False
-    reveal_sample: tuple[int, Control] | None = None
-    reveal_attempts: int = 0
-    reveal_at: float = float("-inf")
-    gallery_sweeps: int = 0
-    mid_right_entry: bool = False
-    recovery: GalleryRecovery = field(default_factory=GalleryRecovery)
-    leaving_club: bool = False
-    solo_at: float | None = None
-    gallery_since: float | None = None
-    preview_requested: bool = False
-    preview_target: Control | None = None
-    entry_attempts: int = 0
-    claim_attempts: int = 0
-    inspected: list = field(default_factory=list)
-    preview_uncertain: bool = False
-    preview_retries: int = 0
-    preview_uncertain_at: float | None = None
-    selection: PickerResult | None = None
-    detail: dict[str, Any] = field(default_factory=dict)
-    result: dict[str, Any] = field(default_factory=dict)
-    driven: bool = False
-    _awards: set[tuple[int, int]] = field(default_factory=set)
-    _unconfirmed: set[tuple[int, int]] = field(default_factory=set)
-    boundary: RoundBoundary | None = None
-
-    @property
-    def has_remaining_goal(self):
-        return not self.preview and getattr(self.port, "options", {}).get("credit_sink_mode") is True
-
-    def reset_approach(self):
-        self.garage_request_input = self.garage_arrival = self.gallery_since = None
-        self.legacy_hub_entry = self.leaving_club = self.mid_right_entry = False
-        self.solo_at = self.preview_target = self.preview_uncertain_at = None
-        self.preview_requested = self.preview_uncertain = False
-        self.entry_attempts = self.preview_retries = 0
-        self.inspected.clear()
-        if getattr(self.port, "event_context_verified", None) is True:
-            self.port.event_context_verified = False
-
-    @property
-    def awards_uncertain(self) -> bool:
-        return bool(self._unconfirmed - self._awards)
-
-    @property
-    def passive_awards(self) -> tuple[int, int]:
-        return sum(row[0] for row in self._awards), sum(row[1] for row in self._awards)
-
-    def record_award(self, facts: Mapping[str, Any], sent: bool) -> None:
-        blue, coins = facts.get("passive_blue"), facts.get("passive_coins")
-        if type(blue) is int and type(coins) is int and blue >= 0 and coins >= 0:
-            # A lingering receipt may acknowledge the same button twice. Never count it twice.
-            (self._awards if sent else self._unconfirmed).add((blue, coins))
-            self.result["passive_awards"] = list(self.passive_awards)
 
 
 def at_daily_gallery(run: Run, now) -> Any:
@@ -387,80 +311,6 @@ def arrived_at_garage(run: Run, now: Sighting) -> Go | Press:
     return Go("choose")
 
 
-def choose_loot(run: Run) -> Any:
-    began = run.clock.monotonic() if isinstance(run, Run) else None
-    try:
-        picked = run.memo.selection = run.memo.port.choose(run)
-    finally:
-        run.memo.garage_arrival = None
-    score = picked.car.score if picked.car is not None else (
-        picked.candidate.score if picked.candidate is not None else None
-    )
-    model = canonical_car_key(picked.facts.get("vehicle_title") or picked.facts.get("vehicle_id"))
-    if began is not None:
-        run.log("stage_result", stage="business", page="loot_garage", method="ocr",
-                confirmed=picked.status is PickerStatus.READY, elapsed_ms=round((run.clock.monotonic()-began)*1000))
-    from .car_picker.picker import picker_diagnostics
-    run.log("choice", choice=picked.status.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=score,
-            model=model if model in ("ktm", "leaf", "ds", "zl1") else "other",
-            fuel=picked.car.fuel if picked.car else None, capacity=picked.car.tank if picked.car else None)
-    if picked.status is PickerStatus.READY:
-        if isinstance(run, Run) and picked.detail_sighting is not None:
-            run.carry_sighting(picked.detail_sighting)
-        return Go("launch")
-    if picked.status is PickerStatus.EMPTY:
-        return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
-    if picked.fault is Fault.TRANSIENT and (picked.reason.startswith("detail_not_confirmed:page=detail,")
-                                            or picked.reason == "detail_identity_mismatch"):
-        return Fail(Fault.HOST, "loot_detail_unconfirmed")
-    if picked.reason in ("uncertain_cards_seen", "scan_not_at_end", "max_swipes_exceeded"):
-        return Fail(Fault.TRANSIENT, picked.reason)
-    return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
-
-
-def at_loot_detail(run: Run, now) -> Any:
-    """Treat vehicle statistics as telemetry. A free launch still needs fresh control evidence."""
-    memo: LootRound = run.memo
-    facts = now.facts
-    picked = memo.selection
-    balance = run.purse.monitor(facts)
-    if isinstance(run, Run):
-        run.log("loot_start_check", zero_ticket=facts.get("zero_ticket_verified") is True,
-                figures_read=bool(facts.get("figures")), fuel_read=type(facts.get("fuel")) is int,
-                td_on=facts.get("touchdrive") is True,
-                playable=facts.get("playable") is True, ready=balance is not None,
-                blue_read=type(facts.get("blue_tokens")) is int, coins_read=type(facts.get("coins")) is int,
-                samples=run.purse.samples, rechecked=bool(facts.get("wallet_rechecked")))
-    if barrier := start_barrier(facts):
-        return barrier
-    if (type(facts.get("fuel")) is not int or facts["fuel"] < 1
-            or (not memo.preview and facts.get("touchdrive") is not True)):
-        return Fail(Fault.HOST, "car_not_ready")
-    chosen = picked.car if picked is not None else None
-    car = Car.of(facts)
-    if chosen is None:
-        return Fail(Fault.HOST, "chosen_car_not_identified")
-    if facts.get("playable") is not True:
-        return Wait("start_not_lit")
-    score = car.score or chosen.score or picked.facts.get("score")
-    memo.detail = dict(facts)
-    sel_facts = dict(picked.facts) if picked is not None else {}
-    if memo.preview:
-        return Finish("preview", dict(facts, selection=sel_facts, balance=balance, car_score=score))
-    # Garage inspection can cross the deadline. Yield before reserving a cycle start.
-    if memo.boundary and (reason := memo.boundary.reason()):
-        return Finish("goal", dict(reason=reason))
-    check_routes = getattr(memo.port, "preflight_routes", None)
-    if check_routes is not None and not check_routes():
-        return Fail(Fault.HOST, "route_missing")
-    if memo.before_launch is not None:
-        if veto := memo.before_launch({}, picked, facts, balance):
-            return Finish("cycle_withheld", dict(facts, phase=veto))
-    return Press("发车", Effect.START_RACE, then="drive", facts=dict(
-        before=balance, car=car.or_else(chosen), score=score, price=TICKETS_PER_RACE,
-        zero_ticket_verified=True, vehicle_title=sel_facts.get("vehicle_title")))
-
-
 def drive_loot(run: Run) -> Any:
     joining = run.permit is None or run.memo.driven
     if not run.memo.driven:
@@ -486,7 +336,7 @@ def _loot_offer(run, now):
 _LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_ALL_MENUS = _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_PAGES = ("loot_hub", "daily_gallery", "loot_garage", "receipt", "reveal", "home")
-_LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub")
+_LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub", "receipt", "reveal", "loot_garage")
 
 
 def solo_transitions(hub, garage):
@@ -499,6 +349,7 @@ def solo_transitions(hub, garage):
 
 
 _LOOT_NEXT = solo_transitions("loot_hub", "loot_garage")
+_LOOT_NEXT["receipt"] = _LOOT_NEXT["reveal"] = _LOOT_PAGES
 
 
 def _loot_approach() -> State:
@@ -548,8 +399,9 @@ LOOT_STATES = {
             budget=Budget(90, inputs=12), exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
             probe_pages=_LOOT_PAGES, next_probes=_LOOT_NEXT,
         ),
-        State("choose", run=choose_loot, exits=F({"launch"})),
-        State("launch", on=dict(detail=at_loot_detail), exits=F({"drive"}),
+        # Garage arrival already owns a complete frame. Probe only the expected landing.
+        State("choose", run=choose_loot, exits=F({"launch"}), probe_pages=("detail",)),
+        State("launch", on=dict(detail=at_loot_detail), exits=F({"drive"}), probe_pages=("detail",), poll=.15,
               effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
               exhausted=Fail(Fault.HOST, "start_not_ready")),
         State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
