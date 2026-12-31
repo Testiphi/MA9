@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import time
 
 from .gauntlet_controls import nearby, verified_race_target
+from .gauntlet_cruise import cruise_options
 from .gauntlet_daily_fsm import GauntletScreenState as Screen, observe_gauntlet_screen
 from .gauntlet_guard import Halt
 from .gauntlet_hold import BEIJING, validate_clock
@@ -37,6 +38,8 @@ def defense_options(opts):
     """No inherited queue, ticket, retry, submission or implicit time permissions."""
     event = opts.get("event")
     keys = {"event", "mode", "rounds"}
+    cruise_options(opts)
+    keys.update(set(opts) & {"sandbag_mode", "qualifier_cruise", "sandbag_qualifier_target_sec"})
     if event == "defense_hold":
         keys.update(("hold_clock", "hold_confirmed", "hold_due"))
         if opts.get("hold_confirmed") is not True:

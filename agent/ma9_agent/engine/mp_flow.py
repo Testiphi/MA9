@@ -134,6 +134,7 @@ class Round:
     result: dict = field(default_factory=dict)
     detail_retry: bool = False
     driven: bool = False        # The driver had this race before, so it is already under way.
+    slice_due: Callable[[], bool] | None = None
 
 def press(control: str, effect: Effect): return lambda run, now: Press(control, effect)
 def go(state: str): return lambda run, now: Go(state)
@@ -264,6 +265,9 @@ def at_detail(run, now):
     if memo.preview:
         return Finish("preview", dict(facts, lobby=dict(memo.lobby), selection=dict(picked.facts),
                                       balance=balance, car_score=picked.score))
+    # Selection can outlast the remaining slice. Never reserve a new start in that case.
+    if getattr(memo, "slice_due", None) and memo.slice_due():
+        return Finish("goal", dict(reason="task_slice_reached", lobby=dict(memo.lobby)))
     if memo.before_launch is not None:
         if veto := memo.before_launch(memo.lobby, picked, facts, balance):
             return Finish("cycle_withheld", dict(facts, phase=veto, lobby=dict(memo.lobby)))
@@ -580,21 +584,54 @@ _RULES = {CLASSIC: "classic", Event.WEEKEND.value: "weekend"}
 
 
 class MultiplayerJob:
-    """Builds a fresh round for the campaign. Nothing outlives a round except in the ledger."""
+    """Keep a session-local time budget across fresh rounds, without changing the start ledger."""
 
     def __init__(self, gateway: Gateway, clock, port: MultiplayerPort, goal: Goal = Goal(), *, name="classic",
                  series=CLASSIC, preview=False, protect=True, before_launch=None, on_settled=None,
-                 require_post_lobby=False, intent=None, journal=lambda event, **fields: None):
+                 require_post_lobby=False, intent=None, journal=lambda event, **fields: None,
+                 task_slice_minutes=None):
         from .mode_plugin import ActionIntent
 
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
         self.before_launch, self.on_settled, self.require_post_lobby = before_launch, on_settled, require_post_lobby
         self.guard = _RULES.get(series, "trial") if protect and not preview else None
+        self.rounds_settled = 0
+        self.slice_started = clock.monotonic() if clock is not None else None
+        self.task_slice_minutes = task_slice_minutes
         eff_intent = ActionIntent("race_start") if intent is None else intent
         chart = TRIAL_CHART if series == Event.TRIAL.value else MULTIPLAYER
         self.engine = Engine(chart, gateway, clock, preview=preview, intent=eff_intent, journal=journal)
 
+    def _slice_due(self):
+        if (self.preview or self.rounds_settled < 1 or self.slice_started is None
+                or self.series not in (CLASSIC, Event.TRIAL.value)):
+            return False
+        # The bridge attaches port.options after creating the job.
+        minutes = self.task_slice_minutes
+        for key in ("options", "selection_options"):
+            options = getattr(self.port, key, None)
+            if minutes is None and isinstance(options, Mapping):
+                minutes = options.get("task_slice_minutes")
+        if minutes is None:
+            context = getattr(getattr(self.port, "host", None), "context", None)
+            minutes = getattr(context, "task_slice_minutes", None)
+        return (type(minutes) in (int, float) and 0 < minutes < float("inf")
+                and not self.engine.ledger.in_flight
+                and self.engine.clock.monotonic() - self.slice_started >= minutes * 60)
+
     def run(self) -> Outcome:
+        # Let the campaign process the previous round (including a rating guard) first.
+        if self._slice_due():
+            return Outcome("finished", "goal", "done", facts=dict(reason="task_slice_reached",
+                                                                  rounds_settled=self.rounds_settled))
         memo = Round(self.port, self.goal, self.guard, self.series, self.preview, before_launch=self.before_launch,
-                     on_settled=self.on_settled, require_post_lobby=self.require_post_lobby)
-        return self.engine.run(self.name, memo)
+                     on_settled=self.on_settled, require_post_lobby=self.require_post_lobby,
+                     slice_due=self._slice_due)
+        outcome = self.engine.run(self.name, memo)
+        if outcome.kind == "finished" and outcome.result in ("round", "uncredited"):
+            self.rounds_settled += 1
+            if not outcome.facts.get("guard") and not outcome.facts.get("reason") and self._slice_due():
+                # A bounded host may finish here without calling run() again. Preserve
+                # the round result for its accounting, standings and strict-round checks.
+                return replace(outcome, facts=dict(outcome.facts, reason="task_slice_reached"))
+        return outcome
