@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from ma9_agent.android_garage import scan_task
-from ma9_agent.engine import common_pages, garage_scan as scan, mp_flow, mp_pages as mp
+from ma9_agent.engine import common_pages, garage_scan as scan, menu_evidence as menu, mp_flow, mp_pages as mp
 from ma9_agent.engine.cycle_bridge import map_bridge_stop_code
 from ma9_agent.engine.evidence import Observation, PageCatalog
+from ma9_agent.engine.gateway import Effect, Gateway, Verdict
 from ma9_agent.viewport import capture_canvas, layout_of_frame
 from test_v0312_mp_widescreen_and_garage_scan import replay, word
 
@@ -97,6 +98,9 @@ def test_partial_or_unsupported_card_evidence():
     for body in [(word("赛事结束", 354, 93),), (word("领取", 354, 528), word("联赛", 354, 270)),
                  (word("奖励已就绪", 354, 486), word("菜鸟", 640, 219))]:
         assert mp.hub(replace(obs, rows=tabs + body)) is None
+    league = (word("赛事结束", 354, 93), word("精英", 354, 236), word("联赛", 354, 270))
+    assert mp.hub(replace(obs, rows=tabs + league)) is not None
+    assert mp.hub(replace(obs, rows=tabs + league[:-1] + (word("999", 354, 383),))) is None
 
 
 def test_mumu_export_onnx():
@@ -106,21 +110,126 @@ def test_mumu_export_onnx():
         pytest.skip("Local MuMu verification capture unavailable")
     from tools.replay_android_ocr import AndroidReplayOcr
 
-    def canvas(name):
-        return capture_canvas(cv2.imdecode(np.fromfile(qa / name, np.uint8), 1))[0]
+    def capture(name):
+        return cv2.imdecode(np.fromfile(qa / name, np.uint8), 1)
 
     ocr = AndroidReplayOcr(root / "assets/resource/model/ocr")
-    original = canvas("mp_export.png")
+    original = capture("mp_export.png")
     clean = original.copy()
-    # Mask only the toast with the same tab pixels from the other capture of this hub.
-    clean[638:694, 400:879] = canvas("mp_end.png")[638:694, 400:879]
-    for frame, tabs in ((original, 4), (clean, 5)):
+    # Keep the club tab intact; the diagnostics overlay covers it in mp_end.
+    clean[790:, 500:1100] = capture("mp_end.png")[790:, 500:1100]
+    for raw, tabs in ((original, 4), (clean, 5)):
+        frame = capture_canvas(raw)[0]
         obs = Observation(1, 0., frame, tuple(ocr(frame)))
         assert obs.once(common_pages._tabs) >= tabs and "世界系列赛" not in obs.text
-        if frame is original:
+        if raw is original:
             assert common_pages._active_home_tab(frame) is None
-            assert mp.hub(replace(obs, rows=tuple(r for r in obs.rows if "已保存到" not in r["text"]))) is None
-        assert_closed(PageCatalog(mp.multiplayer_pages()).read(obs))
+            assert mp.hub(obs) is None
+        else:
+            assert common_pages._active_home_tab(frame) == "home.multiplayer"
+            assert_closed(PageCatalog(mp.multiplayer_pages()).read(obs))
+
+
+@pytest.mark.parametrize("header,body", [("每日赛事", "D级杯"), ("赛季赛事", "赛季奖励"),
+                                         ("传奇通行证", "通行证奖励"), ("商店", "限时商品包")])
+def test_export_toast_cannot_prove_multiplayer(header, body):
+    obs = hub_frame(SIZES[0], None)
+    obs.frame[630:637, 690:730] = 255
+    other = (word(header, 300, 100), word(body, 640, 220))
+    rows = obs.rows[:6] + (word("已保存到下载/MA9/test.zip", 640, 666), word("赛事结束", 354, 93),
+                           word("黄金", 354, 236), word("领取", 354, 528))
+    assert mp.hub(replace(obs, rows=rows + other)) is None
+    assert mp.hub(replace(obs, rows=rows + (word("11584", 354, 383),))) is None
+    active = hub_frame(SIZES[0])
+    assert mp.hub(replace(active, rows=active.rows + other)) is None
+    assert mp.hub(replace(active, rows=rows)) is None
+    assert mp.hub(replace(active, rows=rows + (word("11584", 354, 383),))) is not None
+
+
+def assert_trial_held(obs):
+    seen = PageCatalog(mp.multiplayer_pages()).read(obs)
+    assert not {"试驾系列赛", mp.Event.TRIAL.value}.intersection(seen.read.controls)
+    gate = Gateway(None, pytest.fail, None)
+    gate.tracker.push(seen)
+    assert gate.press(mp.Event.TRIAL.value, Effect.OPEN).verdict is Verdict.HOLD
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("dy", [448, 578])
+@pytest.mark.parametrize("label", ["奖励已就绪", "领取"])
+def test_trial_cannot_cover_closed_column(size, dy, label):
+    obs = hub_frame(size, trial=True)
+    layout = layout_of_frame(obs.frame)
+    x, y = layout.point_to_canvas((640, dy), "center", "center")
+    rows = obs.rows[:-2] + (word("试驾系列赛", x, y), obs.rows[-1])
+    if dy == 578:
+        assert_trial_held(replace(obs, rows=rows))
+    for dx in (0, round(.12 * layout.active_width)):
+        closed = dict(word(label, x+dx, y), confidence=.1)
+        assert_trial_held(replace(obs, rows=rows + (closed,)))
+
+
+@pytest.fixture(scope="module")
+def real_icon():
+    path = Path(__file__).resolve().parents[2] / "captures/多人游戏_选车_白金起点_仅拥有开启.png"
+    source = cv2.imdecode(np.fromfile(path, np.uint8), 1)
+    return cv2.resize(source[16:43, 648:675], (18, 18))
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("badge", ["real", "solid", None])
+@pytest.mark.parametrize("offset", [None, 0, 54, 90, 96, 100])
+def test_full_trial_face(size, badge, offset, real_icon):
+    obs = hub_frame(size, trial=True)
+    x, y = layout_of_frame(obs.frame).point_to_canvas((640, 448), "center", "center")
+    obs.frame[y-30:y+30, x-132:x+132] = (8, 248, 174)
+    if badge:
+        left = x + (66 if badge == "real" else 21)
+        obs.frame[y-9:y+9, left:left+18] = real_icon if badge == "real" else (220, 130, 20)
+    if offset is not None:
+        obs = replace(obs, rows=obs.rows + (word("50", x+offset, y),))
+    if badge is None and offset is None:
+        assert mp.Event.TRIAL.value in mp.hub(obs).controls
+        return
+    assert mp.hub(obs) is None
+    assert_trial_held(obs)
+    assert menu.button_risk(obs, (x, y), size=(160, 40), artwork=True)
+    assert menu.button_risk(obs, (x, y), size=(160, 40))
+
+
+@pytest.mark.parametrize("size", [(1280, 800), (2560, 1600), (3040, 1904)])
+def test_wide_artwork_face_does_not_reject_car_paint(size):
+    from ma9_agent.engine.car_picker.scroll_driver import main_card_point
+    from ma9_agent.vehicle_screen import detect_cards
+
+    captures = Path(__file__).resolve().parents[2] / "captures"
+    paths = sorted(captures.glob("多人游戏_选车_*.png"))
+    assert len(paths) >= 49
+    for path in paths:
+        source = cv2.imdecode(np.fromfile(path, np.uint8), 1)
+        frame, _ = capture_canvas(cv2.resize(source, size))
+        obs = Observation(1, 0., frame)
+        boxes = detect_cards(source)
+        assert boxes
+        for x, y, w, h in boxes:
+            card = NS(box=(x, y, w, h), point=(x+w//2, y+h//2))
+            cx, cy = main_card_point(source, card)
+            point = cx, round(cy*len(frame)/len(source))
+            assert not menu.button_risk(obs, point, size=(90, 56), artwork=True), (path.name, point)
+
+
+@pytest.mark.parametrize("age", [3., 3.8])
+def test_filter_tap_rechecks_popup(replay, monkeypatch, age):
+    clock = NS(t=0.)
+    monkeypatch.setattr(scan, "time", NS(monotonic=lambda: clock.t))
+    run = scan._Scan(replay, "", 110., None, None)
+    replay.page = "list"
+    view = run.capture()
+    replay.ocr = Mock(return_value=[word("确认购买", 640, 320), word("¥6", 640, 410)])
+    clock.t = age
+    with pytest.raises(scan._Stop, match="^risk_veto$"):
+        run.act(view, "filter")
+    assert replay.ocr.call_count == 1 and replay.actions == []
 
 
 @pytest.mark.parametrize("conflict", [False, True])

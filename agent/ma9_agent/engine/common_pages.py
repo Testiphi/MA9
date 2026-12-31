@@ -138,7 +138,7 @@ _HOME_TAB_SPECS: tuple[tuple[str, str, set[str], tuple[int, int, int, int], tupl
     ("单人", "home.single", {"单人", "单人模式", "生涯"}, (1065, 605, 1275, 720), (1110, 630, 120, 55)),
 )
 
-def _active_home_tab(frame, *, exposed_height=None) -> str | None:
+def _active_home_tab(frame) -> str | None:
     if frame is None or not hasattr(frame, "shape"):
         return None
     import cv2
@@ -151,7 +151,6 @@ def _active_home_tab(frame, *, exposed_height=None) -> str | None:
     scores: list[tuple[float, str]] = []
     for _, node_id, _, _, box in _HOME_TAB_SPECS:
         x, y, w, h = layout.roi_xywh_to_canvas(box, "center", v_anchor="bottom")
-        h = min(h, exposed_height) if exposed_height is not None else h
         patch = control_pixels(canvas, canvas[y:y + h, x:x + w])
         if not patch.size:
             continue

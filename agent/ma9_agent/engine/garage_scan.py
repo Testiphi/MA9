@@ -35,7 +35,8 @@ _SCAN = Lock()
 # Keep the normal scan cutoff. Only verified cleanup can use the extra window.
 _RESTORE_RESERVE = 21.
 _RESTORE_GRACE = 10.
-_FRAME_MAX_AGE = 5.5
+_TAP_MAX_AGE = 3.
+_SCROLL_MAX_AGE = 5.5
 _FORBIDDEN = re.compile(r"试驾|未解锁|尚未解锁|锁定|未拥有|租借|限时免费|TRIAL|LOCKED|RENTAL")
 _UNSAFE = re.compile(r"TOUCHDRIVE|匹配中|比赛结果|车辆选择|开始比赛|升级车辆|解锁车辆|断开连接")
 
@@ -359,17 +360,19 @@ class _Scan:
         self.check()
         _ledger_clear(self.ledger)
         _check(view.obs.complete and view.obs.seq == self.seq, "stale_frame")
+        scrolling = action in ("scroll", "rewind")
+        max_age = _SCROLL_MAX_AGE if scrolling else _TAP_MAX_AGE
         # Revalidate before input after expensive parsing/persistence. Never redate old pixels.
         for _ in range(2):
-            if time.monotonic() - view.obs.at < _FRAME_MAX_AGE:
+            if time.monotonic() - view.obs.at < max_age:
                 break
             fresh = self.capture()
             _check(_same_view(view, fresh), "page_changed")
             view = fresh
             _ledger_clear(self.ledger)
         obs = view.obs
-        _check(time.monotonic() - obs.at < _FRAME_MAX_AGE, "timeout")
-        if action in ("scroll", "rewind"):
+        _check(time.monotonic() - obs.at < max_age, "timeout")
+        if scrolling:
             _check(view.page == "list", "wrong_page")
             layout = layout_of_frame(obs.frame)
             start = layout.point_to_canvas((1050, 360), "center", v_anchor="center")
@@ -494,7 +497,7 @@ class _Scan:
             # Advance two columns only after independent agreement. Use a
             # smaller step if any readable card still lacks confirmation.
             pending = self.last_proofs[1].keys() - self.seen
-            if pending and not pair[0].obs.complete and time.monotonic() - pair[1].obs.at < _FRAME_MAX_AGE:
+            if pending and not pair[0].obs.complete and time.monotonic() - pair[1].obs.at < _SCROLL_MAX_AGE:
                 # A crop can miss a character at a name boundary. Give a
                 # full-frame-only ID one fresh chance before it scrolls away.
                 # Stale action frames already force a full reread in act().

@@ -292,8 +292,17 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
             return True
     w, h = size or (132, 48)
     w, h = min(w, 64 if icon else 160), min(h, 52 if icon else 90)
-    if button_rect is None and not (icon or artwork):
-        button_rect = _button_face(frame, x, y)
+    if button_rect is None and not icon:
+        face = _button_face(frame, x, y)
+        if not artwork:
+            button_rect = face
+        elif face and face[2] > w:
+            # Car paint can also segment as a face. Extend icon and price checks
+            # without applying the solid-button chroma threshold to the artwork.
+            u, v, fw, fh = face
+            bounds = u, v, u+fw, v+fh
+            if token_icon(frame, bounds) or _contact_risk(obs, bounds, label, artwork=True, preview=False):
+                return True
     l, t, w, h = button_rect or (x-w//2, y-h//2, w, h)
     r, b = l+w, t+h
     if not (l <= x < r and t <= y < b):
@@ -301,6 +310,8 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
     if (box := capture_overlay(frame)) and box[0] < r and box[2] > l and box[1] < b and box[3] > t:
         return True
     preview = artwork and button_rect is None
+    if button_rect and not icon and token_icon(frame, (l, t, r, b)):
+        return True
     if _contact_risk(obs, (l, t, r, b), label, artwork=artwork, preview=preview):
         return True
     roi = (l, t, w, h)

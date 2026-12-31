@@ -6,7 +6,35 @@ from ..currency_guard import has_blue_token_pixels
 from ..daily_event_screen import _scaled_template
 from ..screen_evidence import compact, confidence, only
 from ..viewport import capture_overlay
-from .menu_evidence import navigation_modal
+from .menu_evidence import _button_face, button_risk, navigation_modal
+
+
+_OTHER_PAGE = re.compile("每日赛事|赛季赛事|传奇通行证|商店|限时商品|通行证奖励|赛季奖励|[DCBAS]级杯|生涯|俱乐部赛事")
+_LEAGUES = {"精英", "大师", "新秀", "职业"}
+_SHIELDS = _LEAGUES | {"菜鸟", "青铜", "白银", "黄金", "白金", "传奇"}
+
+
+def _mp_column(words, ended):
+    """Require a league or rated shield in the same column as the ended banner."""
+    column = {w.text for w in words if abs(w.x - ended.x) <= 120}
+    shields = {text.removesuffix("联赛") for text in column} & _SHIELDS
+    league = any(text.endswith("联赛") for text in column) and not shields.isdisjoint(_LEAGUES)
+    return league or bool(shields and any(re.fullmatch(r"[1-9]\d{3,4}", text) for text in column))
+
+
+def _card_face_risk(obs, layout, point):
+    """Bound the entire contact, including a measured button extending past the title."""
+    x, y = point
+    dx, dy = round(layout.active_width * .11), round(layout.canvas_height * .055)
+    l, t, r, b = x-dx, y-dy, x+dx, y+dy
+    if face := _button_face(obs.frame, x, y):
+        u, v, w, h = face
+        l, t, r, b = min(l, u), min(t, v), max(r, u+w), max(b, v+h)
+    rect = l, t, r-l, b-t
+    # Explicit XYWH avoids the compact size cap and runs token_icon on the union.
+    return (button_risk(obs, point, button_rect=rect)
+            or has_blue_token_pixels(obs.frame, rect, step_x=2, step_y=2, min_hits=4)[0]
+            or any(re.search(r"\d|[¥￥$€£]", w.text) for w in obs.evidence.region((l, t, r, b), 0)))
 
 
 def _ended_hub(obs, layout):
@@ -22,33 +50,38 @@ def _ended_hub(obs, layout):
     ended = [w for w in words if re.search("赛事结束|奖励已就绪", w.text)]
     if not ended:
         return None
-    active = home._active_home_tab(obs.frame)
-    # The Android export toast can cover the labels but leave the white tab tops exposed.
-    if active is None and any(w.score >= .90 and w.text.startswith("已保存到下载/MA9/")
-                              and w.y > layout.canvas_height - 85 for w in obs.evidence.words):
-        active = home._active_home_tab(obs.frame, exposed_height=7)
-    if (active != "home.multiplayer"
+    tab_top = layout.y_to_canvas(595, "bottom")
+    if (home._active_home_tab(obs.frame) != "home.multiplayer"
+            or any(w.y <= tab_top and _OTHER_PAGE.search(w.text) for w in obs.evidence.words)
             or re.search("车辆选择|选择参与此赛事的车辆|TOUCHDRIVE|比赛结果|比赛奖励|结算|确定|取消", obs.text)
             or obs.once(navigation_modal) or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR
             or obs.once(home._popup) or obs.once(home._result).confirmed or mp.garage(obs)):
         return None
-    badge = any(re.search("菜鸟|青铜|白银|黄金|白金|传奇|精英|大师|新秀|职业|联赛", w.text)
-                and any(w is not e and abs(w.x - e.x) <= 140 for e in ended) for w in words)
     duel = any(w.text == "对决" and any(v.text.startswith("赛区") and abs(v.x - w.x) <= 140 for v in words)
                for w in words)
+    if not (duel or mp.duel_controls(obs) or any(_mp_column(words, e) for e in ended)):
+        return None
+    titles = layout.bounds_ltrb_to_canvas((60, 380, 1220, 500), "stretch", v_anchor="center")
+    bottom = layout.y_to_canvas(605, "bottom")
+    radius = round(layout.active_width * .12)
     cards = {mp.CLASSIC: "closed"}
     for event in mp.Event:
         rot = mp._rotating_card(obs, event)
         # With no World title locate_entry lacks its left anchor. Require the Trial's own live clock.
         if rot is None and event is mp.Event.TRIAL:
-            trial = only(w for w in words if w.text == "试驾系列赛" and w.score >= .90)
+            trial = only(w for w in obs.evidence.region(titles, .90) if w.text == "试驾系列赛")
             if (trial and not mp.card_unavailable(obs.rows, trial.x, frame=obs.frame)
                     and _countdown((w.text, *w.point) for w in words if w.score >= .90
                                    and abs(w.x - trial.x) <= 45 and trial.y - w.y >= 300)):
                 rot = Control(trial.text, trial.point, (160, 40))
-        cards[event.value] = rot if isinstance(rot, Control) else "closed"
-    if not (badge or duel or mp.duel_controls(obs) or any(isinstance(c, Control) for c in cards.values())):
-        return None
+        cards[event.value] = "closed"
+        if not isinstance(rot, Control) or any(
+                w.y <= bottom and abs(w.x - rot.point[0]) <= radius and mp._CLOSED.search(w.text)
+                for w in obs.evidence.words):
+            continue
+        if _card_face_risk(obs, layout, rot.point):
+            return None
+        cards[event.value] = rot
     cards["试驾系列赛"] = cards[mp.Event.TRIAL.value]
     closed = tuple(name for name, card in cards.items() if card == "closed")
     controls = home._home_tab_controls(obs, exclude=("多人",))
