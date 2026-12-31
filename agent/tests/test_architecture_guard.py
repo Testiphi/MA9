@@ -21,6 +21,7 @@ import subprocess
 import sys
 import unittest
 from unittest import mock
+import warnings
 
 import numpy as np
 
@@ -123,53 +124,53 @@ FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
 
 # Shrink-only legacy file line caps (no engine/ file may EVER appear here).
 LEGACY_FILE_LINE_CAPS: dict[str, int] = {
-    "ma9_agent/android_host.py": 1765,
-    "ma9_agent/basic_cycle.py": 1252,
+    "ma9_agent/android_host.py": 1764,
+    "ma9_agent/basic_cycle.py": 1241,
     "ma9_agent/common_popups.py": 1352,
-    "ma9_agent/currency_guard.py": 793,
-    "ma9_agent/daily_condition_event.py": 1211,
-    "ma9_agent/daily_event_screen.py": 2610,
-    "ma9_agent/daily_events.py": 2124,
-    "ma9_agent/daily_loot.py": 3661,
-    "ma9_agent/device_port.py": 761,
+    "ma9_agent/currency_guard.py": 791,
+    "ma9_agent/daily_condition_event.py": 1173,
+    "ma9_agent/daily_event_screen.py": 2571,
+    "ma9_agent/daily_events.py": 2115,
+    "ma9_agent/daily_loot.py": 3652,
+    "ma9_agent/device_port.py": 713,
     "ma9_agent/duel_lineup_maps.py": 836,
     "ma9_agent/duel_lineup_slot.py": 628,
     "ma9_agent/duel_vehicle_runtime.py": 1632,
     "ma9_agent/duel_vehicle_screen.py": 707,
     "ma9_agent/gauntlet_controls.py": 1500,
-    "ma9_agent/gauntlet_daily_fsm.py": 3099,
+    "ma9_agent/gauntlet_daily_fsm.py": 3057,
     "ma9_agent/gauntlet_guard.py": 1073,
-    "ma9_agent/gauntlet_runtime_hooks.py": 740,
+    "ma9_agent/gauntlet_runtime_hooks.py": 691,
     "ma9_agent/global_garage_mfa_two_page.py": 1567,
     "ma9_agent/global_garage_prepare_executor.py": 981,
     "ma9_agent/global_garage_prepare_loop.py": 905,
     "ma9_agent/global_garage_prepare_observation.py": 631,
-    "ma9_agent/global_garage_screen.py": 3842,
+    "ma9_agent/global_garage_screen.py": 3781,
     "ma9_agent/mea_map_layout.py": 1145,
     "ma9_agent/mea_strategy.py": 2164,
     "ma9_agent/mfa_coordinate_seam_gate.py": 676,
     "ma9_agent/mfa_host_witness_reader.py": 1584,
-    "ma9_agent/mp_car_selection.py": 1265,
-    "ma9_agent/mp_classic_screen.py": 767,
+    "ma9_agent/mp_car_selection.py": 1262,
+    "ma9_agent/mp_classic_screen.py": 738,
     "ma9_agent/mp_detail_match.py": 1081,
     "ma9_agent/mp_event_rewards.py": 1967,
     "ma9_agent/mp_event_runtime.py": 1065,
     "ma9_agent/mp_stats.py": 997,
     "ma9_agent/n74.py": 2940,
-    "ma9_agent/nav_index.py": 2038,
-    "ma9_agent/navigation.py": 894,
-    "ma9_agent/popup_recognition.py": 984,
-    "ma9_agent/popup_vision.py": 1332,
-    "ma9_agent/race_controller.py": 1248,
+    "ma9_agent/nav_index.py": 2037,
+    "ma9_agent/navigation.py": 884,
+    "ma9_agent/popup_recognition.py": 980,
+    "ma9_agent/popup_vision.py": 1327,
+    "ma9_agent/race_controller.py": 1244,
     "ma9_agent/race_strategy_schema.py": 908,
     "ma9_agent/screen_risk.py": 902,
-    "ma9_agent/season_special.py": 1758,
-    "ma9_agent/td_hud_reader.py": 884,
-    "ma9_agent/td_race_adapter.py": 988,
-    "ma9_agent/track_recognizer.py": 909,
+    "ma9_agent/season_special.py": 1751,
+    "ma9_agent/td_hud_reader.py": 849,
+    "ma9_agent/td_race_adapter.py": 987,
+    "ma9_agent/track_recognizer.py": 903,
     "ma9_agent/user_garage_processing.py": 1543,
     "ma9_agent/webhook_notifier.py": 640,
-    "runtime_action.py": 1635,
+    "runtime_action.py": 1627,
 }
 
 # Shrink-only legacy function line caps (no engine/ function may EVER appear here).
@@ -326,24 +327,24 @@ FORBIDDEN_CORE_COLOR_TOKENS: frozenset[str] = frozenset({
 
 # Zero-New-Feature on Legacy God Modules: exact (max_lines, max_defs) shrink-only ceiling.
 LEGACY_GOD_LINE_AND_SYMBOL_CAPS: dict[str, tuple[int, int]] = {
-    "ma9_agent/basic_cycle.py": (1252, 54),
+    "ma9_agent/basic_cycle.py": (1241, 54),
     "ma9_agent/common_popups.py": (1352, 38),
-    "ma9_agent/daily_condition_event.py": (1211, 42),
-    "ma9_agent/daily_event_screen.py": (2610, 120),
-    "ma9_agent/daily_events.py": (2124, 101),
-    "ma9_agent/daily_loot.py": (3661, 176),
+    "ma9_agent/daily_condition_event.py": (1173, 42),
+    "ma9_agent/daily_event_screen.py": (2571, 120),
+    "ma9_agent/daily_events.py": (2115, 101),
+    "ma9_agent/daily_loot.py": (3652, 176),
     "ma9_agent/duel_vehicle_runtime.py": (1632, 50),
     "ma9_agent/gauntlet_controls.py": (1500, 67),
-    "ma9_agent/gauntlet_daily_fsm.py": (3099, 64),
+    "ma9_agent/gauntlet_daily_fsm.py": (3057, 64),
     "ma9_agent/gauntlet_guard.py": (1073, 42),
     "ma9_agent/global_garage_mfa_two_page.py": (1567, 51),
-    "ma9_agent/global_garage_screen.py": (3842, 82),
-    "ma9_agent/mp_car_selection.py": (1265, 26),
+    "ma9_agent/global_garage_screen.py": (3781, 82),
+    "ma9_agent/mp_car_selection.py": (1262, 26),
     "ma9_agent/mp_event_rewards.py": (1967, 80),
     "ma9_agent/mp_event_runtime.py": (1065, 55),
     "ma9_agent/n74.py": (2940, 103),
-    "ma9_agent/nav_index.py": (2038, 50),
-    "ma9_agent/season_special.py": (1758, 60),
+    "ma9_agent/nav_index.py": (2037, 50),
+    "ma9_agent/season_special.py": (1751, 60),
 }
 
 # Single Car-Picker / Race-Launch Entrypoint Guard: frozen shrink-only caps outside ma9_agent/engine/.
@@ -373,6 +374,56 @@ FROZEN_NON_ENGINE_SWIPE_CALLS: dict[str, int] = {
     "ma9_agent/selection_runtime.py": 1,
     "ma9_agent/treasure_hunt.py": 1,
 }
+
+
+def legacy_cap_headroom(threshold: int = 32) -> list[str]:
+    """Run this file with --audit-legacy-caps [lines] to list both tables to tighten."""
+    if threshold < 1:
+        raise ValueError("threshold must be positive")
+    suggestions = []
+    for rel, cap in sorted(LEGACY_FILE_LINE_CAPS.items()):
+        path = AGENT_DIR / rel
+        lines = len(path.read_text("utf-8").splitlines()) if path.is_file() else 0
+        if cap - lines >= threshold or lines <= MAX_FILE_LINES:
+            tables = "LEGACY_FILE_LINE_CAPS"
+            if rel in LEGACY_GOD_LINE_AND_SYMBOL_CAPS:
+                tables += " + LEGACY_GOD_LINE_AND_SYMBOL_CAPS"
+            target = str(lines) if lines > MAX_FILE_LINES else "remove line exemption"
+            suggestions.append(f"{rel}: {cap} -> {target} ({cap - lines} spare lines) [{tables}]")
+    return suggestions
+
+
+def _cap_increases(previous: dict, current: dict) -> list[str]:
+    """Deletion is allowed. New exemptions and increases in any dimension are not."""
+    violations = []
+    for key, cap in current.items():
+        old = previous.get(key)
+        if old is None:
+            violations.append(f"{key}: new exemption {cap}")
+        elif isinstance(cap, tuple):
+            if any(a > b for a, b in zip(cap, old)):
+                violations.append(f"{key}: {old} -> {cap}")
+        elif cap > old:
+            violations.append(f"{key}: {old} -> {cap}")
+    return violations
+
+
+def _previous_cap_tables():
+    """Compare working edits and the last committed guard change without importing old code."""
+    if not (ROOT / ".git").exists():
+        return  # Source exports still enforce the local size caps.
+    path = Path(__file__).resolve().relative_to(ROOT).as_posix()
+    revisions = subprocess.check_output(
+        ["git", "log", "-2", "--format=%H", "--", path], cwd=ROOT, encoding="utf-8"
+    )
+    for revision in revisions.splitlines():
+        source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT, encoding="utf-8")
+        yield revision, {
+            node.target.id: ast.literal_eval(node.value)
+            for node in ast.parse(source).body
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+            and node.target.id in {"LEGACY_FILE_LINE_CAPS", "LEGACY_FUNC_LINE_CAPS", "LEGACY_GOD_LINE_AND_SYMBOL_CAPS"}
+        }
 
 
 def _resolve_py310_executable(
@@ -471,35 +522,124 @@ def _imported_targets(tree: ast.AST, pkg_parts: tuple[str, ...]) -> list[tuple[i
     return found
 
 
-def _raw_page_crops(source: str) -> list[int]:
-    """Check spatial axes only, including RGB crops with an explicit channel slice."""
-    def large(bound):
-        return isinstance(bound, ast.Constant) and type(bound.value) is int and bound.value > 32
+_IMAGE_NAMES = frozenset({
+    "frame", "img", "image", "im", "screen", "screenshot", "shot", "canvas",
+    "bgr", "rgb", "bgra", "rgba", "gray", "grey", "hsv", "crop", "roi", "pixels", "bitmap",
+})
 
-    lines = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Subscript) or not isinstance(node.slice, ast.Tuple):
-            continue
-        name = getattr(node.value, "id", None) or getattr(node.value, "attr", None)
-        axes = node.slice.elts[:2]
-        if name in ("frame", "img") and len(axes) == 2 and all(isinstance(a, ast.Slice) for a in axes):
-            if any(large(a.lower) and large(a.upper) for a in axes):
-                lines.append(node.lineno)
-    return lines
+
+def _fixed_pixel_axis(axis: ast.expr) -> bool:
+    """Ignore strides, channel selection and small fixed feature grids."""
+    def magnitude(bound):
+        if isinstance(bound, ast.UnaryOp) and isinstance(bound.op, (ast.USub, ast.UAdd)):
+            bound = bound.operand
+        return abs(bound.value) if isinstance(bound, ast.Constant) and type(bound.value) is int else 0
+
+    if not isinstance(axis, ast.Slice):
+        return False
+    lo, hi = magnitude(axis.lower), magnitude(axis.upper)
+    return min(lo, hi) > 32 or max(lo, hi) > 64
+
+
+class _PixelCropVisitor(ast.NodeVisitor):
+    """Follow simple local frame aliases in source order, including chained assignments."""
+
+    def __init__(self):
+        self.aliases: set[str] = set()
+        self.lines: list[int] = []
+        self.unclassified: list[ast.Subscript] = []
+
+    def _image(self, value):
+        if isinstance(value, ast.Name):
+            if value.id in self.aliases:
+                return True
+            name = value.id
+        elif isinstance(value, ast.Attribute):
+            name = value.attr
+        elif isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
+            return value.func.attr in {"copy", "astype"} and self._image(value.func.value)
+        elif isinstance(value, ast.Subscript):
+            return self._image(value.value)
+        elif isinstance(value, ast.IfExp):
+            return self._image(value.body) or self._image(value.orelse)
+        else:
+            return False
+        name = name.lower().strip("_")
+        return name in {"raw", "view", "src"} or name.rsplit("_", 1)[-1] in _IMAGE_NAMES
+
+    def visit_FunctionDef(self, node):
+        outer = self.aliases
+        args = node.args
+        self.aliases = outer.difference(
+            arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+            if arg is not None
+        )
+        self.generic_visit(node)
+        self.aliases = outer
+
+    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
+
+    def visit_If(self, node):
+        self.visit(node.test)
+        before = self.aliases.copy()
+        for stmt in node.body:
+            self.visit(stmt)
+        then = self.aliases
+        self.aliases = before
+        for stmt in node.orelse:
+            self.visit(stmt)
+        self.aliases.update(then)
+
+    def visit_Assign(self, node):
+        if node.value is None:
+            return
+        self.visit(node.value)
+        image = self._image(node.value)
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            self.visit(target)
+            if isinstance(target, ast.Name):
+                if image:
+                    self.aliases.add(target.id)
+                else:
+                    self.aliases.discard(target.id)
+
+    visit_AnnAssign = visit_NamedExpr = visit_Assign
+
+    def visit_Subscript(self, node):
+        axes = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if any(_fixed_pixel_axis(axis) for axis in axes[:2]):
+            if self._image(node.value):
+                self.lines.append(node.lineno)
+            elif len(axes) >= 2 and all(isinstance(axis, ast.Slice) for axis in axes[:2]):
+                # A helper may return either a frame or an unrelated matrix.
+                self.unclassified.append(node)
+        self.generic_visit(node)
+
+
+def _raw_page_crops(source: str, *, filename: str | None = None) -> list[int]:
+    visitor = _PixelCropVisitor()
+    visitor.visit(ast.parse(source, filename=filename or "<snippet>"))
+    if filename:
+        for node in visitor.unclassified:
+            warnings.warn(f"{filename}:{node.lineno}: check possible frame crop {ast.unparse(node)}", stacklevel=2)
+    return sorted(set(visitor.lines))
 
 
 class ArchitectureGuardTests(unittest.TestCase):
     def test_page_crops_use_resolution_aware_bounds(self):
-        paths = sorted(ENGINE_DIR.glob("*_pages.py"))
+        paths = sorted(ENGINE_DIR.rglob("*.py"))
         self.assertTrue(paths)
-        violations = [f"{path.name}:{line}" for path in paths
-                      for line in _raw_page_crops(path.read_text("utf-8"))]
-        self.assertEqual(violations, [], "Scale spatial crop bounds with the viewport")
+        violations = []
+        for path in paths:
+            rel = path.relative_to(ENGINE_DIR).as_posix()
+            for line in _raw_page_crops(path.read_text("utf-8"), filename=rel):
+                violations.append(f"{rel}:{line}")
+        self.assertEqual(violations, [], f"Scale spatial crop bounds with the viewport: {violations}")
 
     def test_raw_crop_guard_examples(self):
         self.assertEqual(_raw_page_crops("frame[100:300,400:800]\nimg[:,33:200,:3]"), [1, 2])
         self.assertEqual(_raw_page_crops(
-            "img[:,:,:3]\nframe[0:1,32:100]\nframe[100*h:300*h,400*w:800*w]\nother[100:200,300:400]"
+            "img[:,:,:3]\nframe[0:1,32:64]\nframe[100*h:300*h,400*w:800*w]\nother[100:200,300:400]"
         ), [])
 
     def test_engine_unidirectional_dependencies(self):
@@ -695,6 +835,14 @@ class ArchitectureGuardTests(unittest.TestCase):
     def test_allowlists_never_exempt_engine_modules(self):
         self.assertEqual([k for k in LEGACY_FILE_LINE_CAPS if "engine/" in k], [])
         self.assertEqual([k for k in LEGACY_FUNC_LINE_CAPS if "engine/" in k], [])
+
+    def test_legacy_cap_tables_never_increase(self):
+        for rel, (lines, _) in LEGACY_GOD_LINE_AND_SYMBOL_CAPS.items():
+            self.assertEqual(lines, LEGACY_FILE_LINE_CAPS.get(rel, MAX_FILE_LINES), rel)
+        for revision, tables in _previous_cap_tables():
+            for name, previous in tables.items():
+                with self.subTest(revision=revision, table=name):
+                    self.assertEqual(_cap_increases(previous, globals()[name]), [])
 
     def test_file_and_function_size_caps_with_shrink_only_baseline(self):
         file_violations: list[str] = []
@@ -1169,4 +1317,8 @@ class ArchitectureGuardTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--audit-legacy-caps"]:
+        for suggestion in legacy_cap_headroom(int(sys.argv[2]) if len(sys.argv) > 2 else 32):
+            print(suggestion)
+    else:
+        unittest.main()
