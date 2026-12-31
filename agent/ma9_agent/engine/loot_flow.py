@@ -341,6 +341,16 @@ def loot_receipt(run: Run, now) -> Press:
     return Press("继续", Effect.CONTINUE, on_dispatch=run.memo.record_award if run.race else None)
 
 
+def _loot_return(run, now):
+    # A bare menu can flash between the offer and a delayed blueprint receipt.
+    if (now.page == "menu" and run.race and not run.memo.checked_late_receipt
+            and now.risk.level == Risk.CLEAR and now.facts.get("blue_tokens") is None
+            and now.facts.get("coins") is None):
+        run.memo.checked_late_receipt = True
+        return Wait("check_late_loot_receipt")
+    return returned(run, now)
+
+
 def _loot_offer(run, now):
     base = now.facts.get("coins_earned")
     if (run.race and not run.memo.result.get("free_triple") and type(base) is int and 0 < base <= 20_000
@@ -425,7 +435,7 @@ LOOT_STATES = {
               exhausted=Fail(Fault.HOST, "start_not_ready")),
         State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
         State(
-            "settle", on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
+        "settle", on=dict(_LOOT_RESULTS, reveal=at_loot_reveal, **BUSY, **{p: _loot_return for p in _LOOT_RETURN_MENUS}),
             exits=F({"reconcile"}), effects=SETTLE_EFFECTS, exhausted=Go("reconcile"),
             frames=1, poll=.20, single_frame_transition=True, budget=Budget(240, inputs=16),
             probe_pages=_LOOT_SETTLE, next_probes=_LOOT_NEXT,

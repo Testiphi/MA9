@@ -22,14 +22,8 @@ from ...fuel_ocr import merged_fraction
 from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import SPEND
 from ...vehicle_screen import (
-    card_patch,
-    card_region,
-    card_roi,
-    column_pitch, current_score, fuel_fraction,
-    detect_cards,
-    event_card_boxes,
-    read_card_records,
-    score_parts,
+    card_patch, card_region, card_roi, column_pitch, current_score,
+    detect_cards, event_card_boxes, fuel_fraction, read_card_records, score_parts,
 )
 from ...viewport import layout_of_frame, template_scales
 from ...vision import AmbiguousTemplate
@@ -183,6 +177,20 @@ def _count_card_stars(
     return lit
 
 
+def _icon_fraction(word, frame, box, read_number):
+    """The detector can include the fuel can as a letter before the fraction."""
+    roi = card_roi(box, 30, 183, 45, 35)
+    if (word.score < .70 or word.x - word.width / 2 >= roi[0]
+            or not word.text[0].isalpha() or not re.fullmatch(r"[0-9]+[/／][0-9]+", word.text[1:])):
+        return None
+    pair = fuel_fraction(word.text[1:])
+    if (not pair or _lime_ratio(card_patch(frame, box, 12, 190, 68, 24)) < .35
+            or not _has_fuel_slash_ink(frame, box)):
+        return None
+    local = read_number(roi)
+    return pair if getattr(local, "confidence", 0) >= .90 and fuel_fraction(local) == pair else None
+
+
 def _read_card_fuel(
     ev: Evidence,
     frame: np.ndarray,
@@ -193,6 +201,9 @@ def _read_card_fuel(
     area = card_region(box, 6, 177, 97, 224)
     words = [w for w in ev.region(area, 0) if re.search(r"\d", w.text)]
     values = {_parse_fuel(w.text) for w in words}
+    if values == {None} and len(words) == 1:
+        if pair := _icon_fraction(words[0], frame, box, read_number):
+            return pair, False
     if len(values) > 1 or None in values:
         return None, True
     observed = only(values)

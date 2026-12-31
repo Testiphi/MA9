@@ -65,6 +65,7 @@ class LootRound:
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
     driven: bool = False
+    checked_late_receipt: bool = False
     _awards: set[tuple[int, int]] = field(default_factory=set)
     _unconfirmed: set[tuple[int, int]] = field(default_factory=set)
     boundary: RoundBoundary | None = None

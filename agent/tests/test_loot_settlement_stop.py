@@ -83,6 +83,22 @@ class LootSettlementStopTests(unittest.TestCase):
         return run_android_bridged_task(self.session, "daily_loot", dict(mode="race", rounds=rounds),
                                         0., AndroidTaskResult)
 
+    def test_blank_menu_before_blueprint_receipt_does_not_end_last_round(self):
+        def delayed_receipt():
+            if self.page == "receipt" and not flashed:
+                flashed.append(True)
+                return Screen("menu")
+            return self.screen()
+
+        flashed = []
+        self.rig.screen = delayed_receipt
+        self.receipt = {}
+        self.reward_delta = (0, 0)
+        result = self.run_task(1)
+        self.assertTrue(result.ok)
+        self.assertEqual((flashed, self.page), ([True], "loot_hub"))
+        self.assertEqual(self.rig.ledger.income()["daily.loot"], (1, 4200))
+
     def test_missing_wallet_is_counted_without_inventing_the_race_amount(self):
         self.fail_at = 1
         result = self.run_task(2)

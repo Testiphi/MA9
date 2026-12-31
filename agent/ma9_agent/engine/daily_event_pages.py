@@ -319,18 +319,18 @@ def daily_cups_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
     )
 
 
-def _split_ticket_counter(obs, bounds):
-    # The green numerator and white "/10" often form separate detector boxes.
-    # Only use this to classify a garage, never to authorize ticket consumption.
+def _garage_meter(obs, bounds, images):
+    # The ticket icon identifies the garage even when OCR loses the numerator.
+    # This page marker never supplies a balance or authorizes consumption.
     words = sorted(obs.evidence.region(bounds, .70), key=lambda w: w.x)
     pairs = [(a, b) for a, b in zip(words, words[1:])
              if re.fullmatch(r"(?:[0-9]|10)", a.text) and re.fullmatch(r"/10[+?]?", b.text)
              and abs(a.y - b.y) <= min(a.height, b.height) * .35
              and abs(b.x - a.x - (a.width + b.width) / 2) <= min(a.height, b.height) * .6]
-    return len(pairs) == 1
+    return len(pairs) == 1 or bool(images and screen.match(obs.frame, images / "daily_events", "tickets", bounds, .95))
 
 
-def daily_event_garage(obs: Observation, *, root: Path | None = None, read_line=None) -> PageRead | None:
+def daily_event_garage(obs: Observation, *, root: Path | None = None, read_line=None, images=None) -> PageRead | None:
     """Vehicle selection carousel for Daily Condition Events, Daily Car Hunt, and Class Cups."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" not in obs.text or "每日车辆战利品" in obs.text or "周末对决" in obs.text):
@@ -342,7 +342,7 @@ def daily_event_garage(obs: Observation, *, root: Path | None = None, read_line=
         layout = layout_of_frame(obs.frame)
         t_rect = layout.bounds_ltrb_to_canvas((880, 68, 1265, 168), "right", v_anchor="top")
         has_marker = (screen.fraction(list(obs.rows), t_rect, maximum=10, minimum=0.70) is not None
-                      or _split_ticket_counter(obs, t_rect))
+                      or _garage_meter(obs, t_rect, images or _event_images(root)))
     if not has_marker:
         return None
     controls = {**_back(obs), **_home(obs, root)}
@@ -572,7 +572,7 @@ def build_daily_events_page_pack(root=None, read_line=None, *, read_part=None, d
         PageSpec("condition_event_hub", partial(condition_event_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
         PageSpec("daily_hunt_hub", partial(daily_hunt_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
         PageSpec("daily_cups_hub", partial(daily_cups_hub, **hub_args), covers=frozenset({"menu"}), rotating=True),
-        PageSpec("daily_event_garage", partial(daily_event_garage, root=root, read_line=read_line),
+        PageSpec("daily_event_garage", partial(daily_event_garage, root=root, read_line=read_line, images=rewards.images),
                  covers=garage_covers, rotating=True),
     )
     return PagePack("daily_events", pages, "Daily Condition, Car Hunt, and D/C/B/A/S Class Cup hubs & garage")
