@@ -1,9 +1,6 @@
 """Hard spending safety guard against unintended blue-token, voucher, or cash consumption.
 
-All decision functions are pure and offline-testable without a running emulator.
-Image checks expect canonical 16:9 frames (normalized to ``1280x720``) in BGR
-order by default (matching MaaFramework/OpenCV), with ``bgr=False`` supported
-for RGB arrays.
+Offline BGR checks use capture geometry. Pass bgr=False for RGB arrays.
 
 Core invariants (fail-closed):
   1. Never approve blue tokens, vouchers, or real-money purchases.
@@ -281,6 +278,10 @@ def _norm_upper(text: str | None) -> str:
     if not text:
         return ""
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(text))).strip().upper()
+
+
+def top_bar_anchors(layout: ViewportLayout) -> tuple[Anchor, ...]:
+    return ("right", "stretch") if layout.is_ultrawide else ("right",)
 
 
 def top_bar_currency_rois(

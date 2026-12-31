@@ -45,6 +45,26 @@ def normalize(image: np.ndarray) -> np.ndarray:
     return image if (width, height) == (1280, 720) else cv2.resize(image, (1280, 720))
 
 
+def classic_shield_strip(image: np.ndarray) -> bool:
+    """Prove the nine-icon strip without guessing which league is selected."""
+    from .td_hud_ultrawide import ultrawide_shield_centers
+    frame, layout = to_height_720p(image)
+    if not layout.is_ultrawide:
+        return False
+    centers = ultrawide_shield_centers(frame, layout)
+    pitch = (centers[-1] - centers[0]) / 8
+    half = round(pitch * .23)
+    top, bottom = layout.y_to_canvas(124, "top"), layout.y_to_canvas(176, "top")
+    def lit(cx):
+        if not half <= cx < frame.shape[1] - half:
+            return 0
+        patch = frame[round(top):round(bottom), cx-half:cx+half]
+        return float((patch[..., 2] > 110).mean())
+    hits = [lit(x) > .06 for x in centers]
+    gaps = [lit((a+b)//2) < .06 for a, b in zip(centers, centers[1:])]
+    return sum(hits[:4]) >= 3 and sum(hits) >= 7 and sum(gaps) >= 5
+
+
 def selected_league(image: np.ndarray) -> League | None:
     frame, layout = to_height_720p(image)
     frame = without_ticket_refill_timer(frame, layout)

@@ -1,10 +1,6 @@
 """Multiplayer session statistics tracker & opt-in anonymized race-tape telemetry hook.
 
-Tracks long-running autonomous session health (matches started/completed/failed,
-self-healing restarts, coins earned via both top-bar delta and settlement OCR,
-blue-token zero-spend audit, rating delta, strategy match rate, cars used) and
-optionally records privacy-safe anonymized race tapes for offline route/model
-optimization.
+Tracks session health, currency changes, ratings and optional privacy-safe route telemetry.
 """
 
 from __future__ import annotations
@@ -27,7 +23,7 @@ import uuid
 import urllib.request
 from urllib.parse import urlsplit
 
-from .currency_guard import has_blue_token_pixels, top_bar_currency_rois
+from .currency_guard import has_blue_token_pixels, top_bar_anchors, top_bar_currency_rois
 from .viewport import layout_of_frame
 
 
@@ -99,8 +95,7 @@ def _scan_top_bar_for_anchor(rows: list[Mapping[str, Any]], frame: Any, anchor: 
     blue_icon_roi = rois["blue_token_icon"]
     bx0, by0, bw, bh = rois["blue_token_text"]
     cx0, _cy0, cw, _ch = rois["coin_text"]
-    blue_tokens: int | None = None
-    coins: int | None = None
+    blue_tokens = coins = None
     for row in rows:
         box = row.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
@@ -133,23 +128,28 @@ def _scan_top_bar_for_anchor(rows: list[Mapping[str, Any]], frame: Any, anchor: 
             if blue_tokens is not None and value != blue_tokens:
                 return {"blue_tokens": None, "coins": None}
             blue_tokens = value
-        elif cx0 <= cx <= (cx0 + cw) and coins is None:
+        elif cx0 <= cx <= (cx0 + cw):
+            if coins is not None and value != coins:
+                return {"blue_tokens": None, "coins": None}
             coins = value
     return {"blue_tokens": blue_tokens, "coins": coins}
 
 
-def parse_top_bar_currencies(
-    ocr_words: Iterable[Mapping[str, Any]], *, frame=None, layout=None,
-) -> dict[str, int | None]:
-    """Read top-bar balances using right alignment, then stretched slots on ultrawide layouts."""
+def top_bar_read(rows, frame, layout, required=None):
+    """Keep the projection with its amounts for subsequent digit and overlay checks."""
+    reads = [(a, _scan_top_bar_for_anchor(rows, frame, a, layout=layout)) for a in top_bar_anchors(layout)]
+    full = [pair for pair in reads if None not in pair[1].values()]
+    if len(full) == 2 and full[0][1] != full[1][1]:
+        return None, dict(blue_tokens=None, coins=None)
+    if full:
+        return full[-1]
+    return next((pair for pair in reads if any(v is not None for k, v in pair[1].items()
+                 if required is None or required == k)), reads[0])
+
+
+def parse_top_bar_currencies(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, layout=None, required=None):
     rows = [row for row in (ocr_words or ()) if isinstance(row, Mapping)]
-    active_layout = layout if layout is not None else layout_of_frame(frame)
-    primary = _scan_top_bar_for_anchor(rows, frame, "right", layout=active_layout)
-    if primary["blue_tokens"] is not None or primary["coins"] is not None:
-        return primary
-    if active_layout.is_ultrawide:
-        return _scan_top_bar_for_anchor(rows, frame, "stretch", layout=active_layout)
-    return primary
+    return top_bar_read(rows, frame, layout or layout_of_frame(frame), required)[1]
 
 
 def parse_settlement_rewards(

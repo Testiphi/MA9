@@ -181,19 +181,18 @@ def hub(obs: Observation):
 
 def lobby(obs: Observation, root: Path | None = None):
     seen = read_mp_lobby_status(obs.rows, frame=obs.frame, bundle_root=root)
-    if not seen.on_intro_screen or "TOUCHDRIVE" in obs.text:
+    if not seen.on_intro_screen or "TOUCHDRIVE" in obs.text or obs.once(_tabs) >= 3:
         return None
-    start = obs.button({"开始"}, (972, 608, 1190, 693), **RIGHT_BOTTOM)
+    start = obs.button({"开始", "选车", "选择车辆"}, _START_AREA, **RIGHT_BOTTOM)
     league = seen.league.label if seen.league else None
     facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
                  milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
                     {**_back(obs), **_home(obs, root),
-                     **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
+                     **({"选车": Control(start.label, start.point, start.size, navigates=True)} if start else {})})
 
 
 def series(obs: Observation, root: Path | None = None):
-    """The introduction of a rotating series. Its car list is opened by the session that also reads it."""
     for event in Event:
         seen = read_event_lobby(obs.rows, obs.frame, event) if any(s in obs.text for s in SUBTITLES[event]) else None
         if seen:
@@ -215,10 +214,16 @@ def garage(obs: Observation, root: Path | None = None):
         return PageRead(("trial", active_tier), dict(obs.once(_wallet), league=active_tier, trial_garage=True),
                         {**_back(obs), **_home(obs, root)})
     from .car_picker.scroll_driver import favorite_heart, view_pending
-    league = selected_league(obs.frame) if obs.once(_tabs) < 3 else None
-    if league is None or not (re.search("车辆选择|选择参与此赛事的车辆", obs.text) or favorite_heart(obs.frame)):
+    from ..vehicle_screen import classic_shield_strip
+    if obs.once(_tabs) >= 3 or re.search("试驾|周末对决|战利品", obs.text):
         return None
-    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label, view_pending=view_pending(obs.frame)),
+    league = selected_league(obs.frame)
+    if league is None and ("TOUCHDRIVE" in obs.text or "开始" in obs.text or not classic_shield_strip(obs.frame)):
+        return None
+    if not (re.search("车辆选择|选择参与此赛事的车辆", obs.text) or favorite_heart(obs.frame)):
+        return None
+    label = league.label if league else None
+    return PageRead((label,), dict(obs.once(_wallet), league=label, view_pending=view_pending(obs.frame)),
                     {**_back(obs), **_home(obs, root)})
 
 

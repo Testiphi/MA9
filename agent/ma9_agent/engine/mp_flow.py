@@ -90,8 +90,14 @@ def at_lobby_menu(run, now):
     if now.page == "home":
         run.memo.lobby = {}
         return Go("approach")
-    hold = Wait("entering_garage") if run.memo.lobby else menu_exit_wait(run, now, multiplayer=True)
-    return hold or Press("返回", Effect.BACK)
+    if run.memo.lobby:
+        # Includes loot_garage through PageSpec.covers. Never select from a daily list.
+        elapsed = run.clock.monotonic() - run.last_input_at if getattr(run, "inputs", 0) else getattr(run, "elapsed", 0)
+        if elapsed >= 3.5:
+            run.memo.lobby = {}
+            return Go("approach")
+        return Wait("entering_garage")
+    return menu_exit_wait(run, now, multiplayer=True) or Press("返回", Effect.BACK)
 
 
 def judge(run, facts) -> str | None:
@@ -487,7 +493,7 @@ STATES = {s.name: s for s in (
           next_probes={"lobby": ("lobby", "garage"), "detail": ("garage",)},
           on=dict(lobby=at_lobby, series=at_lobby, garage=at_lobby,
                   detail=lobby_detail, menu=at_lobby_menu, home=at_lobby_menu),
-          exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
+          exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(15, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch", "approach"})),
     State("launch", on=dict(detail=stable_start(at_detail)), exits=F({"matching"}), effects=F({Effect.START_RACE, Effect.BACK}),
