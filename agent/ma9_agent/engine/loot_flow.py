@@ -17,6 +17,7 @@ from .mp_flow import (
     entered, go, loaded, press, result, returned,
 )
 from .nav import make_navigate_state
+from .solo_finish import track_triple
 from .recovery import Fault, FaultError
 
 F = frozenset
@@ -435,11 +436,10 @@ def loot_receipt(run: Run, now) -> Press:
 
 def _loot_offer(run, now):
     base = now.facts.get("coins_earned")
-    if (run.race and type(base) is int and 0 < base <= 20_000 and not now.facts.get("fading")
-            and now.facts.get("triple_coins") == 3 * base):
+    if (run.race and not run.memo.result.get("free_triple") and type(base) is int and 0 < base <= 20_000
+            and not now.facts.get("fading") and now.facts.get("triple_coins") == 3 * base):
         run.memo.result["offer_base"] = base
-    return RESULTS["triple_offer"](run, now)
-
+    return track_triple(run, now, RESULTS["triple_offer"](run, now))
 
 _LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_ALL_MENUS = _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")

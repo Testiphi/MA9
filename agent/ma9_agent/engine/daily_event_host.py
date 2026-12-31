@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+import json
+from functools import cached_property
 from pathlib import Path
 import time
 from types import MappingProxyType
@@ -27,8 +28,8 @@ from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionCarPolicy, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
-from .cups_rotation import ALL_CUP_GRADES, CupsRotation, cup_preview
-from .live_events import BEIJING, load_live_events, skip_closed
+from .cups_rotation import ALL_CUP_GRADES, CupsRotation, cup_picker, cup_preview, selected_grades
+from .live_events import load_live_events, skip_closed
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, browse_details
@@ -40,7 +41,7 @@ from .evidence import Car, Risk, Control
 from .menu_evidence import button_risk, navigation_blocked
 from ..screen_probe import complete_card, fresh_read
 from .car_picker.scroll_driver import main_card_point, carousel_distance
-from .loot_cycle_bridge import solo_fuel_report
+from .loot_cycle_bridge import daily_task_options, solo_fuel_report
 from .loot_host import empty_pool_result
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
@@ -50,7 +51,6 @@ from .resource_pack import ResourceResolver
 if TYPE_CHECKING:
     from .host import Host
 _DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflict"})
-_CUP_GRADES = frozenset(screen.GRADES)
 _EVENT_GARAGE_PAGES = frozenset({"daily_event_garage", "loot_garage"})
 
 def _card_risk(seen, card, point):
@@ -132,7 +132,7 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
     if low in ("cups", "cups_all"):
         return "daily.cups", ("全部杯赛连刷（D~S杯）" if low == "cups_all" else "杯赛蓝币"), "cups"
     up = low.upper()
-    if up in _CUP_GRADES:
+    if up in ALL_CUP_GRADES:
         return "daily.cups", f"{up}级杯", up
     raise ValueError(f"unsupported daily event route: family={family!r}, event={event!r}")
 
@@ -169,8 +169,10 @@ class DailyEventHost:
                                                      screen.compact(self.condition_keyword or "").upper(),
                                                      rules=load_live_events(self.host.root, self.host.data_root))
                                    if self.mode_key == "daily.condition" else None)
-        self.cups_rotation = (CupsRotation(self.completed_cup_grades)
-                              if self.mode_key == "daily.cups" and self.cup_grade == "cups" else None)
+        grades = selected_grades(self.options) if self.mode_key == "daily.cups" else ()
+        self.event_arg = "cups" if grades else self.event_arg
+        self.cups_rotation = (CupsRotation(self.completed_cup_grades, target_grades=grades or ALL_CUP_GRADES)
+                              if self.cup_grade == "cups" else None)
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
         if self.hunt_session:
@@ -211,7 +213,7 @@ class DailyEventHost:
         if self.mode_key != "daily.cups":
             return None
         up = str(self.event_arg or self.options.get("grade") or "cups").strip().upper()
-        if up not in _CUP_GRADES and up != "CUPS":
+        if up not in ALL_CUP_GRADES and up != "CUPS":
             raise ValueError(f"invalid cup grade: {up!r}")
         return "cups" if up == "CUPS" else up
 
@@ -220,17 +222,28 @@ class DailyEventHost:
         raw = self.hunt_session and (self.options.get("hunt_car") or self.options.get("car"))
         return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
-    @property
+    @cached_property
     def condition_keyword(self) -> str | None:
-        raw = self.mode_key == "daily.condition" and (self.options.get("event_keyword") or self.options.get("keyword"))
-        return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
+        raw = self.options.get("event_keyword") or self.options.get("condition_keyword") or self.options.get("keyword")
+        if self.mode_key != "daily.condition" or not isinstance(raw, str) or not raw.strip():
+            return None
+        key = screen.compact(raw).upper()
+        try:
+            path = ResourceResolver(self.host.root, self.host.data_root).resolve_resource("data/sources/planner_names.json")
+            aliases = json.loads(path.read_bytes())
+            names = [screen.compact(n).upper() for n, words in aliases.items() if key in map(str.upper, words)]
+            if len(names) == 1:
+                return names[0].removeprefix("BUGATTI")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        return "CHIRONPURSPORT" if key == "PS龙" else raw.strip()
 
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
         return swipe_canvas(self.host, start, end, duration_ms)
 
     def _match_gallery_entry(self, obs: Any) -> Control | None:
         if self.mode_key == "daily.cups":
-            excluded = self.cups_rotation.retired if self.cups_rotation else frozenset(self.completed_cup_grades)
+            excluded = self.cups_rotation.excluded if self.cups_rotation else frozenset(self.completed_cup_grades)
             return match_gallery_daily_entry(obs, cup_grade=self.cup_grade or "cups",
                                              exclude_grades=excluded, vehicles=self._vehicles)
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
@@ -266,14 +279,8 @@ class DailyEventHost:
             return False
         allow, rows = self._sweep.edges > 0, list(seen.obs.rows)
         if self.cups_rotation is not None:
-            day = datetime.now(BEIJING).weekday()
-            grade = ALL_CUP_GRADES[day] if day < len(ALL_CUP_GRADES) else None
-            choice = None
-            if grade and self.cups_rotation.accepts(grade):
-                choice = cup_preview(seen.obs.frame, self._ev_dir, grade, self._inspected_tiles, False, rows)
-            if choice is None:
-                choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
-                                                         allow_slots=allow, rows=rows)
+            choice = self.cups_rotation.preview_tile(seen.obs.frame, self._ev_dir, self._inspected_tiles,
+                                                     allow_slots=allow, rows=rows)
         elif self.mode_key == "daily.cups":
             choice = cup_preview(seen.obs.frame, self._ev_dir, self.cup_grade, self._inspected_tiles, allow, rows)
         else:
@@ -285,7 +292,6 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_full=True)
-        # Hand a newly lit card back to the chart. Only the gateway may dispatch a claim.
         if seen.page == "ended_daily_reward_hub" or "领取结算入口" in seen.read.controls:
             return True
         if phase := gallery_failure(seen, self._sweep):
@@ -303,7 +309,7 @@ class DailyEventHost:
             return False
         if self._preview_unvisited_tile(seen) or self.last_error_facts:
             return not self.last_error_facts
-        if not self._sweep.preview_slots and preview_from_trial(self, seen):
+        if not self.options.get("cup_grades") and not self._sweep.preview_slots and preview_from_trial(self, seen):
             self._sweep.preview_slots.append((None, "trial"))
             return True
         moved = self._sweep.scroll(self.host, seen, 520)
@@ -317,10 +323,7 @@ class DailyEventHost:
         if self.mode_key == "daily.cups":
             grade = str(args[0]) if args else (self.cup_grade or "D")
             pending_cars = tuple(args[1]) if len(args) > 1 else tuple(kwargs.get("pending_cars") or ())
-            policy = DailyEventCarPolicy(priority_cars=pending_cars, slot_order=slots, drained_ids=drained,
-                                         allow_any_fallback=False, prefer_highest_score=False, strict_priority_order=False)
-            return policy, CardReader(self._catalog_root, grade_filter=grade if grade in _CUP_GRADES else None,
-                                      event_grid=True)
+            return cup_picker(self, grade, pending_cars, slots, drained)
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
@@ -340,7 +343,7 @@ class DailyEventHost:
         ident = getattr(memo, "event_identity", None) or getattr(memo, "event_title", None)
         if self.mode_key == "daily.cups":
             grade = getattr(memo, "grade", None) or self.cup_grade
-            goals = tuple(g.car for g in getattr(memo, "before_goals", ()))
+            goals = "packs" if getattr(memo, "farming_packs", False) else tuple(g.car for g in getattr(memo, "before_goals", ()))
             ident = (grade, ident, getattr(memo, "rotation_track", None), goals)
         elif self.mode_key in ("daily.hunt", "daily.hunt_native"):
             ident = ident or getattr(memo, "car_title", None) or self.hunt_session.title or self.hunt_car
@@ -513,18 +516,15 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
     if opts.get("refill"):
         raise ValueError("state engine daily events never buy or refill tickets")
     limit = android_round_limit(opts)
-    ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
+    grades = selected_grades(opts) if task_id == "daily_events" else ()
+    ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "cups_all" if grades else "D"))
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
+    if grades and mode_key == "daily.cups":
+        label, ev_arg = "/".join(grades) + "级杯", "cups"
     limit = 1 if ev_arg == "hunt_rank" else limit
-    d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword", "car_order", "car_slot_spec") if opts.get(k)}
-    for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill", "hunt_stop_on_finite_done"):
-        if live and opts.get(flag) is True:
-            d_opts[flag] = True
-    refiller = None
-    if live and "ticket_refill" in opts:
-        from ..event_refill import ticket_refill_for
-        refiller = d_opts["ticket_refiller"] = ticket_refill_for(opts, task_id, ev, session.storage.data_root)
+    d_opts = daily_task_options(opts, task_id, ev, session.storage.data_root)
+    refiller = d_opts.get("ticket_refiller")
     if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
         skipped.report.update(completed_runs=0, fuel_exhausted=False)
         return skipped

@@ -66,12 +66,51 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     return float(white.mean()) >= 0.42 and float((white | dark_ink | neutral).mean()) >= 0.88
 
 
+def single_card_award(obs):
+    """A centered reward headline above a single rarity, part/blueprint and quantity."""
+    layout = action_layout(obs.frame)
+    if not layout or not obs.complete or obs.ocr_reused or obs.reused_from is not None:
+        return False
+    h = layout.canvas_height
+    mid = (layout.active_left + layout.active_right) / 2
+
+    def matches(pattern, top, bottom, radius):
+        return [w for w in obs.evidence.words if w.score >= .65 and re.fullmatch(pattern, w.text)
+                and top*h < w.y < bottom*h and abs(w.x-mid) < radius*h]
+
+    heads = matches("你获得了这些奖励", .065, .21, .20)
+    tiers = matches("(?:史诗|稀有|普通|特殊)卡牌", .13, .34, .20)
+    types = matches("进口零件|图纸", .18, .45, .30)
+    amounts = matches(r"[xX×][1-9]\d*", .22, .50, .30)
+    return (all(len(group) == 1 for group in (heads, tiers, types, amounts))
+            and heads[0].y < tiers[0].y < types[0].y < amounts[0].y
+            and abs(types[0].x-amounts[0].x) < .12*h)
+
+
+def settlement_caption(obs):
+    """Explain only the runner's own top-edge progress line, never an in-game confirmation."""
+    h = layout_of_frame(obs.frame).canvas_height
+    return _rows_matching_words(obs, (w for w in obs.evidence.words
+        if w.y+w.height/2 <= .075*h and re.fullmatch(r"第\d+局·正在确认结算奖励[.·]*(?:测算中)?", w.text)))
+
+
+def ambiguous_garage_exit(obs):
+    """League colours alone cannot authorize a tap. Require a full, clean single-card reading."""
+    from ..mp_classic_screen import selected_league
+    from .evidence import Risk, assess_risk
+
+    return selected_league(obs.frame) is not None and (
+        not obs.once(single_card_award) or "车辆选择" in obs.text
+        or assess_risk(obs.rows, obs.frame).level != Risk.CLEAR)
+
+
 def recover_receipt_continue(obs, read_line, *, exit_art=None):
     """Replace only weak fragments of the exit caption, retaining all risk evidence."""
     frame = obs.frame
     if (frame is None or (not read_line and exit_art is None) or not obs.complete
             or obs.ocr_reused or obs.reused_from is not None
-            or not obs.has("获得了这些奖励", "图纸") or _FORBID_REAL_MONEY_RE.search(obs.text)
+            or not (obs.has("获得了这些奖励", "图纸") or obs.once(single_card_award))
+            or _FORBID_REAL_MONEY_RE.search(obs.text)
             or re.search("广告|花费|消耗|补充", obs.text)):
         return obs
     height, width = frame.shape[:2]

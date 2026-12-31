@@ -10,6 +10,7 @@ from .car_picker import PickerResult, PickerStatus, CarCandidate, ScanSummary, c
 from ..screen_probe import DetailProbe, detail_vehicle
 from .menu_evidence import button_risk, navigation_blocked
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
+from .cups_rotation import cup_goals, farm_packs
 from .condition_rotation import direct_condition_car, inspect_condition_board
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, ConditionPlan, plan_condition_round
 from .daily_event_pages import arrow_detail, gallery_claim
@@ -28,7 +29,7 @@ from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, a
 from .nav import make_navigate_state
 from .recovery import Fault
 from .race_loading import TicketPrompt
-from .solo_finish import record_ticket_return
+from .solo_finish import record_ticket_return, track_triple
 
 F = frozenset
 _EVENT_HUBS = ("condition_event_hub", "daily_hunt_hub", "daily_cups_hub")
@@ -140,6 +141,7 @@ class CupsRound(_DailyRoundBase):
     grade: str | None = None
     before_goals: tuple[Any, ...] = ()
     pending_cars: tuple[str, ...] = ()
+    farming_packs: bool = False
     rotation_track: str | None = None
 
 def _at_gallery(run: Run, now: Any) -> Any:
@@ -157,7 +159,9 @@ def _at_gallery(run: Run, now: Any) -> Any:
         return Press("关闭引导", Effect.DISMISS)
     if "领取结算入口" in controls and now.risk.level < Risk.OFFER:
         return at_ended_reward_hub(run, now)
-    if "赛事入口" in controls and now.risk.level <= Risk.GLYPH:
+    if ("赛事入口" in controls and now.risk.level <= Risk.GLYPH
+            and (not isinstance(run.memo, CupsRound) or not getattr(run.memo.port, "cups_rotation", None)
+                 or controls["赛事入口"].same(run.memo.port._match_gallery_entry(now.obs)))):
         return Press("赛事入口", Effect.OPEN)
     if run.streak < (3 if isinstance(run.memo, HuntRound) else 2):
         return Wait("gallery_settling")
@@ -256,25 +260,7 @@ def at_cups_hub(run: Run, now: Any) -> Any:
         return Press("返回", Effect.BACK, then="approach")
     if facts.get("ranking_tab"):
         return Press("单人奖励", Effect.OPEN) if "单人奖励" in controls else Wait("cups_ranking_tab_settling")
-    run.purse.monitor(facts)
-    cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
-    if cost is not None and cost != 1:
-        return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
-    goals = tuple(facts.get("goals") or ())
-    pending = tuple(g.car for g in goals if g.pending and not getattr(g, "locked", False)
-                    and g.car in facts.get("pending_cars", (g.car,)) and g.car not in memo.skipped_cars)
-    if goals and not pending:
-        return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
-    if type(tickets) is int and tickets < 1:
-        if not pending or memo.target_grade not in (grade, "cups") or not prepare_if_allowed(run, now, grade, grade):
-            return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
-    if not goals:
-        return Wait("cups_goals_unreadable")
-    memo.event_identity = grade
-    memo.grade, memo.before_goals, memo.pending_cars = grade, goals, pending
-    memo.rotation_track, memo.ticket_cost = facts.get("rotation_track"), 1
-    memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
-    return _open_garage(run, controls)
+    return cup_goals(run, now, grade) or _open_garage(run, controls)
 
 def _open_garage(run, controls):
     if "选车" not in controls or run.inputs > 0 and run.watched < 2.2:
@@ -293,7 +279,8 @@ def _choose_event(run: Run) -> Any:
     state = getattr(memo.port, "hunt_session", None)
     if isinstance(memo, CupsRound):
         memo.pending_cars = tuple(c for c in memo.pending_cars if c not in memo.skipped_cars)
-        if memo.rejected and not memo.pending_cars:
+        memo.farming_packs = not memo.pending_cars and farm_packs(memo.port)
+        if memo.rejected and not memo.pending_cars and not memo.farming_packs:
             return Finish("empty", dict(grade=memo.grade, reason="no_car_with_fuel"))
         args = memo.grade or memo.target_grade or "D", memo.pending_cars
     elif isinstance(memo, HuntRound):
@@ -303,6 +290,12 @@ def _choose_event(run: Run) -> Any:
     else:
         args = (memo.plan or plan_condition_round(memo.before_cards),)
     memo.selection = memo.port.choose(run, *args)
+    if isinstance(memo, CupsRound) and memo.refill_request and memo.farming_packs:
+        # Bind the free refill check to the picked, grade-filtered pack car, never the whole garage.
+        card = memo.selection.candidate
+        if (memo.selection.status is PickerStatus.READY and card and card.tier == memo.grade and card.title
+                and memo.refill_request.service.scope[3] == "free"):
+            memo.pending_cars = (card.title,)
     if isinstance(memo, HuntRound) and state:
         state.after_pick(memo.selection)
         if state.stopped:
@@ -451,7 +444,7 @@ def _returned_event(run, now):
         before = {g.car: g.done for g in memo.before_goals}
         after = {g.car: g.done for g in now.facts.get("goals") or ()}
         car = memo.selection and (memo.selection.facts.get("vehicle_title") or getattr(memo.selection.candidate, "title", None))
-        if car and car in before and car in after:
+        if car and car in before and car in after and not memo.farming_packs:
             memo.result["cup_win"] = after[car] > before[car]
     decision = returned(run, now)
     if isinstance(memo, ConditionRound) and isinstance(decision, Finish) and decision.result == "round":
@@ -471,7 +464,8 @@ def _award_transition(run, now):
     reward_page(run, now)
     return Go("settle")
 
-_EVENT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE))
+_EVENT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE),
+                      triple_offer=lambda run, now: track_triple(run, now, RESULTS["triple_offer"](run, now)))
 _EVENT_ALL_MENUS = (*MENUS, "daily_gallery", *_EVENT_HUBS, "daily_event_garage", "loot_garage", "menu")
 
 def _event_purchase(run, now):

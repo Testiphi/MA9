@@ -124,8 +124,10 @@ def _free_preview(frame, rows, layout, point):
         return False
     b, g, r = np.moveaxis(face.astype(np.int16), 2, 0)
     gold = (r >= 140) & (g >= 110) & (r-g >= 5) & (r-b >= 75)
-    if (gold.mean() < .55 or ((g > 145) & (g-r > 20)).any()
-            or not is_gold_yellow_button(frame, (x-70, y-20, x+70, y+20))
+    lime = (g >= 185) & (r >= 120) & (b <= 95) & (g-r >= 18) & (g-b >= 110)
+    yellow = (gold.mean() >= .55 and not ((g > 145) & (g-r > 20)).any()
+              and is_gold_yellow_button(frame, (x-70, y-20, x+70, y+20)))
+    if (not (yellow or lime.mean() >= .55)
             or has_blue_token_pixels(frame, (l, t, right-l, bottom-t), step_x=1, step_y=1, min_hits=1)[0]):
         return False
     left, right = layout.x_to_canvas(40, "center"), layout.x_to_canvas(1240, "center")

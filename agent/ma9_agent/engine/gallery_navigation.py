@@ -361,8 +361,7 @@ class GallerySweep:
         self.observed_seq = seen.obs.seq
         if port is not None:
             if port.cups_rotation:
-                from .cups_rotation import ALL_CUP_GRADES
-                self.targets = tuple(g for g in ALL_CUP_GRADES if port.cups_rotation.accepts(g))
+                self.targets = tuple(g for g in port.cups_rotation.target_grades if port.cups_rotation.accepts(g))
             else:
                 self.targets = (port.cup_grade or ("condition" if port.condition_rotation else "hunt"),)
         owner = getattr(host, "context", None)

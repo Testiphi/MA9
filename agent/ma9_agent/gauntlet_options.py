@@ -9,13 +9,21 @@ SOURCE_HELP = "只读取该标签最近一次扫描。未导出则停止，选�
 _FIELDS = {
     "擂台运行": ("mode", "allow_start_race", "prefer_revenge", "max_steps", "defense_only",
                 "inspect_only", "prefer_sandbagger", "lineup_only", "one_race", "pause_at_three", "finish_at_three",
-                "hold_for_sunday"),
+                "hold_for_sunday", "sandbag_mode"),
     "提交资格赛": ("allow_submit_qualification",),
     "定时下防": ("confirmed_only",),
     "金币换对手": ("allow_coin_refresh", "daily_coin_refresh_limit", "refresh_per_attack"),
     "本轮购票": ("daily_blue_tickets",),
     "顶号处理": ("phone_minutes",),
 }
+
+
+def finish_at_three(params):
+    """Sandbag mode always requests the three-win stop, even with a default false checkbox."""
+    keys = ("sandbag_mode", "finish_at_three")
+    if any(key in params and type(params[key]) is not bool for key in keys):
+        raise ValueError("擂台下防和三胜收手必须为布尔值")
+    return any(params.get(key) is True for key in keys)
 
 
 def live_daily(params):
@@ -55,6 +63,10 @@ def resolve_gauntlet_options(context, base):
             if not valid:
                 raise ValueError("invalid gauntlet options")
             params[key] = value
+    if finish_at_three(params) and params.get("sandbag_mode"):
+        if params.get("mode") != "sandbag_daily":
+            raise ValueError("下防打擂台仅适用于擂台日常")
+        params.update(finish_at_three=True, prefer_sandbagger=True)
     # Existing script calls can still pass a fixed (label, scan_id) pair.
     # A visible MFA selection always wins over a saved/hidden child.
     selection = read("选车依据")

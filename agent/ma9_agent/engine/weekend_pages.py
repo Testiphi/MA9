@@ -3,7 +3,7 @@
 Covers ``series.weekend`` (多人右·周末对决) and shared multiplayer post-race screens:
 1. ``triple_offer``: Post-race X3 coin-multiplier overlay (both slide-in fade frames
    where ``继续`` has not yet morphed to ``错失机会`` and ready ``错失机会`` frames),
-   preventing accidental taps on ``观看广告``/``免费`` or stale ``继续``.
+   with an opt-in claim only for a verified ad-free multiplier.
 2. ``weekend_reward_card``: Post-race ranking/league/milestone/promotion-chest claim
    cards (``排名奖励`` / ``联赛奖励`` / ``晋级宝箱`` / ``里程碑奖励`` / ``周末奖励``)
    with gold/white CTA pixel proof and card-level ``蓝币``/``交易价格`` verification.
@@ -17,16 +17,21 @@ from pathlib import Path
 import re
 from typing import Any
 
+import cv2
+import numpy as np
+
+from ..currency_guard import has_blue_token_pixels
 from ..mp_closed import _placement, closed_cards
 from ..mp_event_pool import Event
 from ..mp_event_screen import TRIAL_TIERS
 from ..mp_result_screen import clean_total_coins
-from ..screen_evidence import compact, only
+from ..screen_evidence import center, compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, store_grid
 from ..viewport import action_layout, capture_overlay, layout_of_frame
 from ..vision import control_pixels
 from .common_pages import CONTINUE_AREA, RIGHT_BOTTOM, _back, _continue, _hud, _result, _rows_of, _tabs, _wallet
-from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, purchase_visual
+from .menu_evidence import _button_face, button_risk
 from .page_pack import PagePack
 from .receipt_trade import passive_trade_pairs
 
@@ -39,6 +44,7 @@ _TRIPLE_FORBID = re.compile(
     r"BUY|PURCHASE|PAY|CONFIRM|CANCEL|SHOP|STORE|REFILL|TOKEN"
 )
 _DECLINE_LABELS = frozenset({"错失机会", "放弃", "MISS OUT", "NO THANKS"})
+_AD_CUE = re.compile(r"广告|廣告|观看|觀看|视频|視頻|播放|影音|AD|WATCH|VIDEO|PLAY|SPONSOR|[▶▷►▸]", re.I)
 _FORBID_CARD = re.compile(
     r"购买|充值|支付|付款|选购|礼包|商店|商城|开包|再抽|确认|确定|是否|取消|重试|账号|"
     r"升星|升级|解锁|刷新|兑换|广告|观看|售价|放弃|补油|补票|门票|点券|"
@@ -107,8 +113,6 @@ def _parse_triple_coins(obs: Observation) -> int | None:
 
 
 def _decline_clean(obs: Observation, btn: Control, *, check_ad_distance: bool = False) -> bool:
-    from ..currency_guard import has_blue_token_pixels
-
     if obs.frame is None:
         return False
     x, y = round(btn.point[0]), round(btn.point[1])
@@ -146,6 +150,71 @@ def clean_triple_decline(obs: Observation, *, allow_center_modal: bool = False) 
     return None
 
 
+def _play_triangle(frame):
+    """A play glyph may have no OCR row, including an outline inside a circle."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    for level in (90, 180):
+        mask = cv2.threshold(gray, level, 255, cv2.THRESH_BINARY)[1]
+        for contour in cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            _, _, w, h = cv2.boundingRect(contour)
+            if not (7 <= h <= .14 * len(gray) and .5*h <= w <= 1.4*h):
+                continue
+            poly = cv2.approxPolyDP(contour, .055 * cv2.arcLength(contour, True), True)
+            if len(poly) == 3:
+                a, b, tip = sorted(poly[:, 0].tolist())
+                if b[0]-a[0] < .22*w and abs(tip[1]-(a[1]+b[1])/2) < .22*h:
+                    return True
+    return False
+
+
+def clean_triple_free_claim(obs: Observation) -> Control | None:
+    """Prove the printed offer independently of the per-round permission."""
+    frame = obs.frame
+    if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not action_layout(frame)
+            or _AD_CUE.search(obs.text) or _TRIPLE_FORBID.search(obs.text)
+            or purchase_visual(frame) or store_grid(obs.rows, frame=frame)
+            or assess_risk(obs.rows, frame).level != Risk.CLEAR or not _parse_triple_coins(obs)):
+        return None
+    # A price with no usable box cannot be proven outside the claim button.
+    height, width = frame.shape[:2]
+    if any(not compact(row.get("text")) or confidence(row) < 0
+           or not center(row.get("box"), max_width=width, max_height=height) for row in obs.rows):
+        return None
+    words = obs.evidence.words
+    if _AD_CUE.search("".join(w.text for w in sorted(words, key=lambda w: (w.y, w.x)))):
+        return None
+    word = only(w for w in words if w.text == "免费")
+    if not word or not .92 <= word.score <= 1:
+        return None
+    if not _TRIPLE_HEADLINE.search(obs.text) and not any(
+            _TRIPLE_TOKEN.fullmatch(w.text.upper()) and w.score >= .75 for w in words):
+        return None
+    face = _button_face(frame, *word.point)
+    if (not face or button_risk(obs, word.point, button_rect=face)
+            or has_blue_token_pixels(frame, face, step_x=1, step_y=1, min_hits=1)[0]):
+        return None
+    x, y, w, h = face
+    if (abs(word.x-x-w/2) > .18*h or abs(word.y-y-h/2) > .18*h
+            or word.width > w or word.height > h or word.y < .5*frame.shape[0]
+            or any(other is not word and abs(other.x-x-w/2) < (w+other.width)/2+.12*h
+                   and abs(other.y-y-h/2) < (h+other.height)/2+.12*h for other in words)):
+        return None
+    patch = frame[y:y+h, x:x+w]
+    blue, green, red = np.moveaxis(patch, 2, 0)
+    bright = (blue < 125) & (green >= 175) & ((red >= 215) | ((green >= 195) & (red >= 90)))
+    if patch.min(axis=2).mean() >= 175 or bright.mean() < .85 or _play_triangle(frame):
+        return None
+    # Even a missed price or icon leaves extra ink outside the centered caption.
+    margin = round(.1*h)
+    ink = (~bright).astype(np.uint8)
+    ink[max(0, (h-word.height)//2-margin):(h+word.height)//2+margin,
+        max(0, (w-word.width)//2-margin):(w+word.width)//2+margin] = 0
+    if cv2.erode(ink, np.ones((2, 2), np.uint8)).any():
+        return None
+    # Gateway's CONTINUE policy uses the claim action. The only printed caption accepted above is 免费.
+    return Control("领取", word.point, (w, h))
+
+
 def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
     """Post-race X3 coin-multiplier overlay (embedded card or modal; fading-in or ready)."""
     if obs.once(_hud) or obs.once(_tabs) >= 3:
@@ -178,7 +247,7 @@ def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
     back_ctrl = _back(obs).get("返回") if (refuse is None and explicit_ad) else None
     triple_coins = _parse_triple_coins(obs)
     values = clean_total_coins(obs.frame, obs.rows, result_seen.values, read_line)
-    ad_free = ("免费" in obs.text and "观看广告" not in obs.text)
+    ad_free = "免费" in obs.text and not _AD_CUE.search(obs.text)
     facts = dict(
         values,
         offer_kind="triple",
@@ -190,16 +259,35 @@ def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
         fading=(refuse is None),
     )
     controls = {"错失机会": refuse} if refuse is not None else ({"返回": back_ctrl} if back_ctrl is not None else {})
+    if refuse and ad_free and (claim := obs.once(clean_triple_free_claim)):
+        controls["免费三倍"] = claim
     ident = ("triple", "ready" if refuse else "fading", values.get("coins_earned"), triple_coins)
-    return PageRead(ident, facts, controls, provisional=_xp_crest_glint_present(obs))
+    return PageRead(ident, facts, controls, provisional=_xp_crest_glint_present(obs),
+                    prefer_full_ocr="免费三倍" in controls)
 
 
 def triple_offer_decision(run, now):
     """Unified triple-ad dismissal shared by settlement and navigation charts."""
     from .chart_spec import Press, Wait
     from .gateway import Effect
+    from .pass_free_refill import enabled
 
     controls = now.read.controls if now.read is not None else {}
+    memo = getattr(run, "memo", None)
+    port = getattr(memo, "port", None)
+    if ("免费三倍" in controls and "错失机会" in controls and enabled(port) is True
+            and not getattr(getattr(run, "purse", None), "blue_dropped", True)
+            and not getattr(memo, "_triple_free_claimed", False) and not now.read.provisional
+            and now.obs.once(clean_triple_free_claim) == controls["免费三倍"]):
+        # Observer marks ROI reads complete too. Request the full page before granting a claim.
+        observer = getattr(getattr(port, "host", None), "observer", None)
+        if getattr(observer, "last_roi_mode", None) == "roi":
+            return Wait("verify_triple_full_frame")
+
+        def mark_claimed(_facts, _sent):
+            memo._triple_free_claimed = True
+
+        return Press("免费三倍", Effect.CONTINUE, on_dispatch=mark_claimed)
     if "错失机会" in controls:
         return Press("错失机会", Effect.DISMISS)
     if (now.facts.get("explicit_ad_overlay") and "返回" in controls
@@ -476,6 +564,7 @@ __all__ = [
     "build_weekend_hub_claim_page_pack",
     "build_weekend_rewards_page_pack",
     "clean_triple_decline",
+    "clean_triple_free_claim",
     "detect_weekend_hub_claim",
     "tablet_promotion_card",
     "triple_offer",

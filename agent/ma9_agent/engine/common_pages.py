@@ -43,7 +43,8 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_trade import receipt_stats, recover_receipt_continue, reveal_trade_pairs, single_receipt_continue
+from .receipt_trade import (ambiguous_garage_exit, receipt_stats, recover_receipt_continue, reveal_trade_pairs, settlement_caption,
+                            single_card_award, single_receipt_continue)
 from .screen_risk import reveal_awards
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -392,11 +393,14 @@ def rewards(obs: Observation, *, read_line=None):
 
 
 def offer(obs: Observation, *, read_line=None):
-    from .weekend_pages import clean_triple_decline
+    from .weekend_pages import clean_triple_decline, triple_offer
 
     refuse = clean_triple_decline(obs)
     if not refuse or not obs.once(_result).rewards:
         return None
+    # The triple_offer spec owns embedded multipliers and routes them to triple_offer_decision.
+    if "免费" in obs.text and (triple := triple_offer(obs, read_line=read_line)):
+        return triple
     values = clean_total_coins(obs.frame, obs.rows, obs.once(_result).values, read_line)
     return PageRead((values.get("coins_earned"),), values, {"错失机会": refuse})
 
@@ -413,6 +417,9 @@ def _token_titles(obs: Observation) -> tuple:
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
+    status = settlement_caption(obs) if obs.once(single_card_award) else ()
+    if status:
+        obs = replace(obs, rows=tuple(r for r in obs.rows if r not in status))
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         obs = recover_receipt_continue(obs, read_line)
@@ -425,6 +432,8 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
                    or receipt_control_veto([r], obs.frame))
     if not single_receipt_continue(replace(obs, rows=footer), button):
         return PageRead((button.label,), explained=titles)
+    if root and ambiguous_garage_exit(obs):
+        return PageRead((button.label,), provisional=True, prefer_full_ocr=True)
     identity, facts, pairs = (), {}, ()
     try:
         identity, facts, pairs = receipt_stats(obs, _storage(root) if root else None, read_line, button)
@@ -434,7 +443,7 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
         from .screen_risk import token_receipt_veto
         if token_receipt_veto(obs, button, (*titles, *pairs)):
             return PageRead((button.label,), explained=titles)
-    return PageRead((button.label, *identity), facts, {"继续": button}, (*titles, *pairs))
+    return PageRead((button.label, *identity), facts, {"继续": button}, (*status, *titles, *pairs))
 
 
 def promotion(obs: Observation, root: Path | None = None):
@@ -579,8 +588,11 @@ def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack
         else replace(spec, read=partial(purchase, root=root)) if spec.name == "purchase" and root else spec
         for spec in COMMON_BASE_PAGES
     )
+    # The bundle-backed catalogs include the MP garage. A card's pink artwork can
+    # match its league underline. The standalone common pack has no garage dependency.
+    covered = frozenset({"garage"}) if root is not None else frozenset()
     pages = base + (
-        PageSpec("receipt", partial(receipt, root=root, read_line=read_line), rotating=True),
+        PageSpec("receipt", partial(receipt, root=root, read_line=read_line), rotating=True, covers=covered),
         PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
         PageSpec("promotion", partial(promotion, root=root)),
         PageSpec("dynamic_reward", partial(dynamic_reward, root=root), covers=frozenset({"menu"})),

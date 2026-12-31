@@ -403,6 +403,41 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
     return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 暂时无法确认进度，已停止", reason, elapsed, payload)
 
 
+_PASS_GRANT = object()
+
+
+def daily_task_options(opts, task_id, event, data_root):
+    """Keep one ticket service per task, including reconnects and grade changes."""
+    from ..event_refill import ticket_refill_for
+    from .cups_rotation import ALL_CUP_GRADES, selected_grades
+
+    keys = ("car", "hunt_car", "event_keyword", "condition_keyword", "keyword", "car_order", "car_slot_spec",
+            "cup_grades", "cups_continue_for_packs")
+    options = {key: opts[key] for key in keys if opts.get(key)}
+    if opts.get("mode") != "race":
+        return options
+    for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill", "hunt_stop_on_finite_done"):
+        if opts.get(flag) is True:
+            options[flag] = True
+    if "ticket_refill" in opts:
+        service = ticket_refill_for(opts, task_id, event, data_root)
+    elif options.get("allow_pass_free_refill"):
+        # Free mode permits zero paid refills. The pass policy separately caps free tickets at one.
+        route = event.strip()
+        if route.upper() in ALL_CUP_GRADES:
+            route = "cups_all" if selected_grades(options) else route.upper()
+        else:
+            route = "cups_all" if route.lower() == "cups" else route.lower()
+        grant = dict(mode="race", event=route, ticket_refill=dict(event=route, mode="free", limit=0))
+        if isinstance(opts, dict):
+            grant = opts.setdefault(_PASS_GRANT, grant)
+        service = ticket_refill_for(grant, "daily_events" if task_id == "daily_condition" else task_id, route, data_root)
+    else:
+        return options
+    options["ticket_refiller"] = service
+    return options
+
+
 def run_android_loot_task(
     session: Any,
     opts: Mapping[str, Any],
@@ -426,6 +461,7 @@ def run_android_loot_task(
         loot_opts["car_order"] = opts["car_order"]
     if opts.get("car_slot_spec"):
         loot_opts["car_slot_spec"] = str(opts["car_slot_spec"])
+    loot_opts["allow_pass_free_refill"] = live and opts.get("allow_pass_free_refill") is True
     if live and opts.get("allow_free_fuel_fast_forward") is True:
         loot_opts["allow_free_fuel_fast_forward"] = True
     summary = execute_fn(

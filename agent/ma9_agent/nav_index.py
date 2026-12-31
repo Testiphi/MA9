@@ -1851,13 +1851,19 @@ class NavExplorer:
             return int(edge.target_720p[0]), int(edge.target_720p[1]), edge.anchor, edge.v_anchor
         return None
 
-    def tap_canvas(self, x, y):
-        """Live target in the full observation. The adapter owns conversion to device pixels."""
-        if self.stop_check():
-            raise RuntimeError("已停止导航")
+    def tap_canvas(self, x, y, *, anchor=None, v_anchor="top"):
+        """Retry an explicitly rejected touch once, preserving its coordinate space."""
         self.invalidate_observation_cache()
-        if self.port.tap(round(x), round(y), anchor=None, v_anchor="top") is False:
-            raise RuntimeError("nav_tap_failed")
+        for attempt in range(2):
+            if self.stop_check():
+                raise RuntimeError("已停止导航")
+            if self.port.tap(round(x), round(y), anchor=anchor, v_anchor=v_anchor) is not False:
+                return
+            if not attempt and not self.stop_check():
+                time.sleep(.25)
+            else:
+                break
+        raise RuntimeError("nav_tap_failed")
 
     def execute_edge(self, edge: NavEdge) -> ScreenObservation:
         if self.stop_check():
@@ -1911,11 +1917,7 @@ class NavExplorer:
             dst_label = dst_meta.title_zh if dst_meta else edge.dst
             self.emit_log(f"跳转 → {dst_label}")
         t0 = time.monotonic()
-        self.invalidate_observation_cache()
-        if self.stop_check():
-            raise RuntimeError("已停止导航")
-        if self.port.tap(tx, ty, anchor=anchor, v_anchor=v_anchor) is False:
-            raise RuntimeError("nav_tap_failed")
+        self.tap_canvas(tx, ty, anchor=anchor, v_anchor=v_anchor)
         for poll in range(6):
             self.sleep(.35)
             if self.stop_check():

@@ -105,16 +105,28 @@ def test_two_stable_frames_per_tap_then_shelf(x, warm):
     shelf = ScreenObservation("shop.packs")
     exp.observe.side_effect = [first, first, second, second, (first[0], [], shelf)]
     assert free_rewards.settle_rewards(exp, "shop.packs", source="免费", archive=None, allow_pack=True) is shelf
+    assert shelf.discovered["pack_claimed"] is True
     assert exp.tap_canvas.call_args_list == [call(785, 642), call(x, 655)]
 
 
-@pytest.mark.parametrize("risk", ["购买商品包", "蓝币", "确认购买", "¥6", "广告", "blue", "lime", "white"])
+def test_classic_pack_lime_free():
+    frame, rows, _ = preview()
+    frame[609:675, 661:909] = (15, 240, 180)
+    rows.append(word("经典包", 345, 100))
+    control = reward_control(frame, rows, identify_screen(frame, rows), allow_pack=True)
+    assert (control.kind, control.point) == ("pack", (785, 642))
+
+
+@pytest.mark.parametrize("risk", ["购买商品包", "蓝币", "确认购买", "¥6", "广告", "blue", "lime_priced", "white"])
 def test_preview_never_opens_paid_pack(risk):
     frame, rows, obs = preview()
     if risk == "blue":
         frame[635:644, 690:700] = (235, 115, 20)
-    elif risk in ("lime", "white"):
-        frame[609:675, 661:909] = (15, 240, 180) if risk == "lime" else 240
+    elif risk == "lime_priced":
+        frame[609:675, 661:909] = (15, 240, 180)
+        rows.append(word("¥6", 870, 642))
+    elif risk == "white":
+        frame[609:675, 661:909] = 240
     else:
         rows.append(word(risk, 775, 210, .2))
     assert reward_control(frame, rows, obs, allow_pack=True) is None

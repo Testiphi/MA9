@@ -15,7 +15,7 @@ from ..recovery import Fault, FaultError
 from . import scroll_driver
 from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
-from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys
+from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys, canonical_car_key
 from .scroll_driver import (GarageScrollDriver, ViewportMemory, card_contact_blocked, carousel_distance,
                             favorite_control, favorite_heart, main_card_point, owned_view, stationary_garage)
 from .slot_ranges import SlotIndexTracker
@@ -63,10 +63,11 @@ class CarPicker:
         self.reread_roi, self.read_line = reread_roi, read_line
         self.switch_td_on, self.fuel_popup = switch_td_on, fuel_popup
         self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
+        if isinstance(policy, TrialCarPolicy):
+            self.fuel_skipped.update({canonical_car_key(key) for key in self.fuel_skipped})
         self.max_swipes, self.on_page = max_swipes, on_page
         self.column_memory, self.event_key = column_memory, event_key
-        self.counts = {}
-        self.journal = journal
+        self.counts, self.journal = {}, journal
         self.at_bound, self.tap_skipped = set(), set()
         self.blocked_skipped, self.dry = set(), set()
         self.detail_pages = frozenset({"detail"})
@@ -221,15 +222,14 @@ class CarPicker:
             car = Car.of(seen.facts)
             blocked = seen.facts.get("blocked")
             if blocked or type(car.fuel) is int and car.fuel == 0:
-                if blocked and not (blocked is True or blocked in ("locked_or_upgrade", "car_unavailable_in_league")
-                        or re.fullmatch(r"forbidden_button:(升星|解锁|需要图纸|缺少图纸|缺少钥匙|段位不可用|未解锁|STAR ?UP|UNLOCK|LOCKED|BLUEPRINT)", str(blocked))):
-                    return PickerResult(PickerStatus.UNSURE, f"detail_blocked:{blocked}")
                 state = (seen.page, blocked, car)
                 confirmed = previous_detail == state and self.gateway.tracker.streak >= 2
-                clean = (seen.risk.level == seen.raw.level == Risk.CLEAR and seen.complete and not seen.read.provisional
-                         and not seen.obs.ocr_reused and seen.obs.reused_from is None)
+                clean = self._clean(seen)
                 previous_detail = state if clean else None
                 if confirmed and clean:
+                    if blocked and not (blocked is True or blocked in ("locked_or_upgrade", "car_unavailable_in_league")
+                            or re.fullmatch(r"forbidden_button:(升星|解锁|需要图纸|缺少图纸|缺少钥匙|段位不可用|未解锁|STAR ?UP|UNLOCK|LOCKED|BLUEPRINT)", str(blocked))):
+                        return PickerResult(PickerStatus.UNSURE, f"detail_blocked:{blocked}")
                     reason = "locked_or_upgrade" if blocked else "no_fuel"
                     return PickerResult(PickerStatus.UNSURE, reason, candidate, car, summary)
                 continue

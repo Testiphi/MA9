@@ -68,7 +68,7 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
     stealth = getattr(explorer.port, "set_overlay_stealth", None)
     hidden = bool(callable(stealth) and stealth(True))
     previous = thumb = None
-    left_origin = not require_transition
+    left_origin, claimed = not require_transition, False
     try:
         for step in range(28 if treasure else 32):
             if explorer.stop_check():
@@ -105,10 +105,13 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
                 left_origin = True
 
             current = None if fading else reward_control(frame, rows, obs, allow_pack=allow_pack)
-            reveal = snapshot_root is not None and obs.node_id == "reward.reveal" and not fading
+            revealed = obs.node_id == "reward.reveal" and not fading
+            claimed |= revealed
+            reveal = snapshot_root is not None and revealed
             sample = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA) if reveal else None
             if current is not None and current.stable_with(previous):
                 explorer.tap_canvas(*current.point)
+                claimed |= current.kind == "pack"
                 previous = None
             else:
                 previous = current
@@ -123,6 +126,8 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
             if on_target and not busy and not banner:
                 min_wait = (7 if on_board else 4) if treasure else 3
                 if left_origin or step >= min_wait:
+                    if allow_pack:
+                        obs.discovered["pack_claimed"] = claimed
                     return obs
         # A final unchecked capture must not turn a timeout into a successful claim.
         return explorer.observe()[2] if treasure else ScreenObservation("unknown")
@@ -228,8 +233,7 @@ class FreeRewardsSession:
 
     def _claim_visible_shop_free_on_tab(self, tab_title: str, *, expect_free: bool = False) -> int:
         """Limit drags in both directions together to avoid a long search on stale badges."""
-        claimed_here = 0
-        swipes_done = 0
+        claimed_here = swipes_done = 0
         max_swipes = 2 if tab_title == "卡牌包" else 3
         while swipes_done <= max_swipes and claimed_here < 6:
             if self.explorer.stop_check():
@@ -239,16 +243,13 @@ class FreeRewardsSession:
                 break
             active_now = str(obs1.discovered.get("active_tab") or "")
             if (tab_title not in self.allowed_shop_tabs or tab_title != active_now
-                    or "车手联会" in active_now or "车联" in active_now):
-                break
-            if not self._marked(obs1, tab_title):
+                    or "车手联会" in active_now or "车联" in active_now or not self._marked(obs1, tab_title)):
                 break
             free_btns = obs1.discovered.get("free_buttons", [])
             if free_btns:
                 if not self.claiming:
-                    self.report.inspected_available.setdefault("shop_free_tabs", []).append(
-                        {"tab": tab_title, "count": len(free_btns)}
-                    )
+                    tabs = self.report.inspected_available.setdefault("shop_free_tabs", [])
+                    tabs.append({"tab": tab_title, "count": len(free_btns)})
                     return len(free_btns)
                 first = free_pack(frame1, rows1, obs1, tab_title, self.allowed_shop_tabs)
                 if first is None:
@@ -261,7 +262,9 @@ class FreeRewardsSession:
                 bx, by = second.point
                 self.explorer.emit_log(f"商店 · 领取 {tab_title} 免费包")
                 self.explorer.tap_canvas(bx, by)
-                self._settle_pack_opening("shop.packs", source=f"商店免费包:{tab_title}")
+                shelf = self._settle_pack_opening("shop.packs", source=f"商店免费包:{tab_title}")
+                if not shelf.discovered.get("pack_claimed"):
+                    break
                 label = f"{tab_title}:免费包"
                 self.report.shop_free_claimed.append(label)
                 record_session_event(self.explorer.root, "free_pack", "领取免费包", tab=tab_title)
@@ -307,7 +310,6 @@ class FreeRewardsSession:
     def process_shop_free_packs(self) -> None:
         self.explorer.emit_log("免费福利 · 检查商店免费包")
         _f, _r, obs = self.explorer.observe(reuse_if_unchanged=True)
-        # If already on shop.packs, stay directly on Shop instead of bouncing out to Home and back!
         if obs.node_id != "shop.packs":
             obs = self.explorer.navigate_to("shop.packs")
         if obs.node_id != "shop.packs":
@@ -335,7 +337,6 @@ class FreeRewardsSession:
                 visited_tabs.add(title)
                 if not self._eligible(tab):
                     continue
-                # Re-locate tab in live frame before tapping left sidebar
                 f_cur, _r_cur, obs_cur = self.explorer.observe(reuse_if_unchanged=True)
                 if obs_cur.node_id != "shop.packs":
                     break

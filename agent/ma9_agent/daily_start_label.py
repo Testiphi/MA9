@@ -13,12 +13,15 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
-from .screen_evidence import compact
+from .screen_evidence import center, compact, confidence
 from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
 
-TICKET_GLYPHS = "今令又AY🎫😂😄"
-_START_MERGED = re.compile(rf"开始[{TICKET_GLYPHS}]?([012!！])?")
-_CURRENCY_GLYPH = re.compile(r"[¥￥$€£]")
+# Exclamation is a possible digit 1, never a second icon before another digit.
+TICKET_ICON = r"[^\d¥￥$€£元円!！]"
+_PAID_LABEL = re.compile(rf"开始{TICKET_ICON}?([12!！])")
+# Preserve narrow legacy recognition for zero tickets or a missing cost digit.
+_PLAIN_LABEL = re.compile(r"开始[今令又AY🎫😂😄]?(0)?")
+_CURRENCY_GLYPH = re.compile(r"[¥￥$€£元円]")
 _BTN_VETO = re.compile(
     r"跳过|升级|升星|解锁|补充|补油|补票|加油|兑换|购买|蓝币|点券|支付|付款|花费|消耗|"
     r"PAY|SKIP|UNLOCK|UPGRADE|REFILL|BUY|PURCHASE|TOKEN"
@@ -61,7 +64,7 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
     scale = float(getattr(layout, "canvas_height", 720)) / 720.0
     clean: list[dict] = []
     start_box: tuple[float, float, float, float] | None = None
-    start_has_digit = False
+    start_has_digit = start_has_icon = requires_split = False
     split_digit_box: tuple[float, float, float, float] | None = None
     extra_button_tokens: list[tuple[str, tuple[float, float, float, float]]] = []
 
@@ -73,18 +76,26 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
             if (_CURRENCY_GLYPH.search(text) or _BTN_VETO.search(upper)
                     or PRICE_OR_CONFIRMATION.search(upper) or SPEND.search(upper)):
                 return None
-            if (label := _START_MERGED.fullmatch(text)) and float(word.get("confidence", 0)) >= 0.65:
+            paid = _PAID_LABEL.fullmatch(text) if expected_cost else None
+            label = paid or _PLAIN_LABEL.fullmatch(text)
+            split = expected_cost and re.fullmatch(rf"开始{TICKET_ICON}?", text)
+            if (label or split) and confidence(word) >= (.50 if paid or split else .65):
                 if start_box is not None:
                     return None
-                digit = "1" if label[1] in ("!", "！") else label[1]
+                requires_split = not paid and (not label or confidence(word) < .65)
+                digit = label[1] if label else None
+                if digit in ("!", "！"):
+                    digit = "1"
                 if digit is not None and digit != str(expected_cost):
                     return None
                 start_box = (float(x), float(y), float(w), float(h))
                 start_has_digit = digit is not None
+                start_has_icon = len(text) > 2 + int(start_has_digit)
                 clean.append(dict(word, text="开始"))
                 continue
-            if re.search(r"\d", text):
-                if (expected_cost not in (1, 2) or text != str(expected_cost)
+            if re.search(r"\d", text) or text in ("!", "！"):
+                digit = "1" if text in ("!", "！") else text
+                if (expected_cost not in (1, 2) or digit != str(expected_cost)
                         or float(word.get("confidence", 0)) < 0.50 or split_digit_box is not None):
                     return None
                 split_digit_box = (float(x), float(y), float(w), float(h))
@@ -93,19 +104,22 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
                 extra_button_tokens.append((text, (float(x), float(y), float(w), float(h))))
         clean.append(word)
 
-    if start_box is None:
+    if start_box is None or (requires_split and split_digit_box is None):
         return None
     if split_digit_box is not None:
         if start_has_digit or not _split_digit_matches_start(start_box, split_digit_box, scale):
             return None
         # Only permit at most one single-char misread ticket icon strictly between Start and digit.
-        if len(extra_button_tokens) > 1:
+        if len(extra_button_tokens) + int(start_has_icon) > 1:
             return None
         if extra_button_tokens:
             tok, (tx, _, tw, _) = extra_button_tokens[0]
             tcx = tx + tw / 2.0
-            if len(tok) != 1 or not (start_box[0] + start_box[2] * 0.5 <= tcx <= split_digit_box[0] + split_digit_box[2]):
+            if not re.fullmatch(TICKET_ICON, tok) or not (
+                    start_box[0] + start_box[2] * 0.5 <= tcx <= split_digit_box[0] + split_digit_box[2]):
                 return None
+    elif extra_button_tokens and start_has_digit:
+        return None
     return clean
 
 
@@ -122,4 +136,44 @@ def is_ticket_icon_noise(icon: tuple[int, int], fields, row: Mapping[str, Any], 
             and abs(by + h / 2.0 - y) <= 10 and w <= 32 and h <= 32)
 
 
-__all__ = ["TICKET_GLYPHS", "is_ticket_icon_noise", "start_label_bounds", "verified_start_rows"]
+def unsafe_button_text(text):
+    upper = text.upper()
+    return bool(_CURRENCY_GLYPH.search(text) or _BTN_VETO.search(upper) or SPEND.search(upper)
+                or PRICE_OR_CONFIRMATION.search(upper) or re.search(r"消费|付费|USD|CNY|EUR", upper)
+                or re.sub(r"\D", "", text) not in ("", "0", "1", "2"))
+
+
+def blocked_fuel_rows(obs, layout, read_part):
+    """Two matching local fractions can report fuel without clearing any button veto."""
+    from .detail_fuel_italic import fuel_crops
+    from .mp_classic_screen import _fuel_box, _parse_fuel_pair
+    from .screen_risk import risk_words
+
+    if not read_part:
+        return []
+    x, y, w, h = _fuel_box(layout)
+    prior = [word.text for word in obs.evidence.region((x, y, x+w+1, y+h+1), 0)
+             if re.search(r"\d", word.text) and not re.search(r"小时|分|秒|补充", word.text)]
+    if len(prior) > 1 or prior and prior[0].startswith("0"):
+        return []
+    previous = None
+    for roi in fuel_crops(layout):
+        rows = list(read_part(obs.frame, roi) or ())
+        if len(rows) != 1 or risk_words(rows):
+            return []
+        row = rows[0]
+        point = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        l, t, width, height = roi
+        if not point or not (l <= point[0] < l+width and t <= point[1] < t+height):
+            return []
+        cur, cap = _parse_fuel_pair(rows)
+        if (cur is None or confidence(row) < .90 or compact(row["text"]) != f"{cur}/{cap}"
+                or prior and not re.fullmatch(fr"{cur}[0-9]?{cap}", prior[0])
+                or previous and (previous[:2] != (cur, cap)
+                                 or max(abs(a-b) for a, b in zip(point, previous[2])) > 8)):
+            return []
+        previous = (cur, cap, point)
+    return [row]
+
+
+__all__ = ["TICKET_ICON", "is_ticket_icon_noise", "start_label_bounds", "verified_start_rows"]
