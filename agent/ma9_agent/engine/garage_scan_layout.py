@@ -42,16 +42,25 @@ def panel_view(obs):
     return replace(obs, frame=obs.frame[source], rows=tuple(rows))
 
 
-def grid_view(obs):
-    extra = extra_height(obs.frame)
-    if not extra:
-        return None
-    # The tall two-row grid grows around the top edge, independently of the toolbar.
+def grid_scale(frame):
+    return 1 + round(.83*extra_height(frame)) / SUPPORTED_SIZE[1]
+
+
+def grid_pixels(frame, scale):
+    if scale == 1:
+        return frame
     width, height = SUPPORTED_SIZE
-    scale = (height + round(.83*extra)) / height
     size = round(width/scale)
-    frame = cv2.resize(obs.frame[:round(height*scale)], (size, height), interpolation=cv2.INTER_AREA)
-    frame = cv2.copyMakeBorder(frame, 0, 0, 0, width-size, cv2.BORDER_CONSTANT)
+    grid = cv2.resize(frame[:round(height*scale)], (size, height), interpolation=cv2.INTER_AREA)
+    return cv2.copyMakeBorder(grid, 0, 0, 0, width-size, cv2.BORDER_CONSTANT)
+
+
+def grid_view(obs):
+    # The tall two-row grid grows around the top edge, independently of the toolbar.
+    scale = grid_scale(obs.frame)
+    if scale == 1:
+        return None
+    frame = grid_pixels(obs.frame, scale)
     rows = tuple(dict(r, box=[round(n/scale) for n in r["box"]]) for r in obs.rows
                  if len(r.get("box") or ()) == 4)
     return replace(obs, frame=frame, rows=rows)

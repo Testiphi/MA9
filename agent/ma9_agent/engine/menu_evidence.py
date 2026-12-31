@@ -12,59 +12,9 @@ from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_canvas, capture_overlay
 from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purchase_visual
-from .page_rois import MODAL_GUARD_ROIS, PAGE_ROI_TABLE
-
-
-def extract_garage_total_cars_from_texts(texts, frame=None) -> int | None:
-    """Only accept an explicit label or a confident integer in the left counter slot."""
-    layout = action_layout(frame) if frame is not None else None
-    if frame is not None:
-        h, w = frame.shape[:2]
-        left = layout.active_left if layout else 0
-        width = layout.active_right - left if layout else w
-    counts = set()
-    for word in ([texts] if isinstance(texts, str) else texts):
-        if isinstance(word, dict):
-            text = compact(word.get("text"))
-            point = center(word.get("box"))
-            score = confidence(word, 1. if not point else 0.)
-        elif isinstance(word, str):
-            text, point, score = compact(word), None, 1.
-        else:
-            text, point, score = word.text, word.point, word.score
-        if score < .90:
-            continue
-        located = frame is not None and point is not None
-        if located and not (.04 * width <= point[0]-left <= .23 * width and .022*h <= point[1] <= .075*h):
-            continue
-        label = re.fullmatch(r"(?:车库(?:总车数|车辆)?|车辆总数|拥有车辆|总车数)[:：]?([1-9]\d{0,2})辆?", text)
-        if label:
-            counts.add(int(label[1]))
-        elif located and score >= .97 and re.fullmatch(r"[1-9]\d{0,2}", text):
-            counts.add(int(text))
-    return next(iter(counts)) if len(counts) == 1 and 3 <= min(counts) <= 350 else None
-
-
-def home_garage_total(seen):
-    if (seen.page == "home" or seen.page == "menu" and str(seen.facts.get("nav_node")).startswith("home.")):
-        if not seen.read.provisional and seen.risk.level == seen.raw.level == Risk.CLEAR:
-            return extract_garage_total_cars_from_texts(seen.obs.evidence.words, seen.obs.frame)
-    return None
-
-
-def complete_hub_crops(frame, rects):
-    """Keep the modal crop from reading the top strokes of a card title as a second price."""
-    layout = action_layout(frame)
-    if not layout:
-        return rects
-    body = next(a for a in MODAL_GUARD_ROIS if a.name == "modal_body").project(layout, frame.shape)
-    cards = next(a for a in PAGE_ROI_TABLE["hub"].rois if a.name == "hub_cards").project(layout, frame.shape)
-    if not body or not cards or body not in rects or cards not in rects:
-        return rects
-    # Extend into the already covered card band. Preserve every guard pixel and OCR veto.
-    if cards[0] <= body[0] < body[2] <= cards[2] and cards[1] < body[3] < cards[3]:
-        return tuple((*body[:3], cards[3]) if r == body else r for r in rects)
-    return rects
+from .page_rois import MODAL_GUARD_ROIS
+from .menu_evidence_helpers import (complete_hub_crops, extract_garage_total_cars_from_texts,
+                                    home_garage_total, tablet_background, tablet_checkout)
 
 
 def menu_pixels(frame):
@@ -181,6 +131,8 @@ def _foreground(obs: Observation) -> bool | None:
     if purchase_visual(obs.frame) or _CHECKOUT.search(raw):
         return True
     bounds = layout.bounds_ltrb_to_canvas((210, 75, 1070, 606), "center", v_anchor="center")
+    if tablet_checkout(obs, layout, raw, bounds):
+        return True
     rows = [row for row in obs.rows
             if (pt := center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height))
             and bounds[0] <= pt[0] < bounds[2] and bounds[1] <= pt[1] < bounds[3]]
@@ -365,7 +317,13 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
 
 def _contact_risk(obs, bounds, label, *, artwork, preview):
     local = []
+    l, t, r, b = bounds
     for word in obs.evidence.words:
+        # OCR boxes may straddle the edge of a control with their centre outside.
+        if (word.x+word.width/2 >= l-6 and word.x-word.width/2 <= r+6
+                and word.y+word.height/2 >= t-6 and word.y-word.height/2 <= b+6
+                and (SPEND.search(word.text.upper()) or re.search("价格|付费|售价", word.text))):
+            return True
         if not word.inside(bounds):
             continue
         text = compact(word.text).upper()
@@ -420,6 +378,7 @@ def modal_token_price(obs: Observation) -> bool:
 
 def resolve_menu(seen, catalog):
     """A dim claim carousel can lose both its heading and the bright navigation bar."""
+    seen = tablet_background(seen, catalog, navigation_modal, _two_buttons)
     obs = seen.obs
     gallery = catalog.pages.get("daily_gallery")
     if (not gallery or not (seen.page == "menu" or seen.note == "unknown")

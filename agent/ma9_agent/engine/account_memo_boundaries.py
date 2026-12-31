@@ -6,14 +6,44 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import unicodedata
+
+from .. import game_client
+
+# Register by application ID only. Neither device manufacturer nor an SDK
+# overlay identifies the account. The host's foreground map is a separate copy.
+LENOVO_PACKAGE = "com.aligames.kuang.kybc.lenovo"
+game_client._HOST_GAMES.setdefault(LENOVO_PACKAGE, "联想")
+
+
+def register_android_channels(clients, channels):
+    """Extend Android discovery without changing the desktop interface/launcher contract."""
+    clients.setdefault("联想", (LENOVO_PACKAGE, ".MainActivity"))
+    channels.setdefault(LENOVO_PACKAGE, "联想")
+
+
+if sys.platform == "android" or hasattr(sys, "getandroidapilevel") or os.getenv("ANDROID_ROOT") == "/system":
+    register_android_channels(game_client.CLIENTS, game_client.CHANNEL_BY_PACKAGE)
 
 BEIJING = timezone(timedelta(hours=8))  # Android Python may not ship an IANA database.
 STATE_FILE = Path("state/account_memo.json")
 LEAGUES = dict(zip(("青铜", "白银", "黄金", "白金", "传奇"),
                    ("bronze", "silver", "gold", "platinum", "legend")))
+
+
+def inventory_base_path(data_dir, package):
+    """The Android bridge may have already bound the daily memo to a bucket.
+
+    AccountMemoStore adds the package/anchor suffix itself. Start from the
+    unsuffixed base even on hosts with only MA9_ACCOUNT_MEMO_PATH available.
+    """
+    path = resolve_account_memo_path(data_dir)
+    if package and re.fullmatch(r"account_memo\.[0-9a-f]{64}\.json", path.name):
+        return path.with_name(STATE_FILE.name)
+    return path
 
 
 def resolve_account_memo_path(data_dir: str | Path | None = None) -> Path:

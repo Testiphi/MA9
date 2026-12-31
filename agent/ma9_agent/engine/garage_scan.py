@@ -23,6 +23,8 @@ from ..gauntlet_mobile_garage import garage_page, garage_views
 from ..global_garage_prepare_observation import observe
 from ..screen_risk import CRITICAL
 from ..viewport import capture_overlay, layout_of_frame
+from .account_memo_boundaries import inventory_base_path
+from .garage_scan_fast import complete_slots, confirmation_roi, stationary
 from .garage_scan_layout import control_delta, extra_height, grid_view, panel_view
 from .common_pages import _back, _home, _tabs
 from .evidence import Observation, Risk, assess_risk
@@ -156,7 +158,8 @@ def _proofs(obs, catalog, session):
     by_id = {car["id"]: car for car in catalog}
     for image, rows in garage_views(obs.frame, obs.rows):
         offset = (image.ctypes.data - obs.frame.ctypes.data) // obs.frame.strides[1]
-        page = screen.read_page(image, rows, catalog, **processing.owned_parser_flags(session))
+        page = screen.read_page(image, rows, catalog, card_boxes=complete_slots(image),
+                                **processing.owned_parser_flags(session))
         for card in page["cards"]:
             if card["owned"] != "owned" or card["explicit_state"] not in ("normal", "upgrade_ready"):
                 continue
@@ -187,11 +190,14 @@ class _End:
         self.last = None
         self.streak = 0
         self.r_seen = False
+        self.single_column = False
 
     def update(self, views, swiped):
         grids = (v.obs.once(grid_view) or v.obs for v in views)
         images = [list(garage_views(o.frame, o.rows))[-1][0] for o in grids]
         a, b = map(tail.layout, images)
+        self.single_column = any(len(layout.get("top", ())) == len(layout.get("bottom", ())) == 1
+                                 for layout in (a, b))
         for layout in (a, b):
             if layout.get("different_section_marker_visible"):
                 self.r_seen = False
@@ -251,9 +257,9 @@ class _Scan:
         storage = getattr(self.context, "storage", getattr(host, "storage", None))
         self.root = Path(getattr(storage, "bundle_root", getattr(host, "root", Path(__file__).resolve().parents[3])))
         data = getattr(storage, "data_root", getattr(host, "data_root", None))
-        path = resolve_account_memo_path(data)
-        self.ledger = Path(getattr(host, "folder", path.parent.parent / "debug/engine")) / "starts.jsonl"
         self.package = channel or getattr(host, "channel_package", "") or getattr(self.context, "channel_package", "")
+        path = inventory_base_path(data, self.package)
+        self.ledger = Path(getattr(host, "folder", path.parent.parent / "debug/engine")) / "starts.jsonl"
         self.memo = AccountMemoStore(path, channel_package=self.package,
                                      account_anchor=getattr(self.context, "account_anchor", ""))
         self.session = uuid4().hex
@@ -286,7 +292,7 @@ class _Scan:
             self.check()
             time.sleep(min(.04, remaining))
 
-    def capture(self):
+    def pixels(self):
         self.check()
         frame = capture_page(lambda port: port.capture(), self.port)
         at = time.monotonic()
@@ -301,11 +307,38 @@ class _Scan:
         if native_id is not None:
             _check(native_id not in self.frame_ids, "reused_frame")
             self.frame_ids.add(native_id)
-        rows = tuple(self.port.ocr(frame, None))
-        self.check()
         self.seq += 1
-        obs = Observation(self.seq, at, frame, rows)
+        return Observation(self.seq, at, frame)
+
+    def read(self, shot, roi=None):
+        rows = tuple(self.port.ocr(shot.frame, roi))
+        self.check()
+        if roi and not rows:
+            return self.read(shot)
+        obs = Observation(shot.seq, shot.at, shot.frame, rows, complete=roi is None)
         return _safe_view(obs, self.root)
+
+    def capture(self):
+        return self.read(self.pixels())
+
+    def scroll_pair(self):
+        # Acquire two fresh snapshots before running either model. A motion
+        # probe never supplies a swipe, an endpoint receipt or an owned ID.
+        first = self.pixels()
+        for _ in range(7):
+            self.wait(.035)
+            second = self.pixels()
+            if stationary(first.frame, second.frame):
+                break
+            first = second
+        else:
+            return self.pair("list")
+        roi = confirmation_roi(first.frame, second.frame)
+        a = self.read(first, roi)
+        b = self.read(second)
+        if not (a and a.page == "list" and _same_view(a, b)):
+            return self.pair("list")
+        return a, b
 
     def pair(self, *pages):
         first = None
@@ -317,13 +350,13 @@ class _Scan:
                 return first, view
             else:
                 first = view
-            self.wait(.08)
+            self.wait(.035 if view and view.page == "list" else .08)
         raise _Stop("unverified_page")
 
     def act(self, view, action, *, paired=False):
         self.check()
         _ledger_clear(self.ledger)
-        _check(view.obs.seq == self.seq, "stale_frame")
+        _check(view.obs.complete and view.obs.seq == self.seq, "stale_frame")
         # Revalidate before input after expensive parsing/persistence. Never redate old pixels.
         for _ in range(2):
             if time.monotonic() - view.obs.at < 3:
@@ -338,13 +371,15 @@ class _Scan:
             _check(view.page == "list", "wrong_page")
             layout = layout_of_frame(obs.frame)
             start = layout.point_to_canvas((1050, 360), "center", v_anchor="center")
-            # Two columns after a stationary confirmation, one for a rolling pair.
-            distance = 710 if paired else 310 if action == "scroll" else 680
+            # Use a short stroke for incomplete or single-column views.
+            distance = min(800, 710+extra_height(obs.frame)) if paired else 310
+            if action == "rewind":
+                distance = 680
             end = layout.point_to_canvas((1050-distance, 360), "center", v_anchor="center")
             if action == "rewind":
                 start, end = end, start
             self.check()
-            ok = self.port.swipe(*start, *end, 460 if paired else 320)
+            ok = self.port.swipe(*start, *end, 390 if paired else 320)
         else:
             point = view.point
             if view.page == "filter" and action in ("toggle", "apply"):
@@ -360,7 +395,7 @@ class _Scan:
             ok = self.port.tap(*point)
         _check(ok is True, "input_unconfirmed")
         self.epoch = getattr(self.port, "action_epoch", None)
-        self.wait(.28)
+        self.wait(.045 if action == "scroll" else .28)
 
     def enter(self):
         _, view = self.pair()
@@ -453,24 +488,23 @@ class _Scan:
             self.check()
             if terminal or self._closing():
                 break
-            # A rolling intersection loses every exact name that was clipped or
-            # misread in the previous viewport. Re-read these before scrolling.
+            # Advance two columns only after independent agreement. Use a
+            # smaller step if any readable card still lacks confirmation.
             pending = self.last_proofs[1].keys() - self.seen
-            paired = not step
-            if step and pending:
+            if pending and not pair[0].obs.complete and time.monotonic()-pair[1].obs.at < 3:
+                # A crop can miss a character at a name boundary. Give a
+                # full-frame-only ID one fresh chance before it scrolls away.
+                # Stale action frames already force a full reread in act().
                 fresh = self.capture()
                 _check(_same_view(pair[1], fresh), "page_changed")
                 pair = pair[1], fresh
                 self.collect(pair, catalog)
-                paired = bool(pending & self.seen)
                 if self._closing():
                     break
-            self.act(pair[1], "scroll", paired=paired)
-            current = self.capture()
-            if not _same_view(pair[1], current):
-                pair = self.pair("list")
-            else:
-                pair = pair[1], current
+                pending = self.last_proofs[1].keys() - self.seen
+            paired = bool(self.last_proofs[1]) and not pending
+            self.act(pair[1], "scroll", paired=(paired or not step) and not end.single_column)
+            pair = self.scroll_pair()
         else:
             raise _Stop("page_limit")
         return pair[1], origin
@@ -493,7 +527,7 @@ class _Scan:
         try:
             view, origin = self.survey(view, catalog)
         except _Stop as exc:
-            if self.changed and str(exc) in ("timeout", "page_limit"):
+            if self.changed and str(exc) in ("timeout", "page_limit", "unverified_page"):
                 self.restore()
             raise
         if self.changed:

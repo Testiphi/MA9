@@ -11,7 +11,7 @@ from .screen_evidence import Evidence, center, compact, confidence, merged, only
 PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
 BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
-    r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
+    r"RMB|购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
     rf"广告|礼包|门票|票数不足|[¥￥$€£]|{BUY_WORD.pattern}|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
     r"REFILL|WATCHAD|TICKETS?|\d(?:元|円)"
 )
@@ -25,7 +25,7 @@ SYSTEM_SHADE_PAUSE_PROMPT = "检测到系统通知栏或控制中心遮罩，为
 CHANNEL_CONSENT_PAUSE_PROMPT = "检测到渠道登录或协议确认页，请手动确认后点击继续"
 _SHADE_CONTROLS = ("WLAN", "蓝牙", "飞行模式", "自动旋转|方向锁定", "位置信息|定位服务",
                    "移动数据", "手电筒", "免打扰", "个人热点", "护眼模式")
-_CHANNEL = re.compile("渠道|第三方|SDK|灵犀互娱|九游|华为|小米|OPPO|VIVO|应用宝|微信|QQ|游戏中心|[账帐][号户]")
+_CHANNEL = re.compile("渠道|第三方|SDK|联想|LENOVO|乐商店|灵犀互娱|九游|华为|小米|OPPO|VIVO|应用宝|微信|QQ|游戏中心|[账帐][号户]")
 
 def _viewport():
     from . import viewport  # Pure-data semantic validation only needs the regexes.
