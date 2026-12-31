@@ -40,8 +40,6 @@ SERIES = {event.name.lower(): event for event in Event}
 
 
 class Journal:
-    """One line per event. Facts only, no pixels, names or account data."""
-
     def __init__(self, path: Path, log=None):
         self.path, self.log = Path(path), log
         self.trace = Trace()
@@ -57,14 +55,19 @@ class Journal:
                 stream.write(line + "\n")
         except OSError:
             pass
-        if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto", "choice",
-                                  "uncredited", "guarded", "input_suspended", "input_resumed", "input_suspend_timeout"):
+        if self.log and event in ("safety_review", "safety_stop"):
+            # Bridge mirrors consume JSON but publish human messages through log().
+            notify = getattr(getattr(self.log, "__self__", None), "log", None)
+            if callable(notify):
+                return notify(fields["message"])
+        elif event not in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto", "choice",
+                           "uncredited", "guarded", "input_suspended", "input_resumed", "input_suspend_timeout"):
+            return
+        if self.log:
             self.log(line)
 
 
 class Host:
-    """Capture, OCR and taps of one context, with one ledger per installation."""
-
     def __init__(self, context, root: Path, *, folder: Path | None = None, log=None,
                  registry: ModeRegistry = DEFAULT_REGISTRY, modes: tuple[str, ...] | None = None,
                  preview: bool = False):
@@ -593,7 +596,5 @@ def run_campaign(context, root: Path, options: Mapping[str, Any], *, log=None, f
     return campaign.run(seconds=hours * HOUR)
 
 
-__all__ = [
-    "ClassicHost", "DailyHost", "Host", "Journal", "LootHost", "RaceHost", "SERIES", "SeriesHost",
-    "_earned", "_hooked", "_unsure", "_verified_car", "build_campaign", "classify", "run_campaign",
-]
+__all__ = ["ClassicHost", "DailyHost", "Host", "Journal", "LootHost", "RaceHost", "SERIES", "SeriesHost",
+           "_earned", "_hooked", "_unsure", "_verified_car", "build_campaign", "classify", "run_campaign"]

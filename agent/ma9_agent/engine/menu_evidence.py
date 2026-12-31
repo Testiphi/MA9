@@ -457,15 +457,33 @@ def resolve_menu(seen, catalog):
     return replace(seen, page=gallery.name, spec=gallery, read=read, raw=raw, risk=raw, note="")
 
 
-def _pending_menu(obs):
+def passive_menu(seen):
+    """Only ordinary navigation surfaces may supply a read-only waiting hint."""
+    return (seen.page in {"home", "menu", "hub"} and seen.spec and not seen.spec.modal
+            and not seen.spec.hazard and seen.raw.level == seen.risk.level == Risk.CLEAR
+            and seen.facts.get("nav_node") in (None, "menu.subpage", "mp.hub")
+            and not {"price", "tickets", "playable", "fuel", "cost_unconfirmed", "balance"} & seen.facts.keys()
+            and not re.search("发车|开始比赛|购买|充值|商店|商城|支付|确认|是否|取消|门票|补油|兑换", seen.obs.text)
+            and not navigation_modal(seen))
+
+
+EVENT_BODY = re.compile("系列赛分数|我的评级分|赛季结束|段位奖励")
+
+def _pending_menu(seen, target):
     """Shared chrome, including the free-pack banner, survives a page change."""
+    obs = seen.obs
     layout = action_layout(obs.frame)
     if not layout.is_ultrawide:
         return False
-    if re.search("新年挑战赛|试驾挑战特殊多人赛|特殊多人赛|试驾挑战|大师系列赛|系列赛分数|我的评级分|"
+    if re.search("新年挑战赛|试驾挑战特殊多人赛|特殊多人赛|试驾挑战|大师系列赛|"
                  "每日车辆战利品|精选奖励|选择参与此赛事", obs.text):
         return True
     top = layout.y_to_canvas(80, "top")
+    if EVENT_BODY.search(obs.text):
+        return not (target == seen.read.controls.get("返回") and seen.complete and not obs.ocr_reused
+                    and obs.reused_from is None and seen.raw.level == seen.risk.level == Risk.CLEAR
+                    and any(w.score >= .80 and w.y >= top and EVENT_BODY.search(w.text)
+                            for w in obs.evidence.words))
     return not any(w.score >= .80 and w.y >= top and re.search(r"[一-龥A-Z]{2}", w.text.upper())
                    and w.text not in {"车辆选择", "每日赛事", "单人奖励", "俱乐部奖励", "活动规则", "免费包!"}
                    for w in obs.evidence.words)
@@ -509,7 +527,7 @@ def navigation_risk(seen, target):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
     if not close and (seen.spec.hazard or seen.spec.modal):
         return seen.risk
-    if seen.page == "menu" and label in {"返回", "主页", "<"} and _pending_menu(obs):
+    if seen.page == "menu" and label in {"返回", "主页", "<"} and _pending_menu(seen, target):
         return seen.raw if seen.raw.level >= Risk.OFFER else RiskReport(Risk.OFFER, ("unconfirmed_menu",))
     return RiskReport(Risk.CLEAR, ())
 
@@ -543,3 +561,38 @@ def hub_ticket_conflict(obs, images=None):
                     continue
             return True
     return False
+
+
+GIFT_TITLE = re.compile("希望[你您]喜欢|礼物|赠礼|好礼|节日来信|活动来信|活动说明|活动引导")
+
+def gift_letter(obs):
+    """Two independent text zones and a single safe white footer. Never explain away a price."""
+    from ..screen_risk import receipt_control_veto
+    from .overlay_pages import gift_safe
+    layout = action_layout(obs.frame)
+    if (not layout or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or not gift_safe(obs) or receipt_control_veto(obs.rows, obs.frame)):
+        return None
+    h = layout.canvas_height
+    title = any(w.score >= .82 and w.y < .26*h and GIFT_TITLE.search(w.text) for w in obs.evidence.words)
+    body = any(w.score >= .80 and .27*h < w.y < .81*h
+               and re.search("运营团队|请领取|专属好礼|节日快乐|新年快乐|活动期间|活动奖励", w.text)
+               for w in obs.evidence.words)
+    btn = obs.button("继续", (930, 600, 1264, 704), anchor="right", v_anchor="bottom", threshold=.89)
+    if (title and body and btn and _gift_footer(obs, layout, btn)
+            and not button_risk(obs, btn.point, label=btn.label, size=btn.size)):
+        return PageRead(("gift_letter",), {"kind": "gift_letter"}, {"继续": btn}, prefer_full_ocr=True)
+
+
+def _gift_footer(obs, layout, btn):
+    # Navy lettering on a white button differs from the black receipt caption.
+    top = round(layout.y_to_canvas(610, "bottom"))
+    if [w.text for w in obs.evidence.words if w.y >= top] != ["继续"]:
+        return False
+    mask = (obs.frame[top:].max(axis=2) >= 145).astype(np.uint8)
+    solid = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((11, 25), np.uint8))
+    if sum(n >= .003 * layout.canvas_height**2 for *_, n in cv2.connectedComponentsWithStats(solid)[2][1:]) != 1:
+        return False
+    x, y = btn.point
+    dx, dy = round(.11*layout.canvas_height), round(.032*layout.canvas_height)
+    return (obs.frame[y-dy:y+dy, x-dx:x+dx].min(axis=2) >= 205).mean() > .68
