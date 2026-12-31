@@ -39,7 +39,6 @@ RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
 _SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支付|消耗")
 _OFFER_FADE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|三倍奖励|3倍奖励|观看广告|减少你的评级分损失|TRIPLECOINS|3XCOINS")
 
-
 def _hud(obs: Observation) -> bool:
     if obs.frame is None:
         return False
@@ -49,7 +48,6 @@ def _hud(obs: Observation) -> bool:
             return False
     hud = is_race_hud_alive(obs.frame, bgr=True)
     return bool(getattr(hud, "entry_signal", hud.alive))
-
 
 def _result(obs: Observation) -> ResultObservation:
     result = ResultObservation.read(obs.rows, frame=obs.frame)
@@ -68,20 +66,16 @@ def _result(obs: Observation) -> ResultObservation:
         return result
     return replace(result, values=dict(result.values, base_coins=base))
 
-
 def _tabs(obs: Observation) -> int:
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
     return home_neighbor_count({w.text for w in obs.evidence.region(area, .8)})
 
-
 def _wallet(obs: Observation) -> dict:
     return parse_top_bar_currencies(obs.rows, frame=obs.frame)
-
 
 def _back(obs: Observation) -> dict[str, Control]:
     point = back_arrow_point(obs.frame) if obs.frame is not None else None
     return {"返回": _icon("返回", point, (50, 40))} if point is not None else {}
-
 
 def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
     if obs.frame is None or root is None:
@@ -89,6 +83,25 @@ def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
     hit = home_icon_point(obs.frame, navigation_template(root))
     return {"主页": _icon("主页", hit, (46, 46))} if hit is not None else {}
 
+def _empty_coupon_box(obs, label, card):
+    """Match the SDK's empty border at the label baseline. Filled or ambiguous interiors are close-only."""
+    from ..huawei_overlay import _EMPTY, _find
+    from .menu_evidence import button_risk
+    x, y, w, h = card
+    side = round(.071*w)
+    cx, cy = round(x+1.25*w), round(label.y)
+    if abs(cy-y-h) > .08*h or not -.08*w < label.x-label.width/2-cx < .12*w:
+        return None
+    point = _find(obs.frame, _EMPTY, cx, cy, round(.04*w), .68, side/len(_EMPTY))
+    if not point:
+        return None
+    u, v = point
+    r = round(.31*side)
+    if (obs.frame[v-r:v+r, u-r:u+r].max() > 55 or button_risk(obs, point, size=(side, side), label="暂不")
+            or any(t is not label and t.text != "□" and abs(t.x-u) < t.width/2+r
+                   and abs(t.y-v) < min(side, t.height/2+r) for t in obs.evidence.words)):
+        return None
+    return Control("暂不", point, (side, side))
 
 def _external_card_cross(frame, card, body):
     """Search outside the gear at the card's top edge. Never tap a predicted point alone."""
@@ -116,7 +129,6 @@ def _external_card_cross(frame, card, body):
     if title and score >= .80 and abs(point[0]-title.x-.97*width)+abs(point[1]-title.y+.11*height) < .05*width:
         return point
 
-
 def _storage(root: Path) -> StoragePaths:
     p = Path(root)
     return StoragePaths.android(p, p) if (p / "resource/image").is_dir() else StoragePaths.desktop(p)
@@ -130,7 +142,6 @@ _HOME_TAB_SPECS: tuple[tuple[str, str, set[str], tuple[int, int, int, int], tupl
     ("俱乐部", "home.club", {"俱乐部", "我的俱乐部"}, (855, 605, 1075, 720), (875, 630, 135, 55)),
     ("单人", "home.single", {"单人", "单人模式", "生涯"}, (1065, 605, 1275, 720), (1110, 630, 120, 55)),
 )
-
 
 def _active_home_tab(frame) -> str | None:
     if frame is None or not hasattr(frame, "shape"):
@@ -155,7 +166,6 @@ def _active_home_tab(frame) -> str | None:
     scores.sort(reverse=True)
     return scores[0][1] if (scores[0][0] >= 0.28 and scores[0][0] >= scores[1][0] + 0.14) else None
 
-
 def _home_tab_controls(obs: Observation, *, exclude: Iterable[str] = ()) -> dict[str, Control]:
     skip = set(exclude)
     controls: dict[str, Control] = {}
@@ -166,7 +176,6 @@ def _home_tab_controls(obs: Observation, *, exclude: Iterable[str] = ()) -> dict
         if hit is not None:
             controls[ctrl_name] = Control(hit.text, hit.point, (90, 50))
     return controls
-
 
 def _daily_explore_control(obs: Observation, root: Path | None, active: str | None) -> dict[str, Control]:
     if obs.frame is None:
@@ -190,7 +199,6 @@ def _daily_explore_control(obs: Observation, root: Path | None, active: str | No
                     if pt := match_art(obs.frame, nav_dir, name, rect, .91):
                         return {"探索赛事": _icon(label, pt, (140, 48))}
     return {}
-
 
 def home(obs: Observation, root: Path | None = None, *, read_line=None):
     if obs.once(_tabs) < 3:
@@ -259,7 +267,6 @@ def menu(obs: Observation, root: Path | None = None, *, read_line=None):
     return PageRead(("menu", sub), dict(page_wallet(obs, obs.once(_wallet), read_line),
                                         subpage=sub, nav_node=sub), controls, plain)
 
-
 def _phase(obs: Observation) -> str:
     return "unknown" if obs.frame is None else detect_mp_match_phase(obs.rows, frame=obs.frame)
 
@@ -284,14 +291,12 @@ def loading(obs: Observation):
 def race(obs: Observation):
     return PageRead() if obs.once(_hud) else None
 
-
 def _continue(obs: Observation, *labels):
     return obs.button(set(labels or ("继续",)), CONTINUE_AREA, threshold=.89, **RIGHT_BOTTOM)
 
 
 _RATING = re.compile(r"(?:你的排名)?评级分[:：]\d,?\d{3}(\D?\d{1,2})?")
 _LOSS = re.compile(r"\d?[¥￥]\d{1,2}")
-
 
 def _rating_loss(obs: Observation) -> tuple:
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
@@ -332,12 +337,10 @@ def solo_result(obs: Observation):
             values["race_time"] = timer
     return PageRead((), values, {"继续": button} if button else {})
 
-
 def _rows_of(obs: Observation, words) -> tuple:
     places = {(w.text, w.x, w.y) for w in words}
     return tuple(r for r in obs.rows if (point := center(r.get("box"), max_width=10 ** 5, max_height=10 ** 5))
                  and (compact(r.get("text")), *point) in places)
-
 
 def _milestone_token_preview(obs: Observation) -> tuple:
     is_mp = "系列赛" in obs.text and "总计" in obs.text
@@ -413,7 +416,6 @@ def offer(obs: Observation, *, read_line=None):
 
 _RECEIPT = re.compile("获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
 
-
 def _token_titles(obs: Observation) -> tuple:
     from .screen_risk import token_awards
 
@@ -465,7 +467,6 @@ def promotion(obs: Observation, root: Path | None = None):
                     {"领取": Control("领取", seen.target)},
                     tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"))
 
-
 def _selected_dynamic_strip(frame, button_point):
     import cv2
     import numpy as np
@@ -498,7 +499,6 @@ def _selected_dynamic_strip(frame, button_point):
         if 3 <= len(xs) <= 6 and (idx := only(i for i, cx in enumerate(xs) if abs(cx - sel_cx) <= 10)) is not None:
             return Strip(xs, cy, scale, width), idx
     return None
-
 
 def _resolve_dynamic_strip(frame, button_point):
     from ..mp_dynamic_reward import _selected
