@@ -72,7 +72,7 @@ def solo_fuel_report(summary, payload, limit, context, live):
         summary.status_code == "selection_failed:no_playable_car_found"
         or played > 0 and summary.status_code in ("completed", "finished"))
     if (not live or summary.report.status != "finished" or payload["race_in_flight"]
-            or summary.starts_sent > played or summary.terminal != "empty"
+            or summary.terminal != "empty" or summary.starts_sent > played
             or limit not in (None, -1) and played >= limit
             or reason not in _FUEL_REASONS and not implicit and not cups_cooling):
         return result

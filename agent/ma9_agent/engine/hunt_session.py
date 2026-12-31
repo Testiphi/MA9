@@ -67,7 +67,7 @@ class HuntSession:
         if picked.status is PickerStatus.EMPTY and picked.reason == "no_eligible_car":
             self.stop(NO_MORE)
 
-    def settled(self, port, facts, rec):
+    def settled(self, port, facts, rec, actual_ms=None):
         if self.ranked:
             self.entered = True
             self.report["ranking_recorded"] = facts.get("ranking_recorded") is True
@@ -100,9 +100,24 @@ class HuntSession:
         car = (facts.get("selection") or {}).get("vehicle_title") or ""
         dropped = facts.get("reward_drop_seen") is True
         self.plan = self.efficiency.record(self.cards, cards, car=car, complete=complete, reward_drop_seen=dropped)
-        self.cards = cards
         row = dict(reward_drop_seen=dropped, zero_reward_streak=self.efficiency.zero_reward_streak,
                    reason=self.plan.reason)
+        # Legacy callers supplied a stopwatch result, without a reward-drop observation.
+        if type(actual_ms) is int and actual_ms > 0 and complete and not self.plan.stop:
+            packs = [c for c in cards if c.repeat and not c.locked]
+            met = sum((not c.car or canonical_car_key(c.car) == canonical_car_key(car))
+                      and (actual_ms < c.target_ms if c.target_ms else c.met is True) for c in packs)
+            progress = any(b.done > a.done for a, b in zip(self.cards, cards)
+                           if not a.locked and a.reward == "blueprint" and a.done is not None and b.done is not None)
+            row.update(met=met, total=len(packs), blueprint_progress=progress, leader=self.leader)
+            if met or progress:
+                self.efficiency.zero_reward_streak = row["zero_reward_streak"] = 0
+            previous = self.report.get("hunt_rounds")
+            if met < len(packs) and not progress and self.leader and previous:
+                last = previous[-1]
+                if last.get("leader") and last["met"] < last["total"] and not last["blueprint_progress"]:
+                    self.stop("hunt_stop_loss", f"预计满足 {met}/{len(packs)} 项车包条件，请升级车辆或换车后再试。")
+        self.cards = cards
         port.host.journal("hunt_progress", **row, car=car)
         self.report.setdefault("hunt_rounds", []).append(row)
         if self.plan.stop:
@@ -186,6 +201,10 @@ def hunt_hub(run, now):
     elif facts.get("pending_count") == 0:
         return Finish("goal", dict(reason="hunt_packs_completed", car_title=car))
     if type(left) is int and (left == 0 or type(cost) is int and left < cost):
+        if state and (rounds := state.report.get("hunt_rounds")):
+            last = rounds[-1]
+            if "met" in last and last["met"] < last["total"]:
+                return state.stop("hunt_stop_loss", f"上局预计满足 {last['met']}/{last['total']} 项车包条件，已停止补票。")
         pending = facts.get("pending_count")
         eligible = (state.ranked or bool(state.plan)) if state else type(pending) is int and pending > 0
         if not eligible or not prepare_if_allowed(run, now, event, car):
