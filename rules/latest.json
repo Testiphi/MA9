@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "pack_version": "2026.12.31-v038",
-  "pack_filename": "ma9-rules-2026.12.31-v038.ma9p",
-  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.31-v038.ma9p",
-  "pack_sha256": "2243cf8b7e5a3092b3643ae570c5ce3937e028d76cb134738b80fb79e6e65eb1",
-  "pack_size": 510217,
-  "min_app_version": "0.3.8",
+  "pack_version": "2026.12.31-v039",
+  "pack_filename": "ma9-rules-2026.12.31-v039.ma9p",
+  "pack_url": "https://raw.githubusercontent.com/Testiphi/MA9/main/rules/ma9-rules-2026.12.31-v039.ma9p",
+  "pack_sha256": "a9047794e1912d20618eb816815bff70d01d29d7f4f59e5140495704433e4984",
+  "pack_size": 524464,
+  "min_app_version": "0.3.9",
   "min_engine_version": "1",
-  "created_at": "2026-12-31T00:17:56+00:00",
+  "created_at": "2026-12-31T03:04:28+00:00",
   "file_count": 22,
   "files": {
     "data/generated/all_261_strategies_v2.json": {
