@@ -12,6 +12,7 @@ from .common_pages import _hud
 from .evidence import Risk, purchase_visual
 from .gateway import Effect, Verdict
 from .ledger import StartBlocked
+from .menu_evidence import navigation_blocked
 
 _MENUS = frozenset({
     "home", "daily_gallery", "loot_hub", "loot_garage", "daily_event_garage", "daily_cups_hub",
@@ -26,7 +27,7 @@ _PLAYING = re.compile(r"正在匹配|正在搜寻对手|等待其他玩家|载�
 
 def _menu(seen):
     """An arrow alone can belong to a start animation. Generic menus need a second anchor."""
-    if (seen.page not in _MENUS or not seen.spec or seen.spec.hazard or seen.spec.modal
+    if (seen.page not in _MENUS or not seen.spec or navigation_blocked(seen)
             or seen.read.provisional or seen.facts.get("guide") or seen.raw.level >= Risk.DIALOG
             or seen.risk.level != Risk.CLEAR or seen.facts.get("price")
             or _BLOCK.search(seen.obs.text) or CRITICAL.search(seen.obs.text)):

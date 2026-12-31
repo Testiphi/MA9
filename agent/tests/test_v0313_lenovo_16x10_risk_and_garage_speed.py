@@ -103,7 +103,8 @@ def test_static_wallet(tablet, page):
 def test_checkout_always_vetoes(tablet, page):
     for text in ("¥68", "￥6.00", "6元", "RMB", "立即购买", "充值", "50蓝币", "代币100", "确认支付", "花费代币",
                  "购买50代币", "花费30蓝币", "充值6元", "消耗10点券", "购买：50", "购买蓝币",
-                 "50代币购买", "使用50蓝币", "点券兑换", "解锁30", "50 TOKENS PURCHASE", "BUY 50 TOKENS", "TOKENS BUY"):
+                 "50代币购买", "使用50蓝币", "点券兑换", "解锁30", "50 TOKENS PURCHASE", "BUY 50 TOKENS", "TOKENS BUY",
+                 "解锁礼包 RMB", "使用50", "购买50", "50购买", "兑换：50", "购买 50 个", "充值+60"):
         seen = observe(tablet, page, word(text, 675, 540, .15))
         assert menu.navigation_modal(seen), text
         assert menu.navigation_risk(seen, Control("返回", (40, 30))).level == Risk.DIALOG
@@ -112,6 +113,13 @@ def test_checkout_always_vetoes(tablet, page):
     assert menu.navigation_modal(seen)
     assert menu.navigation_modal(observe(tablet, page, word("50", 1080, 717), word("兑换", 1132, 717)))
     assert not menu.navigation_modal(observe(tablet, page, word("50", 1080, 180), word("兑换", 1132, 717)))
+
+
+def test_vehicle_numbers_and_task_counts_are_not_prices(tablet):
+    for text in ("使用Mazda RX-7 Spirit R完成比赛", "使用 Mazda RX-7 Spirit R 完成比赛", "解锁3项条件",
+                 "使用911 GT3完成比赛", "使用50次氮气", "使用RX-7", "驾驶F50完成3场比赛"):
+        assert not menu.navigation_modal(observe(tablet, "lobby", word(text, 640, 400))), text
+    assert menu.navigation_modal(observe(tablet, "lobby", word("使用RX-7", 630, 400), word("50蓝币", 680, 400)))
 
 
 def test_wallet_and_negative_rank_are_not_a_dialog(tablet):

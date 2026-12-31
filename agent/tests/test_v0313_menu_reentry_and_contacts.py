@@ -10,7 +10,7 @@ import pytest
 from ma9_agent.android_host import AndroidHostSession
 from ma9_agent.engine import ledger, menu_evidence as menu
 from ma9_agent.engine.car_picker.scroll_driver import main_card_point
-from ma9_agent.engine.evidence import Observation, Sighting
+from ma9_agent.engine.evidence import Observation, PageSpec, Risk, RiskReport, Sighting
 from ma9_agent.vehicle_screen import detect_cards
 from ma9_agent.viewport import capture_canvas
 
@@ -45,6 +45,27 @@ def test_only_tool_may_archive_on_unknown_frames(interrupted, tmp_path):
     assert not interrupted.taps
 
 
+@pytest.mark.parametrize("label", ["使用50蓝币", "购买50"])
+def test_scoped_lobby_cannot_archive_checkout(interrupted, label):
+    from ma9_agent.engine.reentry import resume_at_menu
+
+    host = interrupted.host("lobby")
+    before = interrupted.path.read_bytes()
+    frame = np.full((800, 1280, 3), 32, np.uint8)
+    row = dict(text=label, box=[550, 380, 180, 40], confidence=.99)
+    # Even an otherwise cleared navigation vote cannot overrule checkout evidence.
+    def look(*, force_ocr, force_full):
+        assert force_ocr and force_full
+        obs = Observation(look.seq, host.clock.monotonic(), frame.copy(), (row,))
+        look.seq += 1
+        return Sighting(obs, "lobby", spec=PageSpec("lobby", lambda _: None), raw=RiskReport(Risk.OFFER))
+
+    look.seq = 1
+    with patch.object(host.gateway, "look", look), pytest.raises(ledger.StartBlocked):
+        resume_at_menu(host, manual=False, verify_only=True)
+    assert interrupted.path.read_bytes() == before and not interrupted.taps
+
+
 def test_verified_menu_requires_fresh_pair_even_when_only_android_marker_remains(interrupted, tmp_path):
     session = AndroidHostSession(tmp_path, tmp_path)
     for archived in (True, False):
@@ -65,6 +86,10 @@ def test_real_garage_pixels_and_injected_contact_icons(width, height):
     captures = Path(__file__).resolve().parents[2] / "captures"
     paths = sorted(captures.glob("多人游戏_选车_*.png"))
     assert len(paths) >= 49
+    platinum = cv2.imdecode(np.fromfile(captures / "多人游戏_选车_白金起点_仅拥有开启.png", np.uint8), cv2.IMREAD_COLOR)
+    # Native 25x23 pentagon with its antialiased outline and enclosed A.
+    icon = platinum[16:43, 648:675]
+    icons = [cv2.resize(icon, (side, side)) for side in range(16, 29)]
     contacts = 0
     for path in paths:
         source = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
@@ -89,4 +114,12 @@ def test_real_garage_pixels_and_injected_contact_icons(width, height):
                     attack[cy:cy+2, cx-35:cx+35] = (220, 130, 20)
                 covered = Sighting(Observation(2, .2, attack), "garage")
                 assert menu.vehicle_card_tap_risk(covered, card, point), (path.name, point, line)
-    print(f"{width}x{height}: {len(paths)} frames, {contacts} contacts, {contacts*2} injected icons")
+            for badge in icons:
+                side = len(badge)
+                left, top = cx-side//2, cy-side//2
+                attack = frame.copy()
+                attack[top:top+side, left:left+side] = badge
+                covered = Sighting(Observation(2, .2, attack), "garage")
+                assert menu.vehicle_card_tap_risk(covered, card, point), (path.name, point, side)
+    print(f"{width}x{height}: {len(paths)} frames, {contacts} contacts, "
+          f"{contacts*2} flat badges, {contacts*len(icons)} real icons")
