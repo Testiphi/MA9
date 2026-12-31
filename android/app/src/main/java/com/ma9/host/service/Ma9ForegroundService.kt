@@ -2019,7 +2019,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         params.put("account_conflict_policy", cyclePolicy)
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
-                    val result = try {
+                    val rawResult = try {
                         policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
                     } catch (error: Exception) {
                         // A capture interrupted by the file signal may unwind without a Python receipt.
@@ -2029,9 +2029,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     } finally {
                         updateRaceInFlight(false)
                     }
-                    val report = result.optJSONObject("report")
-                    val status = result.optString("status")
-                    if (!EmergencyStopBus.isStopping() && guard.taskNotice(result)) {
+                    if (!EmergencyStopBus.isStopping() && guard.taskNotice(rawResult)) {
                         val resumed = maintenanceBoundary()
                         if (!resumed || EmergencyStopBus.isStopping()) {
                             rotationEmergency = true
@@ -2040,9 +2038,9 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             break
                         }
                         // A signal can also arrive alongside an already successful receipt.
-                        if (MaintenanceSchedulePolicy.serverMaintenance(result) || result.opt("ok") != true) {
+                        if (MaintenanceSchedulePolicy.serverMaintenance(rawResult) || rawResult.opt("ok") != true) {
                             if (!sawRace && !recovering && !defenseStep && !params.has("ticket_refill") &&
-                                MaintenanceSchedulePolicy.safeMaintenanceRetry(item.taskId, result)) {
+                                MaintenanceSchedulePolicy.safeMaintenanceRetry(item.taskId, rawResult)) {
                                 retryAfterMaintenance = true
                                 continue
                             }
@@ -2053,6 +2051,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             break
                         }
                     }
+                    val result = if (rotation == null && !EmergencyStopBus.isStopping())
+                        QueueRunPolicy.resolveTicketExhaustion(item.taskId, params, rawResult, sawRace)
+                    else rawResult
+                    val report = result.optJSONObject("report")
+                    val status = result.optString("status")
                     val receiptMatches = result.opt("task_id") == item.taskId &&
                         TicketRefillPolicy.resultMatches(item.taskId, params, report)
                     val proof = when {

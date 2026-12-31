@@ -38,6 +38,65 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             "no_eligible_car", "no_playable_car", "no_playable_car_found", "no_available_car",
         )
 
+        private const val TICKETS_EMPTY = "tickets_exhausted"
+
+        private fun reconciledTickets(report: JSONObject, count: Int): Boolean {
+            if (!report.has("ticket_reconciliations")) return count == 0
+            val rows = report.optJSONArray("ticket_reconciliations") ?: return false
+            return rows.length() == count && (0 until count).all { i ->
+                val row = rows.optJSONObject(i) ?: return false
+                QueueResultProof.noPendingSpend(row) && (!row.has("ok") || row.opt("ok") == true)
+            }
+        }
+
+        // Some engines wrap a clean empty ticket pool in a failure envelope. Normalize only
+        // this exact daily race outcome. It must still pass the ordinary receipt and session checks.
+        fun resolveTicketExhaustion(
+            task: String, params: JSONObject, result: JSONObject, sawRace: Boolean,
+        ): JSONObject {
+            if (task != "daily_events" || params.opt("mode") != "race" ||
+                OverlayConfigStore.dailyCard(params.optString("event")) == null ||
+                params.has("ticket_refill") || params.has("refill") || result.opt("status") == "stopped") return result
+            val report = result.optJSONObject("report") ?: return result
+            val facts = report.optJSONObject("facts")
+            val codes = listOf(result, report).flatMap { listOf(it.opt("status_code"), it.opt("stop_reason")) }
+            val reasons = listOf(report.opt("reason"), report.opt("skip_reason"), facts?.opt("reason"))
+            if (TICKETS_EMPTY !in codes && TICKETS_EMPTY !in reasons) return result
+
+            val count = QueueResultProof.settled(report)
+            val status = if (count == 0) "skipped" else "completed"
+            val envelope = result.opt("status")
+            val normal = result.opt("ok") == true && envelope == status
+            val legacy = result.opt("ok") == false && envelope in failureEnvelopes && TICKETS_EMPTY in codes
+            // The generic empty-pool bridge can emit the same code as an empty vehicle pool.
+            val allowed = setOf("", TICKETS_EMPTY, status, "selection_failed:no_playable_car_found")
+            val terminals = setOf("empty", TICKETS_EMPTY, "round_limit", "finished", "halted", status)
+            val clean = (normal || legacy) && result.opt("task_id") == task &&
+                (report.isNull("terminal") || report.opt("terminal") in terminals) &&
+                (codes + reasons).all { it == null || it === JSONObject.NULL || it in allowed } &&
+                listOfNotNull(result, report, facts).all { node ->
+                    QueueResultProof.noPendingSpend(node) &&
+                        (!node.has("conflict_detections") || node.opt("conflict_detections") == 0) &&
+                        listOf("cause", "fault").all { node.isNull(it) || node.opt(it) in setOf("", TICKETS_EMPTY) }
+                } &&
+                count != null && count >= 0 && report.opt("starts_sent") == count &&
+                (count != 0 || !sawRace && listOf("start_sent", "start_attempted").none {
+                    report.has(it) && report.opt(it) != false
+                }) &&
+                (count != 0 || !report.has("tickets_used") || report.opt("tickets_used") == 0) &&
+                reconciledTickets(report, count)
+            // Preserve numeric types (including invalid fractional prices) and the original evidence.
+            fun copy(source: JSONObject) = JSONObject(source, source.keys().asSequence().toList().toTypedArray())
+            val resolved = copy(result)
+            if (!clean || !QueueResultProof.matches(task, params, report, status)) {
+                return resolved.put("ok", false).put("stop_reason", "ticket_receipt_conflict")
+            }
+            // Keep any booked rows for statistics, but never send another split batch or fuel retry.
+            val receipt = copy(report).put("terminal", TICKETS_EMPTY).put("fuel_exhausted", false)
+            return resolved.put("report", receipt).put("ok", true).put("status", status).put("stop_reason", TICKETS_EMPTY)
+                .put("summary", if (count == 0) "活动票已用尽，跳过本项" else "已结算 $count 局，活动票已用尽")
+        }
+
         fun canIsolateTaskFailure(
             result: AndroidTaskResult, report: JSONObject?, remainingTasks: Int,
             isRotation: Boolean, isDefense: Boolean, isRecovering: Boolean,

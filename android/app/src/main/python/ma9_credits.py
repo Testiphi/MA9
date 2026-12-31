@@ -17,6 +17,38 @@ from ma9_agent.ocr_pipeline import BridgeOcr
 from ma9_agent.viewport import ViewportLayout, bind_capture, capture_overlay
 
 
+def _ticket_row(race, receipt):
+    cost = receipt.get("tickets_used")
+    if type(cost) is not int or cost not in (0, 1):
+        raise RuntimeError("金币赛票价未确认")
+    row = dict(ticket_cost=cost, coins=receipt["coins"], solo_finish=True)
+    if cost == 1:
+        return row
+
+    # A zero net debit can also be a one-ticket race with a regenerated ticket.
+    # Only the booked start carries the independent pre-tap proof.
+    from ma9_agent.engine.ledger import BOOKED
+    entry = race.start_entry
+    if (not entry or entry.job != "daily.credits" or entry.phase != BOOKED or race.ledger.in_flight
+            or race.ledger.last(entry.job) is not entry):
+        raise RuntimeError("金币赛零票发车账本未结清")
+    facts = entry.facts
+    rec, = receipt["ticket_reconciliations"]
+    if (not race.session or facts.get("session") != race.session or facts.get("day") != race.day
+            or facts.get("delivered") is not True or facts.get("zero_ticket_verified") is not True
+            or type(facts.get("price")) is not int or facts["price"] != 0
+            or type(rec.get("ticket_cost")) is not int or rec["ticket_cost"] != 0
+            or rec.get("ok") is not True or rec.get("solo_finish") is not True
+            or facts.get("cost_unconfirmed") or rec.get("cost_unconfirmed")
+            or rec.get("coins") != row["coins"] or facts.get("coins") != row["coins"]
+            or type(rec.get("blue_delta")) is not int or rec["blue_delta"] != 0
+            or type(rec.get("tickets_spent_net")) is not int or rec["tickets_spent_net"] not in (-1, 0)):
+        raise RuntimeError("金币赛零票证明与结算记录不一致")
+    return dict(row, zero_ticket_verified=True, ledger_phase=entry.phase,
+                tickets_before=rec["tickets_before"], tickets_after=rec["tickets_after"],
+                tickets_spent_net=rec["tickets_spent_net"], blue_delta=rec["blue_delta"])
+
+
 class CreditsSession(AndroidHostSession):
     # Keep run_task's conflict handling, stop checks and durable report. Only the
     # event dispatcher differs because the generic ticket bridge lacks credits.
@@ -66,8 +98,9 @@ class CreditsSession(AndroidHostSession):
         attempted = self.context.event_start_attempted
         if race.result_verified != attempted or len(race.receipts) != int(attempted):
             raise RuntimeError("金币赛发车与结算记录不一致")
-        rows = [dict(ticket_cost=row["tickets_used"], coins=row["coins"], solo_finish=True)
-                for row in race.receipts]
+        if pending_event_refill(root) or (race.ledger and race.ledger.in_flight):
+            raise RuntimeError("金币赛仍有待核对的发车或补票记录")
+        rows = [_ticket_row(race, receipt) for receipt in race.receipts]
         report = dict(session=session, mode="race", event="credits", starts_sent=int(attempted),
                       rounds_settled=len(rows), race_in_flight=False, ticket_reconciliations=rows)
         # Only accept metadata from this session. Never overwrite verified starts or receipts.
@@ -84,6 +117,8 @@ class CreditsSession(AndroidHostSession):
             value = meta.get(key, getattr(race, key, None))
             if value is not None:
                 report[key] = value
+        if not rows and report.get("skip_reason") == "tickets_exhausted":
+            report["status_code"] = "tickets_exhausted"
         report.setdefault("fuel_exhausted", False)
         report.setdefault("completed_runs", len(rows))
         if not report.get("skip_reason") and meta.get("reason"):

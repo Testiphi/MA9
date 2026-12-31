@@ -38,8 +38,13 @@ internal object QueueResultProof {
             val rows = objectRows(report, "ticket_reconciliations") ?: return false
             if (status == "skipped") return starts == 0 && settled == 0 && rows.isEmpty()
             val row = rows.singleOrNull() ?: return false
-            return starts == 1 && settled == 1 && row.opt("ticket_cost") == 1 &&
-                row.opt("solo_finish") == true &&
+            val cost = row.opt("ticket_cost") as? Int ?: return false
+            val verified = when (cost) {
+                1 -> row.opt("zero_ticket_verified") != true && report.opt("zero_ticket_verified") != true
+                0 -> verifiedFreeCredits(report, row)
+                else -> false
+            }
+            return starts == 1 && settled == 1 && verified && row.opt("solo_finish") == true &&
                 (row.opt("coins_known") == false || (row.opt("coins") as? Int ?: 0) > 0)
         }
         if (mode == "preview") return starts == 0 && settled == 0
@@ -63,6 +68,39 @@ internal object QueueResultProof {
             "daily_events" -> daily(params, report)
             "season_events" -> season(report)
             else -> false
+        }
+    }
+
+    internal fun noPendingSpend(data: JSONObject): Boolean =
+        !data.has("ticket_refill") && !data.has("refill") &&
+            (data.isNull("blue_delta") || (data.opt("blue_delta") as? Int ?: -1) >= 0) &&
+            listOf("pending", "pending_debit", "pending_charge", "refill_pending", "spending_conflict", "suspected_start",
+                "race_in_flight").none { data.has(it) && data.opt(it) != false } &&
+            listOf("paid_used", "blue_spent", "blue_tokens_spent").none { data.has(it) && data.opt(it) != 0 }
+
+    private fun consistentFreeMeter(data: JSONObject): Boolean {
+        if (data.has("tickets_spent_net") && data.opt("tickets_spent_net") !in setOf(-1, 0)) return false
+        if (data.isNull("tickets_before") && data.isNull("tickets_after")) return true
+        val before = data.opt("tickets_before") as? Int ?: return false
+        val after = data.opt("tickets_after") as? Int ?: return false
+        return before in 0..10 && after in before..minOf(10, before + 1) &&
+            (!data.has("tickets_spent_net") || data.opt("tickets_spent_net") == before - after)
+    }
+
+    private fun verifiedFreeCredits(report: JSONObject, row: JSONObject): Boolean {
+        // The meter alone cannot distinguish a free start from a ticket regenerated during the race.
+        val proof = "zero_ticket_verified"
+        if (row.opt(proof) != true && report.opt(proof) != true) return false
+        val phases = listOf("booked", "settled", "SETTLED")
+        if (report.opt("rounds_settled") != 1 && row.opt("ledger_phase") !in phases &&
+            report.opt("ledger_phase") !in phases) return false
+        return listOf(report, row).all { data ->
+            noPendingSpend(data) && (!data.has(proof) || data.opt(proof) == true) &&
+                (!data.has("ledger_phase") || data.opt("ledger_phase") in phases) &&
+                (!data.has("ok") || data.opt("ok") == true) &&
+                listOf("ticket_cost", "tickets_used", "blue_delta").none { data.has(it) && data.opt(it) != 0 } &&
+                (!data.has("cost_unconfirmed") || data.opt("cost_unconfirmed") == false) &&
+                consistentFreeMeter(data)
         }
     }
 
