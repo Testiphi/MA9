@@ -196,7 +196,7 @@ class CarPicker:
                     parked.clear()
                 continue
             parked.clear()
-            if mp_fastnav.detail_conflict(candidate, seen):
+            if not isinstance(self.policy, LootCarPolicy) and mp_fastnav.detail_conflict(candidate, seen):
                 return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate, summary=summary)
             if "blue_tokens" in seen.facts or "coins" in seen.facts:
                 self.gateway.purse.read(seen.facts)

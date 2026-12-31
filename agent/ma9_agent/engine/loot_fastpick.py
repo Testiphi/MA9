@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
 from ..screen_probe import detail_vehicle
+from ..viewport import layout_of_frame
 from .car_picker.slot_ranges import decide_by_slot_order
 from .solo_memo_and_priority import SoloCards
 from .car_picker import (CarPicker, LootCarPolicy, PickerResult, PickerStatus, PolicyAction,
@@ -129,14 +130,26 @@ def choose_loot(run: Run) -> Any:
 
 
 def _wrong_model(seen, candidate, catalog):
-    if not candidate or not isinstance(catalog, Mapping) or not catalog:
+    if not candidate:
+        return False
+    expected = candidate_keys(candidate)
+    actual_id = seen.facts.get("vehicle_id")
+    if str(actual_id).startswith("car_") and str(candidate.vehicle_id).startswith("car_"):
+        return canonical_car_key(actual_id) not in expected
+    if not isinstance(catalog, Mapping) or not catalog:
         return False
     if not candidate.title and candidate.vehicle_id not in catalog:
         return False
     # The detail ROI already contains the two name strips. Only a unique,
     # high-confidence catalogue match can contradict the selected vehicle.
-    actual = detail_vehicle(seen.obs, catalog)
-    return bool(actual and not (candidate_keys(candidate) & {
+    actual = catalog.get(actual_id)
+    if not actual and (title := seen.facts.get("vehicle_title")):
+        matches = [v for v in catalog.values() if v["title"].casefold() == title.casefold()]
+        if len(matches) == 1:
+            actual = matches[0]
+    if not actual:
+        actual = detail_vehicle(seen.obs, catalog)
+    return bool(actual and not (expected & {
         canonical_car_key(actual.get("id")), canonical_car_key(actual["title"])}))
 
 
@@ -165,7 +178,7 @@ def at_loot_detail(run: Run, now) -> Any:
     if facts.get("playable") is not True:
         return Wait("start_not_lit")
     reader = getattr(memo.port, "_card_reader", None)
-    if _wrong_model(now, getattr(picked, "candidate", None), getattr(reader, "catalog", None)):
+    if picked.facts.get("loot_target") and _wrong_model(now, picked.candidate, getattr(reader, "catalog", None)):
         return Fail(Fault.HOST, "loot_detail_unconfirmed")
     score = car.score or chosen.score or picked.facts.get("score")
     memo.detail = dict(facts)
@@ -223,6 +236,13 @@ class _LootPolicy(LootCarPolicy):
     @property
     def swipe_budget(self):
         return 24 if self.slot_order or self.explicit_priority or getattr(self, "solo", None) else 2
+
+    def targets(self, candidate):
+        if self.slot_order:
+            return False
+        if priority := getattr(self, "solo", None):
+            return priority.rank(candidate) is not None
+        return self.explicit_priority and bool(candidate_keys(candidate).intersection(self.priority_ids))
 
     def is_eligible(self, candidate):
         if not super().is_eligible(candidate):
@@ -293,21 +313,63 @@ class LootPicker(CarPicker):
             return seen
         origin = self.scroller.at_origin(seen)
         if self.policy.slot_order and not origin:
-            return PickerResult(PickerStatus.UNSURE, "scan_not_at_end")
+            # A stationary prev drag proves the physical edge even if the cutout
+            # has shifted the dark-margin probe into the first card.
+            rewind = self.scroller.ensure_origin(max_rewinds=2, arrival=seen)
+            if isinstance(rewind, SwipeOpenedDetail):
+                return rewind
+            seen, origin = rewind
         # A dry detail may bring us back here within the same pick.
         moves = getattr(self.scroller, "moves", {})
         used = moves.get("next", 0) if isinstance(moves, dict) else 0
         self.max_swipes = max(0, min(self.max_swipes, self.policy.swipe_budget - used))
         return self._survey(run, seen, origin, discovery=True)
 
+    def _survey(self, run, seen, saw_left, *, initial=None, direct=False, recovered=False, discovery=False):
+        cards = self._visible(seen) if initial is None else initial
+        retried = not cards
+        if retried:
+            seen = self.scroller.wait_settled_garage()
+            if isinstance(seen, SwipeOpenedDetail):
+                return seen
+            cards = self._read_all(seen)
+            if (not cards and not recovered and self.max_swipes > 0 and self._clean(seen)
+                    and seen.page in self.scroller.garage_pages and not seen.facts.get("price")):
+                step = self.scroller.step("next", before=seen)
+                if isinstance(step, SwipeOpenedDetail):
+                    return step
+                self.max_swipes -= 1
+                seen = self.scroller.last_settled or self.scroller.wait_settled_garage()
+                moved, at_left, _ = step
+                saw_left = at_left or (saw_left and not moved)
+                cards = self._read_all(seen)
+        policy = self.policy
+        unanchored = bool(policy.slot_order and not saw_left)
+        if (retried or policy.slot_order) and (log := run.log if run is not None else self.journal):
+            log("loot_origin", slots=bool(policy.slot_order), origin=saw_left, cards=len(cards),
+                recaptured=retried, safe_left=layout_of_frame(seen.obs.frame).safe_inset_left,
+                fallback=unanchored and policy.allow_any_fallback)
+        # Two moving swipes do not prove that the next local card is global slot 1.
+        if unanchored:
+            if not policy.allow_any_fallback:
+                return PickerResult(PickerStatus.UNSURE, "loot_origin_unconfirmed")
+            self.policy = replace(policy, slot_order=())
+        try:
+            return super()._survey(run, seen, saw_left, initial=cards, direct=direct, recovered=recovered,
+                                   discovery=discovery or retried)
+        finally:
+            self.policy = policy
+
     def _visible(self, seen):
         if self.policy.slot_order or getattr(self.policy, "solo", None):
-            return self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
-                                            read_line=self.read_line)
+            return self._read_all(seen)
         cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, priority_only=True,
                                          read_line=self.read_line)
         if not any(c.uncertain for c in cards) or any(self.policy.is_eligible(c) for c in self._exclude(cards)):
             return cards
+        return self._read_all(seen)
+
+    def _read_all(self, seen):
         return self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
                                         read_line=self.read_line)
 
@@ -320,12 +382,12 @@ class LootPicker(CarPicker):
 
     def _confirm_detail_landing(self, candidate, summary):
         result = super()._confirm_detail_landing(candidate, summary)
-        if result.status is not PickerStatus.READY:
+        if result.status is not PickerStatus.READY or not self.policy.targets(candidate):
             return result
         seen = result.detail_sighting or getattr(self.gateway.tracker, "last", None)
         if seen and _wrong_model(seen, candidate, getattr(self.reader, "catalog", None)):
             return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate, summary=summary)
-        return result
+        return replace(result, facts=dict(result.facts, loot_target=True))
 
     def _reconfirm_and_tap_card(self, before, candidate, **kwargs):
         return super()._reconfirm_and_tap_card(before, candidate, discovery=True, same_column=True)

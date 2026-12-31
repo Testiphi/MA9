@@ -14,8 +14,10 @@ from ma9_agent.engine import bridge, condition_rotation, custom_tape_runner, dai
 from ma9_agent.engine import solo_memo_and_priority as solo
 from ma9_agent.engine.account_memo import get_account_memo_store
 from ma9_agent.engine.bridge_priority_options import parse_car_priority_overrides
-from ma9_agent.engine.car_picker import (CarPicker, PickerResult, PickerStatus,
+from ma9_agent.engine.car_picker import (CarPicker, GarageScrollDriver, PickerResult, PickerStatus,
                                          PolicyAction, ScanSummary)
+from ma9_agent.engine.car_picker.types import SwipeOpenedDetail
+from ma9_agent.viewport import capture_canvas, layout_of_frame
 from ma9_agent.engine.chart import Fail, Press, Wait
 from ma9_agent.engine.daily_event_host import DailyEventHost
 from ma9_agent.engine.evidence import Car, Observation, PageRead, PageSpec, Risk, Sighting
@@ -159,21 +161,109 @@ def test_explicit_loot_can_reach_fourth_page(slots):
     assert scroll.steps == ["next"] * 3
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_suda_slot_one_cutout_rewinds_then_reads(monkeypatch, moved):
+    raw = np.full((1080, 2400, 3), 48, np.uint8)
+    raw[300:633, 176:872] = raw[660:993, 176:872] = 180
+    frame, _ = capture_canvas(raw, safe_inset_left=63)
+    assert frame.shape[:2] == (720, 1600) and layout_of_frame(frame).safe_inset_left == 63
+    car = replace(_cand(VID, VIPER, 350, fuel=11), capacity=11, box=(117, 200, 464, 222))
+    lower = replace(_cand("other", "Other", 350, 540, fuel=11), capacity=11, box=(117, 440, 464, 222))
+    pages = _FakeScroller([(frame, [car, lower])])
+    gate = _FakeGateway(pages)
+    def garage():
+        return replace(pages._sight(), page="loot_garage")
+
+    original = gate.look
+    gate.look = lambda **kw: original(**kw) if gate.in_detail else garage()
+    scroll = GarageScrollDriver(gate, Mock(), Mock(), garage_pages={"loot_garage"})
+    seen = garage()
+    assert not scroll.at_origin(seen)
+    scroll.wait_settled_garage = garage
+    scroll.step = Mock(return_value=(moved, False, False))
+    scroll.ensure_origin = Mock(wraps=scroll.ensure_origin)
+    reader = _FakeReader(pages)
+    reader.read_visible = Mock(wraps=reader.read_visible)
+    policy = _LootPolicy(slot_order=(1,))
+    taps = []
+
+    def tap(*point):
+        taps.append(point)
+        gate.in_detail = True
+        return True
+
+    monkeypatch.setattr("ma9_agent.mp_car_selection.queue_car_thumb", lambda *args: None)
+    picker = LootPicker(gate, Mock(), reader, scroll, policy, tap_fn=tap)
+    result = picker.pick(arrival=seen)
+    scroll.ensure_origin.assert_called_once_with(max_rewinds=2, arrival=seen)
+    assert [call.args[0] for call in scroll.step.call_args_list] == ["prev"] * (2 if moved else 1)
+    assert result.status is PickerStatus.READY and result.candidate.fuel == 11
+    assert result.candidate.slot == (None if moved else 1)
+    assert reader.read_visible.call_count >= 2 and len(taps) == 1 and picker.policy is policy
+
+
+@pytest.mark.parametrize("empty_reads", [1, 2, 3])
+def test_empty_garage_rechecks_and_probes_once(empty_reads):
+    frame = np.full((720, 1280, 3), 40, np.uint8)
+    car = _cand(VID, VIPER, 400)
+    scroll = _FakeScroller([(frame, [car]), (frame.copy(), [car])])
+    gateway = _FakeGateway(scroll)
+    reader = _FakeReader(scroll)
+    reader.read_visible = Mock(side_effect=[[]] * empty_reads + [[car], [car]])
+
+    def tap(*args):
+        gateway.in_detail = True
+        return True
+
+    picker = LootPicker(gateway, Mock(), reader, scroll, _LootPolicy(), tap_fn=tap)
+    result = picker.pick(arrival=scroll._sight())
+    assert scroll.steps == ([] if empty_reads == 1 else ["next"])
+    assert scroll.origin_calls == 0
+    assert result.status is (PickerStatus.READY if empty_reads < 3 else PickerStatus.UNSURE)
+    if empty_reads == 3:
+        assert result.reason == "garage_cards_unreadable" and not gateway.in_detail
+
+
+def test_loot_rewind_passes_accidental_detail_to_shared_recovery():
+    scroll = _FakeScroller([(np.zeros((720, 1280, 3), np.uint8), [])])
+    scroll.at_origin = lambda _: False
+    detail = SwipeOpenedDetail(sighting(2), "prev")
+    scroll.ensure_origin = Mock(return_value=detail)
+    picker = LootPicker(_FakeGateway(scroll), Mock(), Mock(), scroll, _LootPolicy(slot_order=(1,)), tap_fn=Mock())
+    assert picker._begin(None, scroll._sight()) is detail
+    picker.tap_fn.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["auto", "slot", "explicit", "ordered", "fallback"])
 @pytest.mark.parametrize("wrong", [True, False])
-def test_loot_rejects_conflicting_detail_title(monkeypatch, wrong):
+def test_loot_rejects_conflicting_detail_title(monkeypatch, wrong, mode):
     rows = tuple(dict(text=text, confidence=.99, box=[180, y, 80, 18])
                  for text, y in (("Dodge", 110), ("Viper ACR", 138)))
     seen = sighting(3, rows=rows, zero_ticket_verified=True, fuel=4, touchdrive=True, playable=True)
     reader = NS(catalog={VID: {"title": VIPER, "id": VID}})
     candidate = _cand("other", "Other", 400) if wrong else _cand(VID, VIPER, 400)
-    picker = LootPicker(Mock(), Mock(), reader, Mock(), _LootPolicy(slot_order=(1,)), tap_fn=Mock())
+    policy = _LootPolicy(slot_order=(1,) if mode == "slot" else (), explicit_priority=mode == "explicit",
+                         priority_ids=(candidate.vehicle_id,))
+    if mode in ("ordered", "fallback"):
+        titles = [candidate.title] if mode == "ordered" else ["unavailable"]
+        port = NS(host=NS(root=ROOT), options={"car_priority_overrides": {"loot": {"ordered_titles": titles}}})
+        policy = solo.ordered_policy(policy, "loot", port)
+    picker = LootPicker(Mock(), Mock(), reader, Mock(), policy, tap_fn=Mock())
     ready = PickerResult(PickerStatus.READY, candidate=candidate, detail_sighting=seen, car=Car.of(seen.facts))
     monkeypatch.setattr(CarPicker, "_confirm_detail_landing", lambda *args: ready)
     result = picker._confirm_detail_landing(candidate, None)
-    assert result.status == (PickerStatus.UNSURE if wrong else PickerStatus.READY)
-    memo = LootRound(NS(_card_reader=reader), selection=ready)
+    blocked = wrong and mode in ("explicit", "ordered")
+    assert result.status == (PickerStatus.UNSURE if blocked else PickerStatus.READY)
+    unnamed = sighting(4, zero_ticket_verified=True, fuel=4, touchdrive=True, playable=True)
+    monkeypatch.setattr(CarPicker, "_confirm_detail_landing", lambda *args: replace(ready, detail_sighting=unnamed))
+    selected = picker._confirm_detail_landing(candidate, None)
+    assert selected.status is PickerStatus.READY
+    memo = LootRound(NS(_card_reader=reader), selection=selected)
+    assert isinstance(at_loot_detail(NS(memo=memo, purse=Mock()), unnamed), Press)
     launch = at_loot_detail(NS(memo=memo, purse=Mock()), seen)
-    assert isinstance(launch, Fail if wrong else Press)
+    assert isinstance(launch, Fail if blocked else Press)
+    named = sighting(5, vehicle_title=VIPER, zero_ticket_verified=True, fuel=4, touchdrive=True, playable=True)
+    assert isinstance(at_loot_detail(NS(memo=memo, purse=Mock()), named), Fail if blocked else Press)
 
 
 def test_zero_fuel_recovers_without_blacklisting():
