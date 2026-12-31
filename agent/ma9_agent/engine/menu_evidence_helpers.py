@@ -159,6 +159,7 @@ def _award_titles(obs):
 
 def _poster_copy(obs, layout, rows):
     """A measured carousel scopes static rule text, never a checkout or a button face."""
+    from .gallery_semantics import loot_heading
     from .menu_evidence import _button_face, _gallery_poster, _two_buttons
 
     if not obs.once(_gallery_poster) or _two_buttons(obs.frame, layout) or modal_close_evidence(obs.frame).candidate:
@@ -166,17 +167,20 @@ def _poster_copy(obs, layout, rows):
     end = layout.y_to_canvas(455, "bottom")
     copy = []
     lines = spend_text(rows, frame=obs.frame).split("|")
-    headings = [r for r in rows if compact(r.get("text")) == "奖励:" and confidence(r) >= .90]
+    headings = [w for w in obs.evidence.words if w.text == "奖励:" and w.score >= .90]
     for row in rows:
         p = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if not p or not 140 <= p[1] < end:
             continue
-        text = compact(row.get("text"))
+        text = compact(row.get("text")).upper()
         # Require the reward heading on this very line (OCR can split at the colon).
         caption = text.startswith("奖励:") or any(
-            spend_text((head, row), frame=obs.frame) == "奖励:" + text for head in headings)
-        price = text in lines and re.fullmatch(r"(?:售价)?(?:[¥￥$€]\d+(?:\.\d+)?|\d+[元円])|蓝币|充值", text)
-        reward = caption and "蓝币" in text and not re.search(r"[¥￥$€£元円]|RMB|立即购买", text)
+            0 <= row["box"][0] - head.x - head.width/2 <= 48
+            and abs(p[1]-head.y) <= .4*min(head.height, row["box"][3]) for head in headings)
+        price = text in lines and re.fullmatch(r"售价[¥￥$€]\d+(?:\.\d+)?", text) and obs.once(loot_heading)
+        reward = (caption and (text in lines or "奖励:" + text in lines)
+                  and "蓝币" in text and not re.search(r"[¥￥$€£元円]|RMB", text)
+                  and not _ACTION.search(text) and not _DEBIT.search(text) and not _SHORT_CTA.fullmatch(text))
         if (price or reward) and not _CONFIRM.search(text) and not _button_face(obs.frame, *map(round, p)):
             copy.append(row)
     return tuple(copy)

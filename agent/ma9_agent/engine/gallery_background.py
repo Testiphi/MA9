@@ -1,9 +1,10 @@
 """Narrow OCR explanations for passive carousel timers and event hub status."""
 import re
+from dataclasses import replace
 
 import cv2
 
-from ..screen_evidence import compact, only
+from ..screen_evidence import compact, confidence, only
 from ..viewport import action_layout
 
 
@@ -43,9 +44,49 @@ def hub_status(obs):
                  if 0 < y < 20 and 200 <= x <= 310 and 0 < w <= 60 and 0 < h <= 16)
 
 
+def loot_art_view(obs, tile, *, display_only=False):
+    """Separate the upper poster from a template-matched loot tile, never a timer-only preview."""
+    from ..popup_vision import modal_close_evidence
+    from .gallery_semantics import carousel_slots, loot_clock, loot_heading
+    from .menu_evidence import _button_face, _two_buttons
+    from .menu_evidence_helpers import tablet_layout
+
+    layout = action_layout(obs.frame)
+    if (not tile or not tablet_layout(layout) or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+            or "精选奖励" not in obs.text or obs.once(loot_heading) or not loot_clock(obs, tile[0])
+            or len(obs.once(carousel_slots)) < 2 or len(obs.evidence.words) != len(obs.rows)
+            or _two_buttons(obs.frame, layout) or modal_close_evidence(obs.frame).candidate):
+        return obs
+    end = layout.y_to_canvas(455, "bottom")
+    rule = only(w for w in obs.evidence.words if w.text.startswith("规则:") and w.score >= .90)
+    reward = only(w for w in obs.evidence.words if w.text.startswith("奖励:") and w.score >= .90)
+    paragraph = (rule and reward and rule.width > layout.active_width/3
+                 and abs(rule.x-rule.width/2-reward.x+reward.width/2) <= reward.height
+                 and 0 < reward.y-rule.y < 4*reward.height)
+    kept = []
+    for row in obs.rows:
+        x, y, w, h = row["box"]
+        text = compact(row.get("text"))
+        header = 140 <= y and y+h <= end and re.fullmatch(r"售价[¥￥]\d+(?:\.\d+)?", text)
+        # The long left-hand rules panel ends before the tile. Never join a separate amount to it.
+        left = (paragraph and abs(y+h/2-reward.y) < h/2 and x+w < tile[0]-55 and y+h <= end
+                and w >= layout.active_width/4 and reward.x-reward.width/2 <= x < reward.x+reward.width/2
+                and re.fullmatch(r"(?:(?:奖励:)?[\u4e00-\u9fff]+|奖励:请[\u4e00-\u9fff]+\d+)蓝币", text))
+        # A weak line below the paragraph can leave the card visible, but never licenses a tap.
+        weak = (display_only and paragraph and confidence(row) < .5 and reward.y < y < end
+                and re.fullmatch(r"[¥￥]\d+|\d+元|充值", text))
+        if not (weak or confidence(row) >= .90 and (header or left)) or _button_face(obs.frame, round(x+w/2), round(y+h/2)):
+            kept.append(row)
+    return replace(obs, rows=tuple(kept)) if len(kept) < len(obs.rows) else obs
+
+
 def poster_foreground(obs, root):
-    """Keep any unverified price. Only template-proven earned cards belong to the hub."""
-    from dataclasses import replace
+    """Resolve page ownership without granting the page any controls."""
+    from .menu_evidence import _foreground
+
+    if root and "精选奖励" in obs.text and obs.once(_foreground):
+        from .loot_pages import _art_preview, _loot_images
+        return loot_art_view(obs, _art_preview(obs, _loot_images(root)), display_only=True)
 
     if root and obs.has("单人奖励", "蓝币") and obs.complete and not obs.ocr_reused and obs.reused_from is None:
         from .daily_event_pages import _cup_reward_explained, _event_images

@@ -335,7 +335,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         caption = gallery_reward_caption(obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi))
     if caption is not None:
         explained.append(caption)
-    from .gallery_background import clipped_timer, hub_status
+    from .gallery_background import clipped_timer, hub_status, loot_art_view
     explained.extend((*poster_rows(obs, slots), *obs.once(clipped_timer), *hub_status(obs)))
     selected, cup_xs = title and not expired, []
     tile_pt = _art_preview(obs, images) if images and not selected else None
@@ -343,7 +343,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         explained.append(pictogram)
     if entry:
         controls["战利品入口"] = entry
-    elif not selected and images is not None and not obs.once(navigation_modal):
+    elif not selected and images is not None and (not obs.once(navigation_modal) or
+            tile_pt and not navigation_modal(loot_art_view(obs, tile_pt, display_only=True))):
         if tile_pt is not None and not button_risk(obs, tile_pt, size=(110, 90), label="战利品卡片", artwork=True):
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
         elif semantic and tile_pt is None and not _gallery_prompt(obs):

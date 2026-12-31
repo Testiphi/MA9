@@ -9,12 +9,12 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact, confidence
-from ..screen_risk import CONFIRM_WORD, CRITICAL, SPEND, spend_text, store_grid
+from ..screen_risk import CONFIRM_WORD, CRITICAL, SPEND, TRADE_CAPTION, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_canvas, capture_overlay
 from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purchase_visual
 from .page_rois import MODAL_GUARD_ROIS
 from .menu_evidence_helpers import (GARAGE_PAGES, complete_hub_crops, extract_garage_total_cars_from_texts,
-                                    home_garage_total, tablet_background, tablet_checkout, token_icon)
+                                    home_garage_total, tablet_background, tablet_checkout, tablet_layout, token_icon)
 
 
 def menu_pixels(frame):
@@ -282,6 +282,14 @@ def button_risk(obs, point, *, size=None, label="", compact_icon=False, artwork=
     if not layout or not layout.active_left <= x < layout.active_right or not 0 <= y < layout.canvas_height:
         return True
     icon = compact_icon or label in _ICON_TARGETS
+    if tablet_layout(layout) and label in _ART_TARGETS | {"进入"}:
+        from .gallery_semantics import loot_heading
+        # Unselected loot artwork occupies only the strip below a separate hero poster.
+        strip = label in {"每日车辆战利品", "战利品卡片"} and not obs.once(loot_heading)
+        top = layout.y_to_canvas(455, "bottom") if strip else 0
+        if any(word.y >= top and abs(word.x-x) <= 80+word.width/2 and not TRADE_CAPTION.fullmatch(word.text)
+               and re.search(r"售价|价格|[¥￥$€£]|\d+[元円]|RMB", word.text.upper()) for word in obs.evidence.words):
+            return True
     w, h = size or (132, 48)
     w, h = min(w, 64 if icon else 160), min(h, 52 if icon else 90)
     if button_rect is None and not (icon or artwork):
@@ -479,7 +487,12 @@ def navigation_risk(seen, target):
     close = label in _CLOSE_TARGETS
     shop = seen.page == "shop.pack_detail" or seen.facts.get("nav_node") == "shop.pack_detail"
     guide = seen.page == "daily_gallery" and seen.facts.get("guide") and target == seen.read.controls.get("关闭引导")
-    if (not close or guide) and (shop or navigation_modal(seen)):
+    scope = seen
+    if (seen.page == "daily_gallery" and target == seen.read.controls.get("战利品卡片")
+            and seen.read.identity == ("tile", target.point) and navigation_modal(seen)):
+        from .gallery_background import loot_art_view
+        scope = loot_art_view(obs, target.point)
+    if (not close or guide) and (shop or navigation_modal(scope)):
         return RiskReport(Risk.DIALOG, ("purchase_panel",))
     tile = seen.page in {"home", "hub"} and target.point[1] >= layout.y_to_canvas(600, "bottom")
     artwork = guide or label in _ART_TARGETS or tile or seen.page == "hub"
