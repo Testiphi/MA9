@@ -13,7 +13,8 @@ from .gateway import Effect, Gateway, Stopped
 from .menu_evidence import navigation_risk
 from .mp_flow_helpers import Choice, Drive, Goal, MultiplayerPort, Selection, _standing, rating_loss
 from .mp_pages import CLASSIC
-from .mp_picker import retry_trial
+from .mp_picker_breaker import GarageBreaker, terminal_reason
+from .mp_picker import dispatch_pick, retry_trial
 from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
 from .picker import pick_car, resume_trial
@@ -42,9 +43,9 @@ class Round:
     rejected_trial: dict[str, bool] = field(default_factory=dict)  # Vehicle key -> confirmed dry.
     detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
-    detail_retry: bool = False
     driven: bool = False        # The driver had this race before, so it is already under way.
     slice_due: Callable[[], bool] | None = None
+    garage: GarageBreaker = field(default_factory=GarageBreaker)
 
 def press(control: str, effect: Effect): return lambda run, now: Press(control, effect)
 def go(state: str): return lambda run, now: Go(state)
@@ -65,7 +66,10 @@ def at_lobby(run, now):
     if now.page == "garage":
         if memo.series == CLASSIC and facts.get("view_pending"):
             return Wait("garage_view_settling")
-        return Go("choose") if memo.lobby and run.inputs else Press("返回", Effect.BACK)
+        if memo.lobby and run.inputs:
+            memo.garage.hint = facts.get("picker_hint")
+            return Go("choose")
+        return Press("返回", Effect.BACK)
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
     run.purse.monitor(facts)
@@ -84,7 +88,9 @@ def at_lobby(run, now):
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
     if now.page == "lobby" and run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
         return Wait("waiting_mp_garage")
-    return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
+    if stop := memo.garage.returned(run):
+        return stop
+    return Press("选车", Effect.OPEN, on_dispatch=memo.garage.dispatched) if now.page == "lobby" else Go("choose")
 
 def at_lobby_menu(run, now):
     if now.page == "home":
@@ -119,66 +125,36 @@ def judge(run, facts) -> str | None:
 def _pick_with_rules(run, memo):
     from .car_picker.mp_memo_adapter import pick_session
     with pick_session(getattr(getattr(memo.port, "host", None), "data_root", None), memo.lobby["league"]) as active:
-        return _dispatch_pick(run, memo, active)
-
-
-def _dispatch_pick(run, memo, active):
-    from .car_picker.priority_selector import LEAGUES, is_blacklisted, match_priority_rank, priority_rule, trial_context
-    from .trial_selection import choose_classic_with_memo, wait_for_selected
-    port, league = memo.port, memo.lobby["league"]
-    host = getattr(port, "host", None)
-    options = getattr(port, "selection_options", None) or getattr(port, "options", None)
-    explicit = options.get("car_priority_overrides") if isinstance(options, Mapping) else None
-    if host and (memo.series == Event.TRIAL.value or
-                 memo.series == CLASSIC and league in LEAGUES and isinstance(getattr(port, "_strategy", None), dict)):
-        trial = memo.series == Event.TRIAL.value
-        rule = priority_rule("mp2_trial" if trial else "mp1", "" if trial else league, explicit,
-                             data_dir=getattr(host, "data_root", None), root=getattr(host, "root", None))
-        active.rule = rule
-        if not trial:
-            return choose_classic_with_memo(memo, rule, lambda msg: run.log("choice", message=msg))
-        token = trial_context.set(rule)
-        try:
-            picked = retry_trial(memo) if memo.rejected_trial else pick_car(memo)
-            dry = [k for k, confirmed in memo.rejected_trial.items() if confirmed
-                   and match_priority_rank(k, rule) is not None and not is_blacklisted(k, rule)]
-            if ((picked.reason == "wait_selected" and not picked.facts.get("availability")) or
-                    (dry and rule.empty_fuel_behavior == "wait_selected" and picked.reason == "trial_exhaustion_unverified")):
-                if memo.rejected_trial and not dry:
-                    return Selection(Choice.UNSURE, "trial_exhaustion_unverified")
-                waiting = wait_for_selected(True, dry)
-                port.last_error_facts = dict(waiting.facts)
-                return waiting
-            return picked
-        finally:
-            trial_context.reset(token)
-    return retry_trial(memo) if memo.rejected_trial else pick_car(memo)
+        return dispatch_pick(run, memo, active, pick_car, retry_trial)
 
 
 def choose(run):
     if not (memo := run.memo).lobby.get("league"):
         return Fail(Fault.TRANSIENT, "league_unverified")
-    picked = memo.selection = _pick_with_rules(run, memo)
     from .car_picker.picker import picker_diagnostics
-    run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
+    guarded = memo.series in (CLASSIC, Event.TRIAL.value) and not run.launched and not run.permit
+    if guarded:
+        if stop := memo.garage.blocked():
+            return stop
+        memo.garage.pending = True
+    picked = memo.selection = _pick_with_rules(run, memo)
+    dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
+    reason = terminal_reason(picked, dry, memo.garage.hint) if picked.choice is not Choice.READY else None
+    run.log("choice", choice=picked.choice.value, picker_reason=reason, score=picked.score,
+            **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")))
     if picked.choice is Choice.READY:
         return Go("launch")
+    if guarded and reason and picked.fault is Fault.TRANSIENT:
+        return memo.garage.failed_pick(run, picked, reason)
     if picked.choice is Choice.EMPTY:
-        dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
         return Finish("empty", dict(picked.facts, reason=picked.reason, lobby=dict(memo.lobby), retry_dry=dry))
-    retry = {"detail_not_confirmed", "detail_identity_mismatch", "car_not_ready", "garage_unexpected_page",
-             "trial_lobby_unverified", "trial_garage_not_opened"}
-    if (memo.series in (CLASSIC, Event.TRIAL.value) and picked.fault is Fault.TRANSIENT and not memo.detail_retry
-            and not memo.rejected_trial and not run.launched and not run.permit and picked.reason.partition(":")[0] in retry):
-        memo.detail_retry, memo.selection = True, None
-        return Go("approach")
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
 def reselect(run, trial_key=None):
     memo = run.memo
     if not trial_key and getattr(memo, "reselected", False):
-        return Finish("empty", dict(reason="another_car"))
+        return Fail(Fault.TRANSIENT, "another_car")
     if getattr(run, "launched", False) or getattr(memo, "refill_attempted", False):
         return Fail(Fault.SPENDING, "another_car")
 
@@ -259,6 +235,8 @@ def entered(run):
             run.saw(L.ENTERED, mp_start_sent=True)
         else:
             run.saw(L.ENTERED)
+        if isinstance(run.memo, Round):
+            run.memo.garage.reset()
 
 
 def loaded(then: str | None = None):
@@ -479,7 +457,7 @@ _POST_RACE = ("standings", "rewards", "triple_offer", "offer")
 _INTRO = ("lobby", "series")
 
 def lobby_detail(run, now):
-    if run.inputs and run.memo.lobby and now.risk.level == Risk.CLEAR and run.streak < 2:
+    if getattr(run, "inputs", 0) and run.memo.lobby and now.risk.level == Risk.CLEAR and run.streak < 2:
         return Wait("confirm_garage_transition")
     return Press("返回", Effect.BACK)
 
@@ -558,6 +536,7 @@ class MultiplayerJob:
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
         self.before_launch, self.on_settled, self.require_post_lobby = before_launch, on_settled, require_post_lobby
         self.guard = _RULES.get(series, "trial") if protect and not preview else None
+        self.garage = GarageBreaker()
         self.rounds_settled = 0
         self.slice_started = clock.monotonic() if clock is not None else None
         self.task_slice_minutes = task_slice_minutes
@@ -587,10 +566,13 @@ class MultiplayerJob:
         if self._slice_due():
             return Outcome("finished", "goal", "done", facts=dict(reason="task_slice_reached",
                                                                   rounds_settled=self.rounds_settled))
+        if not self.engine.ledger.in_flight and (blocked := self.garage.before_run(self.engine.clock)):
+            return blocked
         memo = Round(self.port, self.goal, self.guard, self.series, self.preview, before_launch=self.before_launch,
                      on_settled=self.on_settled, require_post_lobby=self.require_post_lobby,
-                     slice_due=self._slice_due)
+                     slice_due=self._slice_due, garage=self.garage)
         outcome = self.engine.run(self.name, memo)
+        outcome = self.garage.after_run(memo, self.engine, outcome)
         if outcome.kind == "finished" and outcome.result in ("round", "uncredited"):
             self.rounds_settled += 1
             if not outcome.facts.get("guard") and not outcome.facts.get("reason") and self._slice_due():

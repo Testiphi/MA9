@@ -4,7 +4,7 @@ Zero OpenCV, OCR, device, or legacy workflow imports.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Mapping
 
@@ -76,6 +76,20 @@ class ScanSummary:
     rewinds: int = 0
     priority_bound: bool = False
 
+    @classmethod
+    def snapshot(cls, memory, visible, eligible, swipes=0, at_left=False):
+        uncertain = memory.observe(swipes, visible, is_eligible=eligible)
+        return cls(swipes, at_left, False, False, uncertain, tuple(memory.resolved), tuple(memory.fuelled),
+                   candidates_seen=memory.resolved_candidates())
+
+
+def detail_diagnostics(seen, streak, car=None):
+    info = dict(page=seen.page, streak=streak, risk=seen.risk.level.name)
+    if car is not None:
+        info.update(td=seen.facts.get("touchdrive"), fuel=car.fuel, tank=car.tank, score=car.score,
+                    has_figures=car.figures is not None)
+    return info
+
 
 @dataclass(frozen=True)
 class PickerResult:
@@ -89,3 +103,30 @@ class PickerResult:
     fault: Fault = Fault.TRANSIENT
     facts: Mapping[str, Any] = field(default_factory=dict)
     detail_sighting: Any = None
+
+    @classmethod
+    def unconfirmed(cls, candidate, summary, info):
+        tag = (f"page={info.get('page')},streak={info.get('streak')},td={info.get('td')},"
+               f"fuel={info.get('fuel')}/{info.get('tank')},fig={info.get('has_figures')}")
+        return cls(PickerStatus.UNSURE, f"detail_not_confirmed:{tag}", candidate=candidate, summary=summary, facts=info)
+
+    @classmethod
+    def verified(cls, candidate, car, summary, extra, sighting):
+        facts = dict(extra, vehicle_id=candidate.vehicle_id, vehicle_title=candidate.title,
+                     score=car.score or candidate.score, fuel=car.fuel, tank=car.tank, swipes=summary.swipes)
+        return cls(PickerStatus.READY, "selected_ready", candidate=candidate, car=car,
+                   summary=summary, facts=facts, detail_sighting=sighting)
+
+    def with_survey(self, counts, *, rejected=False):
+        """Keep the raw reason and whole-scan evidence separate from last-page counters."""
+        facts = dict(self.facts, picker_counts=dict(counts))
+        if self.status is not PickerStatus.READY:
+            facts["detail_rejected"] = rejected
+            summary = self.summary
+            if summary and summary.swept_to_end:
+                facts["bottom_exhausted"] = True
+                pool = [c for c in summary.candidates_seen if c.reason not in ("higher_league", "higher_grade")]
+                if (self.status is PickerStatus.EMPTY and pool and not summary.uncertain_count
+                        and all(c.reason == "no_fuel" and c.fuel == 0 and not c.uncertain for c in pool)):
+                    facts["all_empty_fuel"] = True
+        return replace(self, facts=facts)
