@@ -289,8 +289,15 @@ class V0313OverlayAndQueueProofTest {
             guard.execute(lenovo, "a", params()) { JSONObject().put("race_in_flight", true) }
             val next = TaskExecutionGuard(storage)
             val report = JSONObject().put("starts_sent", 0).put("archived", manualRestart)
+            val task = if (manualRestart) "verify_interrupted_at_menu" else "clear_interrupted"
             val result = JSONObject().put("ok", true).put("status", "completed")
-                .put("task_id", "clear_interrupted").put("report", report)
+                .put("task_id", task).put("report", report)
+            if (manualRestart) {
+                assertTrue(runCatching { next.recoverInterrupted(lenovo, true) { result } }.isFailure)
+                report.put("menu_verified", true)
+                val manual = JSONObject(result.toString()).put("task_id", "clear_interrupted")
+                assertTrue(runCatching { next.recoverInterrupted(lenovo, true) { manual } }.isFailure)
+            }
             assertTrue(runCatching { next.recoverInterrupted(mi, manualRestart) { result } }.isFailure)
             for (bad in listOf(JSONObject(), JSONObject(result.toString()).put("ok", false),
                 JSONObject(result.toString()).put("suspected_start", true))) {
@@ -298,6 +305,7 @@ class V0313OverlayAndQueueProofTest {
                 assertTrue(runCatching { next.execute(lenovo, "b", params()) { JSONObject() } }.isFailure)
             }
             next.recoverInterrupted(lenovo, manualRestart) {
+                assertEquals(task, it)
                 assertTrue(runCatching { guard.execute(lenovo, "b", params()) { JSONObject() } }.isFailure)
                 result
             }

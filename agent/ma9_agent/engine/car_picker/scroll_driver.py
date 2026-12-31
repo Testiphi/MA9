@@ -18,8 +18,10 @@ import numpy as np
 
 from ...viewport import action_layout, capture_overlay, layout_of_frame, template_scales, try_to_height_720p
 from ..canvas_gestures import garage_gutter, correction, horizontal_drag, horizontal_shift, settled_frame, swipe_veto
-from ..evidence import Sighting
+from ..evidence import Risk, Sighting
 from ..gateway import Gateway
+from ..menu_evidence import navigation_blocked
+from ..menu_evidence_helpers import GARAGE_PAGES, tablet_layout
 from ..recovery import Fault, FaultError
 from .policy import candidate_keys
 from .types import CarCandidate, SwipeOpenedDetail
@@ -119,11 +121,20 @@ def view_pending(frame) -> bool:
     return owned_view(frame) is True and not is_owned_filter_enabled_visual(frame)
 
 
+def clean_navigation(seen):
+    """Garage browsing may use scoped evidence. Detail handoff still requires raw clearance."""
+    if (not seen.spec or navigation_blocked(seen) or seen.risk.level != Risk.CLEAR
+            or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None or seen.read.provisional):
+        return False
+    if seen.page not in GARAGE_PAGES:
+        return seen.raw.level == Risk.CLEAR
+    return not seen.facts.get("price") and (seen.raw.level == Risk.CLEAR or
+            seen.raw.level <= Risk.OFFER and bool(seen.read.explained) and tablet_layout(action_layout(seen.obs.frame)))
+
+
 def stationary_garage(samples, seen):
     """Count consecutive independent, clean views of the same resting carousel."""
-    from ..evidence import Risk
-    if (not seen.complete or max(seen.risk.level, seen.raw.level) != Risk.CLEAR or seen.read.provisional
-            or seen.obs.ocr_reused or seen.obs.reused_from is not None or seen.facts.get("price")):
+    if seen.page not in GARAGE_PAGES or not clean_navigation(seen):
         samples.clear()
         return False
     if samples and (samples[0].page != seen.page or samples[-1].obs.seq >= seen.obs.seq

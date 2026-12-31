@@ -2058,8 +2058,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
                     val recovery = if (recoverInterrupted || manualReentry && live && !recovering) {
-                        execution.recoverInterrupted(channelPackage, onlyIfPending = !recoverInterrupted) {
-                            bridge.runTask("clear_interrupted")
+                        execution.recoverInterrupted(channelPackage, onlyIfPending = !recoverInterrupted) { probe ->
+                            bridge.runTask(probe)
                         }
                     } else null
                     manualReentry = false

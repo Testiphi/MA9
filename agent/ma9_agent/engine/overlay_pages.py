@@ -15,12 +15,13 @@ from ..popup_marks import activity_notice
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, white_crosses
 from ..screen_evidence import center, compact, merged, only
-from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, RECEIPT_OFFER, SPEND, spend_text, store_grid
+from ..screen_risk import CONFIRM_WORD, CRITICAL, PRICE_OR_CONFIRMATION, RECEIPT_OFFER, SPEND, spend_text, store_grid
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, purchase_visual
 from .menu_evidence import button_risk, positive_spend_modal
+from .menu_evidence_helpers import dialog_outline
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
 from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body, token_showcase
@@ -28,9 +29,7 @@ from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
 _NO_OPPONENTS = re.compile(r"未(?:能)?找到对手|NOOPPONENTS(?:WERE)?FOUND")
-_SERVER_CONFIRM_BLOCK = re.compile(
-    r"确认|取消|是否|价格|售价|兑换|支付|充值|购买|补油|补票|CONFIRM|CANCEL|PRICE|PAY"
-)
+_SERVER_CONFIRM_BLOCK = re.compile(r"(?<!未)确认|取消|是否|价格|售价|兑换|支付|充值|购买|补油|补票|CONFIRM|CANCEL|PRICE|PAY")
 _CONTINUE_PLAY = re.compile(r"是否继续|继续游玩")
 _EXIT_CONFIRM = re.compile(r"退出游戏|确定退出|是否退出|离开游戏")
 _NO_MORE_REWARDS = re.compile(r"(?:目前)?没有更多可获得(?:的)?奖励")
@@ -372,23 +371,14 @@ def _poster_host(obs, layout, root):
     frame = obs.frame
     cues = poster_cues(obs)
     if (PopupObservation(frame, obs.rows).dimmed or modal_close_evidence(frame).candidate
-            or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search("确认|确定|是否|CONFIRM|CANCEL", cues)
+            or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search(rf"{CONFIRM_WORD}|是否|CANCEL", cues)
             or "取消" in cues and not _gallery_cancel_noise(obs)
             or store_grid(obs.rows, frame=frame) or obs.once(_foreground) or _two_buttons(frame, layout)):
         return False
     header = (0, 0, REF_WIDTH, REF_HEIGHT // 5)
-    if not (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
-            or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch")):
-        return False
-    # Even an unlabelled, outlined dialog can leave the host bar visible.
-    mid = layout.x_to_canvas(640, "center")
-    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 45, 110)
-    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
-        x, y, w, h = cv2.boundingRect(contour)
-        if (430 <= w <= 1160 and 180 <= h <= 610 and abs(x+w/2-mid) < 55
-                and abs(y+h/2-layout.canvas_height/2) < 90 and cv2.contourArea(contour) > .88*w*h):
-            return False
-    return True
+    anchor = (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
+              or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch"))
+    return bool(anchor) and not dialog_outline(frame, layout)
 
 def purchase(obs: Observation, *, root=None):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
@@ -424,7 +414,7 @@ def purchase(obs: Observation, *, root=None):
         # A token amount alone can be an award. Leave the original rows for rewards and Gateway.
         cues = obs.text + "|" + spend_text(obs.rows, frame=obs.frame)
         if (popup.reason != "forbidden_purchase_no_safe_dismiss"
-                and not re.search(r"购买|充值|支付|付费|特惠|售价|价格|花费|消耗|确认|确定|取消|是否|密码|[¥￥$€£]|CONFIRM|CANCEL", cues)
+                and not re.search(rf"购买|充值|支付|付费|特惠|售价|价格|花费|消耗|{CONFIRM_WORD}|取消|是否|密码|[¥￥$€£]|CANCEL", cues)
                 and not store_grid(obs.rows, frame=obs.frame)):
             return None
     close = channel.title_cross(obs)

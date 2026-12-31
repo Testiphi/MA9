@@ -9,7 +9,7 @@ import numpy as np
 
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact, confidence
-from ..screen_risk import CRITICAL, SPEND, spend_text, store_grid
+from ..screen_risk import CONFIRM_WORD, CRITICAL, SPEND, spend_text, store_grid
 from ..viewport import action_layout, bind_capture, capture_canvas, capture_overlay
 from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purchase_visual
 from .page_rois import MODAL_GUARD_ROIS
@@ -60,14 +60,14 @@ def menu_observation(obs: Observation) -> Observation:
 
 
 _PROMPT = re.compile(
-    r"确认|确定|取消|是否|支付|付款|充值确认|立即购买|花费|消耗|补票|买票|补油|加油|补充油量|"
+    rf"{CONFIRM_WORD}|取消|是否|支付|付款|充值确认|立即购买|花费|消耗|补票|买票|补油|加油|补充油量|"
     r"观看广告|看广告|广告|兑换|售价|订阅|付费|授权|验证码|重试|登录|"
-    r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
+    r"CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
 )
 _MONEY = re.compile(r"[¥￥$€]\s*\d|\d\s*[元円]")
 _CHECKOUT = re.compile(r"(?:支付|付款)(?:密码|方式|订单|成功|失败)|收银台")
 _DECISION = re.compile(r"确认购买|确定购买|是否购买|确认支付|确认付款|确认充值|是否充值|请输入验证码|支付密码|收银台|(?:支付|付款)(?:密码|方式|订单)")
-_SHOP_DECISION = re.compile(r"确认|确定|取消|是否|支付|付款|花费|消耗|不足|立即购买|验证码|CONFIRM|CANCEL|PAYNOW|SPEND")
+_SHOP_DECISION = re.compile(rf"{CONFIRM_WORD}|取消|是否|支付|付款|花费|消耗|不足|立即购买|验证码|CANCEL|PAYNOW|SPEND")
 _CLOSE_TARGETS = frozenset({"X", "×", "✕", "关闭", "取消", "暂不", "不用了"})
 _ART_TARGETS = frozenset({"预览赛事卡", "每日车辆战利品", "战利品卡片", "卡片预览"})
 _ICON_TARGETS = _CLOSE_TARGETS | {"返回", "主页", "<", "🏠"}
@@ -270,7 +270,6 @@ def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int
             return bool(SPEND.search(text) or _PROMPT.search(text)
                         or re.search(r"[¥￥$€£]|解锁|锁定|未拥有|缺少|钥匙|购买|充值|付费", text)
                         or token_icon(obs.frame, bounds)
-                        or token_icon(obs.frame, (bx, by+bh*2//3, bx+bw, by+bh))
                         or _contact_risk(obs, bounds, "", artwork=True, preview=True))
     return button_risk(obs, point, size=size, artwork=True)
 

@@ -11,7 +11,7 @@ from ..chart import Run
 from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
 from ..menu_evidence import button_risk, navigation_blocked
-from ..menu_evidence_helpers import GARAGE_PAGES, tablet_layout
+from ..menu_evidence_helpers import GARAGE_PAGES
 from ..recovery import Fault, FaultError
 from . import scroll_driver, mp_fastnav
 from .card_reader import CardReader
@@ -122,13 +122,7 @@ class CarPicker:
         self.gateway.foreign_input()
         return ok
 
-    @staticmethod
-    def _clean(seen):
-        scoped = (seen.page in GARAGE_PAGES and Risk.CLEAR < seen.raw.level <= Risk.OFFER and seen.read.explained
-                  and tablet_layout(menu_evidence.action_layout(seen.obs.frame)) and not seen.facts.get("price"))
-        return (seen.spec and not navigation_blocked(seen) and seen.risk.level == Risk.CLEAR
-                and (seen.raw.level == Risk.CLEAR or scoped)
-                and seen.complete and not seen.obs.ocr_reused and seen.obs.reused_from is None and not seen.read.provisional)
+    _clean = staticmethod(scroll_driver.clean_navigation)
 
     def _can_hand_off(self, seen: Sighting, car: Car) -> bool:
         facts, price = seen.facts, seen.facts.get("price")

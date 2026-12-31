@@ -7,7 +7,7 @@ import cv2
 from ..currency_guard import has_blue_token_pixels
 from ..screen_evidence import back_arrow_point, center, compact, confidence
 from ..popup_vision import modal_close_evidence
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text
+from ..screen_risk import BUY_WORD, CONFIRM_WORD, PRICE_OR_CONFIRMATION, SPEND, spend_text
 from ..viewport import action_layout, capture_overlay
 from .evidence import Risk, assess_risk
 from .page_rois import MODAL_GUARD_ROIS, PAGE_ROI_TABLE
@@ -73,9 +73,10 @@ GARAGE_PAGES = frozenset({"garage", "loot_garage", "daily_event_garage"})
 _COST = re.compile(r"RMB|[¥￥$€£]|\d[元円]|立即购买|确认(?:支付|购买|充值)|支付|付款|消耗|花费")
 _CTA = re.compile(r"充值|购买|蓝币|代币|点券|TOKENS?|PURCHASE|\bBUY\b")
 _BUTTON = re.compile(r"(?:[+＋]?充值[+＋]?|购买|PURCHASE|BUY|元|(?:\d+)?(?:蓝币|代币|点券|TOKENS?)(?:[:：]?\d+)?)")
-_CONFIRM = re.compile(r"(?<!未)确认|(?<![未不待])确定|取消|是否|CONFIRM|CANCEL")
+_CONFIRM = re.compile(rf"{CONFIRM_WORD}|取消|是否|CANCEL")
 _NEGATIVE = re.compile(r"(?:排名)?(?:未确定|不确定|待确定|未确认)")
-_PURCHASE = re.compile(r"(?:购买|充值|花费|消耗)[:：+＋]?(?:\d|金额|蓝币|代币|点券)")
+_ACTION = re.compile(rf"购买|充值|花费|消耗|支付|付款|使用|兑换|解锁|PURCHASE|{BUY_WORD.pattern}")
+_AMOUNT = re.compile(r"\d|金额|蓝币|代币|点券|元|RMB|[¥￥$€£]|TOKENS?")
 
 
 def tablet_layout(layout):
@@ -92,6 +93,18 @@ def wallet_row(row, layout):
             and 0 < h <= 36 and y+h <= layout.y_to_canvas(70, "stretch"))
 
 
+def dialog_outline(frame, layout):
+    """Even an unlabelled, outlined dialog can leave the host bar visible."""
+    mid = layout.x_to_canvas(640, "center")
+    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 45, 110)
+    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if (430 <= w <= 1160 and 180 <= h <= 610 and abs(x+w/2-mid) < 55
+                and abs(y+h/2-layout.canvas_height/2) < 90 and cv2.contourArea(contour) > .88*w*h):
+            return True
+    return False
+
+
 def token_icon(frame, bounds):
     """Separate compact token icons from broad blue bodywork and thin trim."""
     l, t, r, b = bounds
@@ -101,8 +114,23 @@ def token_icon(frame, bounds):
     blue, _, red = cv2.split(patch)
     mask = cv2.inRange(patch, (165, 0, 0), (255, 255, 75))
     mask[cv2.subtract(blue, red) < 95] = 0
-    return any(8 <= min(w, h) and max(w, h) <= 48 and .7*h <= w <= 1.45*h and area >= .35*w*h
-               for _, _, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:].tolist())
+    # Two adjacent blues need not belong to the same surface. Split at sharp
+    # colour transitions before opening thin connecting strokes.
+    gradient = cv2.morphologyEx(patch, cv2.MORPH_GRADIENT, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    tolerance = 12
+    smooth = cv2.bitwise_and(mask, cv2.inRange(gradient, (0, 0, 0), (tolerance,)*3))
+    core = cv2.morphologyEx(smooth, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(core)[2][1:].tolist():
+        if not (12 <= min(w, h) and max(w, h) <= 48 and .7*h <= w <= 1.45*h and area >= .75*w*h):
+            continue
+        color = cv2.mean(patch[y:y+h, x:x+w], mask=core[y:y+h, x:x+w])[:3]
+        similar = cv2.inRange(patch, tuple(c-tolerance for c in color), tuple(c+tolerance for c in color))
+        pad = max(6, min(w, h)//2)
+        outer = similar[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
+        ring = cv2.countNonZero(outer) - cv2.countNonZero(similar[y:y+h, x:x+w])
+        if ring < .35 * (outer.size-w*h):
+            return True
+    return False
 
 
 def _award_titles(obs):
@@ -131,10 +159,12 @@ def tablet_checkout(obs, layout, raw, bounds):
         return False
     rows = [row for row in obs.rows if not wallet_row(row, layout)]
     lines = raw if len(rows) == len(obs.rows) else spend_text(rows, frame=obs.frame)
-    cues = lines.upper() + "|" + "|".join(compact(r.get("text")).upper() for r in rows)
-    area = layout.active_left, round(layout.y_to_canvas(70, "stretch")), layout.active_right, layout.canvas_height
-    if (_COST.search(cues) or _PURCHASE.search(cues) or _CONFIRM.search(cues) and _CTA.search(cues)
-            or token_icon(obs.frame, area)):
+    blocks = lines.upper().split("|") + [compact(r.get("text")).upper() for r in rows]
+    # Keep word boundaries in English originals as well as OCR's compact runs.
+    blocks.extend(str(r.get("text") or "").upper() for r in rows)
+    cues = "|".join(blocks)
+    if (_COST.search(cues) or _CONFIRM.search(cues) and _CTA.search(cues)
+            or any(_ACTION.search(line) and _AMOUNT.search(line) for line in blocks)):
         return True
     left, top, right, bottom = bounds
     body = []
@@ -170,7 +200,7 @@ def tablet_background(seen, catalog, modal, two_buttons):
     if retry.page != "lobby" or retry.raw.level > Risk.OFFER:
         return seen
     scoped = _scope_background(retry, catalog, modal, two_buttons)
-    if scoped.risk.level != Risk.CLEAR or not any(wallet_row(r, layout) for r in scoped.read.explained):
+    if scoped.risk.level != Risk.CLEAR:
         return seen
     return replace(scoped, obs=obs, raw=seen.raw,
                    read=replace(scoped.read, explained=(*scoped.read.explained, *negatives)))

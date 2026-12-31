@@ -6,9 +6,9 @@ from collections.abc import Mapping
 
 from .receipt_ocr_risk import RECEIPT_OFFER
 from .screen_evidence import Evidence, center, compact, confidence, merged, only
-
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
-PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
+CONFIRM_WORD = r"(?<!未)确认|(?<![未不待])确定|CONFIRM"
+PRICE_OR_CONFIRMATION = re.compile(rf"{CONFIRM_WORD}|取消|是否|价格|售价|兑换|CANCEL|PRICE")
 BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
     r"RMB|购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
@@ -414,7 +414,7 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
         return False
     rest = [r for r in rows if r is not token]
     if (risk_words(rest) or store_grid(rows, frame=canvas) or (not balance and price_near(rest, token, frame=canvas))
-            or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", merged(rows))):
+            or PRICE_OR_CONFIRMATION.search(merged(rows))):
         return False
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_pool import UPPER_TITLES
@@ -479,7 +479,7 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
             return rows
     remaining = [r for r in rows if r is not token]
     if (risk_words(remaining) or store_grid(rows, frame=canvas)
-            or re.search("确认|取消|价格|确定|是否|CONFIRM|CANCEL|PRICE", merged(rows))):
+            or re.search(rf"{CONFIRM_WORD}|取消|价格|是否|CANCEL|PRICE", merged(rows))):
         return rows
     labels = {compact(r.get("text")): p for r in rows
               if confidence(r) >= .85 and (p := center(r.get("box"), max_width=mw, max_height=mh))}
@@ -583,7 +583,7 @@ def vehicle_art(rows, frame, *, bgr=True):
                for t,(x,y) in located):
         return False
     if SPEND.search(spend_text(rows, frame=canvas)) or re.search(
-            "确认|是否|取消|确定|CONFIRM|CANCEL|价格|立即刷新", merged(rows)):
+            rf"{CONFIRM_WORD}|是否|取消|CANCEL|价格|立即刷新", merged(rows)):
         return False
     title = merged(rows)
     # The GP badge may merge into the club name. Require the two aligned
@@ -667,7 +667,7 @@ def reward_prompt_veto(rows, frame, target):
     for text in (ev.all_text, spend_text(rows, frame=frame)):
         if CRITICAL.search(text) or _DIALOG.search(text) or text.count("价格") != captions:
             return True
-        labels = re.findall("确定|确认|CONFIRM", text)
+        labels = re.findall(CONFIRM_WORD, text)
         if labels and (len(labels) != 1 or not any(
                 w.point == target and w.score >= .90 and w.text.upper() == labels[0] for w in ev.words)):
             return True
@@ -687,7 +687,7 @@ def isolated_symbols(frame, rows, *, limit=1):
     if (not 1 <= len(marks) <= limit or store_grid(rows, frame=frame)
             or sorted(risk_words(rows)) != sorted(compact(r["text"]) for r in marks)
             or risk_words([r for r in rows if r not in marks])
-            or re.search("确认|是否|确定|取消|价格|售价|兑换|重试|暂停|CONFIRM|CANCEL|PRICE", merged(rows))
+            or re.search(rf"{PRICE_OR_CONFIRMATION.pattern}|重试|暂停", merged(rows))
             or any(price_near(rows, mark, frame=frame) for mark in marks) or is_forbidden_purchase_visual(frame)):
         return ()
     return tuple(marks)
@@ -768,7 +768,7 @@ def garage_logo_rows(rows, frame):
     rest=[r for r in rows if r is not token]
     text=merged(rest)
     if ("车辆选择" not in text or "选择参与此赛事的车辆" not in text or risk_words(rest)
-            or store_grid(rows, frame=canvas) or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE",text)):
+            or store_grid(rows, frame=canvas) or PRICE_OR_CONFIRMATION.search(text)):
         return rows
     labels=[r for r in rest if r.get("box") and abs(r["box"][0]-(x-51))<=6
             and confidence(r)>.7 and re.search("[A-Z]",compact(r.get("text")))]

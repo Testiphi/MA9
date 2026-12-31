@@ -188,11 +188,12 @@ def test_legacy_rank_uses_measured_template_center():
         assert not legacy.ranking(taller, rows, IMAGES)
 
 
-def test_prize_vetoes_token_or_price_across_whole_footer():
+@pytest.mark.parametrize("size", TABLETS)
+def test_prize_vetoes_token_or_price_across_whole_footer(size):
     from test_rank_claim_task import receipt
 
-    obs = receipt(height=800)
-    button = (1152, 741)
+    obs = receipt(*size)
+    button = (1152, len(obs.frame)-59)
     session = NS(frame=obs.frame, rows=obs.rows, text=obs.text, directory=IMAGES,
                  match=lambda *args: True, button=lambda *args: button)
     award = NS(tokens=150, coins=0)
@@ -202,7 +203,7 @@ def test_prize_vetoes_token_or_price_across_whole_footer():
     session.rows = obs.rows
     for x in (1182, 1250):
         session.frame = obs.frame.copy()
-        session.frame[737:745, x:x+8] = (220, 130, 20)
+        session.frame[button[1]-4:button[1]+4, x:x+8] = (220, 130, 20)
         assert legacy.prize(session, award) is None
 
 

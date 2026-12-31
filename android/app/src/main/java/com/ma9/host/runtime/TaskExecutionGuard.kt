@@ -17,23 +17,25 @@ internal class TaskExecutionGuard(private val storage: SharedPreferences) {
         .put(channel).put(id).put(params.optString("event")).put(params.optBoolean("use_state_engine")).toString()
 
     // Only the host can request this check. A task named clear_interrupted has no special privileges.
-    fun recoverInterrupted(channel: String, onlyIfPending: Boolean, probe: () -> JSONObject): JSONObject? {
+    fun recoverInterrupted(channel: String, onlyIfPending: Boolean, probe: (String) -> JSONObject): JSONObject? {
+        val task = if (onlyIfPending) "verify_interrupted_at_menu" else "clear_interrupted"
         val pending = synchronized(lock) {
             check(active == null) { "任务仍在运行，不能清除中断锁" }
             val saved = storage.getString(PENDING, null)
             if (saved == null && onlyIfPending) return null
             check(saved == null || JSONArray(saved).opt(0) == channel) { "请切回上局游戏渠道核对中断记录" }
             recoveryCandidate = null
-            active = "clear_interrupted"
+            active = task
             saved
         }
         try {
-            val result = probe()
+            val result = probe(task)
             val report = result.optJSONObject("report")
-            check(result.opt("task_id") == "clear_interrupted" && result.opt("ok") == true &&
+            check(result.opt("task_id") == task && result.opt("ok") == true &&
                 result.opt("status") == "completed" && report?.opt("archived") is Boolean &&
+                (!onlyIfPending || report.opt("menu_verified") == true) &&
                 report.opt("starts_sent") == 0 && QueueResultProof.safeWithoutSpend(result)
-            ) { "未确认上局已结清，请回到游戏菜单后核对中断记录" }
+            ) { "上局未核验，请回到游戏主页再启动，或在工具页清除中断锁" }
             synchronized(lock) {
                 check(storage.getString(PENDING, null) == pending)
                 if (pending != null) check(storage.edit().remove(PENDING).commit())

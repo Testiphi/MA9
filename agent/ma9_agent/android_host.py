@@ -551,7 +551,7 @@ class AndroidHostSession:
             )
         if (
             tid not in PHASE1_TASK_IDS
-            and tid not in PHASE2_PREP_TASK_IDS
+            and tid not in PHASE2_PREP_TASK_IDS and tid != "verify_interrupted_at_menu"
             and tid not in PHASE2_PILOT_TASK_IDS
             and tid not in ENGINE_BYPASS_TASK_IDS
         ):
@@ -564,8 +564,7 @@ class AndroidHostSession:
                 elapsed_s=time.monotonic() - started,
             )
 
-        # Engine hosts own a fresh Observer and Tracker per task. Expire any
-        # navigation observation cached against the shared device port too.
+        # Expire navigation observations cached against the shared device port.
         self.port.action_epoch += 1
         return self._execute_task(tid, opts, started, opener_fn)
 
@@ -588,9 +587,10 @@ class AndroidHostSession:
             return scan_task(self, opts, AndroidTaskResult)
         if tid == "screen_probe":
             return self._run_screen_probe(started)
-        if tid == "clear_interrupted":
-            from .engine.reentry import clear_interrupted
-            return clear_interrupted(self, started, AndroidTaskResult)
+        if tid in ("clear_interrupted", "verify_interrupted_at_menu"):
+            from .engine.reentry import clear_interrupted, verify_interrupted_at_menu
+            check = clear_interrupted if tid == "clear_interrupted" else verify_interrupted_at_menu
+            return check(self, started, AndroidTaskResult)
         if tid == "latency_probe":
             return self._run_latency_probe(opts, started)
         if tid == "daily_loot":
