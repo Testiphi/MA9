@@ -64,7 +64,7 @@ def check_desktop(portable, *, root=ROOT):
 
 def verify_racing_data(package, metadata, root, portable=None):
     """Check the public racing allowlist including Android filename aliases."""
-    pairs = runpy.run_path(str(ROOT/"tools/prepare_android_bundle.py"))["PHASE2_DATA_FILES"]
+    pairs = runpy.run_path(str(ROOT/"tools/prepare_android_bundle.py"))["phase2_data_files"](root / "data")
     prefix = BUNDLE + "data/"
     names = [p.filename for p in package.infolist() if not p.is_dir() and p.filename.startswith(prefix)]
     if (metadata.get("stage") != "phase2_full_data" or metadata.get("data_files") != len(pairs)

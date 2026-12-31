@@ -60,6 +60,53 @@ class PairTests(TestCase):
         with self.assertRaises(ValueError):
             verify(bad,meta)
 
+    def test_full_data_tracks_optional_vehicle_nicknames(self):
+        from tools import prepare_android_bundle as bundle
+
+        root = self.pc.parent
+        main = root / "main"
+        (root / "agent/ma9_agent").mkdir(parents=True)
+        for src, _ in bundle.phase2_data_files(root / "data"):
+            path = root / "data" / src
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(src.encode())
+        rel = "data/sources/vehicle_cn_nicknames.json"
+        source = root / rel
+        target = main / pair.BUNDLE / rel
+
+        def stage(full_data=True):
+            with patch.object(bundle, "REQUIRED_OCR_FILES", ()), patch.object(
+                    bundle.runpy, "run_path", side_effect=[
+                        dict(ENGLISH_OCR_PINS={}, verified_ocr_models=lambda _: {}),
+                        dict(compile_rules=lambda _: dict(nodes=[], images=[]), FILENAME="rules.json"),
+                        dict(contents=lambda _: {})]):
+                return bundle.stage_android_bundle(root, main, full_data=full_data)
+
+        def verify(meta):
+            with ZipFile(self.apk, "w") as apk:
+                for path in (main / pair.BUNDLE / "data").rglob("*"):
+                    if path.is_file():
+                        apk.write(path, path.relative_to(main).as_posix())
+            with ZipFile(self.apk) as apk:
+                pair.verify_racing_data(apk, meta, root)
+
+        old = stage()
+        verify(old)
+        source.write_text('{"car": {"aliases": ["三菱"]}}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            verify(old)
+        full = stage()
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        self.assertEqual(full["data_files"], old["data_files"] + 1)
+        self.assertEqual(full["data_bytes"], old["data_bytes"] + source.stat().st_size)
+        verify(full)
+        stage(full_data=False)
+        self.assertFalse(target.exists())
+        stage()
+        source.unlink()
+        verify(stage())
+        self.assertFalse(target.exists())
+
     def run_pair(self, replay_result):
         proc = SimpleNamespace(stdout=json.dumps(self.mobile).encode())
         with patch("subprocess.run", return_value=proc) as command, \
