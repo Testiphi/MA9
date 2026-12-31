@@ -15,34 +15,11 @@ from ..recovery import Fault, FaultError
 from . import scroll_driver
 from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
-from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys, canonical_car_key
+from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys, canonical_car_key, picker_diagnostics
 from .scroll_driver import (GarageScrollDriver, ViewportMemory, card_contact_blocked, carousel_distance,
                             favorite_control, favorite_heart, main_card_point, owned_view, stationary_garage)
 from .slot_ranges import SlotIndexTracker
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary, SwipeOpenedDetail
-
-
-_REASONS = frozenset("""
-    garage_cards_unreadable no_car_with_fuel uncertain_cards_seen scan_not_at_end max_swipes_exceeded
-    selected_ready fuel_skip_budget fuel_return_unconfirmed detail_back_failed garage_unexpected_page
-    swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
-    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey
-""".split())
-
-
-def picker_diagnostics(reason, counts=None):
-    key, _, suffix = (reason or "").partition(":")
-    fields = dict(ready_count=0, no_fuel_count=0, locked_count=0, higher_league_count=0,
-                  uncertain=0, swipes=0, rewinds=0)
-    fields.update({k: v for k, v in (counts or {}).items() if k in fields})
-    if key == "garage_unexpected_page" and suffix:
-        fields["unexpected_page"] = suffix
-    if key == "event_no_available_car":
-        key = "no_car_with_fuel"
-    if key == "event_no_recommended_car":
-        key = "score_below_threshold"
-    fields["reason"] = key if key in _REASONS else "car_not_ready"
-    return fields
 
 
 class CarPicker:
@@ -68,8 +45,7 @@ class CarPicker:
         self.max_swipes, self.on_page = max_swipes, on_page
         self.column_memory, self.event_key = column_memory, event_key
         self.counts, self.journal = {}, journal
-        self.at_bound, self.tap_skipped = set(), set()
-        self.blocked_skipped, self.dry = set(), set()
+        self.at_bound, self.tap_skipped, self.blocked_skipped, self.dry = set(), set(), set(), set()
         self.detail_pages = frozenset({"detail"})
 
     def _update_moves(self):
@@ -177,6 +153,11 @@ class CarPicker:
         return (isinstance(self.policy, LootCarPolicy) and facts.get("zero_ticket_verified") is True
                 and not price and "发车" in seen.read.controls)
 
+    def _pass_exit(self, candidate, seen):
+        if (isinstance(self.policy, TrialCarPolicy) and candidate.regulated and seen.complete and seen.read
+                and not seen.obs.ocr_reused and seen.obs.reused_from is None and not seen.read.provisional):
+            return self.policy.pass_exit(seen.page, seen.obs.text, seen.read.controls)
+
     def _confirm_detail_landing(self, candidate: CarCandidate, summary: ScanSummary) -> PickerResult:
         """Wait for ``detail``, switch TouchDrive ON if OFF, and verify ``Car`` identity."""
         td_switched = retried = False
@@ -186,6 +167,9 @@ class CarPicker:
             self.clock.sleep(.18 if attempt else .28)
             full = attempt >= 3 or getattr(self.policy, "full_detail_read", False)
             seen = self.gateway.look(force_ocr=True, force_full=True) if full else self.gateway.look()
+            if exit_key := self._pass_exit(candidate, seen):
+                return PickerResult(PickerStatus.UNSURE, "locked_or_upgrade", candidate, summary=summary,
+                                    facts={"pass_exit": exit_key})
             if seen.page in self.detail_pages and (navigation_blocked(seen)
                     or max(seen.risk.level, getattr(seen, "raw", seen.risk).level) >= Risk.OFFER):
                 return PickerResult(PickerStatus.UNSURE, "detail_spend_risk", fault=Fault.SPENDING)
@@ -223,7 +207,9 @@ class CarPicker:
             blocked = seen.facts.get("blocked")
             if blocked or type(car.fuel) is int and car.fuel == 0:
                 state = (seen.page, blocked, car)
-                confirmed = previous_detail == state and self.gateway.tracker.streak >= 2
+                # The trial retry callback binds a dry card to this round on its third observation.
+                frames = 3 if not blocked and self.fuel_popup and isinstance(self.policy, TrialCarPolicy) else 2
+                confirmed = previous_detail == state and self.gateway.tracker.streak >= frames
                 clean = self._clean(seen)
                 previous_detail = state if clean else None
                 if confirmed and clean:
@@ -274,7 +260,12 @@ class CarPicker:
         reselected = False
         attempts = max(9, self.max_swipes + 1)  # Leave room for four returns and four missed selections.
         for attempt in range(attempts):
+            # A pass offer invalidates this survey. Only the rescan can prove the free pool is dry.
+            self._trial_pages = []
             found = self._scan(run, arrival if not attempt else None)
+            if not found.facts.get("pass_exit"):
+                for page in self._trial_pages:
+                    self.on_page(page)
             self._update_moves()
             if self.column_memory and found.status is PickerStatus.READY and found.candidate and found.car:
                 self.column_memory.observe(self.event_key, [replace(found.candidate, fuel=found.car.fuel,
@@ -322,6 +313,15 @@ class CarPicker:
                     self.column_memory.remember(self.event_key, dry, found.summary.swipes)
             elif self.column_memory and self.event_key:
                 self.column_memory.invalidate_car(keys, event_key=self.event_key)
+            if found.facts.get("pass_exit") == "X":
+                if not self.gateway.press("X", Effect.DISMISS).dispatched:
+                    return PickerResult(PickerStatus.UNSURE, "pass_close_unconfirmed")
+                self.clock.sleep(.5)
+                after = self.gateway.look(force_ocr=True, force_full=True)
+                if after.page in self.scroller.garage_pages:
+                    continue
+                if after.page not in self.detail_pages or not self._clean(after):
+                    return PickerResult(PickerStatus.UNSURE, "pass_return_unconfirmed")
             if not self.gateway.press("返回", Effect.BACK).dispatched:
                 return PickerResult(PickerStatus.UNSURE, "fuel_return_unconfirmed", fault=Fault.HOST)
             self.clock.sleep(.8)
@@ -438,8 +438,7 @@ class CarPicker:
         return None
 
     def _trial_number(self, roi):
-        # A missing recognition-only crop is not a zero. Independently detect an
-        # explicit empty fraction in that same crop; never infer playable fuel.
+        # Only an explicit empty fraction may fill a missing trial read.
         rows = self.read_line(roi)
         if rows or not self.reread_roi:
             return rows
@@ -537,7 +536,8 @@ class CarPicker:
             if slots is not None:
                 visible = slots.assign([c for c in visible if c.box[0] >= 0], at_left=at_left)
             if self.on_page is not None:
-                self.on_page(tuple(visible))
+                report = self._trial_pages.append if isinstance(self.policy, TrialCarPolicy) else self.on_page
+                report(tuple(visible))
             outside = self._outside_d_grade(visible, swipes)
             grade_confirmed = any(c.reason == "higher_grade" for c in visible)
             if isinstance(self.policy, LootCarPolicy) and not self.policy.slot_order:

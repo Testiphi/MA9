@@ -44,7 +44,7 @@ CLASSIC = "经典系列赛"
 _CLOCK = re.compile(r"(?:\d{1,2}天\d{1,2}小时|\d{1,2}小时\d{1,2}分(?:钟)?)")
 _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|敬请期待|领取|解锁|奖励已就绪")
 _CAPTIONS = "最大速度", "加速", "操控性", "氮气"
-_FIGURE = re.compile(r"\D?(\d{2,3}[.,]\d{1,2})")
+_FIGURE = re.compile(r"\D?(\d{2,3}[.,]\d{1,2}|[1-6]\d{2})")
 _START_AREA = (972, 608, 1240, 693)
 
 
@@ -184,7 +184,7 @@ def series(obs: Observation, root: Path | None = None):
 
 
 def garage(obs: Observation, root: Path | None = None):
-    if "辅助车任务" in obs.text or obs.frame is None:
+    if obs.frame is None or re.search(r"辅助车任务|恭喜|获得了这些奖励|进口零件|史诗卡牌", obs.text):
         return None
     from .car_picker.trial_vision import is_trial_garage_frame
 
@@ -192,20 +192,16 @@ def garage(obs: Observation, root: Path | None = None):
     if is_trial:
         return PageRead(("trial", active_tier), dict(obs.once(_wallet), league=active_tier, trial_garage=True),
                         {**_back(obs), **_home(obs, root)})
-    # Pink hub countdowns can hit a league probe. The garage has no home tab bar.
-    if obs.once(_tabs) >= 3:
+    from .car_picker.scroll_driver import favorite_heart, view_pending
+    league = selected_league(obs.frame) if obs.once(_tabs) < 3 else None
+    if league is None or not (re.search("车辆选择|选择参与此赛事的车辆", obs.text) or favorite_heart(obs.frame)):
         return None
-    league = selected_league(obs.frame)
-    if league is None:
-        return None
-    from .car_picker.scroll_driver import view_pending
     return PageRead((league.label,), dict(obs.once(_wallet), league=league.label, view_pending=view_pending(obs.frame)),
                     {**_back(obs), **_home(obs, root)})
 
 
 def _local_detail_rows(frame, read_part, area, anchor: str, v_anchor: str) -> list[dict]:
-    """Read one critical decision ROI directly via MAA local crop without erasing any full-frame row."""
-    if not read_part or frame is None or not hasattr(frame, "shape"):
+    if not read_part or not hasattr(frame, "shape"):
         return []
     h, w = frame.shape[:2]
     l, t, r, b = layout_of_frame(frame).bounds_ltrb_to_canvas(area, anchor, v_anchor=v_anchor)
@@ -218,28 +214,33 @@ def _local_detail_rows(frame, read_part, area, anchor: str, v_anchor: str) -> li
 
 
 def _score(obs: Observation, read_part=None):
-    """The performance score, also when OCR split it at the thousands separator. Never a part of it."""
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((840, 108, 1050, 175), "right", v_anchor="top")
-    pieces = [w for w in obs.evidence.region(area, .65) if any(c.isdigit() for c in w.text)]
+    pieces = [w for w in obs.evidence.region(area, .60) if any(c.isdigit() for c in w.text)]
     whole = detail_identity(obs.rows, frame=obs.frame)[1]
     layout = layout_of_frame(obs.frame)
+    # A gold thousands digit may overlap a spurious leading 1 on the trailing digits.
+    prefix = only(w for w in pieces if re.fullmatch(r"[1-5][,.:：]?", w.text))
+    tail = only(w for w in pieces if w is not prefix)
+    split = whole and whole >= 1000 and prefix and tail and 0 < tail.x-prefix.x <= tail.width and abs(prefix.y-tail.y) < tail.height/2
     weak = whole and layout.is_ultrawide and layout.safe_inset_left and len(pieces) == 1 and pieces[0].score < .94
-    if whole and not weak and not (whole < 1000 and len(pieces) > 1):
+    if whole and not weak and not split and not (whole < 1000 and len(pieces) > 1):
         return whole
     if read_part and (local := _local_detail_rows(obs.frame, read_part, (840, 112, 1050, 168), "right", "top")):
+        if split:
+            value = (detail_score_field(obs.frame, local) or (None,))[0]
+            return value if value == int(prefix.text[0])*1000 + whole % 1000 else None
         if weak:
             return (detail_score_field(obs.frame, local) or (whole,))[0]
         if local_whole := detail_identity(local, frame=obs.frame)[1]:
             return local_whole
-    if weak:
-        return whole
+    if weak or split:
+        return None if split else whole
     line_area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((938, 128, 1040, 153), "right", v_anchor="top")
     text = "".join(w.text for w in sorted(obs.evidence.region(line_area, .80), key=lambda w: w.x))
     return int(text.replace(",", "").replace(".", "")) if re.fullmatch(r"\d[,.]\d{3}", text) else None
 
 
 def _figures(obs: Observation) -> tuple[str, ...] | None:
-    """The four performance values beside their captions, or printed title + score when no stats panel exists."""
     scale, found = layout_of_frame(obs.frame).canvas_height / 720, []
     words = [w for w in obs.evidence.words if w.score >= .80]
     if not any(w.text in _CAPTIONS for w in words):
@@ -248,7 +249,8 @@ def _figures(obs: Observation) -> tuple[str, ...] | None:
     for caption in _CAPTIONS:
         name = only(w for w in words if w.text == caption)
         value = name and only(m[1].replace(",", ".") for w in words if 0 < w.x - name.x < 300 * scale and abs(w.y - name.y) < 20 * scale
-                              and (m := _FIGURE.fullmatch(w.text)))
+                              and (m := _FIGURE.fullmatch(w.text))
+                              and (not m[1].isdigit() or caption == "最大速度" and 150 <= int(m[1]) <= 600))
         if not value:
             return None
         found.append(value)
@@ -495,7 +497,6 @@ def _is_duel_defense(obs: Observation) -> bool:
 
 
 def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_part=None):
-    """Single-car detail page from which free multiplayer or ticketed daily races launch."""
     if obs.frame is None or "TOUCHDRIVE" not in obs.text or obs.once(_result).confirmed or _is_duel_defense(obs):
         return None
     images = image_folder(root) if root else None
@@ -577,7 +578,6 @@ _CANONICAL_MP_ORDER: tuple[str, ...] = (
 
 
 def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) -> tuple[PageSpec, ...]:
-    """Keep canonical ordering when appending optional portal readers."""
     from .weekend_pages import build_weekend_rewards_page_pack
     merged = {spec.name: spec for spec in merge_page_specs((
         build_common_page_pack(root=root, read_line=read_line),
