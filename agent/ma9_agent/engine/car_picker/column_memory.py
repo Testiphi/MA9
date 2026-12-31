@@ -13,6 +13,11 @@ from .policy import candidate_keys
 from .types import CarCandidate, PolicyAction, ScanSummary
 
 
+def _usable_count(fuel, tank):
+    """A displayed overflow proves one use, never a projected reserve."""
+    return 1 if fuel and tank and fuel > tank else fuel
+
+
 @dataclass(frozen=True)
 class ColumnBookmark:
     """Remembered garage landing spot for one car within a single event."""
@@ -143,6 +148,7 @@ class EventColumnMemory:
 
     def _encode(self, key, car, offset, complete):
         grade = car.tier if car.tier in _MINUTES else self.catalog.get(car.vehicle_id, {}).get("class")
+        fuel = _usable_count(car.fuel, car.capacity)
         updated = time.time()
         if car.fuel == 0:
             # Repeated empty scans must not postpone a predicted refill indefinitely.
@@ -152,8 +158,8 @@ class EventColumnMemory:
                     score=car.score, max_score=car.max_score, stars=car.stars, max_stars=car.max_stars,
                     tier=car.tier, grade=grade, regulated=car.regulated, swipes_from_origin=max(0, int(offset)),
                     survey_complete=complete, col_x_norm=car.point[0]/self.width, row_y_norm=car.point[1]/self.height,
-                    col_w_norm=car.box[2]/self.width, fuel_remaining=car.fuel, updated_at=updated,
-                    fuel_capacity=max(car.fuel, car.capacity or _TANKS.get(grade, 3)))
+                    col_w_norm=car.box[2]/self.width, fuel_remaining=fuel, updated_at=updated,
+                    fuel_capacity=max(fuel, car.capacity or _TANKS.get(grade, 3)))
 
     def offset(self, event_key, snap):
         if snap.at_left_edge:
@@ -227,10 +233,11 @@ class EventColumnMemory:
             if car.uncertain or type(car.fuel) is not int or car.reason == "locked_or_upgrade":
                 continue
             keys = candidate_keys(car)
+            fuel = _usable_count(car.fuel, car.capacity)
             for row in self.events.get(key, ()):
                 if (not keys.isdisjoint(row["car_keys"]) and
-                        (self._fuel(row) != car.fuel or car.capacity and car.capacity != row["fuel_capacity"])):
-                    row.update(fuel_remaining=car.fuel, fuel_capacity=car.capacity or max(car.fuel, row["fuel_capacity"]),
+                        (self._fuel(row) != fuel or car.capacity and car.capacity != row["fuel_capacity"])):
+                    row.update(fuel_remaining=fuel, fuel_capacity=car.capacity or max(fuel, row["fuel_capacity"]),
                                updated_at=time.time())
                     changed = True
         if changed:
@@ -247,7 +254,8 @@ class EventColumnMemory:
                 continue
             for r in rows:
                 if keys.intersection(r["car_keys"]) and (not at or r["updated_at"] <= at):
-                    r.update(fuel_remaining=fuel-1, fuel_capacity=tank or max(fuel, r["fuel_capacity"]),
+                    count = _usable_count(fuel, tank)
+                    r.update(fuel_remaining=count-1, fuel_capacity=tank or max(count, r["fuel_capacity"]),
                              updated_at=at or time.time())
                     changed = key
                     break
@@ -417,8 +425,8 @@ def jump_plan(pages, planner):
             from ...vehicle_screen import detect_cards
             y = garage_gutter(layout, detect_cards(frame))
         margin = round(layout.active_width * .09)
-        left = max(layout.active_left, layout.safe_inset_left) + margin
-        right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right) - margin
+        left = layout.active_left + layout.safe_inset_left + margin
+        right = layout.active_right - layout.safe_inset_right - margin
         a, b = (right, left) if direction == "next" else (left, right)
         return (a, y), (b, y), max(200, round(420 / pages ** .6))
     return plan

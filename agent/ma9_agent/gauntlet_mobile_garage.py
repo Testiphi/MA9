@@ -3,6 +3,11 @@ from __future__ import annotations
 
 from collections import Counter
 
+import cv2
+
+from .fuel_ocr import fuel_pair
+from .global_garage_screen import SUPPORTED_SIZE, _field_roi, _inside, detect_card_boxes
+
 from .duel_position import CarRank, DuelPositionIndex
 from .duel_vehicle_runtime import CLASS_X
 from .gauntlet_controls import center, credible, inside
@@ -17,14 +22,14 @@ from .viewport import capture_overlay, layout_of_frame
 
 def garage_views(frame, rows):
     """Keep the measured card scale and offset OCR boxes into each full view."""
-    if frame.shape == (720, 1280, 3):
+    layout = layout_of_frame(frame)
+    if frame.shape[1::-1] == SUPPORTED_SIZE and not (layout.safe_inset_left or layout.safe_inset_right):
         yield frame, rows
         return
-    layout = layout_of_frame(frame)
     if frame.shape[0] != 720 or layout.active_width < 1280:
         return
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    left = layout.active_left + layout.safe_inset_left
+    right = layout.active_right - layout.safe_inset_right
     if right - left < 1280:
         return
     for x in dict.fromkeys((left, right-1280)):
@@ -38,11 +43,52 @@ def garage_views(frame, rows):
         yield frame[:, x:x+1280], translated
 
 
+def _measured_views(frame, words):
+    """Retain fixed-pitch views and also measure the safe-width, stretched two-row grid."""
+    yield from garage_views(frame, words)
+    layout = layout_of_frame(frame)
+    left = layout.active_left + layout.safe_inset_left
+    right = layout.active_right - layout.safe_inset_right
+    width, height = SUPPORTED_SIZE
+    if not layout.is_ultrawide or right - left == width or right - left < width * .9:
+        return
+    canvas = cv2.resize(frame[:, left:right], SUPPORTED_SIZE, interpolation=cv2.INTER_AREA)
+    if {c["row"] for c in detect_card_boxes(canvas) if not c["geometry_uncertain"]} != {0, 1}:
+        return
+    sx, sy = width/(right-left), height/frame.shape[0]
+    translated = []
+    for row in words:
+        if center(row, frame=frame) is not None:
+            x, y, w, h = row["box"]
+            if left <= x and x+w <= right:
+                translated.append(dict(row, box=[round((x-left)*sx), round(y*sy), round(w*sx), round(h*sy)]))
+    yield canvas, translated
+
+
+def _fuel_count(card, words):
+    # The generic inventory parser rejects overflow fractions. Recover only inside
+    # its own fuel pill, never from the adjacent performance or blueprint counter.
+    known = card.get("fuel")
+    if not card.get("card"):
+        return known
+    roi = _field_roi(card["card"], "fuel")
+    pairs = {fuel_pair(row["text"]) for row in words if row.get("box") and _inside(row, roi)
+             and credible(row)} - {(None, None)}
+    if not pairs:
+        return known
+    if len(pairs) != 1:
+        return None
+    current, tank = pairs.pop()
+    if not tank or known is not None and current != known:
+        return None
+    return current
+
+
 def garage_page(frame, words):
     """Positive garage label and card art are both needed on expanded phones."""
-    if frame.shape == (720, 1280, 3):
-        return classify_page(frame)["page"] == PAGE_GARAGE_LIST
     layout = layout_of_frame(frame)
+    if frame.shape[1::-1] == SUPPORTED_SIZE and not (layout.safe_inset_left or layout.safe_inset_right):
+        return classify_page(frame)["page"] == PAGE_GARAGE_LIST
     area = layout.roi_xywh_to_canvas((55, 54, 380, 106), "left", v_anchor="top")
     names = {compact(row["text"]) for row in words if credible(row)
              and inside(center(row, frame=frame), area)}
@@ -52,7 +98,7 @@ def garage_page(frame, words):
     if not names.intersection(("车库", "我的车库", "GARAGE")) and not (
             "车库等级" in names and warehouse and _back_arrow(frame)):
         return False
-    return any(classify_page(view)["page"] == PAGE_GARAGE_LIST for view, _ in garage_views(frame, words))
+    return any(classify_page(view)["page"] == PAGE_GARAGE_LIST for view, _ in _measured_views(frame, words))
 
 
 def visible_owned(sample, catalog):
@@ -61,12 +107,12 @@ def visible_owned(sample, catalog):
         raise Halt("未确认当前车库列表")
     by_id = {row["id"]: row for row in catalog}
     observed = {}
-    for view, words in garage_views(sample.frame, sample.words):
+    for view, words in _measured_views(sample.frame, sample.words):
         page = read_page(view, words, catalog, enable_pixel_badge_c=True, enable_pixel_badge_bas=True)
         candidates = []
         for card in page["cards"]:
-            fuel = card.get("fuel")
-            if (type(fuel) is not int or not 1 <= fuel <= 10 or card["owned"] == "not_owned"
+            fuel = _fuel_count(card, words)
+            if (type(fuel) is not int or fuel < 1 or card["owned"] == "not_owned"
                     or card["explicit_state"] in ("conflict", "unlockable", "key_required", "placeholder")):
                 continue
             vid, basis = project_card(card, catalog)
@@ -96,6 +142,17 @@ def read_current_garage(io, catalog):
         io.wait(.35)
         sample = io.read("mobile_garage_recheck")
         fresh = visible_owned(sample, catalog)
+        if page == 0 and (not fresh or cars != fresh):
+            if wallet(first) != wallet(sample):
+                raise Halt("车库核对期间余额发生变化")
+            first, cars = sample, fresh
+            io.wait(.35)
+            sample = io.read("mobile_garage_resample")
+            fresh = visible_owned(sample, catalog)
+            if sample is first:
+                raise Halt("车库复核未获得新画面")
+        if wallet(first) != wallet(sample):
+            raise Halt("车库独立复核未通过")
         stable = {vid: proof for vid, proof in cars.items() if fresh.get(vid) == proof}
         if balance is not None and (wallet(first) != balance or wallet(sample) != balance):
             raise Halt("车库核对期间余额发生变化")
@@ -110,8 +167,10 @@ def read_current_garage(io, catalog):
         if balance != wallet(sample):
             raise Halt("车库核对期间余额发生变化")
         layout = layout_of_frame(sample.frame)
-        start = layout.point_to_canvas((1000, 364), "center", v_anchor="center")
-        end = layout.point_to_canvas((600, 364), "center", v_anchor="center")
+        left = layout.active_left + layout.safe_inset_left
+        span = layout.active_right - layout.safe_inset_right - left
+        y = round(layout.y_to_canvas(364, "center"))
+        start, end = (left + round(span*.78), y), (left + round(span*.47), y)
         overlay = capture_overlay(sample.frame)
         if (overlay and overlay[1] <= start[1] < overlay[3]
                 and overlay[0] < start[0] and end[0] < overlay[2]):

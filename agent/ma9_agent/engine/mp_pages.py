@@ -136,8 +136,14 @@ def _occluded_cards(obs, layout, world):
     return cards
 
 
+def _mp_wallet(obs):
+    if not layout_of_frame(obs.frame).is_ultrawide:
+        return obs.once(_wallet)
+    checked = page_wallet(obs, obs.once(_wallet))
+    return checked if None not in checked.values() else dict(blue_tokens=None, coins=None)
+
+
 def hub(obs: Observation):
-    """Multiplayer hub showing Classic World Series and weekly rotating cards."""
     layout = layout_of_frame(obs.frame)
     area = layout.bounds_ltrb_to_canvas
     if obs.once(_tabs) < 3:
@@ -169,7 +175,7 @@ def hub(obs: Observation):
     from .weekend_pages import detect_weekend_hub_claim
 
     claim_info = detect_weekend_hub_claim(obs) if Event.WEEKEND.value in shut else None
-    facts = dict(obs.once(_wallet), closed=shut)
+    facts = dict(_mp_wallet(obs), closed=shut)
     if claim_info is not None:
         facts["weekend_claim_ready"] = True
         facts["weekend_claim_point"] = claim_info["point"]
@@ -181,23 +187,22 @@ def hub(obs: Observation):
 
 def lobby(obs: Observation, root: Path | None = None):
     seen = read_mp_lobby_status(obs.rows, frame=obs.frame, bundle_root=root)
-    if not seen.on_intro_screen or "TOUCHDRIVE" in obs.text:
+    if not seen.on_intro_screen or "TOUCHDRIVE" in obs.text or obs.once(_tabs) >= 3:
         return None
-    start = obs.button({"开始"}, (972, 608, 1190, 693), **RIGHT_BOTTOM)
+    start = obs.button({"开始", "选车", "选择车辆"}, _START_AREA, **RIGHT_BOTTOM)
     league = seen.league.label if seen.league else None
-    facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
+    facts = dict(_mp_wallet(obs), series=CLASSIC, league=league, rating=seen.rating,
                  milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
                     {**_back(obs), **_home(obs, root),
-                     **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
+                     **({"选车": Control(start.label, start.point, start.size, navigates=True)} if start else {})})
 
 
 def series(obs: Observation, root: Path | None = None):
-    """The introduction of a rotating series. Its car list is opened by the session that also reads it."""
     for event in Event:
         seen = read_event_lobby(obs.rows, obs.frame, event) if any(s in obs.text for s in SUBTITLES[event]) else None
         if seen:
-            facts = dict(obs.once(_wallet), series=event.value, title=seen.title, league=seen.label,
+            facts = dict(_mp_wallet(obs), series=event.value, title=seen.title, league=seen.label,
                          raw_league=seen.league, unranked=seen.unranked, rating=seen.rating,
                          milestone=seen.milestone_score, rank=seen.rank_position)
             return PageRead((event.value, seen.title, seen.label, seen.rating, seen.milestone_score),
@@ -212,13 +217,19 @@ def garage(obs: Observation, root: Path | None = None):
 
     is_trial, active_tier = is_trial_garage_frame(obs.frame, obs.evidence)
     if is_trial:
-        return PageRead(("trial", active_tier), dict(obs.once(_wallet), league=active_tier, trial_garage=True),
+        return PageRead(("trial", active_tier), dict(_mp_wallet(obs), league=active_tier, trial_garage=True),
                         {**_back(obs), **_home(obs, root)})
     from .car_picker.scroll_driver import favorite_heart, view_pending
-    league = selected_league(obs.frame) if obs.once(_tabs) < 3 else None
-    if league is None or not (re.search("车辆选择|选择参与此赛事的车辆", obs.text) or favorite_heart(obs.frame)):
+    from ..vehicle_screen import classic_shield_strip
+    if obs.once(_tabs) >= 3 or re.search("试驾|周末对决|战利品", obs.text):
         return None
-    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label, view_pending=view_pending(obs.frame)),
+    league = selected_league(obs.frame)
+    if league is None and ("TOUCHDRIVE" in obs.text or "开始" in obs.text or not classic_shield_strip(obs.frame)):
+        return None
+    if not (re.search("车辆选择|选择参与此赛事的车辆", obs.text) or favorite_heart(obs.frame)):
+        return None
+    label = league.label if league else None
+    return PageRead((label,), dict(_mp_wallet(obs), league=label, view_pending=view_pending(obs.frame)),
                     {**_back(obs), **_home(obs, root)})
 
 
@@ -319,9 +330,7 @@ def _zero_badge(frame, images: Path, layout):
     from ..vision import AmbiguousTemplate, best_template_peak
 
     directory = images / "daily_loot"
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
-    safe = (right - left) / REF_WIDTH
+    safe = (layout.active_width - layout.safe_inset_left - layout.safe_inset_right) / REF_WIDTH
     outer = layout.active_width / REF_WIDTH
     scales = template_scales(layout.canvas_height, rounded=True)
     if layout.is_ultrawide:
@@ -539,15 +548,13 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     elif playable and price in (1, 2) and start.label in ("开始", "开始比赛", "PLAY"):
         controls["票券发车"] = start
     # Cutout crops can turn the four stats into a truncated title between picker and launch.
-    layout = layout_of_frame(obs.frame)
-    full = prescribed or (not price and layout.is_ultrawide and layout.safe_inset_left)
-    core = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on)
-    identity = (*core, "event", price) if price in (1, 2) else (*core, score, figures, price)
+    cutout = (layout := layout_of_frame(obs.frame)).is_ultrawide and (layout.safe_inset_left or layout.safe_inset_right or layout.active_left)
+    full = prescribed or cutout and (not price or ticket_cnt is None or seen.fuel_cur is None)
+    identity = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on) + (("event", price) if price in (1, 2) else (score, figures, price))
     return PageRead(identity, facts, controls, provisional=provisional, prefer_full_ocr=bool(full))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:
-    """Shared car-detail launch screen used by both multiplayer and daily event modes."""
     car = partial(detail, root=root, read_line=read_line, read_part=read_part)
     return PagePack("car_detail", (PageSpec("detail", car, covers=frozenset({"menu"})),),
                     "Single-car detail page with verified fuel, TouchDrive, and Start button")
@@ -567,8 +574,7 @@ def build_multiplayer_page_pack(root: Path | None = None) -> PagePack:
 _CANONICAL_MP_ORDER: tuple[str, ...] = (
     "home", "hub", "garage", "menu", "matching", "loading", "race", "standings", "solo_result",
     "rewards", "offer", "triple_offer", "league_change", "conflict", "connection_error", "server_error", "pause",
-    "purchase", "notice", "detail", "receipt", "reveal", "lobby", "series", "promotion", "weekend_reward_card",
-    "dynamic_reward",
+    "purchase", "notice", "detail", "receipt", "reveal", "lobby", "series", "promotion", "weekend_reward_card", "dynamic_reward",
 )
 
 
@@ -587,9 +593,8 @@ def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) 
 __all__ = [
     "CLASSIC", "CONTINUE_AREA", "RIGHT_BOTTOM", "_back", "_home", "_home_tab_controls", "_icon",
     "_pass_unlock_identity", "_popup", "_result", "_rows_of", "_storage", "_tabs", "_wallet",
-    "build_car_detail_page_pack", "build_common_page_pack", "build_multiplayer_page_pack",
-    "classify_common_popup", "conflict", "connection_error", "detail", "dynamic_reward", "garage", "home",
-    "hub", "league_change", "loading", "lobby", "matching", "menu", "multiplayer_pages", "notice", "offer",
-    "pause", "promotion", "purchase", "race", "receipt", "reveal", "rewards", "series", "server_error",
-    "solo_result", "standings",
+    "build_car_detail_page_pack", "build_common_page_pack", "build_multiplayer_page_pack", "classify_common_popup",
+    "conflict", "connection_error", "detail", "dynamic_reward", "garage", "home", "hub", "league_change", "loading",
+    "lobby", "matching", "menu", "multiplayer_pages", "notice", "offer", "pause", "promotion", "purchase", "race",
+    "receipt", "reveal", "rewards", "series", "server_error", "solo_result", "standings",
 ]

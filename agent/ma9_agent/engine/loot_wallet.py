@@ -6,7 +6,7 @@ from unicodedata import bidirectional, category
 
 from ..currency_guard import top_bar_currency_rois
 from ..daily_event_screen import _green_cross
-from ..mp_stats import parse_top_bar_currencies
+from ..mp_stats import _scan_top_bar_for_anchor, parse_top_bar_currencies, top_bar_read
 from ..ocr_regions import verified_lines
 from ..screen_risk import SPEND
 from ..viewport import capture_overlay, layout_of_frame
@@ -93,7 +93,14 @@ def page_wallet(obs: Observation, wallet: dict, read_line=None, *, visible=True)
     if key not in proofs:
         checked = verified_wallet(obs, wallet, read_line)
         if any(checked.get(k) is not None for k in ("blue_tokens", "coins")):
+            original = checked
             checked = verify_digits(obs, checked, read_line)
+            if (layout_of_frame(obs.frame).is_ultrawide and original.get("coins") is None
+                    and checked.get("coins") is not None and checked.get("blue_tokens") is not None):
+                # Wide digit recovery only inspects the stretched coin box.
+                same = _scan_top_bar_for_anchor(obs.rows, obs.frame, "stretch")
+                if same["blue_tokens"] != checked["blue_tokens"]:
+                    checked = dict(blue_tokens=None, coins=None)
         proofs[key] = checked
     return dict(proofs[key])
 
@@ -102,11 +109,19 @@ def verified_wallet(obs: Observation, wallet: dict, read_line) -> dict:
     """Two independent crops verify one observation only. Never splice balances across captures."""
     if not layout_of_frame(obs.frame).is_ultrawide:
         return wallet
+    # Re-evaluate both projections on the original observation even if a caller
+    # supplied a partial right-aligned wallet. Never reuse a value from another read.
+    anchor, measured = top_bar_read(obs.rows, obs.frame, layout_of_frame(obs.frame))
+    if anchor is None:
+        return measured
+    wallet = dict(wallet, **measured)
+    # Ambiguous suffix repair is calibrated only for the stretched text slots.
     fields = top_bar_currency_rois(obs.frame, anchor="stretch")
     if overlay := capture_overlay(obs.frame):
         l, t, r, b = overlay
         # A safe inset may move the token suffix into the space between the two text fields.
-        start, end = fields["blue_token_icon"][0], sum(fields["coin_text"][::2])
+        active = top_bar_currency_rois(obs.frame, anchor=anchor)
+        start, end = fields["blue_token_icon"][0], sum(active["coin_text"][::2])
         if start < r and end > l and any(y < b and y+h > t for _, y, _, h in fields.values()):
             return dict(blue_tokens=None, coins=None)
     blue, coin = fields["blue_token_text"], fields["coin_text"]

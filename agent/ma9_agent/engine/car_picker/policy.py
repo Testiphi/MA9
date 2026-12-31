@@ -101,6 +101,24 @@ def exclude_cards(cards, dry, blocked_skipped, tap_skipped, fuel_skipped):
             yield c
 
 
+def comparison_card(policy, card, detail=None):
+    """Adapt full/pass displays for event plans that compare raw counts across pages."""
+    if (not isinstance(policy, DailyEventCarPolicy) or not getattr(policy, "plan", None)
+            or not card.capacity or not card.fuel or card.fuel < card.capacity):
+        return card
+    # The caller retains the original card for logging and fuel history.
+    return replace(card, fuel=1, capacity=detail.tank if detail else card.capacity)
+
+
+def _fuel_consistent(card, current, tank):
+    """Full/pass and overflow displays can normalize on landing. Partial tanks must agree."""
+    if type(current) is not int or current < 1 or tank is not None and tank <= 0:
+        return False
+    if tank is None or card.capacity is None or card.fuel >= card.capacity:
+        return True
+    return tank == card.capacity and current >= card.fuel
+
+
 class CarSelectionPolicy(Protocol):
     """Pure decision protocol shared across Daily Car Loot, MP Series, MP Classic, and Cups."""
 
@@ -160,7 +178,7 @@ class LootCarPolicy:
 
     def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
         return (self.is_eligible(target) and self.is_eligible(fresh) and bool(candidate_keys(target) & candidate_keys(fresh))
-                and target.capacity == fresh.capacity and target.fuel <= fresh.fuel
+                and _fuel_consistent(target, fresh.fuel, fresh.capacity)
                 and (None in (fresh.score, target.score) or fresh.score == target.score))
 
     def detail_facts(self, candidate, car):
@@ -365,15 +383,13 @@ class TrialCarPolicy:
                 and fresh.vehicle_id == target.vehicle_id and fresh.tier == target.tier
                 and fresh.regulated == target.regulated and fresh.score == target.score
                 and fresh.max_score == target.max_score
-                and (probe or fresh.capacity == target.capacity and fresh.fuel >= target.fuel))
+                and (probe or _fuel_consistent(target, fresh.fuel, fresh.capacity)))
 
     def detail_facts(self, candidate, car):
         if self.can_probe(candidate):
             candidate = self.verified(candidate, car)
         if (not self.is_eligible(candidate) or type(car.score) is not int or car.score != candidate.score
-                or type(car.fuel) is not int or car.fuel < 1
-                or None not in (car.tank, candidate.capacity)
-                and (car.tank != candidate.capacity or car.fuel < candidate.fuel)):
+                or not _fuel_consistent(candidate, car.fuel, car.tank)):
             return None
         return {"tier": candidate.tier, "regulated": candidate.regulated}
 
@@ -455,8 +471,7 @@ class DailyEventCarPolicy:
         keys = candidate_keys(target)
         return (self.is_eligible(target) and self.is_eligible(fresh)
                 and (not keys or bool(keys & candidate_keys(fresh)))
-                and fresh.score == target.score and fresh.capacity == target.capacity
-                and fresh.fuel >= target.fuel)
+                and fresh.score == target.score and _fuel_consistent(target, fresh.fuel, fresh.capacity))
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
         if summary.swept_to_end and not summary.uncertain_count:

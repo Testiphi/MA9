@@ -25,8 +25,8 @@ class LineupViewport:
 
     def bind(self, frame):
         layout = layout_of_frame(frame)
-        left = max(layout.active_left, layout.safe_inset_left)
-        right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+        left = layout.active_left + layout.safe_inset_left
+        right = layout.active_right - layout.safe_inset_right
         bounds = (left, right, frame.shape[0])
         if right-left < 1200 or frame.shape[0] < 720 or (self.bounds is not None and self.bounds != bounds):
             raise Halt("擂台选车画面大小发生变化")

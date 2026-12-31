@@ -388,6 +388,23 @@ def _lobby_scores(frame, layout, rows, evidence, extra_x, extra_y, on_intro, rea
     return rating, rank_pos, milestone, ocr_league, score_cx
 
 
+def _wide_intro(ev, layout, rating, league, anchors):
+    """Clipped introductions still need spatial evidence independent of the title."""
+    width, height = layout.canvas_width, layout.canvas_height
+    head = {w.text for w in ev.region((0, height*.067, width*.52, height*.38), .83)}
+    footer = {w.text for w in ev.region((0, height*.76, width, height*.985), .83)}
+    title = bool(head & {"经典系列赛", "世界系列赛", "CLASSICSERIES"})
+    clipped = bool(head & {"典系列赛", "经典系列", "界系列赛", "世界系列"})
+    score = any("评级分" in w.text or "段位分" in w.text
+                for w in ev.region((0, height*.35, width*.45, height*.60), .80))
+    choice = bool(footer & {"选车", "选择车辆", "奖励"})
+    if title and (anchors or choice or score or "开始" in footer):
+        return True
+    if clipped and anchors >= 2 and (score or choice):
+        return True
+    return rating is not None and choice and (score or league is not None)
+
+
 def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, bundle_root=None, read_score=None) -> MPLobbyStatus:
     """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
     all_rows = [r for r in (ocr_words or ()) if isinstance(r, Mapping) and str(r.get("text", "")).strip()]
@@ -427,6 +444,10 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, 
 
     rating, rank_pos, milestone, ocr_league, score_cx = _lobby_scores(
         frame, layout, rows, evidence, extra_x, extra_y, on_intro, read_score)
+    if layout.is_ultrawide:
+        veto = other or re.search(r"试驾|大师系列|周末|擂台|对决|战利品|车辆选择|比赛结果|TOUCHDRIVE", merged.upper())
+        on_intro = not veto and (on_intro or _wide_intro(
+            evidence, layout, rating, ocr_league, intro_anchors))
     starting = None
     if on_intro and milestone in (None, 0) and rank_pos is None and rating is None and frame is not None:
         from .mp_event_screen import _single_zero, rank_dashes
@@ -654,8 +675,6 @@ def _detail_fields(frame, raw, bgr, require_verified_fuel):
             btn_texts.append(txt)
 
     fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
-    if fuel_max:
-        fuel_cur = min(fuel_cur, fuel_max)  # Never carry an overflow into the next identity check.
     if fuel_cur is None and any(re.fullmatch(r"(?:\d{1,2}:)?[0-5]?\d:[0-5]\d", str(row["text"]).strip())
                                 and confidence(row, 0) >= .90 for row in fuel_rows if row.get("box")):
         fuel_cur = 0
