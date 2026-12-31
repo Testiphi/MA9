@@ -23,7 +23,7 @@ from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_ris
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
-from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body
+from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body, token_showcase
 from . import channel_login_overlay as channel
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
@@ -417,7 +417,7 @@ def purchase(obs: Observation, *, root=None):
     if league and league_glyph_only(obs, league.controls.get("确定"), _popup):
         return None
     if (popup.reason in _ONLY_WORDS | {"unverified_receipt_control"} and white_x is None
-            and (verified_trade_receipt(obs, layout, root) or obs.once(_reveal_skip))):
+            and (verified_trade_receipt(obs, layout, root) or obs.once(_reveal_skip) or obs.once(token_showcase))):
         return None
     if popup.reason in _ONLY_WORDS:
         if white_x is None and "£" not in obs.text and _poster_host(obs, layout, root):

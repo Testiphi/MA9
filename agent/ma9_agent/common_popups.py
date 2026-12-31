@@ -981,7 +981,6 @@ def _receipt_identity(image, rows, det):
 
     reason = det.reason
     if det.metadata.get("hall_reward"):
-        # Both classifications must independently prove the same complete layout.
         return det.metadata["hall_reward"]
     if reason == "settlement_league_rank_change_confirm":
         text = merged(rows) + "|" + spend_text(rows, frame=image)
@@ -992,10 +991,11 @@ def _receipt_identity(image, rows, det):
         if set(risk_words(rows)) - {"蓝币"} or reward_prompt_veto(rows, image, det.target):
             return None
         try:
-            if settlement_button(image, rows, det.target) == "showcase":
-                return reward_layout(rows, frame=image)
-        except Halt:
-            return None
+            return reward_layout(rows, frame=image) if settlement_button(image, rows, det.target) == "showcase" else None
+        except Halt as exc:
+            if exc.reason == "event_reward_layout_unverified":
+                from .engine.screen_risk import showcase_identity
+                return showcase_identity(image, rows, det.target)
         return None
     decline = reason == "settlement_miss_out_skip_ad"
     if receipt_control_veto(rows, image, decline_ad=decline):
