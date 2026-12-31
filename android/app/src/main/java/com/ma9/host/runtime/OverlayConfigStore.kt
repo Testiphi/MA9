@@ -196,8 +196,13 @@ class OverlayConfigStore internal constructor(
             val minutes = value.removeSuffix("m").toIntOrNull() ?: return false
             return minutes > 0 && value == "${minutes}m"
         }
-        fun validRounds(n: Int) = n == -1 || n in 1..999
-        const val MAX_SPECIAL_STAGE = 30
+        const val MAX_CUSTOM_ROUNDS = 9999
+        const val MAX_TICKET_REFILL_LIMIT = 9999
+        const val MAX_BUDGET_MINUTES = 99999
+        const val MAX_SPECIAL_STAGE = 99
+        const val BLUE_PER_REFILL = 50L
+
+        fun validRounds(n: Int) = n == -1 || n in 1..MAX_CUSTOM_ROUNDS
         private const val DEFAULT_LOOT_ROUNDS = 5
 
         val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
@@ -240,7 +245,7 @@ class OverlayConfigStore internal constructor(
         }
 
         internal fun parseBlueRefillLimit(input: String): Int? =
-            input.toIntOrNull()?.takeIf { it in 1..99 && it.toString() == input }
+            input.toIntOrNull()?.takeIf { it in 1..MAX_TICKET_REFILL_LIMIT && it.toString() == input }
 
         // One descriptor supplies the UI, persisted choices, queue and clipboard.
         val RACE_OPTIONS = mapOf(
@@ -647,8 +652,7 @@ class OverlayConfigStore internal constructor(
             put("hunt_all_open", huntAllOpen && target.isBlank())
             if (target.isNotBlank()) put("hunt_car", target).put("car_name", target)
         }
-        if (opt("mode") == "race") option(id, "budget_minutes").toIntOrNull()?.takeIf { it > 0 }
-            ?.let { put("budget_minutes", it) }
+        if (opt("mode") == "race") taskBudgetMinutes(id).takeIf { it > 0 }?.let { put("budget_minutes", it) }
     }
 
     var seasonEventCarSlotSpec: String
@@ -711,12 +715,12 @@ class OverlayConfigStore internal constructor(
 
     fun mpCustomRounds(taskId: String): Int {
         require(taskId in MP_TASK_TO_EVENT)
-        return prefs.getInt("${taskId}_custom_rounds", 15).coerceIn(1, 999)
+        return prefs.getInt("${taskId}_custom_rounds", 15).coerceIn(1, MAX_CUSTOM_ROUNDS)
     }
 
     fun setMpCustomRounds(taskId: String, rounds: Int) {
         require(taskId in MP_TASK_TO_EVENT)
-        prefs.edit().putInt("${taskId}_custom_rounds", rounds.coerceIn(1, 999)).apply()
+        prefs.edit().putInt("${taskId}_custom_rounds", rounds.coerceIn(1, MAX_CUSTOM_ROUNDS)).apply()
     }
 
     var mpClassicRankFallbackPolicy: String
@@ -919,10 +923,15 @@ class OverlayConfigStore internal constructor(
         return "overlay_ticket_refill_v1.$taskId.$scope.limit"
     }
 
+    private fun budgetKey(taskId: String, event: String): String {
+        val id = if (taskId == "daily_events") dailyCard(event) ?: taskId else taskId
+        return refillLimitKey(id, event) + ".budget"
+    }
+
     /** Per-event preference only. Payment approval belongs to the service for each invocation. */
-    fun blueBudget(taskId: String, event: String) = prefs.getString(refillLimitKey(taskId, event) + ".budget", "").orEmpty()
+    fun blueBudget(taskId: String, event: String) = prefs.getString(budgetKey(taskId, event), "").orEmpty()
     fun blueBudget(taskId: String, event: String, value: String) {
-        prefs.edit().putString(refillLimitKey(taskId, event) + ".budget", value).apply()
+        prefs.edit().putString(budgetKey(taskId, event), value).apply()
     }
 
     internal fun ticketRefillLimit(taskId: String, event: String): Int? {
@@ -931,7 +940,9 @@ class OverlayConfigStore internal constructor(
         val budget = blueBudget(taskId, event)
         if (count == 0 || budget.isEmpty()) return count
         // The payment contract caps one refill at 50. Never round a partial allowance up.
-        return minOf(if (count == -1) 99 else count, (budget.toIntOrNull() ?: 0).coerceAtLeast(0) / 50)
+        val affordable = (budget.toLongOrNull() ?: 0L).coerceAtLeast(0L) / BLUE_PER_REFILL
+        val cap = if (count == -1) MAX_TICKET_REFILL_LIMIT else count
+        return minOf(cap.toLong(), affordable).toInt()
     }
 
     internal fun refillChoice(taskId: String, event: String): Int? {
@@ -940,16 +951,29 @@ class OverlayConfigStore internal constructor(
         val saved = prefs.all
         if (saved[key] != event || saved[key + "_mode"] != "race" ||
             saved[refillSelectionKey(taskId)] != event) return null
-        return (saved[refillLimitKey(taskId, event)] as? Int)?.takeIf { it in -1..99 }
+        return savedRefillLimit(taskId, event, saved)
     }
 
-    /** null disables, 0 is free only, 1..99 caps paid refills, -1 requires the explicit unlimited control. */
+    internal fun savedRefillLimit(taskId: String, event: String, saved: Map<String, *> = prefs.all): Int? =
+        (saved[refillLimitKey(taskId, event)] as? Int)?.takeIf { it in -1..MAX_TICKET_REFILL_LIMIT }
+
+    /** Clipboard data can restore a preference but never enable payment for a queue. */
+    internal fun importRefillPreference(taskId: String, event: String, count: Int, budget: String): Boolean {
+        if (!canRefill(taskId, event) || event != raceEvent(taskId) || count !in -1..MAX_TICKET_REFILL_LIMIT) return false
+        if (budget.isNotEmpty() && (budget.toLongOrNull() ?: -1L) < 0) return false
+        val changed = savedRefillLimit(taskId, event) != count || blueBudget(taskId, event) != budget
+        val key = refillLimitKey(taskId, event)
+        prefs.edit().remove(refillSelectionKey(taskId)).putInt(key, count).putString("$key.budget", budget).apply()
+        return changed
+    }
+
+    /** null disables, 0 is free only, positive counts cap paid refills, -1 is explicitly unlimited. */
     internal fun selectTicketRefill(taskId: String, event: String, limit: Int?) {
         if (taskId == "daily_events") return selectTicketRefill(legacyCard(), event, limit)
         if (!canRefill(taskId, event) || raceEvent(taskId) != event) return
         val update = prefs.edit()
         val key = refillLimitKey(taskId, event)
-        if (limit == null || limit !in -1..99) {
+        if (limit == null || limit !in -1..MAX_TICKET_REFILL_LIMIT) {
             update.remove(key).remove(refillSelectionKey(taskId))
         } else {
             val eventKey = requireNotNull(raceOptions(taskId)).key
@@ -990,22 +1014,22 @@ class OverlayConfigStore internal constructor(
     var dailyLootRounds: Int
         get() = (prefs.all[KEY_LOOT_ROUNDS] as? Int)?.takeIf { validRounds(it) } ?: DEFAULT_LOOT_ROUNDS
         set(value) {
-            val clean = if (value == -1) -1 else value.coerceIn(1, 999)
+            val clean = if (value == -1) -1 else value.coerceIn(1, MAX_CUSTOM_ROUNDS)
             prefs.edit().putInt(KEY_LOOT_ROUNDS, clean).apply()
         }
 
     var lootBudgetMinutes: Int
-        get() = prefs.getInt("loot_budget_minutes", 0)
+        get() = prefs.getInt("loot_budget_minutes", 0).coerceIn(0, MAX_BUDGET_MINUTES)
         set(value) {
-            require(value >= 0)
+            require(value in 0..MAX_BUDGET_MINUTES)
             prefs.edit().putInt("loot_budget_minutes", value).apply()
         }
 
     internal fun taskBudgetMinutes(id: String): Int = if (id == "daily_loot") lootBudgetMinutes
-        else option(storageId(id), "budget_minutes").toIntOrNull()?.coerceAtLeast(0) ?: 0
+        else option(storageId(id), "budget_minutes").toIntOrNull()?.coerceIn(0, MAX_BUDGET_MINUTES) ?: 0
 
     internal fun setTaskBudgetMinutes(id: String, minutes: Int) {
-        require(minutes >= 0)
+        require(minutes in 0..MAX_BUDGET_MINUTES)
         if (id == "daily_loot") lootBudgetMinutes = minutes
         else option(storageId(id), "budget_minutes", if (minutes == 0) "" else minutes.toString())
     }

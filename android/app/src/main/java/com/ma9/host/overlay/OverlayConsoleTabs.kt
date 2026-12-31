@@ -503,9 +503,10 @@ internal class OverlayConsoleTabs(
             })
             if (custom) {
                 val row = host.inlineRow()
-                row.addView(OverlayWidgets.makeNote(context, "$unit（1～999）"))
-                row.field(unit, current.toString(), actions, 999) {
-                    save(it.toIntOrNull()?.coerceIn(1, 999) ?: 1)
+                val max = OverlayConfigStore.MAX_CUSTOM_ROUNDS
+                row.addView(OverlayWidgets.makeNote(context, "$unit（1～$max）"))
+                row.field(unit, current.toString(), actions, max) {
+                    save(it.toIntOrNull()?.coerceIn(1, max) ?: 1)
                     updated()
                 }
             }
@@ -529,7 +530,8 @@ internal class OverlayConsoleTabs(
             if (choice == "custom") {
                 val row = host.inlineRow()
                 row.addView(OverlayWidgets.makeNote(context, "分钟"))
-                row.field("留空不限", if (minutes > 0) minutes.toString() else "", actions) {
+                row.field("留空不限", if (minutes > 0) minutes.toString() else "", actions,
+                    OverlayConfigStore.MAX_BUDGET_MINUTES) {
                     config.setTaskBudgetMinutes(id, it.toIntOrNull() ?: 0)
                     updated()
                 }

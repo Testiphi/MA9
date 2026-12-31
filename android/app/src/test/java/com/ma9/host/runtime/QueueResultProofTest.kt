@@ -25,7 +25,7 @@ class QueueResultProofTest {
                 assertFalse(matches(n + 1))
                 p.remove("custom_rounds")
             }
-            for (bad in listOf(-2, 0, 1000, "7", 2.5)) {
+            for (bad in listOf(-2, 0, 10000, "7", 2.5)) {
                 p.put("rounds", bad)
                 assertFalse(matches(1))
                 p.put("rounds", -1).put("custom_rounds", bad)
