@@ -21,6 +21,7 @@ from ..mp_control import stopping
 from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
+from .bridge_priority_options import sync_bridge_options
 from .campaign import Report
 from .dashboard_diag import human_stop_advice
 from .ledger import ARMED, StartWithheld
@@ -137,9 +138,7 @@ def classic_goal_from_params(params: Mapping[str, Any]) -> Goal:
         milestone=milestone if type(milestone) is int else None,
         rating=rating if type(rating) is int else None,
         rank=rank if type(rank) is int else None,
-        leagues=frozenset(leagues),
-        allowed_leagues=allowed,
-        combine=combine,
+        leagues=frozenset(leagues), allowed_leagues=allowed, combine=combine,
     )
 
 
@@ -147,6 +146,9 @@ def _evidence_row_and_stats(event: str, lobby: Mapping[str, Any], sel_facts: Map
                             detail_facts: Mapping[str, Any], balance: tuple[int, int] | None) -> tuple[dict, dict]:
     """Project verified engine ``lobby`` + ``selection`` + ``detail`` into ``selection_evidence`` schema."""
     blue, coins = balance if balance is not None else (lobby.get("blue_tokens"), lobby.get("coins"))
+    detail = dict(playable=bool(detail_facts.get("playable")), touchdrive_on=detail_facts.get("touchdrive") is True,
+                  fuel_cur=detail_facts.get("fuel"), fuel_max=detail_facts.get("tank"),
+                  blocked_reason=detail_facts.get("blocked"))
     if event == "classic":
         raw = sel_facts.get("raw") or {}
         perf = dict(raw.get("performance") or {})
@@ -154,17 +156,8 @@ def _evidence_row_and_stats(event: str, lobby: Mapping[str, Any], sel_facts: Map
         if not card.get("vehicle_title") and perf.get("model"):
             card["vehicle_title"] = perf["model"]
         score = detail_facts.get("score") if detail_facts.get("score") is not None else perf.get("rating")
-        detail = dict(
-            playable=bool(detail_facts.get("playable")),
-            title_match=True,
-            touchdrive_on=detail_facts.get("touchdrive") is True,
-            fuel_cur=detail_facts.get("fuel"),
-            fuel_max=detail_facts.get("tank"),
-            rating=score,
-            performance=perf,
-            model_and_rating_match=bool(perf.get("model") and score == perf.get("rating")),
-            blocked_reason=detail_facts.get("blocked"),
-        )
+        detail.update(title_match=True, rating=score, performance=perf,
+                      model_and_rating_match=bool(perf.get("model") and score == perf.get("rating")))
         lobby_dict = dict(
             league=lobby.get("league"), rating=lobby.get("rating"),
             milestone_score=lobby.get("milestone"), on_intro_screen=True, unranked=False,
@@ -177,10 +170,8 @@ def _evidence_row_and_stats(event: str, lobby: Mapping[str, Any], sel_facts: Map
         weak = bool(raw.get("lower_league_fallback"))
     else:
         lobby_dict = dict(sel_facts.get("lobby_dict") or {
-            "title": lobby.get("title"),
-            "league": lobby.get("raw_league") or lobby.get("league"),
-            "rating": lobby.get("rating"),
-            "milestone_score": lobby.get("milestone"),
+            "title": lobby.get("title"), "league": lobby.get("raw_league") or lobby.get("league"),
+            "rating": lobby.get("rating"), "milestone_score": lobby.get("milestone"),
             "unranked": bool(lobby.get("unranked")),
             "on_intro_screen": True,
         })
@@ -190,17 +181,7 @@ def _evidence_row_and_stats(event: str, lobby: Mapping[str, Any], sel_facts: Map
         access = sel_facts.get("access")
         perf = dict(model=title, rating=score)
         card = dict(vehicle_title=title, vehicle_id=vid, access=access, rating=score)
-        detail = dict(
-            playable=bool(detail_facts.get("playable")),
-            title_match=bool(title),
-            touchdrive_on=detail_facts.get("touchdrive") is True,
-            fuel_cur=detail_facts.get("fuel"),
-            fuel_max=detail_facts.get("tank"),
-            rating=detail_facts.get("score") or score,
-            vehicle_id=vid,
-            access=access,
-            blocked_reason=detail_facts.get("blocked"),
-        )
+        detail.update(title_match=bool(title), rating=detail_facts.get("score") or score, vehicle_id=vid, access=access)
         player_lg = "未排名" if lobby_dict.get("unranked") else lobby_dict.get("league")
         selection = dict(status="selected_ready", league=sel_facts.get("league") or player_lg,
                          card=card, performance=perf)
@@ -559,6 +540,7 @@ def execute_bridged_batch(execute_fn: Callable[..., Any], context: Any, root: An
                           emit_log: Callable[[str], None] | None = None,
                           workflow_offset: int | None = None, **kwargs) -> dict[str, Any]:
     """Execute one bounded multiplayer batch via ``execute_bridged_job``."""
+    sync_bridge_options(kwargs, data_root or root)
     live = kwargs.get("allow_start_race") is True
     max_rounds = bridge_rounds(kwargs.get("max_rounds", 1)) if live else 1
     wait_idle = bool(live and kwargs.get("idle_recovery") and not kwargs.get("rotate_on_empty"))

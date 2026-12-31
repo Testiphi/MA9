@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from ..race_limits import android_round_limit
+from .bridge_priority_options import sync_bridge_options
 from .cycle_bridge import _cancel_expired_cycle_reservation, bridge_hours, bridge_rounds
 from .ledger import StartWithheld
 from .recovery import Fault, FaultError
@@ -500,6 +501,7 @@ def run_android_loot_task(
     result_cls: Any,
 ) -> Any:
     """Run Android ``daily_loot`` via ``LOOT_CHART`` with ``BasicCycle`` round/progress pass-through."""
+    sync_bridge_options(opts, getattr(session.storage, "data_root", None))
     mode = str(opts.get("mode", "select")).strip().lower()
     live = mode == "race"
     sink = live and opts.get("credit_sink_mode") is True

@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import replace
 import math
+import re
 from typing import Any, Callable, Sequence
 
 import cv2
@@ -107,6 +108,7 @@ class Observer:
 
     def reset_session(self) -> None:
         """Forget the session peak and expire old evidence without recycling sequence IDs."""
+        self._garage_sample = None
         self.peak_p98 = 0
         self.p5 = self.p50 = self.p98 = self.span = self._highlight_seq = None
         self._reset_dim(self.seq)
@@ -381,6 +383,11 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+        seen = self._read_capture(shot, force_full=force_full)
+        self._observe_account(seen)
+        return seen
+
+    def _read_capture(self, shot: Observation, *, force_full: bool) -> Sighting:
         confirmation, self._confirmation = self._confirmation, None
         if shot.seq == self._highlight_seq:
             self._highlight_seq = None
@@ -405,6 +412,28 @@ class Observer:
             if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
                 return probe_seen
         return self._read_full(shot)
+
+    def _observe_account(self, seen):
+        from .account_memo import get_account_memo_store
+        from .menu_evidence import home_garage_total
+
+        obs = seen.obs
+        if not obs.seq or not obs.complete or obs.ocr_reused or obs.reused_from is not None:
+            return
+        for word in obs.evidence.words:
+            if word.score >= .93 and re.fullmatch(
+                    r"(?:恭喜[你您]?)?(?:已解锁|解锁车辆|车辆已解锁|升星成功|车辆升星|车辆升级成功)[!！]?", word.text):
+                self._garage_sample = None
+                get_account_memo_store().notify_vehicle_progressed(reason=word.text)
+                return
+        count = home_garage_total(seen)
+        if count is not None:
+            # Home ROI scans normally omit this slot. Wait for another independent
+            # positive read without forcing an extra OCR pass or a navigation step.
+            previous = self._garage_sample
+            self._garage_sample = (obs.seq, count)
+            if previous and previous[0] < obs.seq and previous[1] == count:
+                get_account_memo_store().observe_garage_total_cars(count)
 
     def _read_full(self, shot: Observation) -> Sighting:
         began = self.clock.monotonic()

@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import logging
-import math
 import os
 from pathlib import Path
 import time
@@ -17,6 +16,7 @@ from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from ..player_workflow import gui_line, stop_message
 from ..runtime_config import RuntimeConfig
+from .bridge_priority_options import _task_options, sync_bridge_options
 from .campaign import Campaign, Plan, Report, navigation_retry
 from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
@@ -48,27 +48,6 @@ _STATE_PHASE = {
     "launch": "start_attempt", "matching": "start_sent", "drive": "race_entered", "settle": "finished_race",
     "reconcile": "return_candidate", "ready": "begin", "play": "race_entered", "collect": "finished_race",
 }
-
-
-def _task_options(mode, source):
-    """Allow only typed, mode-specific host overrides. A named hunt always wins."""
-    get = source.get if isinstance(source, Mapping) else lambda key, default=None: getattr(source, key, default)
-    def positive(value):
-        return value if type(value) in (int, float) and 0 < value < math.inf else 0
-
-    minutes = get("task_slice_minutes") if mode in (
-        "daily.loot", "daily_loot", "loot", "daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition",
-        "classic", "series.classic", "series.trial", "gauntlet") else 0
-    options = {"task_slice_minutes": positive(minutes)}
-    if mode in ("daily.loot", "daily_loot", "loot"):
-        options.update(credit_sink_mode=get("credit_sink_mode") is True, preempt_at_epoch=positive(get("preempt_at_epoch")))
-    elif mode in ("daily.hunt", "daily.hunt_native"):
-        car = next((value.strip() for value in (get("target_car"), get("hunt_car"), get("car"), get("car_name"))
-                    if isinstance(value, str) and value.strip()), None)
-        if car:
-            options["car"] = car
-        options["hunt_all_open"] = not car and get("hunt_all_open", True) is True
-    return options
 
 
 def _coerce_bool(value: Any) -> bool | None:
@@ -472,6 +451,7 @@ def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
     """Desktop ``MPLoopRunAction`` gray handler."""
     from ..mp_runtime import _emit_mp_gui_log
 
+    sync_bridge_options(params, root)
     live = params.get("allow_start_race") is True
     continuous = live and params.get("repeat_batches") is True and params.get("idle_recovery") is True
     max_rounds = None if continuous else bridge_rounds(params.get("max_rounds", 1))
@@ -494,6 +474,7 @@ def run_desktop_mp_series(context, root: Path, settings) -> bool:
     from ..mp_runtime import _emit_mp_gui_log
     from ..mp_workflows import RUN_LENGTHS
 
+    sync_bridge_options(settings, root)
     name = settings.event.name.lower()
     mode_key = f"series.{name}"
     live = bool(settings.live)
@@ -517,6 +498,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
     """Desktop ``DailyLootAction`` and ``TicketEventAction`` gray handler."""
     from ..mp_runtime import _emit_mp_gui_log
 
+    sync_bridge_options(options, root)
     is_loot = family in ("daily_loot", "daily.loot", "loot")
     live = getattr(options, "mode", "preview") == "race"
     max_rounds = bridge_rounds(getattr(options, "rounds", 1)) if live else 1
@@ -544,6 +526,8 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
 
 def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float, result_cls) -> Any:
     """Route engine tasks and forward gauntlet options to its separate host runner."""
+    if task_id not in ("daily_loot", "daily.loot", "loot"):
+        sync_bridge_options(opts, getattr(getattr(session, "storage", None), "data_root", None))
     conflict = str(opts.get("account_conflict_policy") or opts.get("conflict") or "30m")
     if task_id == "gauntlet":
         return session._run_gauntlet({**opts, **_task_options(task_id, opts)}, started)

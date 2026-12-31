@@ -15,6 +15,43 @@ from .evidence import Observation, PageRead, Risk, RiskReport, assess_risk, purc
 from .page_rois import MODAL_GUARD_ROIS, PAGE_ROI_TABLE
 
 
+def extract_garage_total_cars_from_texts(texts, frame=None) -> int | None:
+    """Only accept an explicit label or a confident integer in the left counter slot."""
+    layout = action_layout(frame) if frame is not None else None
+    if frame is not None:
+        h, w = frame.shape[:2]
+        left = layout.active_left if layout else 0
+        width = layout.active_right - left if layout else w
+    counts = set()
+    for word in ([texts] if isinstance(texts, str) else texts):
+        if isinstance(word, dict):
+            text = compact(word.get("text"))
+            point = center(word.get("box"))
+            score = confidence(word, 1. if not point else 0.)
+        elif isinstance(word, str):
+            text, point, score = compact(word), None, 1.
+        else:
+            text, point, score = word.text, word.point, word.score
+        if score < .90:
+            continue
+        located = frame is not None and point is not None
+        if located and not (.04 * width <= point[0]-left <= .23 * width and .022*h <= point[1] <= .075*h):
+            continue
+        label = re.fullmatch(r"(?:车库(?:总车数|车辆)?|车辆总数|拥有车辆|总车数)[:：]?([1-9]\d{0,2})辆?", text)
+        if label:
+            counts.add(int(label[1]))
+        elif located and score >= .97 and re.fullmatch(r"[1-9]\d{0,2}", text):
+            counts.add(int(text))
+    return next(iter(counts)) if len(counts) == 1 and 3 <= min(counts) <= 350 else None
+
+
+def home_garage_total(seen):
+    if (seen.page == "home" or seen.page == "menu" and str(seen.facts.get("nav_node")).startswith("home.")):
+        if not seen.read.provisional and seen.risk.level == seen.raw.level == Risk.CLEAR:
+            return extract_garage_total_cars_from_texts(seen.obs.evidence.words, seen.obs.frame)
+    return None
+
+
 def complete_hub_crops(frame, rects):
     """Keep the modal crop from reading the top strokes of a card title as a second price."""
     layout = action_layout(frame)
