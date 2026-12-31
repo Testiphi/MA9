@@ -375,9 +375,18 @@ def _poster_host(obs, layout, root):
             or store_grid(obs.rows, frame=frame) or poster_foreground(obs, root).once(_foreground) or _two_buttons(frame, layout)):
         return False
     header = (0, 0, REF_WIDTH, REF_HEIGHT // 5)
-    anchor = (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
-              or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch"))
-    return bool(anchor)
+    if not (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
+            or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch")):
+        return False
+    # Even an unlabelled, outlined dialog can leave the host bar visible.
+    mid = layout.x_to_canvas(640, "center")
+    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 45, 110)
+    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if (430 <= w <= 1160 and 180 <= h <= 610 and abs(x+w/2-mid) < 55
+                and abs(y+h/2-layout.canvas_height/2) < 90 and cv2.contourArea(contour) > .88*w*h):
+            return False
+    return True
 
 def purchase(obs: Observation, *, root=None):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""

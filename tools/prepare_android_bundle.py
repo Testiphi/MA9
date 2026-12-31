@@ -16,10 +16,14 @@ from typing import Any
 REQUIRED_OCR_FILES: tuple[str, ...] = ("det.onnx", "rec.onnx", "keys.txt")
 PHASE1_DATA_FILES: tuple[str, ...] = ("generated/vehicle_catalog.json",)
 OPTIONAL_PHASE2_FILES = ("sources/vehicle_cn_nicknames.json",)
+_PROFILES_PAIR = ("../agent/ma9_agent/data/sources/event_profiles.json", "sources/event_profiles.json")
 
 
 def _optional_phase2_files(data_src: Path) -> tuple[tuple[str, str], ...]:
-    return tuple((rel, rel) for rel in OPTIONAL_PHASE2_FILES if (data_src / rel).is_file())
+    pairs = tuple((rel, rel) for rel in OPTIONAL_PHASE2_FILES if (data_src / rel).is_file())
+    if (data_src / _PROFILES_PAIR[0]).is_file():
+        pairs += (_PROFILES_PAIR,)
+    return pairs
 
 
 # Strict allowlist of public game strategy/catalog/HUD assets for Phase-2 racing APKs.
@@ -56,19 +60,16 @@ _REQUIRED_PHASE2_FILES: tuple[tuple[str, str], ...] = (
     ("sources/vehicle_name_aliases.json", "sources/vehicle_name_aliases.json"),
     ("sources/vehicle_league_overrides.json", "sources/vehicle_league_overrides.json"),
     ("sources/champion_overrides.json", "sources/champion_overrides.json"),
+    *_optional_phase2_files(Path(__file__).resolve().parents[1] / "data"),
 )
+PHASE2_DATA_FILES = _REQUIRED_PHASE2_FILES
 
 
 def phase2_data_files(data_src: Path) -> tuple[tuple[str, str], ...]:
     """Refresh optional entries for --repo-root, even if it differs from this checkout."""
-    pairs = _REQUIRED_PHASE2_FILES + _optional_phase2_files(data_src)
-    profiles = "../agent/ma9_agent/data/sources/event_profiles.json"
-    if (data_src / profiles).is_file():
-        pairs += ((profiles, "sources/event_profiles.json"),)
-    return pairs
-
-
-PHASE2_DATA_FILES = phase2_data_files(Path(__file__).resolve().parents[1] / "data")
+    optional_srcs = {*OPTIONAL_PHASE2_FILES, _PROFILES_PAIR[0]}
+    required = tuple(pair for pair in PHASE2_DATA_FILES if pair[0] not in optional_srcs)
+    return required + _optional_phase2_files(data_src)
 
 
 def _sha256(path: Path) -> str:

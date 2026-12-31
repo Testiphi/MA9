@@ -62,8 +62,9 @@ def terminal_reason(picked, retry_dry=False, hint=None):
 
 def garage_interrupt(handler, **options):
     def handle(run, now):
-        if isinstance(getattr(run.memo, "garage", None), GarageBreaker):
-            run.memo.garage.reset()
+        memo = getattr(run, "memo", None)
+        if isinstance(getattr(memo, "garage", None), GarageBreaker):
+            memo.garage.reset()
         return handler(run, now)
     return Interrupt(handle, **options)
 
