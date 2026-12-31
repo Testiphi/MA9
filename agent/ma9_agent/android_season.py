@@ -333,4 +333,8 @@ def _format_season(session, event, label, live, started, result_cls, *, closed=F
     else:
         summary, status = f"{label} · 当前阶段暂无可跑条件或票油不足，跳过", "skipped"
     report["coins_earned"] = coins
-    return result_cls(True, "season_events", status, summary, None, time.monotonic() - started, report)
+    stop = None
+    if live and not closed and session.ticket_refill is None and session.no_tickets:
+        stop = "tickets_exhausted"
+        report.update(reason=stop, stop_reason=stop, status_code=stop, fuel_exhausted=False)
+    return result_cls(True, "season_events", status, summary, stop, time.monotonic() - started, report)

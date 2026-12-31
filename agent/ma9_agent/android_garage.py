@@ -1,13 +1,17 @@
-"""Single-purpose, cancellable inventory scan on the existing Android input port."""
-from ma9_agent.android_host import AndroidHostSession, AndroidTaskResult
-from ma9_credits import create_session
+"""One bound Android channel per inventory scan."""
 
 
-def run_scan(bundle, data, channel_package, bridge):
-    from ma9_agent.engine.garage_scan import run_android_garage_scan
+def scan_task(host, options, result_cls):
+    from .engine.garage_scan import run_android_garage_scan
 
     task = "garage_scan"
-    host = create_session(AndroidHostSession, bundle, data, task, bridge)
+    bridge = host.garage_bridge
+    channel_package = options.get("channel_package")
+    if (not isinstance(channel_package, str) or "." not in channel_package
+            or channel_package != options.get("target_package")
+            or options.keys() - {"channel_package", "target_package"}):
+        raise ValueError("车库扫描渠道未确认")
+    host.context.channel_package = channel_package
     count, complete = 0, False
 
     def progress(confirmed_count, total_hint, complete_flag):
@@ -18,9 +22,9 @@ def run_scan(bundle, data, channel_package, bridge):
 
     try:
         if bridge.waitIfPausedOrStopping():
-            return AndroidTaskResult(False, task, "stopped", "已停止扫描").to_json()
+            return result_cls(False, task, "stopped", "已停止扫描")
         if host._probe_live_account_conflict():
-            return AndroidTaskResult(False, task, "safety_stopped", "检测到账号冲突").to_json()
+            return result_cls(False, task, "safety_stopped", "检测到账号冲突")
         result = run_android_garage_scan(
             host, channel_package=channel_package, max_seconds=110.0,
             on_progress=progress, should_stop=bridge.isStopping,
@@ -34,9 +38,8 @@ def run_scan(bundle, data, channel_package, bridge):
             summary += "，请手动恢复车库筛选"
         ok = not stopped and report.get("status") in {"complete", "partial", "timeout"}
         status = "stopped" if stopped else "completed" if ok else "safety_stopped"
-        return AndroidTaskResult(ok, task, status, summary, report={
-            "scanned_count": count, "whole_inventory_complete": complete,
-        }).to_json()
+        return result_cls(ok, task, status, summary, report={
+            **report, "scanned_count": count, "whole_inventory_complete": complete,
+        })
     finally:
-        host.port.interrupt_contacts()
         bridge.setOverlayStealth(False)

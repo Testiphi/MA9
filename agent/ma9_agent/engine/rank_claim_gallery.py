@@ -93,10 +93,11 @@ def _marker(obs, row, layout, scale):
     x, y = map(round, point)
     width, height = row["box"][2:]
     px = lambda n: round(n * scale)
+    left, right = layout.safe_content_bounds()
     if (not 26 <= width <= px(68) or not 12 <= height <= px(31)
             or not h-px(58) <= y <= h-px(34)
-            or x-px(95) < max(layout.active_left, layout.safe_inset_left)
-            or x+px(95) > min(layout.active_right, w-layout.safe_inset_right)):
+            or x-px(95) < left
+            or x+px(95) > right):
         return None
     bounds = (x-px(89), y-px(24), x+px(89), y+px(24))
     label = only(obs.evidence.region(bounds, 0))
@@ -187,7 +188,7 @@ def gold_claim_surface(frame):
     layout = layout_of_frame(frame)
     h, w = frame.shape[:2]
     scale = h / 720
-    l, r = max(layout.active_left, layout.safe_inset_left), min(layout.active_right, w-layout.safe_inset_right)
+    l, r = layout.safe_content_bounds()
     patch = frame[h-round(70*scale):h-round(24*scale), l:r]
     if not patch.size:
         return False

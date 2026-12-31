@@ -193,6 +193,7 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
             _row("1,200+", 700, 18, 80, 24),
             _row("50,000+", 860, 18, 95, 24),
             _row("寻车赛事：Nissan Z GT4", 54, 124, 370, 37, 0.95),
+            _row("剩余时间 2天", 56, 188, 137, 26),
             _row("单人奖励", 1044, 191, 74, 24, 0.99),
             _row("10/10+", 1120, 100, 90, 26, 0.99),
             _row("寻车赛事包+", 110, 275, 95, 24, 0.98),
@@ -207,12 +208,15 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
         locked = self.catalog.read(
             Observation(1, 0.0, frame, (*base_rows, _row("购买赛季通行证", 1033, 651, 155, 30, 0.999)))
         )
-        self.assertEqual(locked.page, "daily_hunt_hub", locked.note)
+        self.assertEqual(locked.page, "purchase", locked.note)
+        self.assertNotIn("选车", locked.read.controls)
+        self.assertGreaterEqual(locked.risk.level, Risk.OFFER)
+        # The hub reader must also refuse entry independently of the purchase overlay.
+        locked = self.catalog.pages["daily_hunt_hub"].read(locked.obs)
         self.assertTrue(locked.facts["pass_locked"])
         self.assertEqual(locked.facts["car_title"], "Nissan Z GT4")
         self.assertEqual(locked.facts["pending_count"], 3)
-        self.assertNotIn("选车", locked.read.controls)
-        self.assertGreaterEqual(locked.risk.level, Risk.OFFER)
+        self.assertNotIn("选车", locked.controls)
 
         # 2) Unlocked Nissan Z GT4 ('比赛2') -> ready=True, '选车' offered, tickets=10, cost=2, Risk.CLEAR!
         unlocked = self.catalog.read(
@@ -282,6 +286,11 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
 
     def test_an_involuntary_refill_prompt_exposes_only_the_close_cross(self):
         from test_event_ticket_panel import panel
+        from types import SimpleNamespace
+        from ma9_agent.engine.daily_event_flow import daily_reward_controls
+        host = SimpleNamespace(observer=SimpleNamespace(catalog=self.catalog))
+        port = SimpleNamespace(host=host, _ev_dir=IMG_DIR, preview=False)
+        self.enterContext(daily_reward_controls(port, None))
 
         for size in ((1280, 720, 0), (1600, 720, 78), (1280, 800, 0)):
             frame, rows, _ = panel(*size)
@@ -422,14 +431,19 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
         self.assertEqual(rig.ledger.income(), {"daily.condition": (1, 3500)})
         self.assertFalse(speed_only)
 
-        # 3) A missing meter cannot suppress a valid start or the next result.
+        # An unreadable meter is not a zero balance. No blind start before it returns.
         self.assertIsNone(state["tickets"])
+        before = list(rig.taps)
+        blocked = ConditionEventJob(rig.gateway, rig.clock, Port(), journal=rig.journal).run()
+        self.assertEqual(blocked.result, "condition_event_hub_unreadable")
+        self.assertEqual(rig.taps, before)
+        state["tickets"] = 9
         next_round = ConditionEventJob(rig.gateway, rig.clock, Port(), journal=rig.journal).run()
         self.assertEqual((next_round.kind, next_round.result), ("finished", "round"))
-        # Only the game's explicit refusal closes an attempted start as rejected.
+        # Confirmed shortage yields without a start.
         state["tickets"] = 0
         empty = ConditionEventJob(rig.gateway, rig.clock, Port(), preview=False, journal=rig.journal).run()
-        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "insufficient_tickets"))
+        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "tickets_exhausted"))
         self.assertEqual(state["page"], "condition_event_hub")
         self.assertFalse(rig.ledger.in_flight)
         self.assertEqual(rig.ledger.income()["daily.condition"][0], 2)

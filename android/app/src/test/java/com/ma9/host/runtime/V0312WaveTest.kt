@@ -148,6 +148,22 @@ class V0312WaveTest {
         assertNull(q.takeNext())
     }
 
+    @Test fun scannedBucketBecomesVisibleWithoutRestarting() {
+        val dir = temp.root
+        val bucket = AccountMemoBridge.bindChannel(dir, "com.test.nine")
+        assertEquals("account_memo.20d41bf2c3155796e48a2c2fd98bbcbfb861673243592c1a9f6f379f652cd62f.json", bucket.name)
+        val catalog = mapOf("a" to "Model A", "b" to "Model B")
+        assertTrue(VehicleCatalogRepository.ownedIds(dir, catalog).isEmpty())
+        bucket.writeText("""{"schema_version":1,"owned_vehicles":{"a":{"id":"a","source":"garage_scan"}},
+            "garage_anchor":{"scan_meta":{"scanned_count":1,"whole_inventory_complete":false}}}""")
+        val ids = VehicleCatalogRepository.ownedIds(dir, catalog)
+        assertEquals(setOf("a"), ids)
+        assertTrue(config.onlyOwned(ids.size))
+        assertEquals(1, AccountMemoBridge.scanMeta(AccountMemoBridge.profile(dir))!!.getInt("scanned_count"))
+        AccountMemoBridge.bindChannel(dir, "com.test.other")
+        assertTrue(VehicleCatalogRepository.ownedIds(dir, catalog).isEmpty())
+    }
+
     @Test fun legacyMigrationKeepsTheOriginalAndCannotPopulateTwoChannels() {
         val dir = temp.root
         val legacy = dir.resolve("ma9_data/state/account_memo.json")

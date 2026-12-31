@@ -58,7 +58,7 @@ def cup_goals(run, now, grade):
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if cost is not None and (type(cost) is not int or cost != 1):
         return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
-    if type(tickets) is int and tickets < 1 and getattr(memo.port, "ticket_refiller", None) is None:
+    if cost == 1 and type(tickets) is int and tickets < 1 and getattr(memo.port, "ticket_refiller", None) is None:
         from .daily_event_flow_helpers import ticket_shortage
         return ticket_shortage(run, now) or Wait("cups_tickets_unreadable")
     if not facts.get("goals"):
@@ -135,8 +135,7 @@ def cup_panels(obs):
     if not layout or not layout.is_ultrawide:
         return ()
     panels, _, _ = locate_panels(obs.frame, layout)
-    left = max(0, layout.active_left + layout.safe_inset_left)
-    right = min(layout.canvas_width, layout.active_right - layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
     if len(panels) < 3 or not 0 <= panels[0].left - left <= .75*panels[0].width or panels[2].right > right:
         return ()
     return panels[:3]

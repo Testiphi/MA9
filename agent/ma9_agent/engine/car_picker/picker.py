@@ -187,7 +187,7 @@ class CarPicker:
                 confirmed = previous_detail == state and self.gateway.tracker.streak >= frames
                 clean = self._clean(seen)
                 previous_detail = state if clean else None
-                if clean and (confirmed or not blocked and mp_fastnav.detail_dry(seen, car)):
+                if clean and (confirmed or frames == 2 and not blocked and mp_fastnav.detail_dry(seen, car)):
                     if blocked and not (blocked is True or blocked in ("locked_or_upgrade", "car_unavailable_in_league")
                             or re.fullmatch(r"forbidden_button:(升星|解锁|需要图纸|缺少图纸|缺少钥匙|段位不可用|未解锁|STAR ?UP|UNLOCK|LOCKED|BLUEPRINT)", str(blocked))):
                         return PickerResult(PickerStatus.UNSURE, f"detail_blocked:{blocked}")

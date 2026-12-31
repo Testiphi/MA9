@@ -315,7 +315,7 @@ def _build_mode_job(
     elif mode_key == "daily.loot":
         return build_bridged_loot_job(host, strategies, daily_options=daily_options, preview=preview,
                                       cycle=cycle, on_progress=on_loot_progress)
-    elif mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition"):
+    elif mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition", "daily.credits"):
         return build_bridged_daily_event_job(host, strategies, mode_key=mode_key, daily_options=daily_options,
                                              daily_event_arg=daily_event_arg, preview=preview)
     elif mode_key.startswith("daily."):
@@ -528,6 +528,9 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
 @maintenance.android_maintenance
 def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float, result_cls) -> Any:
     """Route engine tasks and forward gauntlet options to its separate host runner."""
+    if task_id == "daily_events" and opts.get("event") == "credits":
+        from ..daily_credits import bridge_credits
+        return bridge_credits(session, opts, started, result_cls)
     if task_id not in ("daily_loot", "daily.loot", "loot"):
         sync_bridge_options(opts, getattr(getattr(session, "storage", None), "data_root", None))
     conflict = str(opts.get("account_conflict_policy") or opts.get("conflict") or "30m")

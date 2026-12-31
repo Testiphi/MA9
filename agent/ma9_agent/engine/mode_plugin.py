@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .chart import Chart
 from .common_pages import build_common_page_pack
-from .daily_event_flow import CONDITION_EVENT_CHART, CUPS_EVENT_CHART, HUNT_EVENT_CHART
+from .daily_event_flow import CONDITION_EVENT_CHART, CREDITS_EVENT_CHART, CUPS_EVENT_CHART, HUNT_EVENT_CHART
 from .daily_event_pages import build_daily_events_page_pack
 from .daily_flow import DAILY
 from .evidence import PageCatalog
@@ -195,6 +195,12 @@ class ModeRegistry:
                     seen.setdefault(pack.name, pack)
         finally:
             _ACTIVE_DATA_ROOT.reset(token)
+        # Daily navigation still needs its garage. An MP-only catalog must never
+        # infer a loot garage solely from shared car-selection captions.
+        if all(key == "classic" or key.startswith("series.") for key in chosen) and "daily_loot" in seen:
+            from dataclasses import replace
+            pack = seen["daily_loot"]
+            seen["daily_loot"] = replace(pack, pages=tuple(p for p in pack.pages if p.name != "loot_garage"))
         return tuple(seen.values())
 
     def catalog_for(self, keys: Iterable[str] | None = None, *, root: Path | None = None,
@@ -265,16 +271,14 @@ def build_default_registry() -> ModeRegistry:
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("race_start"),
     ))
-    reg.register(ModePlugin(
-        key="daily.cups",
-        title="每日杯赛",
-        category=ModeCategory.DEBIT_TRANSACTION,
-        chart=CUPS_EVENT_CHART,
-        page_packs=_daily_event_packs,
-        entry_node="daily.gallery",
-        schedule=SchedulePolicy(priority=20, renewed_daily=True),
-        intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
-    ))
+    for key, title, chart in (("daily.credits", "金币争夺战", CREDITS_EVENT_CHART),
+                              ("daily.cups", "每日杯赛", CUPS_EVENT_CHART)):
+        reg.register(ModePlugin(
+            key=key, title=title, category=ModeCategory.DEBIT_TRANSACTION,
+            chart=chart, page_packs=_daily_event_packs, entry_node="daily.gallery",
+            schedule=SchedulePolicy(priority=20, renewed_daily=True),
+            intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
+        ))
     reg.register(ModePlugin(
         key="daily.hunt",
         title="每日寻车赛事",

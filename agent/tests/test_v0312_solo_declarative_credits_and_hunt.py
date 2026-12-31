@@ -91,7 +91,8 @@ def test_single_launch_and_same_event_booking(tmp_path, monkeypatch, price):
     def current():
         if state.page == credits.HUB:
             return Screen(credits.HUB, dict(blue_tokens=500, coins=424200 if state.done else 10000,
-                title=TITLE, event_kind="credits", ticket_cost=price, tickets=0 if state.done else price,
+                title=TITLE, event_kind="credits", ticket_cost=price, zero_ticket_verified=price == 0,
+                tickets=0 if state.done else price,
                 goals=goals(state.done), best_time="01:17.617" if state.done else None, empty_record=not state.done),
                 ("比赛#选车",))
         if state.page == "detail":
@@ -129,6 +130,18 @@ def test_single_launch_and_same_event_booking(tmp_path, monkeypatch, price):
         assert rig.ledger.last(credits.JOB).phase == BOOKED and not rig.ledger.in_flight
         assert rig.ledger.last(credits.JOB).facts.get("solo_start_sent") is True
         assert out.facts["ticket_cost"] == price and out.facts["coins"] == 414200
+        from ma9_agent.daily_credits import _ticket_row
+        from ma9_agent.engine.daily_event_host import reconcile_ticket_round
+        entry = rig.ledger.last(credits.JOB)
+        race = NS(ledger=rig.ledger, start_entry=entry, session=rig.gateway.purse.session, day=entry.facts["day"])
+        rec = reconcile_ticket_round(credits.JOB, out.facts)
+        receipt = dict(coins=414200, tickets_used=price,
+                       ticket_reconciliations=[dict(rec.to_dict(), coins=414200, solo_finish=True)])
+        row = _ticket_row(race, receipt)
+        assert row["ticket_cost"] == price and row["zero_ticket_verified"] is (price == 0)
+        assert row["ledger_phase"] == "booked" and row["tickets_spent_net"] == price
+        with pytest.raises(RuntimeError):
+            _ticket_row(race, dict(receipt, tickets_used=1-price))
         assert job.run().facts["reason"] == "already_attempted"
         assert rig.taps.count(start) == 1
     finally:
@@ -325,7 +338,7 @@ def test_wide_wallet_requires_one_consistent_pair():
     obs.frame[y:y+h, x:x+w] = (245, 170, 14)
     blue, gold = word("123+", 905, 32, 58, 24), word("45,678+", 1189, 32, 92, 24)
     obs = replace(obs, rows=(blue, gold))
-    assert obs.once(credits._wallet) == dict(blue_tokens=None, coins=45678)
+    assert obs.once(credits._wallet) == dict(blue_tokens=123, coins=45678)
     wallet = credits.credit_wallet(obs, None)
     assert (wallet["blue_tokens"], wallet["coins"]) == (123, 45678)
     # Both anchors see only half a wallet. Even from the same image, do not splice them.

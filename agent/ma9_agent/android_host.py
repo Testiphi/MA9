@@ -74,6 +74,7 @@ PHASE2_LOCKED_TASK_IDS: tuple[str, ...] = ()
 
 # Explicit bypass rehearsal entry for the new state-machine engine (hard-locked preview=True).
 ENGINE_BYPASS_TASK_IDS: tuple[str, ...] = (
+    "garage_scan",
     "engine_preview",
 )
 
@@ -582,6 +583,9 @@ class AndroidHostSession:
             log_dir = self.storage.debug_dir / tid / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
             log_dir.mkdir(parents=True, exist_ok=True)
             return run_in_race_route_test(self.context, self.storage.bundle_root, self.storage.data_root, log_dir, opts)
+        if tid == "garage_scan":
+            from .android_garage import scan_task
+            return scan_task(self, opts, AndroidTaskResult)
         if tid == "screen_probe":
             return self._run_screen_probe(started)
         if tid == "clear_interrupted":
@@ -1248,13 +1252,7 @@ class AndroidHostSession:
             return AndroidTaskResult(False, tid, "safety_stopped", "每日赛事已关闭，请检查任务设置",
                                      "engine_disabled", time.monotonic() - started)
         if event == "credits":
-            from .daily_credits import run_android_daily_credits
-            log = self.storage.debug_dir / tid / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
-            options = dict(opts, event=event, mode=mode, rounds=limit if mode == "race" else 0)
-            ok, summary = run_android_daily_credits(self.context, self.storage.bundle_root, log, options=options)
-            report = json.loads(path.read_bytes()) if (path := log / "report.json").is_file() else {}
-            return AndroidTaskResult(ok, tid, report.get("status", "completed") if ok else "safety_stopped",
-                                     summary, None if ok else summary, time.monotonic() - started, report)
+            opts = dict(opts, event=event, mode=mode, rounds=limit if mode == "race" else 0)
         with _engine_progress(self, limit, mode != "race"):
             return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
 
@@ -1662,7 +1660,8 @@ def run_chaquopy_task(
     def _capture_once():
         get_meta = getattr(bridge_obj, "capturePageFrameMeta", bridge_obj.captureFrameMeta) if page_observation.get() else bridge_obj.captureFrameMeta
         try:
-            meta = get_meta()
+            meta = (bridge_obj.captureRegionFrameMeta(0, 0, 2147483647, 2147483647)
+                    if task_id == "garage_scan" else get_meta())
         except Exception as exc:
             raise (RuntimeError(str(exc)) if "等待录屏新帧超时" in str(exc) else exc) from exc
         exclusion = tuple(int(meta[i]) for i in range(5, 9)) if len(meta) >= 9 else None
@@ -1701,21 +1700,10 @@ def run_chaquopy_task(
         else None
     )
 
-    pause_wait_fn = (
-        (lambda: bool(bridge_obj.waitIfPausedOrStopping()))
-        if hasattr(bridge_obj, "waitIfPausedOrStopping")
-        else None
-    )
-    display_size_fn = (
-        (lambda: tuple(int(v) for v in bridge_obj.getDisplaySize()[:2]))
-        if hasattr(bridge_obj, "getDisplaySize")
-        else None
-    )
-    overlay_stealth_fn = (
-        (lambda flag: bridge_obj.setOverlayStealth(bool(flag)))
-        if hasattr(bridge_obj, "setOverlayStealth")
-        else None
-    )
+    pause_wait_fn = getattr(bridge_obj, "waitIfPausedOrStopping", None)
+    display_size_fn = ((lambda: tuple(int(v) for v in bridge_obj.getDisplaySize()[:2]))
+                       if hasattr(bridge_obj, "getDisplaySize") else None)
+    overlay_stealth_fn = getattr(bridge_obj, "setOverlayStealth", None)
 
     def _input_tap(x, y, c=0):
         if cycle is not None and not cycle.permit_tap():
@@ -1755,6 +1743,8 @@ def run_chaquopy_task(
         session.context.basic_cycle = cycle
     from .android_host_ext import bind_bridge_runtime_hooks
     bind_bridge_runtime_hooks(session, bridge_obj, task_id, PHASE2_PILOT_TASK_IDS)
+    if task_id == "garage_scan":
+        session.garage_bridge = bridge_obj
     try:
         return session.run_task(task_id, params).to_json()
     finally:

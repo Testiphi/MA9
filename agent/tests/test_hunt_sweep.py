@@ -34,6 +34,7 @@ class Objective:
     met: bool = False
     locked: bool = False
     label: str = ""
+    tone: str = "blue"
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ class HuntRig:
             x = self.margin+self.inset+i*self.pitch-self.offset
             if x >= self.inset and x+self.card_width <= self.width:
                 box = (x, self.height//2-113, self.card_width, 365)
-                cards.append(Objective(x+self.card_width//2, box, value*1000))
+                cards.append(Objective(x+self.card_width//2, box, value*1000, car=f"Car {value}"))
         return self.mutate(Board(tuple(cards), self.offset == 0, self.offset == self.travel))
 
     def check(self):
@@ -137,7 +138,8 @@ class HuntSweepTests(TestCase):
         def overlap(c):
             return sweep._overlap(first, Board((*cards[:-1], c), False, True), 1, layout)
         self.assertEqual(overlap(key), 3)
-        for change in (dict(locked=False), dict(car="Other"), dict(reward="blueprint"), dict(target_ms=30000)):
+        self.assertEqual(overlap(replace(key, target_ms=30000)), 3)  # timers are not identity
+        for change in (dict(locked=False), dict(car="Other"), dict(reward="blueprint")):
             with self.assertRaisesRegex(sweep._Incomplete, "uncertain_overlap"):
                 overlap(replace(key, **change))
 
@@ -262,7 +264,7 @@ class HuntSweepTests(TestCase):
 
         def change(view):
             if view.left_edge and rig.swipes:
-                return replace(view, cards=(replace(view.cards[0], met=True), *view.cards[1:]))
+                return replace(view, cards=(replace(view.cards[0], met=True, tone="green"), *view.cards[1:]))
             return view
 
         rig.mutate = change

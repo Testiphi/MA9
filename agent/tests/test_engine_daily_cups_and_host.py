@@ -106,7 +106,8 @@ def _cand(
 
 
 def _cup_hub_frame(grade: str, goals: tuple[screen.Goal, ...], *, tickets: str = "8/10+", cost_tmpl: str = "cost_one"):
-    frame = np.full((720, 1280, 3), 24, np.uint8)
+    # A dimmed hub is modal evidence. Paint the uncovered reward surface here.
+    frame = np.full((720, 1280, 3), 120, np.uint8)
     _paint_back_arrow(frame)
     _paint_wallet_icon(frame)
     _paste(frame, "tickets", 1072, 95)
@@ -183,6 +184,12 @@ class DailyCupsPagePackTests(unittest.TestCase):
         )
         frame, rows = _cup_hub_frame("D", goals)
 
+        dimmed = frame.copy()
+        dimmed[(frame == 120).all(axis=2)] = 24
+        blocked = self.catalog.read(Observation(0, 0., dimmed, rows))
+        self.assertEqual(blocked.page, "purchase")
+        self.assertNotIn("选车", blocked.read.controls)
+
         # 1) Extra stray '蓝币' outside verified columns remains Risk.NOUN!
         stray = self.catalog.read(Observation(1, 0.0, frame, (*rows, _row("蓝币", 520, 620, 44, 22))))
         self.assertEqual(stray.page, "daily_cups_hub")
@@ -197,7 +204,7 @@ class DailyCupsPagePackTests(unittest.TestCase):
         self.assertNotIn("选车", refill_ov.read.controls)
 
         # 3) Missing token icon template on frame -> '蓝币' cannot be explained -> Risk.NOUN!
-        blank = np.full((720, 1280, 3), 24, np.uint8)
+        blank = np.full((720, 1280, 3), 120, np.uint8)
         _paint_back_arrow(blank)
         _paint_wallet_icon(blank)
         no_tmpl = self.catalog.read(Observation(3, 0.4, blank, rows))
@@ -205,7 +212,7 @@ class DailyCupsPagePackTests(unittest.TestCase):
         self.assertGreaterEqual(no_tmpl.risk.level, Risk.NOUN)
 
     def test_ranking_tab_and_gallery_entry_and_cup_garage_coexistence(self):
-        frame = np.full((720, 1280, 3), 24, np.uint8)
+        frame = np.full((720, 1280, 3), 120, np.uint8)
         _paint_back_arrow(frame)
         _paint_wallet_icon(frame)
         rank_rows = (
@@ -242,6 +249,9 @@ class DailyCupsPagePackTests(unittest.TestCase):
 
         # Ticketed cup garage ('选择参与此赛事的车辆' + '8/10+') matches daily_event_garage; ROIs & nav valid.
         garage_rows = (_row("车辆选择", 80, 80, 120, 36), _row("选择参与此赛事的车辆。", 220, 120, 240, 24), _row("8/10+", 1120, 100, 72, 26))
+        frame = np.full_like(frame, 24)
+        _paint_back_arrow(frame)
+        _paste(frame, "tickets", 1072, 95)
         seen_g = self.catalog.read(Observation(5, 0.8, frame, garage_rows))
         self.assertEqual(seen_g.page, "daily_event_garage")
         self.assertIn("daily_cups_hub", PAGE_ROI_TABLE)
@@ -373,7 +383,7 @@ class DailyCupsChartAndTicketReconcileTests(unittest.TestCase):
         state["tickets"] = 0
         taps_before = len(rig.taps)
         empty = CupsEventJob(rig.gateway, rig.clock, port, target_grade="D", preview=False).run()
-        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "insufficient_tickets"))
+        self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "tickets_exhausted"))
         self.assertEqual(len(rig.taps), taps_before)
 
         # 4) Unexpected 2-ticket cost on cup hub -> Fail(Fault.SPENDING)!

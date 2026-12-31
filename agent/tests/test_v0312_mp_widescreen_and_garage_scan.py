@@ -279,4 +279,3 @@ def test_single_field_requested_without_mixing():
         blue_tokens=None, coins=45678)
     assert mp_stats.parse_top_bar_currencies(rows, frame=frame, required="blue_tokens") == dict(
         blue_tokens=100, coins=None)
-

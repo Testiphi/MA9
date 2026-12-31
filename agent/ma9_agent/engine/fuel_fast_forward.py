@@ -151,8 +151,7 @@ def _right_button_clean(frame, obs, point) -> bool:
 def _target(first, second, layout, frame, *, allow_free_refill: bool = False,
             can_refill_car: bool = False, obs=None) -> tuple[tuple[int, int], bool]:
     """Default OFF (close only). Only explicitly authorized pure-free right slot may tap refill."""
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
     mid, height = (left+right)/2, layout.canvas_height
     if (second is None or not _same(first.close_point, second.close_point)
             or not mid < second.close_point[0] < right or not 0 < second.close_point[1] < height/2):

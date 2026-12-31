@@ -354,7 +354,7 @@ def ordered_policy(policy, mode, port, tier=""):
                              root=getattr(port, "_catalog_root", None) or getattr(host, "root", None))
     if not priority or policy.slot_order:
         return policy
-    return _ordered_type(type(policy))(solo=priority, **{f.name: getattr(policy, f.name) for f in fields(policy)})
+    return _ordered_type(type(policy))(solo=priority, **{f.name: getattr(policy, f.name) for f in fields(policy) if f.init})
 
 
 def remember_hunt(memo, outcome):

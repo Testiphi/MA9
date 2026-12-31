@@ -241,8 +241,9 @@ def _plan(seen, view, layout, direction):
     """Prefer adjacent dark strips, falling back to a single unobstructed card."""
     # Visible edge cards can extend beyond the reward strip's touch target.
     inset = round(.07 * layout.active_width)
-    l = max(layout.active_left + inset, layout.safe_inset_left)
-    r = min(layout.active_right - inset, layout.canvas_width-layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
+    l = max(layout.active_left + inset, left)
+    r = min(layout.active_right - inset, right)
     if back := seen.read.controls.get("返回"):
         x, _, w, _ = back.box
         l = max(l, x+w)

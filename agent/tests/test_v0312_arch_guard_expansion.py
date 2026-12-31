@@ -86,3 +86,8 @@ def test_headroom_reports_both_tables_and_removable_exemptions(tmp_path, monkeyp
     assert "650 -> 618" in tighten and "LEGACY_GOD_LINE_AND_SYMBOL_CAPS" in tighten
     assert "remove line exemption" in remove
     assert guard.legacy_cap_headroom(33) == [remove]
+
+
+def test_loot_shield_crop_has_no_review_only_escape():
+    src = "buf = transform(frame)\nbuf[83:124, x-pad:x+pad, 2]"
+    assert guard._raw_page_crops(src, filename="loot_pages.py") == [2]

@@ -181,22 +181,24 @@ class CarSlotRangesTests(unittest.TestCase):
         # Case 2: Unidentifiable clipped edge card at right of vp0 + wide zero-overlap swipe
         # MUST NOT corrupt parity of slots 7..12.
         tracker2 = SlotIndexTracker()
-        tracker2.assign([
+        origin = [
             grid_cand("c1", 96, 0, fuel=0), grid_cand("c2", 96, 1, fuel=0),
             grid_cand("c3", 572, 0, fuel=0), grid_cand("c4", 572, 1, fuel=0),
             grid_cand("c5", 1048, 0, fuel=0), grid_cand("c6", 1048, 1, fuel=0),
             grid_cand(None, 1524, 0, w=180, fuel=0),  # unidentifiable narrow clipped sliver
-        ], at_left=True)
+        ]
+        tracker2.assign(origin, at_left=True)
         vp_jump = tracker2.assign([
             grid_cand("c7", 96, 0, fuel=0), grid_cand("c8", 96, 1, fuel=0),
             grid_cand("c9", 572, 0, fuel=3), grid_cand("c10", 572, 1, fuel=3),
             grid_cand("c11", 1048, 0, fuel=3), grid_cand("c12", 1048, 1, fuel=3),
         ], at_left=False)
-        self.assertEqual([(c.vehicle_id, c.slot) for c in vp_jump], [
-            ("c7", 7), ("c8", 8), ("c9", 9), ("c10", 10), ("c11", 11), ("c12", 12),
-        ])
+        # No shared vehicle proves the distance of this jump. Do not invent a slot.
+        self.assertEqual([c.vehicle_id for c in vp_jump], [f"c{i}" for i in range(7, 13)])
+        self.assertTrue(all(c.slot is None for c in vp_jump))
 
         # Case 3: Missing middle column (col 3 unreadable/skipped) still aligns col 4 to 9/10 via pitch!
+        tracker2.assign(origin, at_left=True)  # Re-establish the left edge after losing overlap.
         vp_gap = tracker2.assign([
             grid_cand("c5", 96, 0, fuel=0), grid_cand("c6", 96, 1, fuel=0),
             # col 3 at x=572 skipped entirely

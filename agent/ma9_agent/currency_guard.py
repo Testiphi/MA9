@@ -4,9 +4,7 @@ Offline BGR checks use capture geometry. Pass bgr=False for RGB arrays.
 
 Core invariants (fail-closed):
   1. Never approve blue tokens, vouchers, or real-money purchases.
-  2. Any Gauntlet opponent-refresh button showing blue-token pixels, an
-     unrecognized label, or a small numeric price (``0 < cost < 5000``) is
-     hard-blocked as suspected blue-token spend.
+  2. Block Gauntlet refresh on blue-token pixels, unknown labels or a price between 0 and 5000 (exclusive).
   3. Coin refreshes are only permitted when explicitly opted in, within the
      configured per-refresh cost cap and daily budget, and after both the
      refresh button and confirmation modal pass blue-token pixel inspection.

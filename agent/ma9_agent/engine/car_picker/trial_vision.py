@@ -107,10 +107,11 @@ def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
             return uw_hit
         # A cutout can compress the entire icon strip. A potential Trial bar
         # without a verified underline must still exclude a solo garage.
-        safe = layout.canvas_width - layout.safe_inset_left - layout.safe_inset_right
-        if 0 < safe < layout.canvas_width:
-            mid = layout.canvas_width / 2 + (layout.safe_inset_left - layout.safe_inset_right) / 2
-            xs = [round(mid + (x-mid)*safe/layout.canvas_width) for x in shields]
+        left, right = layout.safe_content_bounds()
+        safe = right - left
+        if 0 < safe < layout.active_width:
+            mid = (left + right) / 2
+            xs = [round(mid + (x-mid)*safe/layout.active_width) for x in shields]
             probe = _probe_trial_tabs(canvas, tuple((x, 152) for x in xs[4:]), xs[:4], (124, 176), (176, 192))
             if probe and probe.active_index is None:
                 return probe

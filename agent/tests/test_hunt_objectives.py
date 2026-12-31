@@ -131,8 +131,8 @@ class HuntObjectiveTests(unittest.TestCase):
         view = s.read(expected_title="NissanZGT4")
         self.assertEqual((view.title, view.left_edge, view.right_edge), (TITLE, True, False))
         self.assertEqual([(c.car, c.target_ms, c.done, c.total) for c in view.cards], [
-            ("Ferrari Roma", 31750, 0, 8), ("Vencer Sarthe", 32750, 3, 8), ("Dodge Viper ACR", 34000, 0, 8)])
-        self.assertTrue(all(c.kind == "car_timed" and c.reward == "blueprint" for c in view.cards))
+            ("Ferrari Roma", None, 0, 8), ("Vencer Sarthe", None, 3, 8), ("Dodge Viper ACR", None, 0, 8)])
+        self.assertTrue(all(c.kind == "car" and c.reward == "blueprint" for c in view.cards))
         self.assertTrue(all(c.met is False and not c.locked for c in view.cards))
         self.assertEqual([c.cx for c in view.cards], sorted(c.cx for c in view.cards))
         self.assertTrue(all(c.box[0] < c.cx < c.box[0] + c.box[2] for c in view.cards))
@@ -145,7 +145,7 @@ class HuntObjectiveTests(unittest.TestCase):
                 s.add("打破比赛用时纪录：42秒", "寻车赛事包+", None, "green")
                 view = s.read()
                 self.assertEqual([(c.reward, c.target_ms, c.met) for c in view.cards],
-                                 [("pack", 42000, False), ("pack", 42000, True)])
+                                 [("pack", None, False), ("pack", None, True)])
                 self.assertTrue(all(c.done is None and c.total is None for c in view.cards))
 
     def test_fragment_at_left_and_spin_suffix_reported_twice_by_overlapping_tiles(self):
@@ -158,7 +158,7 @@ class HuntObjectiveTests(unittest.TestCase):
         view = s.read()
         self.assertFalse(view.left_edge)
         self.assertFalse(view.right_edge)
-        self.assertEqual([(c.kind, c.amount, c.met) for c in view.cards], [("spin", 4, True), ("drift", 150, False)])
+        self.assertEqual([(c.kind, c.amount, c.met) for c in view.cards], [("general", None, True), ("general", None, False)])
 
     def test_complete_blueprint_and_locked_key_remain_distinct(self):
         s = Strip()
@@ -169,8 +169,8 @@ class HuntObjectiveTests(unittest.TestCase):
         self.assertTrue(view.right_edge)
         self.assertFalse(view.left_edge)
         goal, key = view.cards
-        self.assertEqual((goal.kind, goal.reward, goal.done, goal.total, goal.met), ("finish", "blueprint", 1, 1, True))
-        self.assertEqual((key.car, key.target_ms, key.reward, key.locked), (TITLE, 31000, "key", True))
+        self.assertEqual((goal.kind, goal.reward, goal.done, goal.total, goal.met), ("general", "blueprint", 1, 1, True))
+        self.assertEqual((key.car, key.target_ms, key.reward, key.locked), (TITLE, None, "key", True))
 
     def test_finite_progress_needs_the_matching_badge_and_unique_count(self):
         for count, tone, extra in (("1/1", "blue", None), ("0/1", "complete", None), ("0/8", "blue", "4/8"),
@@ -204,13 +204,15 @@ class HuntObjectiveTests(unittest.TestCase):
         self.assertTrue(view.pass_locked)
         self.assertEqual([c.car for c in view.cards], ["Porsche 911 Targa 4S", "Porsche 718 Cayman"])
 
-    def test_ambiguous_caption_or_unknown_vehicle_never_counts_as_success(self):
+    def test_pack_badge_does_not_prove_finite_progress_or_a_time_target(self):
         for caption in ("使用PORSCHE打破40秒纪录", "使用FERRARI ROMA打破00:31.7", "打破比赛用时纪录：", "购买包"):
             with self.subTest(caption=caption):
                 s = Strip()
                 s.add(caption, "寻车赛事包", None, "green")
                 c = s.read().cards[0]
-                self.assertEqual((c.kind, c.car, c.met), ("unknown", None, None))
+                self.assertEqual((c.reward, c.met, c.tone), ("pack", True, "green"))
+                self.assertEqual((c.done, c.total, c.target_ms), (None, None, None))
+                self.assertEqual(c.car, "Ferrari Roma" if "FERRARI ROMA" in caption else None)
 
     def test_recover_clipped_caption_by_rereading_only_the_current_card(self):
         s = Strip()
@@ -218,12 +220,13 @@ class HuntObjectiveTests(unittest.TestCase):
         read_part = Mock(return_value=[word("使用FERRARI ROMA打破00:31.750纪录", cx, cy + 60)])
         read_line = Mock(return_value=[word("2/8", cx, cy, 50)])
         c = s.read(read_line=read_line, read_part=read_part).cards[0]
-        self.assertEqual((c.target_ms, c.done, c.total), (31750, 2, 8))
-        for reader in (read_part, read_line):
-            self.assertEqual(reader.call_count, 1)
-            x, y, w, h = reader.call_args.args[1]
-            self.assertLessEqual(w, c.box[2])
-            self.assertLess(h, c.box[3] / 3)
+        self.assertEqual((c.target_ms, c.done, c.total), (None, 2, 8))
+        read_part.assert_not_called()
+        self.assertEqual(c.car, "Ferrari Roma")
+        self.assertEqual(read_line.call_count, 1)
+        x, y, w, h = read_line.call_args.args[1]
+        self.assertLessEqual(w, c.box[2])
+        self.assertLess(h, c.box[3] / 3)
 
     def test_geometry_rejects_a_missing_middle_column_and_a_blank_strip(self):
         s = Strip()

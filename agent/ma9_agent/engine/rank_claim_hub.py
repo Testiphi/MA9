@@ -290,7 +290,7 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
 def _footer_claim(obs, layout, label):
     """Require the complete button face, including both price margins, on the ranking footer."""
     bottom = layout.canvas_height
-    right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    _, right = layout.safe_content_bounds()
     area = right-round(.30*layout.active_width), bottom-bottom//6, right, bottom
     if label.score < .90 or only(obs.evidence.region(area, 0)) is not label or _obscured(obs.frame, area):
         return None

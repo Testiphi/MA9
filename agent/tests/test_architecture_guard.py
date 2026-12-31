@@ -124,12 +124,12 @@ FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
 
 # Shrink-only legacy file line caps (no engine/ file may EVER appear here).
 LEGACY_FILE_LINE_CAPS: dict[str, int] = {
-    "ma9_agent/android_host.py": 1764,
+    "ma9_agent/android_host.py": 1754,
     "ma9_agent/basic_cycle.py": 1241,
     "ma9_agent/common_popups.py": 1352,
-    "ma9_agent/currency_guard.py": 791,
+    "ma9_agent/currency_guard.py": 790,
     "ma9_agent/daily_condition_event.py": 1173,
-    "ma9_agent/daily_event_screen.py": 2571,
+    "ma9_agent/daily_event_screen.py": 1836,
     "ma9_agent/daily_events.py": 2115,
     "ma9_agent/daily_loot.py": 3652,
     "ma9_agent/device_port.py": 713,
@@ -176,12 +176,11 @@ LEGACY_FILE_LINE_CAPS: dict[str, int] = {
 # Shrink-only legacy function line caps (no engine/ function may EVER appear here).
 LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
     "ma9_agent/account_conflict.py:handle_account_conflict_reconnect": 219,
-    "ma9_agent/android_host.py:run_chaquopy_task": 123,
+    "ma9_agent/android_host.py:run_chaquopy_task": 115,
     "ma9_agent/android_host.py:_execute_task": 174,
     "ma9_agent/android_host.py:_run_latency_probe": 100,
     "ma9_agent/android_host.py:_run_engine_preview": 105,
     "ma9_agent/android_host.py:_run_gauntlet": 106,
-    "ma9_agent/android_host.py:_run_ticket_event": 115,
     "ma9_agent/android_host.py:_run_daily_loot": 156,
     "ma9_agent/basic_cycle.py:run_basic_cycle_session": 113,
     "ma9_agent/basic_cycle.py:__init__": 118,
@@ -330,7 +329,7 @@ LEGACY_GOD_LINE_AND_SYMBOL_CAPS: dict[str, tuple[int, int]] = {
     "ma9_agent/basic_cycle.py": (1241, 54),
     "ma9_agent/common_popups.py": (1352, 38),
     "ma9_agent/daily_condition_event.py": (1173, 42),
-    "ma9_agent/daily_event_screen.py": (2571, 120),
+    "ma9_agent/daily_event_screen.py": (1836, 87),
     "ma9_agent/daily_events.py": (2115, 101),
     "ma9_agent/daily_loot.py": (3652, 176),
     "ma9_agent/duel_vehicle_runtime.py": (1632, 50),
@@ -619,7 +618,9 @@ class _PixelCropVisitor(ast.NodeVisitor):
 def _raw_page_crops(source: str, *, filename: str | None = None) -> list[int]:
     visitor = _PixelCropVisitor()
     visitor.visit(ast.parse(source, filename=filename or "<snippet>"))
-    if filename:
+    if filename == "loot_pages.py":
+        visitor.lines.extend(node.lineno for node in visitor.unclassified)
+    elif filename:
         for node in visitor.unclassified:
             warnings.warn(f"{filename}:{node.lineno}: check possible frame crop {ast.unparse(node)}", stacklevel=2)
     return sorted(set(visitor.lines))

@@ -467,9 +467,10 @@ class PythonBridge(
         val py = Python.getInstance()
         if (taskId == "garage_scan") {
             require(cycle == null && params.length() == 0 && channelPackage.contains('.'))
-            return JSONObject(py.getModule("ma9_garage").callAttr("run_scan",
-                sandbox.bundleRoot.absolutePath, sandbox.dataRoot.absolutePath,
-                channelPackage, KotlinHostCallbacks()).toString())
+            val scope = JSONObject().put("channel_package", channelPackage).put("target_package", channelPackage)
+            return JSONObject(py.getModule("ma9_agent.android_host").callAttr("run_chaquopy_task",
+                sandbox.bundleRoot.absolutePath, sandbox.dataRoot.absolutePath, taskId,
+                scope.toString(), KotlinHostCallbacks(), null).toString())
         }
         val files = requireNotNull(sandbox.dataRoot.parentFile)
         val tapes = CustomEventTapeManager(files)

@@ -76,16 +76,13 @@ class HuntResources:
         self.last_count, self.last_seen = count, now
 
     def verify_detail(self, ready, *, empty=False):
-        require(type(ready.capacity) is int and ready.capacity > 0 and type(ready.fuel) is int
-                and (ready.fuel == 0 if empty else screen.positive_fuel(ready.fuel, ready.capacity)),
-                "寻车油量未确认")
+        require(type(ready.capacity) is int and ready.capacity > 0 and type(ready.fuel) is int and
+                (ready.fuel == 0 if empty else screen.positive_fuel(ready.fuel, ready.capacity)), "寻车油量未确认")
         previous = self.empty or self.previous
         if previous:
             require((ready.car, ready.rating, ready.capacity) ==
                     (previous.car, previous.rating, previous.capacity),
                     "寻车车辆、性能分或油箱容量发生变化")
-            # Refuel speed varies by car. Never assume an exact class duration
-            # or that the final unit has recovered without seeing the detail.
             require(ready.fuel >= min(previous.fuel, previous.capacity)-1, "寻车油量比上次开赛后应有的更低")
         self.observe_tickets(ready.tickets)
         self.empty = ready if empty else None

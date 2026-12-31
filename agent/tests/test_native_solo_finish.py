@@ -151,6 +151,12 @@ class NativeLootTests(unittest.TestCase):
                     script = self.script([(905, 16400), final_wallet],
                                          [dict(race_time="00:31.467", coins_earned=400)] * 2, route=route)
                     result = script.execute()
+                    if final_wallet[0] < 905:
+                        self.assertEqual((script.launches, len(script.progress)), (2, 1))
+                        self.assertEqual(result[2], "safety_stopped")
+                        self.assertIn("blue_tokens_dropped", result[4])
+                        self.assertTrue(script.rig.ledger.in_flight)
+                        continue
                     self.assertEqual((script.launches, len(script.progress)), (2, 2))
                     self.assertTrue(result[0])
                     self.assertFalse(script.rig.ledger.in_flight)
@@ -171,6 +177,12 @@ class NativeLootTests(unittest.TestCase):
                                      [dict(race_time="00:31:467", coins_earned=4200),
                                       dict(race_time="00:31.467", coins_earned=earned)])
                 result = script.execute()
+                if final[0] < 905:
+                    self.assertEqual(result[2], "safety_stopped")
+                    self.assertIn("blue_tokens_dropped", result[4])
+                    self.assertEqual(script.rig.ledger.income()["daily.loot"], (1, total))
+                    self.assertTrue(script.rig.ledger.in_flight)
+                    continue
                 self.assertTrue(result[0])
                 self.assertEqual([p[1] for p in script.progress], [1, 2])
                 self.assertEqual(script.rig.ledger.income()["daily.loot"], (2, total))

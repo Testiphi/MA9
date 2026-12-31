@@ -473,6 +473,7 @@ class EventObservationTests(unittest.TestCase):
         screen, intro_words = intro(Event.TRIAL, 500, True)
         s.lobby = read_event_lobby(intro_words, screen, Event.TRIAL)
         s.guard = self.guard([(toast, rows), (f, rows), (f, rows), (f, rows),
+                              (screen, []),  # motion probe consumes one frame before the two OCR reads
                               (screen, intro_words), (screen, intro_words)])
         self.assertEqual(s.after_rejection().words, intro_words)
         self.assertEqual(self.ctx.tasker.controller.actions, [("click", 40, 30)])

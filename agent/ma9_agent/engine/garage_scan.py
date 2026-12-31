@@ -63,11 +63,12 @@ def _panel(obs):
     frame = obs.frame
     width, height = screen.SUPPORTED_SIZE
     layout = layout_of_frame(frame)
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
     if right - left < width or frame.shape[0] != height:
         return None
     for x in dict.fromkeys(((left + right - width) // 2, (frame.shape[1] - width) // 2, left)):
+        if x < left or x+width > right:
+            continue
         crop = frame[:, x:x+width]
         if screen.classify_page(crop)["page"] != screen.PAGE_FILTER_PANEL:
             continue
@@ -122,11 +123,13 @@ def _identify(obs, root):
         return _View(obs, "home", point, hint=count or 0) if point else None
     if garage_page(frame, obs.rows):
         views = list(garage_views(frame, obs.rows))
+        if not views:
+            return None
         first, rows = views[0]
         right = views[-1][0]
         if controls.observe_filter_control(right)[0]:
             layout = layout_of_frame(frame)
-            end = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+            _, end = layout.safe_content_bounds()
             point = _center(controls.FILTER_BUTTON_ROI, end-right.shape[1])
             reading = observe(first, rows, session_id="garage", frame_id=obs.seq)
             return _View(obs, "list", point, origin=reading.observation.at_d_start is True)

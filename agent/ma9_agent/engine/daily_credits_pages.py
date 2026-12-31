@@ -71,7 +71,8 @@ def credit_entry(obs, read_line=None):
     if not button or state != "enter_ready":
         return None
     x, y, w, h = face
-    if (x < layout.active_left + layout.safe_inset_left or x+w > layout.active_right-layout.safe_inset_right
+    left, right = layout.safe_content_bounds()
+    if (x < left or x+w > right
             or _covered(obs.frame, *button.point, w/2, h/2)
             or any(abs(cx-button.point[0]) < w*.42 for cx, _ in obs.once(carousel_slots))
             or button_risk(obs, button.point, label="进入", button_rect=face)):
@@ -313,7 +314,7 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
         controls["选车"] = play
     wallet = credit_wallet(obs, read_line)
     facts = dict(wallet, title=title, event_kind="credits", goals=goals, best_time=best, empty_record=empty,
-                 tickets=left, ticket_cost=cost)
+                 tickets=left, ticket_cost=cost, zero_ticket_verified=cost == 0)
     return PageRead((title, goals, best, empty, cost, left, balance_of(facts)), facts, controls,
                     prefer_full_ocr=not (best or empty) or cost is None or left is None)
 

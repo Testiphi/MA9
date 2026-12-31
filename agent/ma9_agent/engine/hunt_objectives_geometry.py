@@ -139,8 +139,9 @@ def locate_panels(frame, layout) -> tuple[tuple[Panel, ...], bool, bool]:
                     return True
         return False
     # The card strip can be inset with the controls or span the active artwork.
-    anchors_l = outer_l, max(outer_l, layout.safe_inset_left)
-    anchors_r = outer_r, min(outer_r, layout.canvas_width - layout.safe_inset_right)
+    left, right = layout.safe_content_bounds()
+    anchors_l = outer_l, max(outer_l, left)
+    anchors_r = outer_r, min(outer_r, right)
     left_end = (any(.16 * first.width < first.left - a < .47 * first.width for a in anchors_l)
                 and not remnant(True))
     right_end = (any(.16 * last.width < a - last.right < .47 * last.width for a in anchors_r)

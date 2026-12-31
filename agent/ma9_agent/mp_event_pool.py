@@ -222,3 +222,20 @@ def verify_detail(context, plan: Preview, capture: Callable[[], Observation]):
             raise Blocked("detail_changed", frame)
         evidence.append(frame)
     return tuple(evidence)
+
+
+def _wide_intro(ev, layout, rating, league, anchors):
+    """Clipped introductions still need spatial evidence independent of the title."""
+    width, height = layout.canvas_width, layout.canvas_height
+    head = {w.text for w in ev.region((0, height*.067, width*.52, height*.38), .83)}
+    footer = {w.text for w in ev.region((0, height*.76, width, height*.985), .83)}
+    title = bool(head & {"经典系列赛", "世界系列赛", "CLASSICSERIES"})
+    clipped = bool(head & {"典系列赛", "经典系列", "界系列赛", "世界系列"})
+    score = any("评级分" in w.text or "段位分" in w.text
+                for w in ev.region((0, height*.35, width*.45, height*.60), .80))
+    choice = bool(footer & {"选车", "选择车辆", "奖励"})
+    if title and (anchors or choice or score or "开始" in footer):
+        return True
+    if clipped and anchors >= 2 and (score or choice):
+        return True
+    return rating is not None and choice and (score or league is not None)

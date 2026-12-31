@@ -74,13 +74,8 @@ class DailyCredits(DailyEvents):
         from .engine.host import Host
         from .engine.daily_event_host import build_bridged_daily_event_job
         from .runtime_config import load_resolved_strategies
-        from .engine.daily_event_flow import CREDITS_EVENT_CHART
-        from .engine.mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 
-        registry = ModeRegistry()
-        registry.register(replace(DEFAULT_REGISTRY.get("daily.cups"), key=JOB, title=self.label,
-                                  chart=CREDITS_EVENT_CHART))
-        host = Host(self.ctx, self.bundle_root, registry=registry, modes=(JOB,), preview=not self.racing)
+        host = Host(self.ctx, self.bundle_root, modes=(JOB,), preview=not self.racing)
         self.ledger = host.ledger
         self.session = host.gateway.purse.session
         require(not self.ledger.in_flight, "有未核账的发车，禁止重复参加")
@@ -104,7 +99,7 @@ class DailyCredits(DailyEvents):
                 self.skip_reason = "no_fuel"
                 self.next_fuel_ready_at = outcome.facts.get("next_fuel_ready_at") or int(time.time()) + 900
             else:
-                self.skip_reason = reason or outcome.result
+                self.skip_reason = "tickets_exhausted" if reason == "insufficient_tickets" else reason or outcome.result
         else:
             require(not self.racing and outcome.result == "preview", "金币赛结算未确认")
         return True
@@ -404,6 +399,8 @@ def _write_report(run, status):
                   unknown_coin_rounds=int(bool(run.start_entry) and not run.result_verified))
     if run.skip_reason:
         report["reason"] = report["skip_reason"] = run.skip_reason
+        if run.skip_reason == "tickets_exhausted":
+            report.update(status_code=run.skip_reason, stop_reason=run.skip_reason)
     if report["fuel_exhausted"]:
         report.update(status_code="selection_failed:no_playable_car_found",
                       next_fuel_ready_at=run.next_fuel_ready_at)
@@ -440,6 +437,7 @@ def run_android_daily_credits(context, bundle_root, log_dir, options=None) -> tu
         if run.racing:
             require(run.result_verified and len(run.receipts) == 1 and not run.ledger.in_flight,
                     "金币赛结算凭据未确认")
+            run.receipts[0]["ticket_reconciliations"] = [_ticket_row(run, run.receipts[0])]
             message = f"每日金币赛已完成，票价 {run.receipts[0]['tickets_used']} 票，金币 +{run.receipts[0]['coins']}"
         _write_report(run, "completed")
         return True, message
@@ -451,3 +449,57 @@ def run_android_daily_credits(context, bundle_root, log_dir, options=None) -> tu
             except OSError as log_error:
                 return False, f"{exc}，战报写入失败 {log_error}"
         return False, str(exc)
+
+
+def _ticket_row(race, receipt):
+    cost = receipt.get("tickets_used")
+    if type(cost) is not int or cost not in (0, 1):
+        raise RuntimeError("金币赛票价未确认")
+    coins = receipt["coins"]
+
+    # A zero net debit can also be a one-ticket race with a regenerated ticket.
+    # Only the booked start carries the independent pre-tap proof.
+    from .engine.ledger import BOOKED
+    entry = race.start_entry
+    if (not entry or entry.job != "daily.credits" or entry.phase != BOOKED or race.ledger.in_flight
+            or race.ledger.last(entry.job) is not entry):
+        raise RuntimeError("金币赛票价发车账本未结清")
+    facts = entry.facts
+    rec, = receipt["ticket_reconciliations"]
+    if (not race.session or facts.get("session") != race.session or facts.get("day") != race.day
+            or facts.get("delivered") is not True or facts.get("zero_ticket_verified") is not (cost == 0)
+            or type(facts.get("price")) is not int or facts["price"] != cost
+            or type(rec.get("ticket_cost")) is not int or rec["ticket_cost"] != cost
+            or rec.get("ok") is not True or rec.get("solo_finish") is not True
+            or facts.get("cost_unconfirmed") or rec.get("cost_unconfirmed")
+            or type(coins) is not int or coins <= 0 or rec.get("coins") != coins or facts.get("coins") != coins
+            or type(rec.get("blue_delta")) is not int or rec["blue_delta"] != 0
+            or type(rec.get("tickets_spent_net")) is not int or rec["tickets_spent_net"] not in (cost-1, cost)):
+        raise RuntimeError("金币赛票价证明与结算记录不一致")
+    return dict(rec, zero_ticket_verified=cost == 0, ledger_phase=entry.phase)
+
+
+def bridge_credits(session, opts, started, result_cls):
+    """One bounded declarative run. Never retry an ambiguous start through a second runner."""
+    from .event_refill import pending_event_refill
+    allowed = {"event", "mode", "rounds", "daily_event", "account_conflict_policy", "max_conflict_reconnects",
+               "car_priority_overrides", "use_custom_tape", "custom_tape_task_id", "custom_tape_path"}
+    root = session.storage.data_root
+    if opts.keys() - allowed or not isinstance(opts.get("car_priority_overrides", {}), dict):
+        raise ValueError("金币赛参数无效")
+    if opts.get("use_custom_tape") and (
+            opts.get("custom_tape_task_id") != "daily_credits" or
+            opts.get("custom_tape_path") != str(root / "state/custom_event_tapes/daily_credits.json")):
+        raise ValueError("金币赛本地录制与当前任务不匹配")
+    # Credits has no refill toggle. Do not overwrite the account's pass preference.
+    from .engine.bridge_priority_options import parse_car_priority_overrides, set_active_car_priority_overrides
+    set_active_car_priority_overrides(parse_car_priority_overrides(opts, root))
+    log = session.storage.debug_dir / "daily_events" / uuid4().hex
+    ok, summary = run_android_daily_credits(session.context, session.storage.bundle_root, log, opts)
+    report = json.loads(path.read_bytes()) if (path := log / "report.json").is_file() else {}
+    if ok and (not report or report.get("suspected_start") or report.get("race_in_flight")
+               or pending_event_refill(root) or report["starts_sent"] != report["rounds_settled"]):
+        raise RuntimeError("金币赛结算凭据未确认")
+    empty = report.get("reason") == "tickets_exhausted"
+    return result_cls(ok, "daily_events", report["status"] if ok else "safety_stopped", summary,
+                      ("tickets_exhausted" if empty else None) if ok else summary, time.monotonic()-started, report)

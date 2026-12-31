@@ -173,8 +173,7 @@ def main_card_point(frame, card, *, grid=False):
         if grid:
             return None
         px, py = x + round(.34*w), y + round(.61*h)
-    left = layout.active_left + layout.safe_inset_left
-    right = layout.active_right - layout.safe_inset_right
+    left, right = layout.safe_content_bounds()
     if left+.1*w <= px < right-.1*w and .15*h <= py < layout.canvas_height-.15*h:
         return px, py
     return None

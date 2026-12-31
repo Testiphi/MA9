@@ -50,6 +50,8 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
     low = str(event or "").strip().lower()
     if family == "daily_condition" or low == "condition":
         return "daily.condition", "条件赛事", "condition"
+    if low in ("credits", "daily.credits"):
+        return "daily.credits", "金币争夺战", "credits"
     if low in ("hunt", "hunt_rank"):
         return "daily.hunt", ("寻车排名" if low == "hunt_rank" else "寻车赛事"), low
     if low in ("cups", "cups_all"):
@@ -169,11 +171,14 @@ def _event_result(summary, payload, task_id, label, live, ev_arg, elapsed, resul
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
-    if term == "empty" and (summary.facts or {}).get("reason") == "tickets_exhausted":
+    if (term == "empty" and not payload.get("ticket_refill") and
+            (summary.facts or {}).get("reason") in ("tickets_exhausted", "insufficient_tickets")):
         clean = (clean and not payload.get("suspected_start") and not payload.get("ticket_refill")
                  and type(summary.starts_sent) is int and 0 <= summary.starts_sent == played)
         if clean:
-            payload.update(reason="tickets_exhausted", fuel_exhausted=False, completed_runs=played)
+            payload.update(reason="tickets_exhausted", status_code="tickets_exhausted",
+                           stop_reason="tickets_exhausted", fuel_exhausted=False, completed_runs=played)
+            payload["facts"] = dict(summary.facts, reason="tickets_exhausted")
             return result_cls(True, task_id, "completed" if played else "skipped",
                               f"{label} · 活动票不足，未开启补票，继续下一项", "tickets_exhausted", elapsed, payload)
     if clean and live and type(summary.starts_sent) is int and summary.starts_sent <= played:
