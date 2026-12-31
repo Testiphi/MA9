@@ -220,13 +220,14 @@ def positive_spend_modal(obs_or_seen, *, exit_only: bool = False) -> bool:
         return True
     layout = action_layout(obs.frame)
     l, t, r, b = _decision_area(layout)
+    from .gallery_background import clipped_timer
     poster = page in (None, "daily_gallery") and obs.once(_gallery_poster)
     description_end = layout.y_to_canvas(455, "bottom")
     rows = []
     for row in obs.rows:
         pt = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         core = pt and l <= pt[0] < r and t <= pt[1] < b
-        if pt and exit_only and not core:
+        if (pt and exit_only and not core) or any(row is r for r in obs.once(clipped_timer)):
             continue
         if pt and 140 <= pt[1] < description_end and (poster or page == "rewards"):
             continue

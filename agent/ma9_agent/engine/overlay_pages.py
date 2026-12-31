@@ -368,9 +368,9 @@ def _poster_host(obs, layout, root):
     from ..viewport import REF_HEIGHT, REF_WIDTH
     from .common_pages import _back, _home, _home_tab_controls
     from .menu_evidence import _CHECKOUT, _DECISION, _foreground, _two_buttons
-
+    from .gallery_background import poster_cues
     frame = obs.frame
-    cues = obs.text + "|" + spend_text(obs.rows, frame=frame)
+    cues = poster_cues(obs)
     if (PopupObservation(frame, obs.rows).dimmed or modal_close_evidence(frame).candidate
             or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search("确认|确定|是否|CONFIRM|CANCEL", cues)
             or "取消" in cues and not _gallery_cancel_noise(obs)

@@ -326,7 +326,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         caption = gallery_reward_caption(obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi))
     if caption is not None:
         explained.append(caption)
-    explained.extend(poster_rows(obs, slots))
+    from .gallery_background import clipped_timer, hub_status
+    explained.extend((*poster_rows(obs, slots), *obs.once(clipped_timer), *hub_status(obs)))
     selected, cup_xs = title and not expired, []
     tile_pt = _art_preview(obs, images) if images and not selected else None
     if tile_pt and "$0" in obs.text and (pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt)):

@@ -211,7 +211,7 @@ def is_excluded_condition_title(title: str, desc: str = "") -> bool:
         return True
     if any(k in t or k in d for k in ("充值", "购买", "特惠", "礼包商城")):
         return True
-    if "车辆战利品" in t or re.fullmatch(r"[DCBAS]级杯", t) or "周末杯赛" in t:
+    if "金币争夺战" in t or "车辆战利品" in t or re.fullmatch(r"[DCBAS]级杯", t) or "周末杯赛" in t:
         return True
     if t.startswith((*screen.HUNT_TITLES, "寻车暴动", "巅峰赛事", "寻车竞赛", "周末爆冲", "狂飙寻宝", "新年登录礼")):
         return True

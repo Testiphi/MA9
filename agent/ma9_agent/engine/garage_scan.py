@@ -208,6 +208,26 @@ def _ledger_clear(path):
     _check(all(p in CLOSED for p in latest.values()), "start_pending")
 
 
+def _safe_view(obs, root):
+    from .screen_risk import wrapped_trial_rows
+    _check(obs.rows and not navigation_modal(obs) and not CRITICAL.search(obs.text)
+           and not _UNSAFE.search(obs.text), "risk_veto")
+    if assess_risk(obs.rows, obs.frame).level is Risk.CLEAR:
+        return _identify(obs, root)
+    # Only the home/back arrow may leave a verified passive trial introduction.
+    copy = wrapped_trial_rows(obs.rows, obs.frame) if "试驾赛事" in obs.text else ()
+    _check(copy and assess_risk(obs.rows, obs.frame, explained=copy).level is Risk.CLEAR, "risk_veto")
+    view = _identify(obs, root)
+    _check(view and view.page == "exit", "risk_veto")
+    return view
+
+
+def _same_view(first, second):
+    return (first and second and (first.page, first.owned, first.hint, first.offset) ==
+            (second.page, second.owned, second.hint, second.offset) and
+            (first.point == second.point or first.point and second.point and math.dist(first.point, second.point) <= 5))
+
+
 class _Scan:
     def __init__(self, host, channel, seconds, progress, stop):
         self.host = host
@@ -227,6 +247,7 @@ class _Scan:
         self.seen = set()
         self.hint = self.seq = 0
         self.previous = None
+        self.last_proofs = None
         self.frame_ids = set()
         self.changed = False
         self.complete = False
@@ -252,8 +273,8 @@ class _Scan:
 
     def capture(self):
         self.check()
-        at = time.monotonic()
         frame = capture_page(lambda port: port.capture(), self.port)
+        at = time.monotonic()
         self.check()
         _check(isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.shape[2] == 3, "missing_frame")
         if overlay := capture_overlay(frame):
@@ -269,9 +290,7 @@ class _Scan:
         self.check()
         self.seq += 1
         obs = Observation(self.seq, at, frame, rows)
-        _check(rows and assess_risk(rows, frame).level is Risk.CLEAR and not navigation_modal(obs)
-               and not CRITICAL.search(obs.text) and not _UNSAFE.search(obs.text), "risk_veto")
-        return _identify(obs, self.root)
+        return _safe_view(obs, self.root)
 
     def pair(self, *pages):
         first = None
@@ -279,9 +298,7 @@ class _Scan:
             view = self.capture()
             if not view or (pages and view.page not in pages):
                 first = None
-            elif first and (first.page, first.owned, first.hint, first.offset) == (
-                    view.page, view.owned, view.hint, view.offset) and (
-                    first.point == view.point or first.point and view.point and math.dist(first.point, view.point) <= 5):
+            elif _same_view(first, view):
                 return first, view
             else:
                 first = view
@@ -291,13 +308,23 @@ class _Scan:
     def act(self, view, action):
         self.check()
         _ledger_clear(self.ledger)
+        _check(view.obs.seq == self.seq, "stale_frame")
+        # Revalidate before input after expensive parsing/persistence. Never redate old pixels.
+        for _ in range(2):
+            if time.monotonic() - view.obs.at < 3:
+                break
+            fresh = self.capture()
+            _check(_same_view(view, fresh), "page_changed")
+            view = fresh
+            _ledger_clear(self.ledger)
         obs = view.obs
-        _check(obs.seq == self.seq and time.monotonic()-obs.at < 3, "stale_frame")
+        _check(time.monotonic()-obs.at < 3, "timeout")
         if action in ("scroll", "rewind"):
             _check(view.page == "list", "wrong_page")
             layout = layout_of_frame(obs.frame)
             start = layout.point_to_canvas((1050, 360), "center", v_anchor="center")
-            end = layout.point_to_canvas((370, 360), "center", v_anchor="center")
+            # Keep a full column in the next window instead of flinging past both rows.
+            end = layout.point_to_canvas((740 if action == "scroll" else 370, 360), "center", v_anchor="center")
             if action == "rewind":
                 start, end = end, start
             self.check()
@@ -358,13 +385,20 @@ class _Scan:
 
     def collect(self, pair, catalog):
         a, b = [v.obs for v in pair]
-        before = _proofs(a, catalog, self.session)
+        before = (self.last_proofs[1] if self.last_proofs and self.last_proofs[0] == a.seq
+                  else _proofs(a, catalog, self.session))
         self.check()
         after = _proofs(b, catalog, self.session)
+        self.last_proofs = b.seq, after
         for vid, (car, box) in after.items():
             if vid in self.seen or vid not in before or before[vid][0] != car:
                 continue
-            if max(abs(x-y) for x, y in zip(box, before[vid][1])) > 6:
+            # Independent exact IDs, class, rank and stars must agree. A horizontal
+            # shift can change x only, never the row or the card dimensions.
+            old = before[vid][1]
+            dx = old[0] - box[0]
+            if (not -6 <= dx <= a.frame.shape[1] / 2 or abs(old[2]-box[2]-dx) > 6
+                    or max(abs(old[i]-box[i]) for i in (1, 3)) > 6):
                 continue
             self.check()
             frames = [f"{self.session}:{obs.seq}" for obs in (a, b)]
@@ -392,12 +426,18 @@ class _Scan:
             self.check()
             if terminal:
                 break
+            if self.changed and self.until - time.monotonic() < 21:
+                break  # reserve the remaining budget for verified filter restoration
             self.act(pair[1], "scroll")
-            pair = self.pair("list")
+            current = self.capture()
+            if not _same_view(pair[1], current):
+                pair = self.pair("list")
+            else:
+                pair = pair[1], current
         else:
             raise _Stop("page_limit")
         if self.changed:
-            self.filtered(self.pair("list")[1], "off")
+            self.filtered(pair[1], "off")
             self.changed = False
         self.check()
         if origin and self.hint == len(self.seen) and self.hint:

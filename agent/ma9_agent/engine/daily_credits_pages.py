@@ -288,8 +288,44 @@ def credit_cost(obs, directory, price):
     return price
 
 
+def _split_plus_meter(obs, images, read_line):
+    """Full meter with its green + split by OCR into a dash and 十. Never repair a digit."""
+    from .. import daily_event_screen as screen
+    from ..screen_evidence import compact, confidence
+
+    layout = action_layout(obs.frame)
+    if not images or not read_line or not obs.complete or obs.ocr_reused or layout.is_ultrawide:
+        return None
+    directory = images / "daily_events"
+    icon = screen.match(obs.frame, directory, "tickets", screen.ticket_icon_roi(layout, 1030, 1153), .94)
+    if not icon or not (fields := screen.meter_fields(obs.frame, icon)):
+        return None
+    # Anchor the guard and both reads on the measured icon and unique green cross.
+    left, top, width, height = fields[0]
+    rect = left-12, top-12, left+width+16, top+height+16
+    local = [r for r in obs.rows if screen.region([r], rect, 0)]
+    meter = [r for r in local if compact(r.get("text")) == "10/10-" and confidence(r) >= .9]
+    cross = [r for r in local if compact(r.get("text")) == "十"]
+    if len(meter) != 1 or len(cross) > 1 or len(local) != 1 + len(cross):
+        return None
+    cx, cy = left + width - 14, top + height/2
+    x, y, w, h = meter[0]["box"]
+    if abs(x+w-cx) > 8 or abs(y+h/2-cy) > 5:
+        return None
+    if cross:
+        x, y, w, h = cross[0]["box"]
+        if abs(x+w/2-cx) > 7 or abs(y+h/2-cy) > 5:
+            return None
+    lines = screen.verified_lines(lambda roi: read_line(obs.frame, roi), fields)
+    if lines == ("10/10+", "10/10") and not screen._numerator_conflict(obs.frame, icon, 10):
+        return 10
+    return None
+
+
 def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_part=None, vehicles=()):
-    from .daily_event_pages import _event_images, _parse_tickets_and_cost, _play_button
+    from .daily_event_pages import _event_images, _parse_tickets_and_cost, _play_button, _removed_rows
+    from ..screen_risk import auto_claim_footnote_rows
+    from .gallery_background import hub_status
 
     if (obs.frame is None or "金币争夺战" not in obs.text or not action_layout(obs.frame)
             or obs.once(_tabs) >= 3 or obs.once(_result).confirmed or obs.once(navigation_modal)
@@ -305,6 +341,8 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
     left, price = _parse_tickets_and_cost(obs, images, read_line, read_part)
     if left is None:
         left = displaced_meter(obs, images)
+    if left is None:
+        left = _split_plus_meter(obs, images, read_line)
     cost = credit_cost(obs, images, price)
     best = credit.best_time(obs.frame, obs.rows)
     empty = credit.no_best_time(obs.frame, obs.rows)
@@ -315,7 +353,11 @@ def daily_credits_hub(obs, *, root=None, data_root=None, read_line=None, read_pa
     wallet = credit_wallet(obs, read_line)
     facts = dict(wallet, title=title, event_kind="credits", goals=goals, best_time=best, empty_record=empty,
                  tickets=left, ticket_cost=cost, zero_ticket_verified=type(cost) is int and cost == 0)
+    status = hub_status(obs)
+    body = [r for r in obs.rows if r not in status]
+    explained = _removed_rows(body, auto_claim_footnote_rows(body, obs.frame))
     return PageRead((title, goals, best, empty, cost, left, balance_of(facts)), facts, controls,
+                    explained=(*explained, *status),
                     prefer_full_ocr=not (best or empty) or cost is None or left is None)
 
 

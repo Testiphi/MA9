@@ -1,0 +1,62 @@
+"""Narrow OCR explanations for passive carousel timers and event hub status."""
+import re
+
+import cv2
+
+from ..screen_evidence import compact, only
+from ..viewport import action_layout
+
+
+def clipped_timer(obs):
+    """A cropped day glyph can read as 元 at the end of a red countdown strip."""
+    from .gallery_semantics import _visual_clocks
+    layout = action_layout(obs.frame)
+    if not layout or "精选奖励" not in obs.text or not obs.complete or obs.ocr_reused:
+        return ()
+    row = only(r for r in obs.rows if re.fullmatch(r"0\d元", compact(r.get("text"))))
+    if not row or len(row.get("box") or ()) != 4:
+        return ()
+    x, y, w, h = map(round, row["box"])
+    scale = layout.canvas_height / 720
+    if not (0 <= layout.active_right-x-w <= 4*scale and 38*scale <= w <= 68*scale
+            and 16*scale <= h <= 34*scale and abs(y+h/2-layout.canvas_height+225*scale) < 6*scale):
+        return ()
+    clocks = _visual_clocks(obs.frame, layout)
+    if len(clocks) < 3 or not 145*scale <= x+78*scale-max(clocks) <= 225*scale:
+        return ()
+    patch = obs.frame[y:y+h, x:x+w]
+    if not patch.size or (cv2.inRange(patch, (0, 0, 170), (150, 120, 255)) > 0).mean() < .5:
+        return ()
+    return (row,)
+
+
+def hub_status(obs):
+    """The tiny running-status banner above the garage counter, never a confirmation button."""
+    if "金币争夺战:" in obs.text and "单人奖励" in obs.text:
+        text = "已确认"
+    elif "限时充值奖励" in obs.text and "精选奖励" in obs.text:
+        text = "未能确认任务"
+    else:
+        return ()
+    return tuple(r for r in obs.rows if compact(r.get("text")) == text
+                 and len(r.get("box") or ()) == 4 for x, y, w, h in [r["box"]]
+                 if 0 < y < 20 and 200 <= x <= 310 and 0 < w <= 60 and 0 < h <= 16)
+
+
+def poster_cues(obs):
+    from ..screen_evidence import merged
+    from ..screen_risk import spend_text
+    status = hub_status(obs)
+    rows = tuple(r for r in obs.rows if r not in status)
+    return merged(rows) + "|" + spend_text(rows, frame=obs.frame)
+
+
+def moving_poster(obs):
+    """A carousel can render before the navigation bar. Wait for a complete page."""
+    from .gallery_semantics import carousel_slots, poster_rows
+    from .evidence import Risk, assess_risk
+    if "限时充值奖励" not in obs.text or "精选奖励" in obs.text or "自动领取" in obs.text:
+        return False
+    slots = obs.once(carousel_slots)
+    parts = poster_rows(obs, slots, credits=True)
+    return bool(len(slots) >= 4 and parts and assess_risk(obs.rows, obs.frame, explained=parts).level == Risk.CLEAR)

@@ -306,11 +306,19 @@ class PageCatalog:
                 raise ValueError(f"{page.name} covers unknown pages {sorted(unknown)}")
 
     def read(self, obs: Observation) -> Sighting:
+        if "MA9" in obs.text and "免ROOT无障碍" in obs.text:
+            self._settlement.reset()
+            return Sighting(obs, note="host_overlay", raw=assess_risk(obs.rows, obs.frame, visual=self.visual))
         if detect_system_shade_overlay(obs.rows):
             self._settlement.reset()
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
             return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
         seen = self._classify(obs)
+        if seen.page == "purchase" and not seen.read.controls and "限时充值奖励" in obs.text:
+            from .gallery_background import moving_poster
+            if moving_poster(obs):
+                self._settlement.reset()
+                return Sighting(obs, raw=seen.raw, note="gallery_transition")
         # Keep a recognized purchase on its hazard page, but expose no control on a vetoed receipt.
         if _receipt_offer(obs.rows, seen.read.explained if seen.page == "receipt" else ()):
             self._settlement.reset()
