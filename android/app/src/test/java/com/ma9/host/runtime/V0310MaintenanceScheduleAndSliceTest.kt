@@ -29,42 +29,27 @@ class V0310MaintenanceScheduleAndSliceTest {
     @Test fun thursdayWindowUsesShanghaiAndNeverInterruptsARace() {
         assertEquals(0L, policy.delayMs(at("15:24:00")))
         assertEquals(0L, policy.delayMs(at("15:24:59.999")))
-        assertEquals(160 * 60_000L, policy.delayMs(at("15:25:00")))
-        assertEquals(155 * 60_000L, policy.delayMs(at("15:30:00")))
-        assertEquals(1L, policy.delayMs(at("18:04:59.999")))
-        assertEquals(0L, policy.delayMs(at("18:05:00")))
-        assertEquals(0L, policy.delayMs(at("18:06:00")))
+        assertEquals(0L, policy.delayMs(at("15:29:59.999")))
+        assertEquals(360 * 60_000L, policy.delayMs(at("15:30:00")))
+        assertEquals(1L, policy.delayMs(at("21:29:59.999")))
+        assertEquals(0L, policy.delayMs(at("21:30:00")))
         assertEquals(0L, policy.delayMs(at("15:30:00", "2027-01-01")))
-        assertEquals(0L, policy.delayMs(at("15:30:00"), enabled = false))
         assertEquals(0L, policy.delayMs(at("15:30:00"), raceInFlight = true))
     }
 
-    @Test fun wakeTimerAndForcedOverrideAreScopedToOneWindow() {
+    @Test fun confirmedRecoveryIsScopedToOneWindow() {
         EmergencyStopBus.resetForNewRun()
         var now = at("15:30:00")
-        var pending: Runnable? = null
-        val wait = MaintenanceWait(OverlayConfigStore(InMemorySharedPreferences()), { now },
-            { timer, delay ->
-                assertEquals(155 * 60_000L, delay)
-                pending = timer
-            }, { assertSame(pending, it); pending = null })
+        val store = OverlayConfigStore(InMemorySharedPreferences())
+        val guard = MaintenanceWait(store, { now }) { _, _ -> now = at("17:05:00") }
+        store.maintenanceReconnectConfirmed = true
         try {
-            assertTrue(wait.await(false) { wait.force() })
-            assertTrue(wait.forced)
-            assertFalse(wait.await(false) { fail() })
-            wait.cancelOverride()
-            assertTrue(wait.await(false) {
-                assertTrue(wait.sleeping)
-                now = at("18:05:00")
-                pending!!.run()
-            })
-            assertFalse(wait.sleeping)
-            assertNull(pending)
-            assertFalse(wait.await(false) { fail() })
+            assertTrue(guard.await(false, { assertTrue(guard.sleeping) }) { true })
+            assertFalse(guard.sleeping)
+            assertFalse(guard.due(false))
             now = at("15:30:00", "2027-01-07")
-            assertFalse(wait.forced)
-            assertFalse(wait.await(false) { EmergencyStopBus.triggerStop("user_stop") })
-            assertNull(pending)
+            assertTrue(guard.due(false))
+            assertFalse(guard.await(false, { EmergencyStopBus.triggerStop("user_stop") }) { error("no probe") })
         } finally {
             EmergencyStopBus.resetForNewRun()
         }

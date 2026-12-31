@@ -14,7 +14,8 @@ class Hud:
         from ma9_agent.td_hud_reader import MonotonicProgressTracker, TDProgressReader, resolve_progress_template_path
         self.tracker = MonotonicProgressTracker(TDProgressReader(resolve_progress_template_path(bundle)))
 
-    def frame(self, raw, meta):
+    @staticmethod
+    def frame(raw, meta):
         from ma9_agent.frame_decode import rgba_bytes_to_bgr
         from ma9_agent.viewport import ViewportLayout, bind_capture
         w, h, stride, left, right, *overlay = map(int, meta)
@@ -25,6 +26,28 @@ class Hud:
     def progress(self, raw, meta, uptime):
         value, _, fresh = self.tracker.update(self.frame(raw, meta), uptime / 1000)
         return value if fresh else -1
+
+
+def maintenance_probe(bundle, callbacks):
+    """One fresh, read-only observation. A connection dialog wins over the home tabs behind it."""
+    from ma9_agent.nav_index import identify_screen
+    from ma9_agent.ocr_pipeline import BridgeOcr
+    from ma9_agent.screen_evidence import merged
+    from ma9_agent.viewport import capture_canvas, capture_overlay
+
+    meta = callbacks.capturePageFrameMeta()
+    raw = Hud.frame(callbacks.takeLastRgbaBytes(), meta)
+    canvas, _ = capture_canvas(raw, safe_inset_left=int(meta[3]), safe_inset_right=int(meta[4]))
+    ocr = BridgeOcr(callbacks, Path(bundle) / "ocr")
+    rows = ocr(canvas, exclude=capture_overlay(canvas))
+    text = merged(rows)
+    if any(word in text for word in ("维护公告", "维护中", "停服维护", "服务器维护", "连接失败", "连接超时",
+                                      "无法连接", "网络异常", "网络错误", "断开连接", "重新连接", "异地登录")):
+        return "blocked"
+    observation = identify_screen(canvas, rows, root=Path(bundle))
+    if observation.node_id.startswith("modal."):
+        return "blocked"
+    return "home" if observation.is_home else "waiting"
 
 
 class Companion(Hud):

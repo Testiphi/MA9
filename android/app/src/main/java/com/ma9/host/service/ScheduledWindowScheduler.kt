@@ -2,7 +2,8 @@ package com.ma9.host.service
 
 import android.app.AlarmManager
 import android.app.PendingIntent
-import android.app.TimePickerDialog
+import android.app.AlertDialog
+import com.ma9.host.runtime.MaintenanceSchedulePolicy
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -51,6 +52,7 @@ internal class ScheduledWindowScheduler(private val context: Context) {
         internal fun inWindow(at: Long, now: Long) = at > 0 && now >= at && now - at < WINDOW_MS
         internal fun nextTime(now: Calendar, hour: Int, minute: Int, weekdays: Int = 0): Long =
             (now.clone() as Calendar).apply {
+                require(hour in 0..23 && minute in 0..59)
                 set(Calendar.HOUR_OF_DAY, hour)
                 set(Calendar.MINUTE, minute)
                 set(Calendar.SECOND, 0)
@@ -72,7 +74,8 @@ internal class ScheduledWindowScheduler(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("ma9_scheduled_window", Context.MODE_PRIVATE)
     private val alarms get() = context.getSystemService(AlarmManager::class.java)
-    val scheduledAt get() = prefs.getLong(AT, 0L)
+    private val store by lazy { OverlayConfigStore(context) }
+    val scheduledAt get() = if (store.scheduledStartEnabled) prefs.getLong(AT, 0L) else 0L
     private var picker: android.app.Dialog? = null
 
     private fun operation(at: Long) = PendingIntent.getBroadcast(
@@ -83,7 +86,8 @@ internal class ScheduledWindowScheduler(private val context: Context) {
 
     fun cancel() {
         dismiss()
-        val at = scheduledAt
+        store.scheduledStartEnabled = false
+        val at = prefs.getLong(AT, 0L)
         if (at == 0L) return
         prefs.edit().clear().commit()
         runCatching { alarms.cancel(operation(at)) }
@@ -100,6 +104,7 @@ internal class ScheduledWindowScheduler(private val context: Context) {
         val hour = prefs.getInt("hour", 0)
         val minute = prefs.getInt("minute", 0)
         if (!prefs.edit().clear().commit() || queue == null) return null
+        store.scheduledStartEnabled = false
         if (weekdays in 1..127) {
             val now = clock(slot).apply { timeInMillis = maxOf(at, timeInMillis) }
             val next = nextTime(now, hour, minute, weekdays)
@@ -116,6 +121,7 @@ internal class ScheduledWindowScheduler(private val context: Context) {
             cancel()
             return Mode.FAILED
         }
+        store.scheduledStartEnabled = true
         return runCatching {
             val operation = operation(at)
             register(scheduledAt == at,
@@ -140,7 +146,6 @@ internal class ScheduledWindowScheduler(private val context: Context) {
         }
         if (!ready()) return report("请先启动画面采集，并在空闲时设置定时")
         if (picker != null) return
-        val store = OverlayConfigStore(context)
         val choices = listOf(0) + (1..4).filter { store.namedPreset(it) != null } + DEFENSE
         val labels = choices.map { when (it) {
             0 -> "当前勾选队列"
@@ -150,8 +155,7 @@ internal class ScheduledWindowScheduler(private val context: Context) {
         fun show(dialog: android.app.Dialog) {
             dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             dialog.setOnDismissListener { if (picker === dialog) picker = null }
-            dialog.show()
-            picker = dialog
+            runCatching { dialog.show(); picker = dialog }.onFailure { report("无法显示定时设置") }
         }
         runCatching {
             show(android.app.AlertDialog.Builder(context).setTitle("定时运行 · 选择队列")
@@ -177,6 +181,8 @@ internal class ScheduledWindowScheduler(private val context: Context) {
         val now = clock(slot)
         val at = nextTime(now, hour, minute, days)
         val mode = arm(at, queue, slot, days, hour, minute)
+        if (mode == Mode.EXACT || mode == Mode.APPROXIMATE)
+            store.scheduledStartTime = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
         val time = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).apply { timeZone = now.timeZone }.format(Date(at))
         val repeat = if (days == 0) "仅一次" else if (slot == DEFENSE) "每周日 · 北京时间" else "按周重复"
         report(if (mode == Mode.FAILED) mode.hint else "$repeat · $time · ${mode.hint}")
@@ -185,20 +191,30 @@ internal class ScheduledWindowScheduler(private val context: Context) {
     private fun pickTime(slot: Int, days: Int, ready: () -> Boolean, report: (String) -> Unit) {
         fun selected() = OverlayConfigStore(context).let { plan(if (slot == 0) it.buildBusinessQueue() else it.shadowQueue(slot)) }
         val queue = selected() ?: return report("请先勾选普通任务，定时运行不支持蓝币补票和需单独确认的任务")
-        val suggested = Calendar.getInstance().apply { add(Calendar.MINUTE, 30) }
         runCatching {
-            val dialog = TimePickerDialog(context, { _, hour, minute ->
-                if (!ready() || queue != selected()) {
-                    report("队列或运行状态已改变，请重新设置定时")
-                } else {
-                    schedule(slot, days, hour, minute, queue, report)
-                }
-            }, suggested.get(Calendar.HOUR_OF_DAY), suggested.get(Calendar.MINUTE), true)
-            dialog.setTitle("设备本地时间 · 过时 15 分钟跳过")
+            val input = android.widget.EditText(context).apply {
+                setSingleLine()
+                hint = "HH:mm"
+                setText(store.scheduledStartTime)
+                selectAll()
+            }
+            val dialog = AlertDialog.Builder(context).setTitle("定时启动 · 设备本地时间")
+                .setMessage("输入 HH:mm，例如 08:15、12:40、21:10。过时 15 分钟跳过。")
+                .setView(input).setPositiveButton("开启定时", null).setNegativeButton("取消", null).create()
             dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             dialog.setOnDismissListener { if (picker === dialog) picker = null }
             dialog.show()
             picker = dialog
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val time = input.text.toString()
+                if (!MaintenanceSchedulePolicy.validTime(time)) {
+                    input.error = "请输入 00:00 至 23:59"
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                if (!ready() || queue != selected()) return@setOnClickListener report("队列或运行状态已改变，请重新设置定时")
+                schedule(slot, days, time.take(2).toInt(), time.takeLast(2).toInt(), queue, report)
+            }
         }.onFailure { report("无法打开定时设置，请检查悬浮窗权限") }
     }
 }

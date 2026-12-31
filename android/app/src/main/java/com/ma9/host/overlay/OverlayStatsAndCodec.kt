@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.ma9.host.Ma9Application
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.AccountMemoBridge
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -616,6 +617,10 @@ internal object OverlayConfigCodec {
         host.put("account_conflict_policy", prefs.accountConflictPolicy)
         host.put("auto_reset_stats", prefs.autoResetDailyStats)
         root.put("overlay", host)
+        root.put("car_priority_overrides", JSONObject(config.carPriorityOverridesJson))
+        config.filesDir?.let { dir ->
+            AccountMemoBridge.snapshot(dir)?.let { root.put("account_memo", it) }
+        }
 
         return root.toString()
     }
@@ -634,6 +639,11 @@ internal object OverlayConfigCodec {
         }
 
         val diffs = mutableListOf<String>()
+        try {
+            if (AccountMemoBridge.restore(config.filesDir, obj, config)) diffs.add("恢复优先选车与赛事记忆")
+        } catch (e: Exception) {
+            return ImportResult(false, "选车或车库备份无效，或无法写入，未导入")
+        }
         fun importBudget(id: String, data: JSONObject) {
             val minutes = data.opt("budget_minutes") as? Int ?: return
             if (minutes in 0..OverlayConfigStore.MAX_BUDGET_MINUTES && minutes != config.taskBudgetMinutes(id)) {

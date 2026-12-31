@@ -8,14 +8,30 @@ import org.json.JSONObject
 
 internal object MaintenanceSchedulePolicy {
     private val shanghai = ZoneId.of("Asia/Shanghai")
-    private val start = LocalTime.of(15, 25)
-    private val end = LocalTime.of(18, 5)
-    const val SLEEP = "维护避让休眠中 · 北京时间 18:05 自动启动恢复"
+    private val start = LocalTime.of(15, 30)
+    private val end = LocalTime.of(21, 30)
+    private fun local(ms: Long) = Instant.ofEpochMilli(ms).atZone(shanghai)
+    fun validTime(text: String) = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(text)
+    fun validReconnect(text: String) = validTime(text) && text >= "15:30" && text < "21:30"
+    fun clock(ms: Long) = local(ms).toLocalTime().withSecond(0).withNano(0).toString()
+    fun firstProbe(ms: Long, time: String) = local(ms).with(LocalTime.parse(time)).toInstant().toEpochMilli()
+    fun interval(failures: Int, fixed: Int) = when {
+        fixed == 5 || fixed == 10 -> fixed
+        failures <= 3 -> 5
+        else -> 10
+    }
 
-    fun delayMs(nowMs: Long, enabled: Boolean = true, raceInFlight: Boolean = false): Long {
-        if (!enabled || raceInFlight) return 0
-        val now = Instant.ofEpochMilli(nowMs).atZone(shanghai)
-        if (now.dayOfWeek != DayOfWeek.THURSDAY || now.toLocalTime() < start || now.toLocalTime() >= end) return 0
+    fun finishBufferUntil(ms: Long): Long {
+        val now = local(ms)
+        if (now.dayOfWeek != DayOfWeek.THURSDAY || now.toLocalTime() < start.minusMinutes(2) ||
+            now.toLocalTime() >= start) return 0
+        return now.with(start).toInstant().toEpochMilli()
+    }
+
+    fun delayMs(nowMs: Long, raceInFlight: Boolean = false): Long {
+        val now = local(nowMs)
+        if (raceInFlight || now.dayOfWeek != DayOfWeek.THURSDAY ||
+            now.toLocalTime() < start || now.toLocalTime() >= end) return 0
         return now.with(end).toInstant().toEpochMilli() - nowMs
     }
 

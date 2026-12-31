@@ -10,6 +10,8 @@ import android.view.MotionEvent
 import com.ma9.host.Ma9Application
 import android.widget.*
 import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.CustomEventTapeManager
+import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 
@@ -64,6 +66,25 @@ internal object OverlayRouteShareUi {
         return "当前使用内置默认路线（未覆写赛道 / 战利品）"
     }
     const val NEED_SHELL = "实操录制需连接 Shizuku（粘贴使用他人 MA9R1 路线码无需 Shizuku）"
+
+    fun finishTape(context: Context, id: String, result: JSONObject, steps: List<CustomEventTapeManager.Step>) {
+        val store = OverlayConfigStore(context)
+        val title = store.displayTitleFor(if (id.startsWith("live_")) "live:" + id.removePrefix("live_") else id)
+        val dialog = AlertDialog.Builder(context).setTitle("录制完成 · $title")
+            .setMessage("${result.optString("title")} · ${steps.size} 步 / ${result.optLong("duration_ms") / 1000} 秒\n保存后仅在本机为该赛事启用循环，替换之前的录制。")
+            .setNegativeButton("放弃", null)
+            .setPositiveButton("⏹ 完成保存") { _, _ ->
+                val message = runCatching {
+                    CustomEventTapeManager(context.filesDir).save(id, steps, store)
+                    "已保存 · $title 已启用本地录制循环"
+                }.getOrDefault("未能保存，请检查本机存储空间")
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }.create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        runCatching { dialog.show() }.onFailure {
+            Toast.makeText(context, "无法显示保存窗口，请检查悬浮窗权限", Toast.LENGTH_LONG).show()
+        }
+    }
 
     fun show(context: Context, recorded: JSONObject? = null, onClose: () -> Unit = {}) {
         val dialog = AlertDialog.Builder(context).setTitle(if (recorded == null) "路线管理" else "本局录制完成")

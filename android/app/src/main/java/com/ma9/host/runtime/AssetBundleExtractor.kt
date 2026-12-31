@@ -57,6 +57,7 @@ class AssetBundleExtractor(private val context: Context) {
         }
     }
 
+    // Only publish under noBackupFilesDir. ma9_data/state belongs to the account across upgrades.
     fun ensurePrepared(): SandboxDirs = synchronized(prepareLock) {
         val bundleRoot = File(context.noBackupFilesDir, "ma9_bundle")
         val dataRoot = File(context.filesDir, "ma9_data")

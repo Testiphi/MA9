@@ -20,7 +20,11 @@ import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.runtime.AccountMemoBridge
+import com.ma9.host.runtime.CarPriorityOverrides
+import com.ma9.host.runtime.CustomEventTapeManager
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.VehicleCatalogRepository
 import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
 
@@ -89,10 +93,15 @@ internal class OverlayConsoleTabs(
     }
 
     // Tab 1 refs
+    private lateinit var tasksPane: LinearLayout
+    private var picker: VehiclePriorityPickerDialog? = null
+    private var openingPicker = false
     private var taskListContainer: LinearLayout? = null
     private var taskListScroll: ScrollView? = null
     private var reorderableTaskList: ReorderableTaskList? = null
     private var passControls: LinearLayout? = null
+    private var maintenanceBar: LinearLayout? = null
+    private var scheduleChip: TextView? = null
     private var guardBar: LinearLayout? = null
     private var taskDetailContainer: LinearLayout? = null
     private var lastDetailId: String? = null
@@ -190,7 +199,7 @@ internal class OverlayConsoleTabs(
             OverlayWidgets.hMargin(context, startDp = 5f),
         )
         val schedule = com.ma9.host.service.ScheduledWindowScheduler(rawContext)
-        presetBar.addView(makePresetChip("定时运行") {
+        presetBar.addView(makePresetChip("定时启动 · 关") {
             val whenSet = schedule.scheduledAt
             fun configure() {
                 rawContext.sendBroadcast(Intent(rawContext, com.ma9.host.service.ScheduledWindowAlarmReceiver::class.java)
@@ -204,9 +213,9 @@ internal class OverlayConsoleTabs(
                         if (schedule.scheduledAt == whenSet) configure()
                     }.create()
                 dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                dialog.show()
+                runCatching { dialog.show() }
             }
-        }, OverlayWidgets.hMargin(context, startDp = 5f))
+        }.also { scheduleChip = it }, OverlayWidgets.hMargin(context, startDp = 5f))
         val slots = LinearLayout(context)
         fun renderSlots() {
             slots.removeAllViews()
@@ -258,6 +267,7 @@ internal class OverlayConsoleTabs(
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, OverlayTheme.dp(context, 4f), OverlayTheme.dp(context, 4f))
         }
+        maintenanceBar = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { leftCol.addView(it) }
         passControls = LinearLayout(context).also { content.addView(it) }
         content.addView(listHost)
         val scheduling = LinearLayout(context).apply {
@@ -348,7 +358,79 @@ internal class OverlayConsoleTabs(
 
         split.addView(leftCol)
         split.addView(detailScroll)
-        return split
+        tasksPane = LinearLayout(context).apply { addView(split) }
+        return tasksPane
+    }
+
+    fun closePicker() {
+        openingPicker = false
+        val active = picker ?: return
+        active.releaseInput()
+        picker = null
+        tasksPane.removeViewAt(1)
+        tasksPane.getChildAt(0).visibility = View.VISIBLE
+        renderSelectedTaskDetail()
+    }
+
+    private fun openPicker(mode: String) {
+        if (openingPicker || picker != null) return
+        actions.onSetImeFocusable(false)
+        openingPicker = true
+        val task = config.selectedTaskId
+        Thread {
+            val catalog = runCatching { VehicleCatalogRepository.load(rawContext) }
+            tasksPane.post {
+                if (!openingPicker) return@post
+                openingPicker = false
+                if (!tasksPane.isShown || task != config.selectedTaskId) return@post
+                val cars = catalog.getOrNull()
+                if (cars == null) {
+                    Toast.makeText(context, "无法读取内置车表，请检查资源包", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val panel = VehiclePriorityPickerDialog(context, config, actions, mode, cars, ::closePicker)
+                tasksPane.addView(panel.build(), LinearLayout.LayoutParams(-1, -1))
+                tasksPane.getChildAt(0).visibility = View.GONE
+                picker = panel
+            }
+        }.start()
+    }
+
+    private fun tapeControls(host: LinearLayout, id: String) {
+        val tapes = CustomEventTapeManager(rawContext.filesDir)
+        val saved = tapes.summary(id)
+        val enabled = saved != null && config.customTapeEnabledMap[id] == true
+        fun record() {
+            actions.onSetImeFocusable(false)
+            actions.onRunSingleTask("human_record", JSONObject().put("record_event", id))
+        }
+        val row = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(OverlayWidgets.makeNote(context, "🎬 跑法  "))
+            addView(OverlayWidgets.makeSegmentedControl(context,
+                listOf("auto" to "通用策略(默认)", "local" to "本地录制循环"), if (enabled) "local" else "auto") {
+                if (it == "local" && saved == null) {
+                    Toast.makeText(context, "请先录制一局并完成保存", Toast.LENGTH_SHORT).show()
+                } else config.enableTape(id, it == "local")
+                renderSelectedTaskDetail()
+            })
+            addView(makePresetChip(if (saved == null) "🔴 录制一局" else "🔴 重录") { record() })
+            if (saved != null) {
+                addView(OverlayWidgets.makeNote(context, "  已存录制(${saved.count}步/${saved.seconds}s)  "))
+                addView(makePresetChip("清除") {
+                    val dialog = android.app.AlertDialog.Builder(context).setTitle("清除此赛事的本地录制？")
+                        .setNegativeButton("取消", null).setPositiveButton("清除") { _, _ ->
+                            runCatching { tapes.clear(id, config) }.onFailure {
+                                Toast.makeText(context, "清除失败", Toast.LENGTH_SHORT).show()
+                            }
+                            renderSelectedTaskDetail()
+                        }.create()
+                    dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                    runCatching { dialog.show() }
+                })
+            }
+        }
+        host.addView(android.widget.HorizontalScrollView(context).apply { addView(row) })
     }
 
     private fun makePresetChip(label: String, muted: Boolean = false, onClick: () -> Unit): TextView =
@@ -410,15 +492,27 @@ internal class OverlayConsoleTabs(
     }
 
     fun refreshTasksUi() {
-        if (reorderableTaskList?.dragActive == true) return
+        if (picker != null || reorderableTaskList?.dragActive == true) return
         val listHost = taskListContainer ?: return
         refreshGuardBar()
+        scheduleChip?.text = if (config.scheduledStartEnabled) "定时启动 · ${config.scheduledStartTime}" else "定时启动 · 关"
+        maintenanceBar?.apply {
+            removeAllViews()
+            val status = com.ma9.host.service.ScheduledWindowAlarmReceiver.host?.maintenanceStatus.orEmpty()
+            if (status.isNotBlank()) {
+                addView(OverlayWidgets.makeNote(context, status, OverlayTheme.STATE_PAUSED_TEXT))
+                if (!config.maintenanceReconnectConfirmed) addView(makePresetChip(
+                    "点击确认 ${config.maintenanceReconnectTime} 起尝试进服") { confirmMaintenance() })
+            }
+        }
         passControls?.apply {
             removeAllViews()
             addView(OverlayWidgets.makeSwitchRow(context, "👑 至尊通行证免广告权益",
                 "仅限已开通至尊通行证：自动点击纯免费回油、纯免费补1票与赛后免广告3倍金币；严守零看广告、零花蓝币",
                 config.passFreePerksEnabled) {
                 config.passFreePerksEnabled = it
+                if (it) runCatching { AccountMemoBridge.onPassToggleEnabled(rawContext.filesDir) }
+                    .onFailure { Toast.makeText(context, "通行证记忆未能刷新，请检查记忆文件", Toast.LENGTH_LONG).show() }
                 renderSelectedTaskDetail()
                 actions.onConfigMutated()
             })
@@ -460,6 +554,20 @@ internal class OverlayConsoleTabs(
                 updated()
             }
         }
+        val priorityMode = when (id) {
+            "daily_loot" -> "loot"
+            "daily_credits" -> "credits"
+            "daily_cups" -> "cups"
+            "daily_hunt" -> "hunt"
+            "daily_condition", "season_events" -> "condition"
+            "mp_classic" -> "mp1"
+            "mp_trial" -> "mp2_trial"
+            else -> when (live?.category) {
+                "hunt", "hunt_rank" -> "hunt"
+                "condition", "special" -> "condition"
+                else -> null
+            }
+        }
         fun advanced(
             custom: Boolean, initiallyOpen: Boolean = false, title: String = "高级设置", body: () -> Unit = {},
         ) {
@@ -477,6 +585,16 @@ internal class OverlayConsoleTabs(
                     "daily_credits" -> "仅跑每日金币赛"
                     "daily_loot" -> "仅跑「车辆战利品」"
                     else -> "仅跑「${config.displayTitleFor(id)}」"
+                }
+                if (priorityMode != null) {
+                    val data = CarPriorityOverrides.decode(JSONObject(config.carPriorityOverridesJson))
+                    val pickerLabel = VehiclePriorityPickerDialog.summary(priorityMode, data)
+                    host.addView(OverlayWidgets.makeButton(context, pickerLabel, OverlayTheme.ACCENT_SKY_SOFT,
+                        OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY, radiusDp = 16f) {
+                        openPicker(priorityMode)
+                    }, OverlayWidgets.vMargin(context, topDp = 5f))
+                    if (data.group(priorityMode).values.all { it.ordered.isEmpty() })
+                        host.addView(OverlayWidgets.makeNote(context, "智能选车（推荐）"))
                 }
                 host.addView(makeSecondarySingleRunRow(runLabel, id))
                 body()
@@ -590,6 +708,10 @@ internal class OverlayConsoleTabs(
             return
         }
 
+        if (id == "daily_loot" || id in OverlayConfigStore.DAILY_TASK_IDS ||
+            id in setOf("season_events", "season_rampage") || live?.category in setOf("hunt", "hunt_rank", "condition", "special")) {
+            CustomEventTapeManager.taskKey(config.runtimeId(id), config.buildParamsFor(id))?.let { tapeControls(host, it) }
+        }
         when (slot.taskId) {
             "free_rewards" -> {
                 host.addView(OverlayWidgets.makeFieldLabel(context, "领取范围（默认仅领商店免费包，其余可按需开启）"))
@@ -1401,6 +1523,49 @@ internal class OverlayConsoleTabs(
         return wrap
     }
 
+    private fun maintenanceChanged() {
+        com.ma9.host.service.ScheduledWindowAlarmReceiver.host?.maintenanceChanged()
+        refreshSettingsUi()
+        refreshTasksUi()
+    }
+
+    private fun confirmMaintenance(time: String = config.maintenanceReconnectTime) {
+        actions.onSetImeFocusable(false)
+        val dialog = android.app.AlertDialog.Builder(context).setTitle("确认维护后尝试进服？")
+            .setMessage("确认后，周四 15:30 主动停机，并从北京时间 ${time} 起尝试进入服务器。若尚未开服，将按 5/10 分钟间隔轮询进入，最晚 21:30 停止。可在设置中关闭。")
+            .setNegativeButton("取消", null).setPositiveButton("确认") { _, _ ->
+                config.maintenanceReconnectTime = time
+                config.maintenanceReconnectConfirmed = true
+            }.create()
+        dialog.setOnDismissListener { maintenanceChanged() }
+        dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        runCatching { dialog.show() }.onFailure { refreshSettingsUi() }
+    }
+
+    private fun editReconnectTime() {
+        val input = android.widget.EditText(context).apply {
+            setSingleLine()
+            setText(config.maintenanceReconnectTime)
+            selectAll()
+        }
+        val dialog = android.app.AlertDialog.Builder(context).setTitle("北京时间 · 15:30 至 21:29")
+            .setView(input).setNegativeButton("取消", null).setPositiveButton("确定", null).create()
+        dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        runCatching { dialog.show() }.onFailure { return }
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text = input.text.toString()
+            if (!com.ma9.host.runtime.MaintenanceSchedulePolicy.validReconnect(text)) {
+                input.error = "请输入 15:30 至 21:29 的 HH:mm"
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            if (config.maintenanceReconnectConfirmed) confirmMaintenance(text) else {
+                config.maintenanceReconnectTime = text
+                maintenanceChanged()
+            }
+        }
+    }
+
     private fun buildSettingsContent(inner: LinearLayout) {
         inner.safeRemoveAllViews()
 
@@ -1478,10 +1643,19 @@ internal class OverlayConsoleTabs(
             OverlayWidgets.vMargin(context, bottomDp = 8f),
         )
 
-        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "🛠 周四下午停服维护自动避让与恢复",
-            subtitle = "北京时间 15:25 休眠 · 18:05 自动重连", checked = config.maintenanceGuardEnabled) {
-            config.maintenanceGuardEnabled = it
-            actions.onConfigMutated()
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "周四维护后尝试进服",
+            "北京时间 15:30 主动停机 · 仅确认后恢复，最晚 21:30 结束", config.maintenanceReconnectConfirmed) {
+            if (it) confirmMaintenance() else {
+                config.maintenanceReconnectConfirmed = false
+                maintenanceChanged()
+            }
+        })
+        guardCard.addView(makePresetChip("首次尝试 · ${config.maintenanceReconnectTime} ▾") { editReconnectTime() })
+        guardCard.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
+            "0" to "自适应 5→10 分钟(默认)", "5" to "每 5 分钟", "10" to "每 10 分钟"
+        ), config.maintenancePollMinutes.toString()) {
+            config.maintenancePollMinutes = it.toInt()
+            maintenanceChanged()
         })
         guardCard.addView(OverlayWidgets.makeSwitchRow(context, "🌅 跨日自动刷新日常计数",
             subtitle = "每天 08:00 自动重跑免费包/战利品首胜/金币赛", checked = config.dailyResetRerunEnabled) {

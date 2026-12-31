@@ -1077,6 +1077,7 @@ class FloatingOverlayController(
             panelY = lp.y
         }
 
+        if (nextMode != OverlayMode.EXPANDED) consoleTabs?.closePicker()
         setImeFocusable(false)
         lp.gravity = Gravity.TOP or Gravity.LEFT
         mode = nextMode
@@ -1654,6 +1655,7 @@ class FloatingOverlayController(
     }
 
     private fun selectTab(tab: OverlayConsoleTabs.ConsoleTab) {
+        if (tab != OverlayConsoleTabs.ConsoleTab.TASKS) consoleTabs?.closePicker()
         setImeFocusable(false)
         activeTab = tab
         for ((t, holder) in navTabViews) {
@@ -1727,7 +1729,13 @@ class FloatingOverlayController(
             HostRunState.STOPPED -> Triple("已停止", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
         inspectHint?.visibility = if (inspecting) View.VISIBLE else View.GONE
-        headerStatePill?.text = if (inspecting) "检视挂起" else pillText
+        val maintenance = com.ma9.host.service.ScheduledWindowAlarmReceiver.host?.maintenanceStatus.orEmpty()
+        headerStatePill?.text = when {
+            maintenance.contains("正在尝试") -> "进服探测"
+            maintenance.isNotEmpty() -> "维护停机"
+            inspecting -> "检视挂起"
+            else -> pillText
+        }
         headerStatePill?.background = OverlayTheme.roundedBg(themedContext, pillBg, 10f)
         headerStatePill?.setTextColor(OverlayTheme.color(pillFg))
 
@@ -2032,6 +2040,7 @@ class FloatingOverlayController(
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (focusable && targetInput != null) {
             targetInput.post {
+                if (!isFocusableForIme || !targetInput.isShown) return@post
                 targetInput.requestFocus()
                 imm.showSoftInput(targetInput, InputMethodManager.SHOW_IMPLICIT)
             }
