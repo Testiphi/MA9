@@ -409,14 +409,19 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
             return Press("返回", Effect.BACK, then="choose", on_dispatch=rejected)
         return Fail(Fault.TRANSIENT, "car_not_ready")
     price, tickets = facts.get("price"), facts.get("tickets")
-    if isinstance(memo, ConditionRound) and (price is None or fuel is None):
+    if isinstance(memo, ConditionRound) and price is None:
         return Wait("condition_start_transient")
     allowed_prices = (1,) if isinstance(memo, CupsRound) else (1, 2)
     if type(price) is not int or price not in allowed_prices:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if isinstance(memo, HuntRound) and getattr(memo.port, "hunt_session", None) and price != memo.ticket_cost:
         return Fail(Fault.SPENDING, "hunt_ticket_cost_changed")
-    if not fuel or (not memo.preview and facts.get("touchdrive") is not True):
+    # Launch can seed the streak, so the first start poll may already be frame two.
+    # Wait for fresh fuel evidence without borrowing the picker's earlier reading.
+    if (fuel is None and facts.get("touchdrive") is True
+            and now.raw.level == now.risk.level == Risk.CLEAR and run.streak < 4):
+        return Wait("fuel_unconfirmed")
+    if type(fuel) is not int or fuel <= 0 or (not memo.preview and facts.get("touchdrive") is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
