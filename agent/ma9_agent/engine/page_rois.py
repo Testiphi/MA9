@@ -87,6 +87,11 @@ class PageRoiProvider(Protocol):
     def pixel_ratio(self, page: str, frame: Any) -> float: ...
 
 
+def _relative(left, top, right, bottom) -> Rect:
+    """Unity reference fractions, projected by AnchorRoi for each viewport."""
+    return round(left*REF_WIDTH), round(top*REF_HEIGHT), round(right*REF_WIDTH), round(bottom*REF_HEIGHT)
+
+
 # Shared top-bar wallet & always-on center popup intercept ROIs (1280x720 reference).
 WALLET_ROI = AnchorRoi("wallet", (640, 10, 1002, 50), "right", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, -40, 6))
 _UW_WALLET_ROIS: tuple[AnchorRoi, ...] = (
@@ -209,13 +214,13 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "detail": PageRoiSet("detail", (
         WALLET_ROI,
         AnchorRoi("detail_title", (164, 108, 412, 176), "left", "top", ultrawide_pad=(0, 0, 0, 6)),
-        AnchorRoi("detail_captions_hi", (118, 230, 230, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -14, 0), cutout_shift=1.15),
-        AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -24, 4), cutout_shift=1.15),
-        AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
-        AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
+        AnchorRoi("detail_captions_hi", _relative(0.0930, 0.3236, 0.1789, 0.4681), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -14, 0), cutout_shift=1.15),
+        AnchorRoi("detail_captions_lo", _relative(0.0930, 0.5028, 0.1680, 0.6528), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -16, 4), cutout_shift=1.15),
+        AnchorRoi("detail_values_hi", _relative(0.2375, 0.3222, 0.3312, 0.4681), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
+        AnchorRoi("detail_values_lo", _relative(0.2391, 0.5069, 0.3312, 0.6597), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
         AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(76, 0, 0, 0)),
         AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(52, 0, -40, 8)),
-        AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(4, 4, -20, -6)),
+        AnchorRoi("detail_fuel", _relative(0.3672, 0.8389, 0.4758, 0.9583), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(4, 4, -20, -6)),
         AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(8, 24, -8, 8)),
         # Leave headroom above the ticket so the detector sees the entire Start line.
         AnchorRoi("detail_start", (1024, 610, 1196, 692), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 16, -12, -8)),

@@ -21,7 +21,7 @@ _REASONS = frozenset("""
     detail_identity_mismatch detail_not_confirmed selected_ready fuel_skip_budget fuel_return_unconfirmed
     pass_close_unconfirmed pass_return_unconfirmed detail_back_failed garage_unexpected_page
     swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
-    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey
+    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey probe_fuel
 """.split())
 
 
@@ -116,6 +116,15 @@ class LootCarPolicy:
     def is_eligible(self, candidate: CarCandidate) -> bool:
         return (candidate.playable and not candidate.uncertain
                 and type(candidate.fuel) is int and candidate.fuel > 0)
+
+    def outside_d_grade(self, visible, swipes):
+        if self.slot_order or not swipes or not visible:
+            return False
+        if any(c.tier == "D" or (c.tier == "C" and getattr(self, "allow_cross_grade", False))
+               or candidate_keys(c).intersection(DEFAULT_LOOT_PRIORITY) for c in visible):
+            return False
+        return (all(c.tier in ("C", "B", "A", "S") for c in visible)
+                or sum((c.score or 0) >= 3500 for c in visible) >= 2)
 
     def preferred(self, candidate: CarCandidate) -> bool:
         numbers = (candidate.stars, candidate.max_stars, candidate.score, candidate.max_score)
@@ -320,17 +329,43 @@ class TrialCarPolicy:
         ranked = sorted(chosen, key=lambda c: (-(c.score or 0), -(c.fuel or 0), c.vehicle_id or ""))
         return ranked, bool(valid and not strong)
 
+    def can_probe(self, card: CarCandidate) -> bool:
+        """Only the fuel reading may be missing from a trial choice."""
+        return (card.uncertain and card.reason == "fuel_unverified" and card.fuel is None
+                and bool(card.vehicle_id) and self._within_league(card)
+                and type(card.score) is int and type(card.max_score) is int
+                and 0 < card.score <= card.max_score and (self.allow_weak or self._preferred(card)))
+
+    @staticmethod
+    def probe_choice(probes, visible, at_left):
+        best = max(probes, key=lambda c: c.score)
+        if best in visible:
+            return PolicyAction.PICK, best, "probe_fuel"
+        if not at_left:
+            return PolicyAction.SCROLL_PREV, None, "probe_fuel"
+        return PolicyAction.UNSURE, None, "event_relocation_failed"
+
+    @staticmethod
+    def verified(candidate, car):
+        return replace(candidate, fuel=car.fuel, capacity=car.tank, uncertain=False, playable=True, reason="ready")
+
     def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
         """A different car occupying the same point is never a confirmed trial choice."""
-        return (self.is_eligible(target) and self.is_eligible(fresh) and bool(target.vehicle_id)
+        probe = self.can_probe(target)
+        return ((probe or self.is_eligible(target)) and bool(target.vehicle_id)
+                and (self.is_eligible(fresh) or probe and self.can_probe(fresh))
                 and fresh.vehicle_id == target.vehicle_id and fresh.tier == target.tier
                 and fresh.regulated == target.regulated and fresh.score == target.score
-                and fresh.max_score == target.max_score and fresh.capacity == target.capacity
-                and fresh.fuel >= target.fuel)
+                and fresh.max_score == target.max_score
+                and (probe or fresh.capacity == target.capacity and fresh.fuel >= target.fuel))
 
     def detail_facts(self, candidate, car):
+        if self.can_probe(candidate):
+            candidate = self.verified(candidate, car)
         if (not self.is_eligible(candidate) or type(car.score) is not int or car.score != candidate.score
-                or type(car.fuel) is not int or car.fuel < candidate.fuel or car.tank != candidate.capacity):
+                or type(car.fuel) is not int or car.fuel < 1
+                or None not in (car.tank, candidate.capacity)
+                and (car.tank != candidate.capacity or car.fuel < candidate.fuel)):
             return None
         return {"tier": candidate.tier, "regulated": candidate.regulated}
 

@@ -9,6 +9,7 @@ from typing import Any, Iterable, Mapping
 import cv2
 import numpy as np
 
+from .fuel_ocr import fuel_pair
 from .currency_guard import has_blue_token_pixels
 from .garage_ticket_timer import without_ticket_refill_timer
 from .screen_evidence import Evidence, confidence, score_integer
@@ -556,14 +557,10 @@ def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:
 
 
 def _parse_fuel_pair(ocr_words: Iterable[Mapping[str, Any]]) -> tuple[int | None, int | None]:
-    for item in ocr_words:
-        txt = str(item.get("text", ""))
-        m = re.fullmatch(r"\s*(\d{1,2})\s*[/／]\s*([1-9]\d?)\s*", txt)
-        if m:
-            cur, mx = int(m.group(1)), int(m.group(2))
-            if 0 <= cur <= mx <= 15:
-                return cur, mx
-    return None, None
+    pairs = {fuel_pair(item.get("text", "")) for item in ocr_words} - {(None, None)}
+    if any(cur == 0 for cur, _ in pairs):
+        return 0, next((cap for cur, cap in pairs if not cur and cap), None)
+    return pairs.pop() if len(pairs) == 1 else (None, None)
 
 
 FUEL_READ_ROI = (478, 629, 178, 68)
@@ -571,6 +568,9 @@ FUEL_READ_ROI = (478, 629, 178, 68)
 
 def _fuel_box(layout):
     x, y, w, h = layout.roi_xywh_to_canvas(MP_DETAIL_FUEL_ROI_720P, "center", v_anchor="bottom")
+    # Include the full-tank message immediately above the digits.
+    banner = min(y, round(h / 3))
+    y, h = y - banner, h + banner
     if layout.is_tall:
         x, y = max(0, x - 24), max(0, y - 14)
         w, h = min(layout.canvas_width - x, w + 48), min(layout.canvas_height - y, h + 18)
@@ -612,10 +612,8 @@ def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
         if not pt or not (left <= pt[0] < left+width and top <= pt[1] < top+height):
             return []
         text = compact(word.get("text"))
-        if not re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}", text):
-            return []
-        cur, cap = _parse_fuel_pair([word])
-        if cur is None or text != f"{cur}/{cap}":
+        cur, cap = fuel_pair(text)
+        if cur is None or cap is None:
             return []
         if prior and not re.fullmatch(fr"{cur}[0-9]?{cap}", prior[0]):
             return []
@@ -674,8 +672,10 @@ def _detail_fields(frame, raw, bgr, require_verified_fuel):
             btn_texts.append(txt)
 
     fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
-    if fuel_cur is None and not require_verified_fuel:
-        fuel_cur, fuel_max = _parse_fuel_pair(rows)
+    if fuel_max:
+        fuel_cur = min(fuel_cur, fuel_max)  # Never carry an overflow into the next identity check.
+    if fuel_cur is None and any("油箱已满" in str(row["text"]) for row in fuel_rows):
+        fuel_cur = 1  # A lower bound, never invent the tank size.
     return f, layout, td_on, play_lit, btn_texts, all_texts, fuel_cur, fuel_max
 
 
@@ -705,6 +705,10 @@ def read_mp_detail_status(
     evidence = Evidence.for_frame(vehicle_risk_rows(raw, frame, bgr=bgr), f)
     fuel_values = {_parse_fuel_pair([{"text": w.text}]) for w in
                    evidence.region((fx, fy, fx+fw+1, fy+fh+1), 0)} - {(None, None)}
+    if fuel_cur == 1 and fuel_max is None and any(cur == 0 for cur, _ in fuel_values):
+        fuel_cur = None
+    if (0, None) in fuel_values and any(cur == 0 and cap for cur, cap in fuel_values):
+        fuel_values.discard((0, None))
     blocked = len(fuel_values) > 1
     blocked_reason = "conflicting_fuel" if blocked else None
     if blocked:

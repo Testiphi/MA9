@@ -273,7 +273,7 @@ def daily_cups_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
 
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play: Control | None = None
-    if ranking_tab:
+    if ranking_tab and not pass_locked:
         solo_tab = obs.button({"单人奖励"}, (670, 170, 947, 239), anchor="right", v_anchor="top", threshold=0.80)
         if solo_tab is not None:
             controls["单人奖励"] = Control("单人奖励", solo_tab.point, solo_tab.size)
@@ -447,8 +447,13 @@ def match_gallery_daily_entry(obs, *, keyword=None, car_name=None, hunt_any=Fals
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
     if not btn or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
         return None
-    if cup_grade and not safe_cup_entry(obs, btn):
-        return None
+    if cup_grade:
+        # The server leaves a grey Enter in the selected slot after settlement.
+        # Only gallery_claim may open an ended cup, using its own verified Claim.
+        footer = layout.y_to_canvas(450, "bottom")
+        if any(_ENDED.search(w.text) and (w.y < footer or abs(w.x - btn.point[0]) <= 100)
+               for w in obs.evidence.words) or not safe_cup_entry(obs, btn):
+            return None
     if title:
         if (evidence is not obs or any(t.text == "领取" for t in obs.evidence.words)) and not _green_entry(obs, btn):
             return None
