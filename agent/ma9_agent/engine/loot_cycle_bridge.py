@@ -18,6 +18,28 @@ from .recovery import Fault, FaultError
 _FUEL_REASONS = ("no_car_with_fuel", "no_fuel", "fuel_exhausted", "no_playable_car_found")
 
 
+class RoundBoundary:
+    """One task clock across successive chart runs, never a mid-race deadline."""
+
+    def __init__(self, clock, options, *, loot=False):
+        self.clock = clock
+        self.started = clock.monotonic()
+        self.slice_seconds = float(options.get("task_slice_minutes") or 0) * 60
+        self.preempt = float(options.get("preempt_at_epoch") or 0) if loot else 0
+        self.rounds_settled = 0
+
+    def reason(self):
+        if self.preempt > 0 and time.time() >= self.preempt:
+            return "preempt_for_main_fuel"
+        if self.rounds_settled and self.slice_seconds > 0 and self.clock.monotonic() - self.started >= self.slice_seconds:
+            return "task_slice_reached"
+        return None
+
+    def record(self, outcome):
+        if outcome.kind == "finished" and outcome.result in ("round", "uncredited"):
+            self.rounds_settled += 1
+
+
 def condition_pool_result(outcome, identity, cooling):
     """Keep per-event evidence when the rotation replaces individual reasons with counts."""
     if outcome.kind != "finished":
@@ -57,7 +79,8 @@ def solo_fuel_report(summary, payload, limit, context, live):
 
     now = int(time.time())
     grade = facts.get("grade") or facts.get("tier") or payload.get("event")
-    for ready in (getattr(summary, "next_fuel_ready_at", None), facts.get("next_fuel_ready_at"),
+    pool_ready = facts.get("next_fuel_ready_at") if facts.get("fuel_dry_hunt_keys") else None
+    for ready in (pool_ready, getattr(summary, "next_fuel_ready_at", None), facts.get("next_fuel_ready_at"),
                   payload.get("next_fuel_ready_at"), getattr(context, "next_fuel_ready_at", None)):
         if type(ready) in (int, float) and now + 1 <= ready < float("inf"):
             break
@@ -382,6 +405,11 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         message = "本局仍在进行，请先确认游戏画面" if has_unresolved else "本轮已停止，请检查当前画面"
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           reason, elapsed, payload)
+    if live and term == "goal" and facts.get("reason") in ("preempt_for_main_fuel", "task_slice_reached"):
+        reason = payload["reason"] = payload["limit_reason"] = facts["reason"]
+        note = "主力已回油" if reason == "preempt_for_main_fuel" else "已到轮转时间"
+        return result_cls(True, "daily_loot", "completed", f"{label} · {_confirmed_rounds(payload)}，{note}",
+                          reason, elapsed, payload)
     if live and payload["rounds_settled"] > 0:
         text = f"{label} · {_confirmed_rounds(payload)}"
         return result_cls(True, "daily_loot", "completed", text, None, elapsed, payload)
@@ -411,11 +439,14 @@ def daily_task_options(opts, task_id, event, data_root):
     from ..event_refill import ticket_refill_for
     from .cups_rotation import ALL_CUP_GRADES, selected_grades
 
-    keys = ("car", "hunt_car", "event_keyword", "condition_keyword", "keyword", "car_order", "car_slot_spec",
-            "cup_grades", "cups_continue_for_packs")
+    keys = ("car", "hunt_car", "target_car", "car_name", "event_keyword", "condition_keyword", "keyword",
+            "car_order", "car_slot_spec", "cup_grades", "cups_continue_for_packs")
     options = {key: opts[key] for key in keys if opts.get(key)}
     if opts.get("mode") != "race":
         return options
+    for key in ("hunt_all_open", "task_slice_minutes"):
+        if key in opts:
+            options[key] = opts[key]
     for flag in ("allow_free_fuel_fast_forward", "allow_pass_free_refill", "hunt_stop_on_finite_done"):
         if opts.get(flag) is True:
             options[flag] = True
@@ -449,7 +480,8 @@ def run_android_loot_task(
     """Run Android ``daily_loot`` via ``LOOT_CHART`` with ``BasicCycle`` round/progress pass-through."""
     mode = str(opts.get("mode", "select")).strip().lower()
     live = mode == "race"
-    rounds = int(opts.get("rounds", 1))
+    sink = live and opts.get("credit_sink_mode") is True
+    rounds = -1 if sink else int(opts.get("rounds", 1))
     max_rounds = (None if rounds == -1 else rounds) if live else 1
     label = "车辆战利品"
     cycle = getattr(session.context, "basic_cycle", None)
@@ -457,6 +489,12 @@ def run_android_loot_task(
     if cycle is not None and live and getattr(cycle, "duration", 0):
         hours = min(hours, max(0.05, float(cycle.remaining()) / 3600.0))
     loot_opts: dict[str, Any] = {"track": str(opts.get("track", "自动识别") or "自动识别")}
+    if sink:
+        loot_opts["credit_sink_mode"] = True
+    if live:
+        for key in ("preempt_at_epoch", "task_slice_minutes"):
+            if key in opts:
+                loot_opts[key] = opts[key]
     if opts.get("car_order"):
         loot_opts["car_order"] = opts["car_order"]
     if opts.get("car_slot_spec"):

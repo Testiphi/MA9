@@ -16,7 +16,7 @@ from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
 from . import event_runtime as events
 from .canvas_gestures import swipe_canvas
-from .gallery_navigation import CARD_WAIT, GallerySweep, gallery_blocked, gallery_failure
+from .gallery_navigation import CARD_WAIT, GallerySweep, gallery_blocked, gallery_failure, hunt_key
 from .gallery_preview import preview_from_trial
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
@@ -24,7 +24,7 @@ from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
                          GarageScrollDriver, PickerResult, PickerStatus, ScanSummary, canonical_car_key, parse_car_slot_spec)
-from .chart import Run
+from .chart import Finish, Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionCarPolicy, adapt_condition_strategy
 from .condition_rotation import ConditionRotation
@@ -35,13 +35,14 @@ from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, browse_details
 from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
+from .hunt_efficiency import MAXED, NO_MORE
 from .hunt_session import HuntSession
 from .hunt_objectives import gallery_blueprint_maxed
 from .evidence import Car, Risk, Control
 from .menu_evidence import button_risk, navigation_blocked
 from ..screen_probe import complete_card, fresh_read
 from .car_picker.scroll_driver import main_card_point, carousel_distance
-from .loot_cycle_bridge import daily_task_options, solo_fuel_report
+from .loot_cycle_bridge import _FUEL_REASONS, daily_task_options, solo_fuel_report
 from .loot_host import empty_pool_result
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
@@ -137,6 +138,71 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
     raise ValueError(f"unsupported daily event route: family={family!r}, event={event!r}")
 
 @dataclass
+class HuntRotation:
+    """Retire individual cards, keeping the scheduler's one-race-per-run accounting."""
+    completed_hunt_keys: set[str] = field(default_factory=set)
+    fuel_dry_hunt_keys: set[str] = field(default_factory=set)
+    blocked_hunt_keys: set[str] = field(default_factory=set)
+    cooling: dict[str, int] = field(default_factory=dict)
+    active_key: str = ""
+    returning: bool = False
+    preview_anchor: int | None = None
+
+    def accepts(self, key):
+        return bool(key and key not in self.completed_hunt_keys and key not in self.fuel_dry_hunt_keys
+                    and key not in self.blocked_hunt_keys and (not self.active_key or self.active_key == key))
+
+    def snapshot(self):
+        return dict(completed_hunt_keys=sorted(self.completed_hunt_keys),
+                    fuel_dry_hunt_keys=sorted(self.fuel_dry_hunt_keys),
+                    blocked_hunt_keys=sorted(self.blocked_hunt_keys))
+
+    def advance(self, memo, outcome, journal):
+        if outcome.kind != "finished" or outcome.result not in ("round", "goal", "empty", "closed"):
+            return False
+        port, key = memo.port, self.active_key
+        state = port.hunt_session
+        reason = state.stopped or outcome.facts.get("reason")
+        if not key:
+            return False
+        if reason in (MAXED, NO_MORE, "hunt_blueprint_maxed", "no_more_rewards"):
+            self.completed_hunt_keys.add(key)
+        elif reason == "pass_required":
+            self.blocked_hunt_keys.add(key)
+        elif reason in _FUEL_REASONS and outcome.result == "empty":
+            self.fuel_dry_hunt_keys.add(key)
+            ready = outcome.facts.get("next_fuel_ready_at")
+            if type(ready) in (int, float) and 0 < ready < float("inf"):
+                self.cooling[key] = int(ready)
+        else:
+            return False
+        journal("hunt_chain", key=key, reason=reason)
+        # Keep the report object already bound to the bridge, never the old board or car plan.
+        report = state.report
+        for name in ("hunt_stop_reason", "hunt_advice", "hunt_blueprint_maxed"):
+            report.pop(name, None)
+        report.update(self.snapshot())
+        port.hunt_session = HuntSession(False, report=report)
+        port.hunt_session.efficiency.finite_only = state.efficiency.finite_only
+        port._hunt_refresh_board = None
+        port._fuel_skipped.clear()
+        port._inspected_tiles.clear()
+        port._sweep.reset()
+        self.active_key, self.returning = "", True
+        return outcome.result != "round"
+
+    def exhausted_search(self):
+        facts = self.snapshot()
+        if self.fuel_dry_hunt_keys:
+            now = int(time.time())
+            ready = max(now + 1, min(self.cooling.values(), default=now + 300))
+            return Finish("empty", dict(facts, reason="no_fuel", next_fuel_ready_at=ready))
+        if self.completed_hunt_keys:
+            return Finish("goal", dict(facts, reason="all_open_hunts_finished"))
+        return Finish("closed", dict(facts, reason="pass_required" if self.blocked_hunt_keys else "daily_event_unavailable"))
+
+
+@dataclass
 class DailyEventHost:
     host: "Host"
     catalog: Any
@@ -152,6 +218,7 @@ class DailyEventHost:
     completed_condition_events: set[str] = field(default_factory=set)
     exhausted_condition_events: set[str] = field(default_factory=set)
     reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
+    hunt_rotation: HuntRotation | None = field(default=None, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
     _free_fuel_counts: dict[str, int] = field(default_factory=dict, init=False)
@@ -177,6 +244,10 @@ class DailyEventHost:
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
         if self.hunt_session:
             self.hunt_session.efficiency.finite_only = self.options.get("hunt_stop_on_finite_done") is True
+        if (self.hunt_session and not self.hunt_session.ranked and not self.preview and not self.hunt_car
+                and self.options.get("hunt_all_open", True) is True):
+            self.hunt_rotation = HuntRotation()
+            self._sweep.hunt_search = True
         if self.options.get("refill"):
             raise ValueError("state engine daily events never buy or refill tickets")
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
@@ -219,8 +290,12 @@ class DailyEventHost:
 
     @property
     def hunt_car(self) -> str | None:
-        raw = self.hunt_session and (self.options.get("hunt_car") or self.options.get("car"))
-        return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
+        if self.hunt_session:
+            for field_name in ("target_car", "hunt_car", "car", "car_name"):
+                raw = self.options.get(field_name)
+                if isinstance(raw, str) and raw.strip():
+                    return raw.strip()
+        return None
 
     @cached_property
     def condition_keyword(self) -> str | None:
@@ -248,9 +323,17 @@ class DailyEventHost:
                                              exclude_grades=excluded, vehicles=self._vehicles)
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
             target = self.hunt_session.title or self.hunt_car
-            return match_gallery_daily_entry(obs, car_name=target, hunt_any=target is None,
-                                             vehicles=self._vehicles, ranking=self.hunt_session.ranked,
-                                             read_line=self.host.read_line, read_part=self.host.read_part)
+            ctrl = match_gallery_daily_entry(obs, car_name=target, hunt_any=target is None,
+                                            vehicles=self._vehicles, ranking=self.hunt_session.ranked,
+                                            read_line=self.host.read_line, read_part=self.host.read_part)
+            if self.hunt_rotation:
+                self.hunt_rotation.preview_anchor = None
+                if not isinstance(ctrl, HuntEntry):
+                    return None
+                if not self.hunt_rotation.accepts(hunt_key(ctrl.title, obs, gallery=True)):
+                    self.hunt_rotation.preview_anchor = ctrl.point[0]
+                    return None
+            return ctrl
         return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
 
     def _tap_confirmed_gallery_entry(self, ctrl: Control) -> bool:
@@ -263,7 +346,11 @@ class DailyEventHost:
         again = self._match_gallery_entry(fresh.obs)
         if again is None or not ctrl.same(again) or button_risk(fresh.obs, again.point, label=again.label):
             return False
+        rotation = getattr(self, "hunt_rotation", None)
+        if rotation:
+            rotation.active_key = hunt_key(again.title, fresh.obs, gallery=True)
         if self.hunt_session and gallery_blueprint_maxed(fresh.obs):
+            self.hunt_session.title = ctrl.title
             self.hunt_session.stop("hunt_car_maxed")
             return True
         ok = bool(self.host.tap(*again.point))
@@ -285,8 +372,16 @@ class DailyEventHost:
             choice = cup_preview(seen.obs.frame, self._ev_dir, self.cup_grade, self._inspected_tiles, allow, rows)
         else:
             kind = "condition" if self.mode_key == "daily.condition" else "hunt"
-            tiles = screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, self._inspected_tiles, allow_slots=allow, rows=rows)
-            choice = next((tile for tile in tiles if self._sweep.can_preview(tile[0])), None)
+            rotation = getattr(self, "hunt_rotation", None)
+            # Two neighbouring hunts may share the same unselected artwork. Preview by
+            # slot within this view, then require the new heading and a fresh Enter.
+            inspected = () if rotation else self._inspected_tiles
+            tiles = screen.gallery_choices(seen.obs.frame, self._ev_dir, kind, inspected, allow_slots=allow, rows=rows)
+            choices = (tile for tile in tiles if self._sweep.can_preview(tile[0]))
+            if rotation and rotation.preview_anchor is not None:
+                choice = min(choices, key=lambda t: (not t[1], abs(t[0] - rotation.preview_anchor)), default=None)
+            else:
+                choice = next(choices, None)
         return choice is not None and self._sweep.preview(self, seen, choice)
 
     def seek_gallery(self) -> bool:
@@ -298,6 +393,8 @@ class DailyEventHost:
             self.last_error_facts = dict(phase=phase)
             return False
         self._sweep.observe(self.host, seen, self)
+        if self.hunt_rotation:
+            self.hunt_rotation.returning = False
         if self.condition_rotation:
             return self.condition_rotation.seek(self, seen)
         self.host.gateway.purse.read(seen.facts)
@@ -557,6 +654,16 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
+    if clean and live and summary.starts_sent <= played:
+        reason = summary.facts.get("reason")
+        if term == "goal" and reason in ("task_slice_reached", "all_open_hunts_finished"):
+            payload["reason"] = reason
+            note = "已到轮转时间" if reason == "task_slice_reached" else "开放寻车均已完成"
+            return result_cls(True, task_id, "completed", f"{label} · 已完成 {played} 局，{note}", reason, elapsed, payload)
+        if payload["fuel_exhausted"] and reason == "no_fuel" and ev_arg == "hunt":
+            payload["reason"] = reason
+            return result_cls(True, task_id, "completed" if played else "skipped",
+                              f"{label} · 已完成 {played} 局，剩余寻车等待回油", reason, elapsed, payload)
     if clean and summary.starts_sent == played == 0 and term in ("empty", "closed", "goal"):
         reason = ({"pass_required": "需要赛季通行证", "different_hunt_type": "当前为另一类寻车赛事",
                    "already_ranked": "已有排名成绩", "hunt_unknown": "寻车条件未能核实，未消耗门票",

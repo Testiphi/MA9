@@ -139,14 +139,28 @@ class _LootCards(CardReader):
         return [c if c.tier else replace(c, tier=self.catalog.get(c.vehicle_id, {}).get("class")) for c in cards]
 
 
+class _CreditSinkPicker(CarPicker):
+    """Survey the full loot roster. The regular picker masks higher classes before policy evaluation."""
+
+    def _visible(self, seen):
+        from ..mp_car_selection import queue_car_thumb
+
+        cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
+                                         read_line=self.read_line)
+        for card in cards:
+            queue_car_thumb(self.reader, seen.obs.frame, card)
+        return cards
+
+
 @dataclass(frozen=True)
 class _LootPolicy(LootCarPolicy):
     allow_cross_grade: bool = False
     min_score: int = 0
     required_keys: frozenset[str] | None = None
+    credit_sink_mode: bool = False
 
     def is_eligible(self, candidate):
-        allowed = candidate.tier in (None, "D") or self.allow_cross_grade and candidate.tier == "C"
+        allowed = self.credit_sink_mode or candidate.tier in (None, "D") or self.allow_cross_grade and candidate.tier == "C"
         if self.min_score and (type(candidate.score) is not int or candidate.score < self.min_score):
             return False
         if self.required_keys is not None and not candidate_keys(candidate).intersection(self.required_keys):
@@ -161,7 +175,8 @@ class _LootPolicy(LootCarPolicy):
     def decide(self, visible, summary):
         # Finish the D search before considering even a fully upgraded C car.
         pool = (*summary.candidates_seen, *visible)
-        if self.allow_cross_grade and not self.slot_order and any(c.tier != "C" and self.is_eligible(c) for c in pool):
+        if (not self.credit_sink_mode and self.allow_cross_grade and not self.slot_order
+                and any(c.tier != "C" and self.is_eligible(c) for c in pool)):
             return replace(self, allow_cross_grade=False).decide(visible, summary)
         action, car, why = super().decide(visible, summary)
         if (not self.slot_order and action is PolicyAction.UNSURE and why == "scan_not_at_end"
@@ -249,6 +264,7 @@ class LootHost:
         self.last_error_facts = {}
         priority_ids, slot_order = _resolve_loot_policy_config(self.host, self.options)
         policy = _LootPolicy(
+            credit_sink_mode=self.options.get("credit_sink_mode") is True,
             allow_cross_grade=self.options.get("allow_cross_grade") is True,
             priority_ids=priority_ids,
             slot_order=slot_order,
@@ -265,12 +281,14 @@ class LootHost:
             garage_pages=frozenset({"loot_garage"}),
         )
         surveyed: list[CarCandidate] = []
-        picker = CarPicker(
+        picker_type = _CreditSinkPicker if policy.credit_sink_mode else CarPicker
+        picker = picker_type(
             self.host.gateway,
             self.host.clock,
             self._card_reader,
             scroller,
             policy,
+            max_swipes=64 if policy.credit_sink_mode else 8,
             tap_fn=self.host.tap,
             fuel_popup=picker_popup(self.host.gateway, lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen,
