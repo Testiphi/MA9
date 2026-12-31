@@ -38,12 +38,10 @@ class V0312TicketContractTest {
         }
     }
 
-    @Test fun zeroCostIsLegalButConflictingFreePriceEvidenceIsRejected() {
+    @Test fun neitherSettlementNorAnUnchangedMeterProvesAFreePrice() {
         val receipt = row(0).put("tickets_spent_net", 0)
         val result = report(receipt = receipt)
-        assertTrue(matches(result))
-        assertFalse(matches(result.put("verifiedTicketCost", 1)))
-        result.remove("verifiedTicketCost")
+        assertFalse(matches(result))
         for (bad in listOf(false, 1, "true", JSONObject.NULL)) {
             assertFalse(matches(result.also { receipt.put("zero_ticket_verified", bad) }))
         }
@@ -86,9 +84,7 @@ class V0312TicketContractTest {
         }
         assertFalse(matches(report(receipt = free()).put("starts_sent", 2)))
         assertFalse(matches(report(receipt = free().put("solo_finish", false))))
-        assertTrue(QueueResultProof.matches(task, params("hunt"), report("hunt", free()), "completed"))
-        assertFalse(QueueResultProof.matches(task, params("hunt"),
-            report("hunt", free().put("verifiedTicketCost", 1)), "completed"))
+        assertFalse(QueueResultProof.matches(task, params("hunt"), report("hunt", free()), "completed"))
     }
 
     @Test fun oneTicketRejectsContradictoryOrPendingEvidenceAtEitherLevel() {
@@ -178,7 +174,7 @@ class V0312TicketContractTest {
         assertFalse(resolve(p, raw(), true).getBoolean("ok"))
         assertFalse(resolve(p, raw().put("status", "stopped")).getBoolean("ok"))
         assertFalse(resolve(p.put("ticket_refill", JSONObject()), raw()).getBoolean("ok"))
-        assertFalse(resolve(params(), failure(report(receipt = row(0).put("verifiedTicketCost", 1))).put("stop_reason", empty)).getBoolean("ok"))
+        assertFalse(resolve(params(), failure(report(receipt = row(0))).put("stop_reason", empty)).getBoolean("ok"))
         for (other in listOf("daily_loot", "multiplayer", "season_events"))
             assertFalse(QueueRunPolicy.resolveTicketExhaustion(other, params("hunt"), raw(), false).getBoolean("ok"))
     }

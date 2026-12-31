@@ -110,7 +110,7 @@ class HuntRankEntryTest {
     }
 
     @Test fun soloCanFinishWithAnUnknownCoinAmountAndNoWalletDebit() {
-        val row = JSONObject().put("verified_ticket_cost", 2).put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
+        val row = JSONObject().put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
             .put("coins", JSONObject.NULL).put("coins_delta", 0).put("blue_delta", 0).put("ok", true)
             .put("coins_known", false).put("solo_finish", true)
         val report = JSONObject().put("event", "hunt_rank").put("mode", "race").put("session", "sample")
@@ -131,7 +131,7 @@ class HuntRankEntryTest {
     }
 
     @Test fun rankAcceptsExactlyOneTwoTicketReceiptOrAZeroStartSkip() {
-        val row = JSONObject().put("verified_ticket_cost", 2).put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
+        val row = JSONObject().put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
             .put("coins", 1200).put("coins_delta", 1200).put("blue_delta", 0).put("ok", true)
         val report = JSONObject().put("event", "hunt_rank").put("mode", "race").put("session", "sample")
             .put("starts_sent", 1).put("rounds_settled", 1).put("race_in_flight", false)

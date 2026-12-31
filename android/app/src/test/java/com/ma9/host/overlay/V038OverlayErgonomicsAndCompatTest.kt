@@ -154,7 +154,7 @@ class V038OverlayErgonomicsAndCompatTest {
 
     @Test fun glareOnlyRelaxesExplicitlyUnknownCoinDigits() {
         val params = OverlayConfigStore(InMemorySharedPreferences()).buildParamsFor("daily_credits")
-        val row = JSONObject().put("verifiedTicketCost", 1).put("ticket_cost", 1).put("solo_finish", true).put("coins", 0)
+        val row = JSONObject().put("ticket_cost", 1).put("solo_finish", true).put("coins", 0)
         val report = JSONObject().put("session", "test").put("mode", "race").put("event", "credits")
             .put("starts_sent", 1).put("rounds_settled", 1).put("race_in_flight", false)
             .put("ticket_reconciliations", JSONArray().put(row))

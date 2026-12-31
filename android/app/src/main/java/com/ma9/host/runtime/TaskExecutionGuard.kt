@@ -11,6 +11,7 @@ import org.json.JSONObject
  */
 internal class TaskExecutionGuard(private val storage: SharedPreferences) {
     private val bindings = mutableMapOf<String, Boolean>()
+    private val dispatcher = Any()
 
     private fun owner(channel: String, id: String, params: JSONObject) = JSONArray()
         .put(channel).put(id).put(params.optString("event")).put(params.optBoolean("use_state_engine")).toString()
@@ -25,12 +26,15 @@ internal class TaskExecutionGuard(private val storage: SharedPreferences) {
             }
             val stateEngine = params.optBoolean("use_state_engine")
             check(bindings.getOrPut(id) { stateEngine } == stateEngine) { "同一任务不能切换执行引擎" }
+            recoveryCandidate = null
             active = key
         }
         try {
             val result = run()
             if (QueueResultProof.pendingLedger(result)) {
                 check(storage.edit().putString(PENDING, key).commit())
+            } else if (params.opt("mode") == "settle") {
+                synchronized(lock) { recoveryCandidate = dispatcher to key }
             }
             return result
         } finally {
@@ -39,8 +43,11 @@ internal class TaskExecutionGuard(private val storage: SharedPreferences) {
     }
 
     fun verifiedSettlement(channel: String, id: String, params: JSONObject) = synchronized(lock) {
-        if (params.opt("mode") == "settle" && storage.getString(PENDING, null) == owner(channel, id, params)) {
+        val key = owner(channel, id, params)
+        if (params.opt("mode") == "settle" && recoveryCandidate == (dispatcher to key) &&
+            storage.getString(PENDING, null) == key) {
             check(active == null && storage.edit().remove(PENDING).commit())
+            recoveryCandidate = null
         }
     }
 
@@ -49,5 +56,7 @@ internal class TaskExecutionGuard(private val storage: SharedPreferences) {
         // A replacement foreground service must not race a still-unwinding worker.
         val lock = Any()
         var active: String? = null
+        // A newer dispatch, even from a replacement service, invalidates an outstanding acknowledgement.
+        var recoveryCandidate: Pair<Any, String>? = null
     }
 }

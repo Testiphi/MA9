@@ -2397,12 +2397,19 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             params.opt("event") !in setOf("hunt", "D", "C", "B", "A", "S") ||
             report.opt("mode") != "settle" || report.opt("event") != params.opt("event") ||
             status != "completed" || session.isBlank() || report.opt("resumed_from") != session) return false
+        if (report.opt("terminal") == "finished_without_income") {
+            return params.opt("event") == "hunt" && report.opt("phase") == "uncredited" &&
+                report.opt("credited") == false && report.opt("starts_sent") == 0 &&
+                report.opt("rounds_settled") == 0 && report.opt("race_in_flight") == false &&
+                !report.has("settlement") && !report.has("ticket_refill") &&
+                (report.opt("start_id") as? Int ?: 0) > 0
+        }
         val receipts = report.optJSONArray("receipts") ?: return false
         val row = receipts.optJSONObject(0) ?: return false
         val settlement = report.optJSONObject("settlement") ?: return false
         val used = settlement.opt("tickets_used") as? Int ?: return false
         return receipts.length() == 1 && row.opt("resumed_from") == session &&
-            row.opt("event") == "race_receipt" && used >= 0
+            row.opt("event") == "race_receipt" && used in 1..2
     }
 
     private fun publishState(requested: HostRunState, rawDetail: String, cooldownHud: String? = null) {
