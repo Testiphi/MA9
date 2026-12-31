@@ -8,6 +8,7 @@ import time
 from .engine.ledger import LedgerError, StartBlocked
 from .gauntlet_daily_fsm import GauntletDailyPolicy, GauntletScreenState, observe_gauntlet_screen
 from .gauntlet_guard import DailyGuard, Halt
+from .gauntlet_options import finish_at_three
 from .gauntlet_mobile_defense import DEFENSE_EVENTS, MobileDefenseRun, defense_options
 from .gauntlet_mobile_garage import bounded_lineup, garage_page, read_current_garage
 from .gauntlet_mobile_ledger import MobileGauntletLedger, PriorGauntletStart
@@ -21,7 +22,7 @@ _LIMIT = {"one": 1, "five": 5, "available": 5, **{str(n): n for n in range(1, 6)
 _FORBIDDEN = frozenset({
     "refill", "refresh", "allow_coin_refresh", "refresh_per_attack", "allow_ticket_fill", "allow_submit_qualification",
     "daily_blue_tickets", "allow_auto_select_fallback", "prefer_revenge", "defense_only", "hold_for_sunday",
-    "snipe_submit_now", "submit_improved_defense", "finish_at_three", "allow_purchase",
+    "snipe_submit_now", "submit_improved_defense", "allow_purchase",
 })
 _TERMINAL_MENU = {
     "stop_event_ended": "赛事已结束",
@@ -40,6 +41,8 @@ def options(opts):
     rounds = opts.get("rounds", 1)
     raw_limit = opts.get("run_limit", str(rounds))
     limit = _LIMIT.get(raw_limit) if isinstance(raw_limit, str) else None
+    if finish_at_three(opts) and event != "ranked":
+        raise ValueError("下防打擂台仅适用于已进组挑战")
     if (event not in ("ranked", "qualifier") or mode not in ("preview", "race")
             or (event == "qualifier" and (mode != "race" or limit != 1))
             or type(rounds) is not int or not 1 <= rounds <= 5 or limit is None
@@ -115,6 +118,21 @@ def _ranked_entry_io(context, strategy):
     return capture, read
 
 
+class _ThreeWinRun(MobileRankedRun):
+    """Stop before another start. A short series cannot close the five-race mobile ledger."""
+
+    def decision(self, decision):
+        from .gauntlet_daily_fsm import GauntletActionKind as Action, GauntletStepDecision
+
+        decision = super().decision(decision)
+        if (decision.action is Action.ADVANCE_BO5_NEXT_RACE and self.ledger.debit
+                and self.ledger.pending_race is None and decision.metadata.get("series_kind") == "attack"
+                and sum(r["outcome"] == "win" for r in self.ledger.results) >= 3):
+            return GauntletStepDecision(Action.STOP_DRY_RUN_READY, "three_wins_check_finish", decision.screen,
+                                        terminal=True, metadata={"wins": 3, "result_slot": len(self.ledger.results)})
+        return decision
+
+
 def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
     from .gauntlet_daily_fsm import run_gauntlet_daily_loop
     from .mea_strategy import MEAStrategyPlanner
@@ -137,7 +155,7 @@ def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
                                         fallback_plan=bounded_lineup if source == "visible" else None,
                                         mobile_viewport=True)
         runner = _runner(bundle, catalog, log, races, attack_state=lineup)
-        mobile = MobileRankedRun(ledger)
+        mobile = _ThreeWinRun(ledger) if record.get("finish_at_three") else MobileRankedRun(ledger)
     _route(host, bundle, "gauntlet")
     capture, read = _ranked_entry_io(host.context, strategy)
     return run_gauntlet_daily_loop(
@@ -178,6 +196,8 @@ def _report_ledger(record, ledger, races):
 
 def _ranked_outcome(record, summary):
     phase, count = summary.status, record["completed_challenges"]
+    if record["pending_challenge"] and getattr(summary, "stop_reason", None) == "three_wins_check_finish":
+        return False, "safety_stopped", "本轮已核验三胜，已停在结果页。请在游戏内确认完成，账本仍待核验。"
     if record["pending_challenge"]:
         return False, "safety_stopped", "本轮擂台尚未核验结算，请在游戏中核对当前进度。"
     if phase in _TERMINAL_MENU:
@@ -288,8 +308,11 @@ def run_android_gauntlet(host, opts, started):
     log.mkdir(parents=True)
     host._emit_log(f"[{label}] " + ("代跑五场，保留结果页" if qualifier else
                    f"最多使用 {limit} 张已有对决券" if live else "预演，停在挑战前"))
+    if live and finish_at_three(opts):
+        host._emit_log(f"[{label}] 提前三胜将停在结果页，需手动确认结算，账本核验前无法再次启动。")
     races, history = TDRaceHookState(), []
     record = dict(mode=mode, event=event, session=log.name, refreshes=0, races=races.summaries,
+                  sandbag_mode=opts.get("sandbag_mode") is True, finish_at_three=finish_at_three(opts),
                   screen=None, hold_screen=qualifier, submitted=False,
                   completed_challenges=0, pending_challenge=False, ticket_debits=[],
                   blue_before=None, blue_after=None)
@@ -314,7 +337,7 @@ def run_android_gauntlet(host, opts, started):
             policy = GauntletDailyPolicy(mode="sandbag_daily", confirmed_only=True, ranked_attack_only=True,
                                           inspect_only=not live, allow_start_race=live, max_steps=32*limit,
                                           daily_coin_refresh_limit=0, max_coin_refresh_cost=0,
-                                          claim_daily_chests=False,
+                                          prefer_sandbagger=True, claim_daily_chests=False,
                                           allow_strategy_statuses=("verified_live", "scouted"))
             summary = _ranked(host, policy, strategy, catalog, log, ledger, races, record)
             history = summary.history

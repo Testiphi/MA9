@@ -10,7 +10,7 @@ from ..button_frames import play_pulse
 from ..currency_guard import has_blue_token_pixels
 from ..daily_event_screen import (_scaled_template, confirm_full_detail_meter, image_folder, match as art,
                                   ticket_cost, tickets)
-from ..daily_start_label import TICKET_GLYPHS, verified_start_rows
+from ..daily_start_label import TICKET_ICON, blocked_fuel_rows, unsafe_button_text, verified_start_rows
 from ..detail_fuel_italic import (detail_fuel_glyph_proof as _detail_fuel_glyph_proof,
                                   detail_italic_fuel_rows as _italic_fuel_rows)
 from ..mp_classic_screen import (MP_DETAIL_PLAY_BTN_ROI_720P, detail_fuel_rows, read_mp_detail_status,
@@ -378,7 +378,7 @@ def _ticket_face_safe(obs, layout, normalized):
     cover = capture_overlay(obs.frame)
     if cover and cover[0] < r and cover[2] > x and cover[1] < b and cover[3] > y:
         return False
-    if any(re.search(r"\d|[¥￥$€£]|元|支付|购买|蓝币|充值|广告|消费|补充", w.text)
+    if any(re.search(r"\d|[¥￥$€£元円]|支付|购买|蓝币|充值|广告|消费|补充", w.text)
            for w in replace(obs, rows=tuple(normalized)).evidence.region((x, y, r, b), 0)):
         return False
     return not has_blue_token_pixels(obs.frame, (x, y, r-x, b-y), step_x=2, step_y=2, min_hits=5)[0]
@@ -405,8 +405,8 @@ def _start(obs: Observation, images: Path | None, read_line=None):
             layout.bounds_ltrb_to_canvas(_START_AREA, **RIGHT_BOTTOM), 0)):
         return None, price, rows, False
     plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
-    printed = {f"开始{mark}{number}" for mark in ("", *TICKET_GLYPHS) for number in ("", price or "")}
-    return plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows, zero_verified
+    threshold = .50 if price in (1, 2) else .65
+    return plain or clean_obs.button({"开始"}, _START_AREA, threshold=threshold, **RIGHT_BOTTOM), price, rows, zero_verified
 
 
 def _detail_button(obs, images, read_line, read_part, original):
@@ -433,20 +433,19 @@ def _detail_button(obs, images, read_line, read_part, original):
     if (has_blue_token_pixels(original.frame, roi, step_x=step, step_y=step, min_hits=hits)[0]
             or more and assess_risk(more, obs.frame).level is not Risk.CLEAR):
         return blocked
-    for text in (old.upper(), fresh.upper()):
-        if (SPEND.search(text) or PRICE_OR_CONFIRMATION.search(text) or re.search(
-                r"补充|跳过|升级|解锁|消费|付费|元|円|SKIP|UPGRADE|UNLOCK|PAY|USD|CNY|EUR", text)
-                or re.sub(r"\D", "", text) not in ("", "0", "1", "2")):
-            return blocked
-    outside = tuple(w for w in obs.rows if not inside(w)) if retry else obs.rows
+    if unsafe_button_text(old) or unsafe_button_text(fresh):
+        return blocked
+    if price and white and start and any(inside(w) and confidence(w) < .65 for w in obs.rows):
+        start = None
+    outside = tuple(w for w in obs.rows if not inside(w)) if retry or white else obs.rows
     if fresh and (not re.search(r"\d", old) or re.search(r"\d", fresh)):
-        if (not re.fullmatch(rf"(?:[开始比赛{TICKET_GLYPHS}012!！\s]|PLAY)*", old)
-                or noisy and not re.fullmatch(rf"开始[{TICKET_GLYPHS}]?[12]", fresh)
+        if (not re.fullmatch(rf"(?:开始{TICKET_ICON}?[012!！]?|开始比赛|PLAY|[012]?|开|始)", old)
+                or noisy and not re.fullmatch(rf"开始{TICKET_ICON}?[12!！]", fresh)
                 or re.search(r"\d", old) and re.findall(r"\d", old) != re.findall(r"\d", fresh)):
             return blocked
         start, price, rows, zero = _start(replace(obs, rows=outside + tuple(more)), images, read_line)
         old = fresh
-    if white and (not price or not start) and re.fullmatch(rf"(?:开始[{TICKET_GLYPHS}]?)+[12]", old):
+    if white and (not price or not start) and re.fullmatch(rf"(?:开始{TICKET_ICON}?)+[12]", old):
         if ((not price or old.endswith(str(price))) and _ticket_face_safe(original, layout, outside)
                 and ((green >= 215) & (red >= 170) & (green >= blue)).mean() >= .65):
             return None, price, outside, False, True, None
@@ -469,6 +468,8 @@ def _detail_italic_fuel_rows(obs: Observation, seen, start: Control | None, read
 
 
 def _fuel(obs: Observation, seen, start: Control | None, images: Path | None, read_part) -> list:
+    if seen.blocked_reason or (start and not seen.play_button_text):
+        return blocked_fuel_rows(obs, layout_of_frame(obs.frame), read_part)
     if images and art(obs.frame, images / "daily_loot", "full6", layout_of_frame(obs.frame).bounds_ltrb_to_canvas(
             (500, 630, 595, 696), "center", v_anchor="bottom"), .993):
         box = layout_of_frame(obs.frame).roi_xywh_to_canvas((519, 647, 52, 33), "center", v_anchor="bottom")
@@ -498,8 +499,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if obs.frame is None or "TOUCHDRIVE" not in obs.text or obs.once(_result).confirmed or _is_duel_defense(obs):
         return None
     images = image_folder(root) if root else None
-    original = obs
-    obs = obs.once(menu_observation)
+    original, obs = obs, obs.once(menu_observation)
     if original is not obs and images and ticket_cost(original.frame, images / "daily_events", True):
         obs = original
     start, price, rows, zero_verified, shimmer, veto = _detail_button(obs, images, read_line, read_part, original)
@@ -511,17 +511,17 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
             seen = status(rows)
     if seen.touchdrive_on is None:
         return None
-    if seen.fuel_cur is None and not seen.blocked_reason and (more := _fuel(obs, seen, start, images, read_part)):
+    if (seen.fuel_cur is None and seen.blocked_reason not in ("spend_prompt", "currency_guard:blue_token_on_play_button", "conflicting_fuel")
+            and (more := _fuel(obs, seen, start, images, read_part))):
         seen = status([*rows, *more])
     score, figures = _score(obs, read_part), _figures(obs)
     usable = start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
-    playable = bool(usable and seen.playable)
+    ticket_lit = price in (1, 2) and seen.play_button_lit and not seen.play_button_text
+    playable = bool(usable and (seen.playable or ticket_lit))
     provisional = bool(price and read_line is None and read_part is None)
     prescribed = "规定车辆" in obs.text
     ticket_cnt = None
     if price and not provisional:
-        # A prescribed trial never opens the ticket shop. Avoid two local model
-        # calls for an optional counter on every launch frame.
         ticket_cnt = (tickets(obs.frame, obs.rows, images / "daily_events", True) if prescribed
                       else _tickets(obs, images, read_line, read_part))
     wallet = dict(obs.once(_wallet))

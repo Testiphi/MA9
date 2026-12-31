@@ -32,6 +32,7 @@ from ...vehicle_screen import (
 from ...viewport import layout_of_frame, to_height_720p
 from .card_reader import (
     CardReader,
+    _card_warning_ribbon,
     _locked,
     _read_card_fuel,
     _read_card_score,
@@ -189,6 +190,21 @@ def _read_shield_ink(
     return vals[0] if vals[0] == vals[1] else None
 
 
+def _shield_stars(frame, cx, cy):
+    """Count compact, evenly spaced stars in the strip above a dotted tier shield."""
+    patch = frame[cy-17:cy-6, cx-32:cx+32, :3]
+    if patch.shape[:2] != (11, 64):
+        return 0
+    mask = (patch.min(axis=2) > 100).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(mask)[2]
+    centers = sorted(x + w / 2 for x, _, w, h, area in stats[1:]
+                     if 4 <= w <= 9 and 4 <= h <= 9 and 12 <= area <= 50)
+    if (not centers or abs(sum(centers)/len(centers) - 32) > 3
+            or any(not 10 <= b-a <= 17 for a, b in zip(centers, centers[1:]))):
+        return 0
+    return len(centers)
+
+
 def _read_divider_tier(
     frame: np.ndarray,
     ev: Evidence,
@@ -196,6 +212,7 @@ def _read_divider_tier(
     cy: int,
     reread: Callable[[tuple[int, int, int, int]], list[dict]] | None,
     read_line: Callable[[tuple[int, int, int, int]], list[dict]] | None,
+    dotted_gap=False,
 ) -> str | None:
     fh, fw = frame.shape[:2]
     area = (max(0, cx - 52), max(0, cy - 34), min(fw, cx + 52), min(fh, cy + 34))
@@ -218,6 +235,11 @@ def _read_divider_tier(
         if local_strong:
             return local_strong
         seen |= local_seen
+    # A weak label alone must never turn a divider into an unlocked column.
+    if dotted_gap and len(seen) == 1:
+        label = only(w.text for w in ev.region(area, .70) if w.text in TRIAL_TIERS)
+        if label and _shield_stars(frame, cx, cy) == TRIAL_TIERS.index(label) + 1:
+            return label
     direct = _read_shield_ink(frame, cx, cy, read_line)
     return direct if direct and (not seen or seen == {direct}) else None
 
@@ -266,7 +288,7 @@ def detect_trial_dividers(
         dots_top = _count_vertical_dots(frame, cx, top_y0, top_y1)
         dots_bot = _count_vertical_dots(frame, cx, bot_y0, bot_y1)
         has_dots = dots_top >= 4 and dots_bot >= 4
-        tier = _read_divider_tier(frame, ev, cx, shield_y, reread, read_line)
+        tier = _read_divider_tier(frame, ev, cx, shield_y, reread, read_line, dotted_gap=has_dots and kind == "gap")
         if tier is not None or has_dots:
             if kind == "left" and found:
                 has_dots |= found.pop().has_dots
@@ -373,6 +395,8 @@ def _read_trial_score(
     if not (regulated and limit is not None and limit >= 1000
             and any(w.text in ("最高", "MAX") for w in ev.region(badge))):
         return score, False
+    if score is not None and score < 1000 and str(limit).endswith(str(score)):
+        score = None  # A partial gold pill still needs every observed suffix to agree.
     if score is not None and score != limit:
         return None, True
     # Missing leading white digits on gold are recoverable only with matching evidence.
@@ -486,7 +510,7 @@ class TrialCardReader(CardReader):
         labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
         regulated = is_regulated_ribbon(frame, box, labels)
         fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
-        if _locked(ev, frame, box, labels, fuel_pair):
+        if _locked(ev, frame, box, labels, fuel_pair) or (not regulated and _card_warning_ribbon(frame, box)):
             return CarCandidate(
                 vid, title, None, max_score, 0, None, None, max_stars, tap_pt, box,
                 playable=False, uncertain=False, reason="locked_or_upgrade", slot=slot,

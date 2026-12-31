@@ -231,7 +231,7 @@ class TrialCarPolicy:
 
     - Surveys all unlocked tiers (``<= player_league``) left-to-right until hitting a
       locked higher-tier divider, the right list tail, or right scroll boundary.
-    - Prefers strong fuelled cars (``score * 10 > max_score * 9``); falls back to weaker
+    - Prefers regulated cars in unlocked tiers and strong owned cars. Falls back to weaker
       fuelled cars only when ``allow_weak=True``.
     - Ranks candidates by ``(-score, -fuel, vehicle_id)`` and rewinds left when the
       strongest eligible car was seen on an earlier viewport.
@@ -268,16 +268,17 @@ class TrialCarPolicy:
             and self._within_league(candidate)
         )
 
+    def _preferred(self, candidate: CarCandidate) -> bool:
+        # A prescribed car in a confirmed league is supplied by the event.
+        return (candidate.regulated and self.player_league in TRIAL_TIER_ORDER
+                or candidate.score * 10 > candidate.max_score * 9)
+
     def is_eligible(self, candidate: CarCandidate) -> bool:
-        if not self._is_fuelled_valid(candidate):
-            return False
-        if not self.allow_weak and candidate.score * 10 <= candidate.max_score * 9:
-            return False
-        return True
+        return self._is_fuelled_valid(candidate) and (self.allow_weak or self._preferred(candidate))
 
     def _rank_pool(self, pool: Sequence[CarCandidate]) -> tuple[list[CarCandidate], bool]:
         valid = [c for c in pool if self._is_fuelled_valid(c)]
-        strong = [c for c in valid if c.score * 10 > c.max_score * 9]
+        strong = [c for c in valid if self._preferred(c)]
         chosen = strong if strong else (valid if self.allow_weak else [])
         ranked = sorted(chosen, key=lambda c: (-(c.score or 0), -(c.fuel or 0), c.vehicle_id or ""))
         return ranked, bool(valid and not strong)
