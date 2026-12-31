@@ -4,11 +4,11 @@ L1 reads the hinted page or a bounded set of expected pages with a shared
 center modal guard. An unconfirmed probe falls back to full OCR on the same
 capture. Ordinary page hints allow two consecutive misses before relocation.
 
-Contains zero page names, zero hardcoded UI coordinates, and zero pixel-diff
-or optical-flow dependencies.
+Reuse the brightness grid for a bounded pre-tap motion check.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 import math
 from typing import Any, Callable, Sequence
@@ -31,14 +31,44 @@ class DimScreenPause(FaultError):
         super().__init__(Fault.INPUT, DIM_SCREEN_PAUSE_PROMPT)
 
 
-def _brightness(frame):
+def _gray_grid(frame):
     """Sample a bounded grid on the original canvas. Never pass the thumbnail to OCR."""
     if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3) or not frame.size:
         return None
     h, w = frame.shape[:2]
     thumb = cv2.resize(frame, (min(w, 128), min(h, 72)), interpolation=cv2.INTER_NEAREST)
     gray = cv2.cvtColor(thumb, cv2.COLOR_BGR2GRAY) if thumb.ndim == 3 else thumb
-    return np.percentile(gray, (5, 50, 95, 98, 99.5, 99.9)).tolist()
+    return gray
+
+
+def _frame_differs(before: Any, after: Any) -> bool:
+    """Lightweight thumbnail check used solely by unknown-screen freeze detection in ``chart.py``."""
+    if before is None or after is None or not hasattr(before, "shape") or not hasattr(after, "shape"):
+        return before is not after and before != after
+    if before.shape != after.shape or getattr(before, "ndim", 0) < 2:
+        return True
+    thumb_size = (32, 18)
+    a = cv2.resize(before, thumb_size, interpolation=cv2.INTER_AREA)
+    b = cv2.resize(after, thumb_size, interpolation=cv2.INTER_AREA)
+    diff = cv2.absdiff(a, b)
+    return int(diff.max()) > 12 or float(diff.mean()) > 1.5
+
+
+def _failure_category(exc: Exception) -> str:
+    """Keep bridge exception text local. A failed recheck need not be a capture failure."""
+    message = str(exc)
+    for marker in ("capture_format", "capture_size", "capture_stride", "capture_buffer",
+                   "capture_stale", "capture_blank"):
+        if marker in message:
+            return marker
+    for marker, category in (
+        ("等待录屏新帧超时", "frame_timeout"), ("录屏未就绪", "projection_unavailable"),
+        ("录屏尺寸已变化", "geometry_changed"), ("另一个录屏请求尚未完成", "capture_busy"),
+        ("OCR 未就绪", "ocr_unavailable"), ("capture_callback_not_bound", "capture_unbound"),
+    ):
+        if marker in message:
+            return category
+    return "unclassified"
 
 
 class Outdated(RuntimeError):
@@ -94,14 +124,25 @@ class Observer:
     def expired(self, shot: Observation) -> bool:
         return 0 < shot.seq <= self._discard_through
 
+    def moving(self, seq: int, *, confirming=False) -> bool:
+        """Only compare recent independent captures. Ignore glints and small HUD changes."""
+        before, old = self._previous_grid
+        at, grid = self._grid
+        if (seq != self.seq or old is None or grid is None or grid.shape != old.shape
+                or not 0 < at - before <= 1.5):
+            return confirming  # Lost motion history cannot confirm a previously moving control.
+        # A large luminance jump across at least 8% of the grid, not a flashing icon.
+        return bool(np.count_nonzero(cv2.absdiff(old, grid) > 40) >= .08 * grid.size)
+
     def _check_brightness(self, frame, at):
         self._highlight_seq = None
-        stats = _brightness(frame)
-        if stats is None:
+        grid = _gray_grid(frame)
+        self._previous_grid, self._grid = self._grid, (at, grid)
+        if grid is None:
             self.p5 = self.p50 = self.p98 = self.span = None
             self.dim_count, self._dim_since = 0, None
             return
-        self.p5, self.p50, p95, self.p98, p995, p999 = stats
+        self.p5, self.p50, p95, self.p98, p995, p999 = np.percentile(grid, (5, 50, 95, 98, 99.5, 99.9)).tolist()
         self.span = self.p98 - self.p5
         self.peak_p98 = max(self.peak_p98, self.p98)
         textured = p95 - self.p5 >= 3
@@ -136,11 +177,25 @@ class Observer:
             return getattr(type(self.catalog), "roi_provider", self._provider)
         return self._provider
 
+    @contextmanager
+    def prioritize(self, pages: Sequence[str]):
+        """Visit local readers first, retaining every modal, conflict and risk check."""
+        catalog = self.catalog
+        original = catalog.pages
+        first = {p: original[p] for p in pages if p in original}
+        self._roi_hint = None  # Ignore the old state hint, preserving any mandatory full scan.
+        catalog.pages = {**first, **original}
+        try:
+            yield
+        finally:
+            catalog.pages = original
+
     def set_probe_pages(self, pages: Sequence[str] | None) -> None:
         self._probe_pages = tuple(dict.fromkeys(pages or ()))
 
     def invalidate_cache(self) -> None:
         """Reset current-page ROI hint after input or foreign interaction."""
+        self._previous_grid = self._grid = (0.0, None)
         self._roi_hint: str | None = None
         self._roi_misses = 0
         self._full_only: str | None = None

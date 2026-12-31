@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import time
@@ -12,7 +13,6 @@ from typing import Any, Callable, Mapping
 
 from ..device_port import session_roots
 from ..game_client import local_android
-from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from ..player_workflow import gui_line, stop_message
@@ -50,6 +50,27 @@ _STATE_PHASE = {
 }
 
 
+def _task_options(mode, source):
+    """Allow only typed, mode-specific host overrides. A named hunt always wins."""
+    get = source.get if isinstance(source, Mapping) else lambda key: getattr(source, key, None)
+    minutes = get("task_slice_minutes") if mode in (
+        "daily.loot", "daily_loot", "daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition",
+        "classic", "series.classic", "series.trial", "gauntlet") else 0
+    options = {"task_slice_minutes": minutes if type(minutes) is int and minutes > 0 else 0}
+    if mode in ("daily.loot", "daily_loot"):
+        epoch = get("preempt_at_epoch")
+        valid = type(epoch) is int or (type(epoch) is float and math.isfinite(epoch))
+        options.update(credit_sink_mode=get("credit_sink_mode") is True,
+                       preempt_at_epoch=epoch if valid and epoch > 0 else 0)
+    elif mode in ("daily.hunt", "daily.hunt_native"):
+        car = next((value.strip() for value in (get("hunt_car"), get("car"), get("car_name"))
+                    if isinstance(value, str) and value.strip()), None)
+        if car:
+            options["car"] = car
+        options["hunt_all_open"] = not car and get("hunt_all_open") is True
+    return options
+
+
 def _coerce_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
@@ -63,15 +84,11 @@ def gray_engine_enabled(data_root: str | Path, *, params: Mapping[str, Any] | No
                         mode: str = "") -> bool:
     """Return True when the state-machine engine is enabled for ``mode`` (multiplayer defaults ON)."""
     if isinstance(params, Mapping) and "use_state_engine" in params:
-        explicit = _coerce_bool(params.get("use_state_engine"))
-        if explicit is not None:
+        if (explicit := _coerce_bool(params.get("use_state_engine"))) is not None:
             return explicit
-    env_flag = _coerce_bool(os.environ.get(ENGINE_GRAY_ENV))
-    if env_flag is not None:
+    if (env_flag := _coerce_bool(os.environ.get(ENGINE_GRAY_ENV))) is not None:
         return env_flag
     cfg_path = Path(data_root) / ENGINE_GRAY_REL
-    if not cfg_path.is_file():
-        return bool(DEFAULT_ENGINE_GRAY_CONFIG["modes"].get(mode, False))
     try:
         doc = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -79,18 +96,15 @@ def gray_engine_enabled(data_root: str | Path, *, params: Mapping[str, Any] | No
     if not isinstance(doc, dict) or doc.get("enabled") is not True:
         return False
     modes = doc.get("modes")
-    if mode and isinstance(modes, Mapping) and mode in modes:
-        return modes.get(mode) is True
-    return True
+    return modes[mode] is True if mode and isinstance(modes, Mapping) and mode in modes else True
 
 
 def _status_path_for(debug_dir: Path, job_name: str) -> tuple[Path | None, str, int | None]:
     if job_name == "classic":
         return debug_dir / "mp_status.json", "多人上", CLASSIC_LIMIT
-    if job_name == "series.trial":
-        return debug_dir / "mp_trial" / "mp_status.json", Event.TRIAL.value, LIMITS[Event.TRIAL]
-    if job_name == "series.weekend":
-        return debug_dir / "mp_weekend" / "mp_status.json", Event.WEEKEND.value, LIMITS[Event.WEEKEND]
+    if job_name in ("series.trial", "series.weekend"):
+        event = SERIES[job_name.split(".")[1]]
+        return debug_dir / f"mp_{event.name.lower()}" / "mp_status.json", event.value, LIMITS[event]
     return None, job_name, None
 
 
@@ -99,20 +113,14 @@ class _StatusMirror:
 
     def __init__(self, debug_dir: Path, module_label: str, *, emit_log: Callable[[str], None] | None = None,
                  goal_text: str = ""):
-        self.debug_dir = debug_dir
-        self.module_label = module_label
-        self.emit_log = emit_log
-        self.goal_text = goal_text
+        self.debug_dir, self.module_label = debug_dir, module_label
+        self.emit_log, self.goal_text = emit_log, goal_text
         self.started = time.monotonic()
-        self.track: str | None = None
-        self.league: str | None = None
-        self.rating: int | None = None
-        self.milestone: int | None = None
+        self.track = self.league = self.rating = self.milestone = None
         self.completed = 0
         self.finish_ranks: list[int] = []
         self.popup: str | None = None
-        self.phase = "begin"
-        self.job_name = "classic"
+        self.phase, self.job_name = "begin", "classic"
 
     def log(self, message: str, *, level: str | None = None) -> None:
         if self.emit_log is not None:
@@ -196,16 +204,17 @@ class _BoundedJob:
     """Wrap an engine job to stop cleanly at ``max_rounds`` or terminal single-run outcomes."""
 
     def __init__(self, inner: Any, ledger, *, max_rounds: int | None, wait_when_parked: bool,
-                 mirror: _StatusMirror, strict_rounds: bool = False, stats_root: Path | None = None):
+                 mirror: _StatusMirror, strict_rounds: bool = False, stats_root: Path | None = None,
+                 task_slice_minutes: int = 0, preempt_at_epoch: float | int = 0):
+        self.slice_start, self.slice_seconds = time.monotonic(), 60 * task_slice_minutes
+        self.preempt_at_epoch = preempt_at_epoch
         self.stats_root = stats_root
         self.inner, self.name = inner, inner.name
         self._ledger = ledger
         self._base_id = max(ledger.entries, default=0)
         self._base_booked, self._base_coins = ledger.income().get(self.name, (0, 0))
-        self.max_rounds = max_rounds
-        self.wait_when_parked = wait_when_parked
-        self.mirror = mirror
-        self.strict_rounds = strict_rounds
+        self.max_rounds, self.wait_when_parked = max_rounds, wait_when_parked
+        self.mirror, self.strict_rounds = mirror, strict_rounds
         self.history: list[Outcome] = []
         self.terminal_result: str = ""
         self.terminal_facts: dict[str, Any] = {}
@@ -228,6 +237,8 @@ class _BoundedJob:
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = self.terminal_result or "round_limit"
             return Outcome("finished", "goal", "done", facts=dict(self.terminal_facts))
+        timed = self.slice_seconds > 0 or self.preempt_at_epoch > 0
+        settled = self.played_rounds if timed else 0
         start, last = time.monotonic(), max(self._ledger.entries, default=0)
         try:
             outcome = self.inner.run()
@@ -247,15 +258,20 @@ class _BoundedJob:
             return outcome
         self.terminal_result = outcome.result
         self.terminal_facts = dict(outcome.facts or {})
-        if self.strict_rounds:
-            if outcome.result == "round" and getattr(self.inner, "guard", None):
-                post = outcome.facts.get("post_lobby") or {}
-                if not post.get("league") or type(post.get("rating")) is not int:
-                    raise FaultError(Fault.TRANSIENT, "赛后评级未确认，已停机")
+        if self.strict_rounds and outcome.result == "round" and getattr(self.inner, "guard", None):
+            post = outcome.facts.get("post_lobby") or {}
+            if not post.get("league") or type(post.get("rating")) is not int:
+                raise FaultError(Fault.TRANSIENT, "赛后评级未确认，已停机")
         self.mirror.on_outcome(outcome)
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
+        if (timed and outcome.result in ("round", "uncredited") and not self._ledger.in_flight
+                and self.played_rounds > settled and not outcome.facts.get("guard")):
+            due = self.preempt_at_epoch > 0 and time.time() >= self.preempt_at_epoch
+            if due or (self.slice_seconds > 0 and time.monotonic() - self.slice_start >= self.slice_seconds):
+                self.terminal_result = "preempt" if due else "task_slice"
+                return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         if not self.wait_when_parked and outcome.result in (
             "empty", "closed", "goal", "guarded", "league_out_of_scope", "cycle_withheld", "missing"
         ):
@@ -347,6 +363,10 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         on_loot_progress: Callable[..., Any] | None = None,
                         emit_log: Callable[[str], None] | None = None, strict_rounds: bool = False) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
+    mode_key = {"series.classic": "classic", "daily_loot": "daily.loot"}.get(mode_key, mode_key)
+    timing = _task_options(mode_key, daily_options if mode_key.startswith("daily.") else selection_options)
+    if mode_key.startswith("daily."):
+        daily_options = {**(daily_options or {}), **timing}
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
                            goal_text="预演（不发车）" if preview else f"目标 {max_rounds or '持续'} 局")
@@ -361,7 +381,6 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261", data_root=data_root)
     else:
         from ..runtime_config import load_resolved_strategies
-
         strategies = load_resolved_strategies(bundle_root, data_root)
     port, raw_job, loot_meta = _build_mode_job(
         context, host, strategies, mode_key=mode_key, preview=preview, goal=goal,
@@ -377,15 +396,17 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         def send_once(send: Callable[[], bool]) -> bool:
             context.event_start_attempted = True
             return send()
-
         host.start_tap_wrapper = send_once
     bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
                           wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds,
-                          stats_root=None if preview else data_root)
+                          stats_root=None if preview else data_root,
+                          task_slice_minutes=0 if preview else timing["task_slice_minutes"],
+                          preempt_at_epoch=0 if preview else timing.get("preempt_at_epoch", 0))
     store = host.folder / ("preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json"))
     if not preview and not wait_when_parked and not host.ledger.in_flight:
         clear_single_run_park(store, mode_key)
-    plan = Plan(bounded, priority=10, goal_is_daily=bool(wait_when_parked and mode_key != "classic"))
+    daily_goal = wait_when_parked and mode_key != "classic"
+    plan = Plan(bounded, priority=10, goal_is_daily=daily_goal and not (bounded.slice_seconds or bounded.preempt_at_epoch))
     campaign = Campaign(
         [plan], host.ledger, host.clock, store,
         restart=None if local_android(context) or getattr(host, "local_android", False) else host.restart,
@@ -424,11 +445,35 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     )
 
 
+def _desktop_result(context, root, summary, label, evidence, *, note=None, daily_ok=False, **payload):
+    from ..mp_runtime import _emit_mp_gui_log
+    from ..player_workflow import current, gui_stop, reported_stop, stage
+
+    if payload:
+        payload.update(engine="state_machine", status=summary.status_code, terminal=summary.terminal,
+                       completed_rounds=summary.booked_rounds, starts_race=summary.starts_sent > 0,
+                       coins_earned=summary.booked_coins, facts=summary.facts)
+        try:
+            atomic_json(Path(root) / evidence, payload)
+        except OSError:
+            pass
+    stage(label, reason=summary.status_code, evidence=evidence, completed=summary.booked_rounds)
+    if summary.ok or daily_ok:
+        if payload:
+            _emit_mp_gui_log(context, gui_stop("多人上" if note else label, summary.status_code, note or ""))
+        reported_stop.set(summary.status_code)
+        return not bool(context.tasker.stopping)
+    if (state := current.get()) is not None:
+        state["reason"] = summary.status_code
+        if note:
+            state["evidence"] = f"{summary.engine_dir}/journal.jsonl"
+    return False
+
+
 def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
                            strategy: Mapping[str, Any] | None = None) -> bool:
     """Desktop ``MPLoopRunAction`` gray handler."""
     from ..mp_runtime import _emit_mp_gui_log
-    from ..player_workflow import current, gui_stop, reported_stop, stage
 
     live = params.get("allow_start_race") is True
     continuous = live and params.get("repeat_batches") is True and params.get("idle_recovery") is True
@@ -442,35 +487,16 @@ def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
         selection_options=params,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
-    payload = dict(
-        event="ma9_mp_loop_run", engine="state_machine", status=summary.status_code,
-        terminal=summary.terminal, completed_rounds=summary.booked_rounds, max_rounds=max_rounds,
-        starts_race=summary.starts_sent > 0, coins_earned=summary.booked_coins, facts=summary.facts,
-        engine_report={"status": summary.report.status, "reason": summary.report.reason},
-    )
-    try:
-        atomic_json(Path(root) / "debug/mp_loop_run_live.json", payload)
-    except OSError:
-        pass
-    stage("多人上选车与比赛", reason=summary.status_code, evidence="debug/mp_loop_run_live.json",
-          completed=summary.booked_rounds)
-    if summary.ok:
-        _emit_mp_gui_log(context, gui_stop("多人上", summary.status_code,
-                                           f"已核账 {summary.booked_rounds} 局" if live else "零发车预演通过"))
-        reported_stop.set(summary.status_code)
-        return not bool(context.tasker.stopping)
-    state = current.get()
-    if state is not None:
-        state["reason"] = summary.status_code
-        state["evidence"] = f"{summary.engine_dir}/journal.jsonl"
-    return False
+    return _desktop_result(context, root, summary, "多人上选车与比赛", "debug/mp_loop_run_live.json",
+                           note=f"已核账 {summary.booked_rounds} 局" if live else "零发车预演通过",
+                           event="ma9_mp_loop_run", max_rounds=max_rounds,
+                           engine_report={"status": summary.report.status, "reason": summary.report.reason})
 
 
 def run_desktop_mp_series(context, root: Path, settings) -> bool:
     """Desktop ``MPEventRunAction`` gray handler for ``trial`` / ``weekend``."""
     from ..mp_runtime import _emit_mp_gui_log
     from ..mp_workflows import RUN_LENGTHS
-    from ..player_workflow import current, gui_stop, reported_stop, stage
 
     name = settings.event.name.lower()
     mode_key = f"series.{name}"
@@ -482,42 +508,18 @@ def run_desktop_mp_series(context, root: Path, settings) -> bool:
         context, root, mode_key=mode_key, module_label=settings.event.value,
         preview=not live, max_rounds=max_rounds, wait_when_parked=wait_idle,
         hours=6.0 if (live and max_rounds is None) else 1.5,
-        use_default_series_goal=cap_milestone,
+        use_default_series_goal=cap_milestone, selection_options=_task_options(mode_key, settings),
         protect_rating=bool(getattr(settings, "protect_rating", False)),
         allow_weak=bool(getattr(settings, "allow_weak", True)),
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
-    folder = Path(root) / "debug" / f"mp_{name}"
-    rel_latest = f"debug/mp_{name}/latest.json"
-    try:
-        atomic_json(folder / "latest.json", {
-            "engine": "state_machine",
-            "event": settings.event.value,
-            "mode": settings.mode,
-            "status": summary.status_code,
-            "terminal": summary.terminal,
-            "completed_rounds": summary.booked_rounds,
-            "starts_race": summary.starts_sent > 0,
-            "coins_earned": summary.booked_coins,
-            "facts": summary.facts,
-        })
-    except OSError:
-        pass
-    stage(settings.event.value, reason=summary.status_code, evidence=rel_latest, completed=summary.booked_rounds)
-    if summary.ok:
-        _emit_mp_gui_log(context, gui_stop(settings.event.value, summary.status_code))
-        reported_stop.set(summary.status_code)
-        return not bool(context.tasker.stopping)
-    state = current.get()
-    if state is not None:
-        state["reason"] = summary.status_code
-    return False
+    return _desktop_result(context, root, summary, settings.event.value, f"debug/mp_{name}/latest.json",
+                           event=settings.event.value, mode=settings.mode)
 
 
 def run_desktop_daily(context, root: Path, family: str, options) -> bool:
     """Desktop ``DailyLootAction`` and ``TicketEventAction`` gray handler."""
     from ..mp_runtime import _emit_mp_gui_log
-    from ..player_workflow import current, reported_stop, stage
 
     is_loot = family == "daily_loot"
     live = getattr(options, "mode", "preview") == "race"
@@ -541,23 +543,18 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
         context, root, mode_key=mode_key, module_label=label,
         preview=not live, max_rounds=max_rounds, wait_when_parked=False,
         hours=6.0 if max_rounds is None else max(1.0, max_rounds * 0.35),
-        daily_options=d_opts, daily_event_arg=ev_arg, strict_rounds=True,
+        daily_options={**d_opts, **_task_options(mode_key, options)}, daily_event_arg=ev_arg, strict_rounds=True,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
-    stage(label, reason=summary.status_code, evidence=f"{summary.engine_dir}/journal.jsonl",
-          completed=summary.booked_rounds)
-    if summary.ok or (live and summary.terminal in ("empty", "goal", "closed", "missing")):
-        reported_stop.set(summary.status_code)
-        return not bool(context.tasker.stopping)
-    state = current.get()
-    if state is not None:
-        state["reason"] = summary.status_code
-    return False
+    return _desktop_result(context, root, summary, label, f"{summary.engine_dir}/journal.jsonl",
+                           daily_ok=live and summary.terminal in ("empty", "goal", "closed", "missing"))
 
 
 def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float, result_cls) -> Any:
-    """Unified Android task runner for ``multiplayer``, ``daily_loot``, and ``daily_events``."""
+    """Route engine tasks and forward gauntlet options to its separate host runner."""
     conflict = str(opts.get("account_conflict_policy") or opts.get("conflict") or "30m")
+    if task_id == "gauntlet":
+        return session._run_gauntlet({**opts, **_task_options(task_id, opts)}, started)
     if task_id == "multiplayer":
         from ..basic_cycle import selection_evidence
         ev, live = str(opts.get("event", "classic")), opts.get("mode", "preview") == "race"
@@ -570,7 +567,8 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         over_cap = opts.get("continue_after_milestone") is True or opts.get("stop_rule") == "none"
         goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot, continue_after_milestone=over_cap,
             stop_rule=opts.get("stop_rule"), stop_target_league=opts.get("stop_target_league"))
-        sel_opts = {"allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
+        sel_opts = {**_task_options(mode_key, opts),
+                    "allow_lower_league_fallback": ev == "classic" and opts.get("allow_lower_league_fallback", True) is not False,
                     "allow_rank_fallback": bool(opts.get("allow_rank_fallback")) if "allow_rank_fallback" in opts else False,
                     "rank_fallback_policy": opts.get("rank_fallback_policy"),
                     "rank_fallback_explicit": "allow_rank_fallback" in opts, "auto_enable_td": live,
@@ -594,6 +592,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             extra.pop("allow_pass_free_refill", None)
         if opts.get("event") == "condition" and extra.get("condition_keyword") and not daily_options.get("event_keyword"):
             extra["event_keyword"] = extra["condition_keyword"]
+        extra.update(_task_options(kwargs["mode_key"], opts))
         return execute_bridged_job(*args, **kwargs, daily_options={**extra, **daily_options})
     if task_id == "daily_loot":
         return run_android_loot_task(session, opts, started, conflict, execute, result_cls)
