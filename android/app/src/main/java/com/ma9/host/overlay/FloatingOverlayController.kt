@@ -1766,6 +1766,15 @@ class FloatingOverlayController(
                 ),
             )
         }
+        val host = com.ma9.host.service.ScheduledWindowAlarmReceiver.host
+        if (host?.canStartAfterPreventiveStop == true &&
+            currentState in setOf(HostRunState.PAUSED, HostRunState.RUNNING)) {
+            priSlot.addView(OverlayWidgets.makeButton(themedContext, "▶ 开始", OverlayTheme.ACCENT_PRIMARY,
+                OverlayTheme.ACCENT_PRIMARY_PRESSED, "#FFFFFFFF", heightDp = btnH) {
+                host.startAfterPreventiveStop()
+            })
+            return
+        }
         if (currentState == HostRunState.RUNNING || inspecting) {
             callbacks.finishCycleAction()?.let { finish ->
                 priSlot.addView(

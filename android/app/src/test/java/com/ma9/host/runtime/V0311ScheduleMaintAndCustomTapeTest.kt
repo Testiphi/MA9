@@ -21,6 +21,7 @@ class V0311ScheduleMaintAndCustomTapeTest {
     @Test fun alarmsRequireOptInAndAnExactClock() {
         assertFalse(store.scheduledStartEnabled)
         assertFalse(store.maintenanceReconnectConfirmed)
+        assertEquals("17:00", store.maintenanceTargetOpenHhmm)
         assertEquals("17:05", store.maintenanceReconnectTime)
         assertEquals(0, store.maintenancePollMinutes)
         assertEquals(ScheduledWindowScheduler.Mode.OFF, ScheduledWindowScheduler.register(store.scheduledStartEnabled,
@@ -34,8 +35,9 @@ class V0311ScheduleMaintAndCustomTapeTest {
         }
         assertFalse(store.scheduledStartEnabled)
         assertFalse(Policy.validReconnect("21:30"))
-        assertFalse(Policy.validReconnect("15:29"))
-        store.maintenanceReconnectTime = "18:25"
+        assertTrue(Policy.validReconnect("09:29")) // Temporary maintenance can start before Thursday's window.
+        assertFalse(Policy.validReconnect("9:29"))
+        store.maintenanceTargetOpenHhmm = "18:25"
         assertFalse(store.maintenanceReconnectConfirmed)
     }
 
@@ -81,14 +83,15 @@ class V0311ScheduleMaintAndCustomTapeTest {
         val result = worker.await(false, { if (it.contains("等待确认")) store.maintenanceReconnectConfirmed = true }) {
             assertEquals(45_000L, it - now)
             attempts.add(Policy.clock(now))
-            attempts.size == 6
+            attempts.size == 10
         }
         assertTrue(result)
-        assertEquals(listOf("17:05", "17:10", "17:15", "17:20", "17:30", "17:40"), attempts)
+        assertEquals(listOf("17:05", "17:10", "17:15", "17:20", "17:25", "17:30",
+            "17:35", "17:45", "17:55", "18:05"), attempts)
         assertFalse(worker.due(false))
         assertTrue(worker.connectionLost())
         assertTrue(worker.await(false, {}) { attempts.add(Policy.clock(now)); true })
-        assertEquals("17:45", attempts.last())
+        assertEquals("18:10", attempts.last())
         assertEquals(5, Policy.interval(7, 5))
         assertEquals(10, Policy.interval(1, 10))
     }
@@ -97,7 +100,7 @@ class V0311ScheduleMaintAndCustomTapeTest {
         EmergencyStopBus.resetForNewRun()
         try {
             store.maintenanceReconnectConfirmed = true
-            store.maintenanceReconnectTime = "21:29"
+            store.maintenanceTargetOpenHhmm = "21:29"
             var now = at("21:29")
             var count = 0
             val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
@@ -111,6 +114,179 @@ class V0311ScheduleMaintAndCustomTapeTest {
             assertTrue(EmergencyStopBus.isStopping())
         } finally {
             EmergencyStopBus.resetForNewRun()
+        }
+    }
+
+    private val signal get() = temp.root.resolve("ma9_data/state/maintenance_signal.json")
+    private fun announce(now: Long, time: String = "", active: Boolean = true) {
+        signal.parentFile!!.mkdirs()
+        signal.writeText(JSONObject().put("schema_version", 1).put("active", active)
+            .put("detected_at", Instant.ofEpochMilli(now).atOffset(java.time.ZoneOffset.ofHours(8)).toString())
+            .put("kind", "maintenance_notice").put("estimated_open_hhmm", time).toString())
+    }
+
+    @Test fun targetAndFirstAttemptAreDistinctAndPersisted() {
+        prefs.edit().putString("maintenance_reconnect_time", "18:12").apply()
+        assertEquals("18:12", store.maintenanceTargetOpenHhmm)
+        for ((target, first) in listOf("17:00" to "17:05", "18:00" to "18:05", "19:00" to "19:05",
+                "17:08" to "17:08", "18:10" to "18:10", "17:05" to "17:05")) {
+            store.maintenanceTargetOpenHhmm = target
+            assertEquals(target, store.maintenanceTargetOpenHhmm)
+            assertEquals(first, store.maintenanceReconnectTime)
+            assertEquals(at(first), Policy.firstProbe(at("15:30"), target))
+            assertFalse(store.maintenanceReconnectConfirmed)
+        }
+    }
+
+    @Test fun staleInactiveAndMalformedSignalsAreIgnored() {
+        val now = at("16:00")
+        announce(now)
+        val reader = MaintenanceSignal(temp.root, now)
+        assertNull(reader.poll(now, true))
+        announce(now - 1000, "18:00")
+        assertNull(reader.poll(now, true))
+        announce(now + 1000, "18:00")
+        assertNull(reader.poll(now, true))
+        announce(now, active = false)
+        assertNull(reader.poll(now, true))
+        signal.writeText("""{"schema_version":1,"active":true}""")
+        assertNull(reader.poll(now, true))
+        signal.writeText("{")
+        assertNull(reader.poll(now, true))
+        announce(now + 2000, "99:00")
+        assertEquals(MaintenanceSignal.Notice(now + 2000, null), reader.poll(now + 2000, true))
+        assertNull(reader.poll(now + 2000, true))
+    }
+
+    @Test fun startupSnapshotFromAFastClockDoesNotActivateOrMaskNewSignals() {
+        val now = at("16:00")
+        announce(now + 60_000, "19:00")
+        val reader = MaintenanceSignal(temp.root, now)
+        assertNull(reader.poll(now + 60_000, true))
+        announce(now + 61_000, "18:00")
+        assertEquals("18:00", reader.poll(now + 61_000, true)?.estimate)
+    }
+
+    @Test fun announcedExtensionCannotPushProbesPastTheDailyCutoff() {
+        EmergencyStopBus.resetForNewRun()
+        try {
+            var now = at("21:28") + 86_400_000L
+            store.maintenanceReconnectConfirmed = true
+            val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+            announce(now, "22:00")
+            assertFalse(worker.await(false, {}) { error("unsafe probe") })
+            assertEquals("21:30", Policy.clock(now))
+            assertTrue(EmergencyStopBus.isStopping())
+        } finally {
+            EmergencyStopBus.resetForNewRun()
+        }
+    }
+
+    @Test fun fridayNoticeCanExtendTwiceAndOverridesApparentHome() {
+        EmergencyStopBus.resetForNewRun()
+        var now = at("16:00") + 86_400_000L
+        store.maintenanceReconnectConfirmed = true
+        val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+        assertFalse(worker.due(false))
+        announce(now, "18:00")
+        val attempts = mutableListOf<String>()
+        val messages = mutableListOf<String>()
+        assertTrue(worker.await(false, { messages.add(it) }) {
+            attempts.add(Policy.clock(now))
+            if (attempts.size == 1) announce(now, "19:00")
+            if (attempts.size == 2) announce(now, "19:00")
+            true
+        })
+        assertEquals(listOf("18:05", "19:05", "19:10"), attempts)
+        assertTrue(messages.any { "预计 18:00" in it && "18:05" in it })
+        assertTrue(messages.any { "预计 19:00" in it && "19:05" in it })
+        assertFalse(JSONObject(signal.readText()).getBoolean("active"))
+        assertFalse(worker.due(false))
+    }
+
+    @Test fun extensionJustBeforeTheBufferedOpeningSupersedesBackoff() {
+        EmergencyStopBus.resetForNewRun()
+        var now = at("18:03")
+        store.maintenanceReconnectConfirmed = true
+        val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+        announce(now, "18:00")
+        assertTrue(worker.interruptTask())
+        assertTrue(worker.taskNotice(JSONObject().put("status", "server_maintenance")))
+        val attempts = mutableListOf<String>()
+        assertTrue(worker.await(false, {}) {
+            attempts.add(Policy.clock(now))
+            attempts.size == 2
+        })
+        assertEquals(listOf("18:05", "18:10"), attempts)
+        assertFalse(worker.interruptTask())
+    }
+
+    @Test fun manualOverrideExpiresAndCannotRaceWithIncomingNotice() {
+        EmergencyStopBus.resetForNewRun()
+        var now = at("15:30")
+        val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+        assertTrue(worker.await(false, { worker.startManually() }) { error("manual only") })
+        now = at("15:30") + 7 * 86_400_000L
+        assertFalse(worker.manualRunOverrideForEpoch)
+        assertTrue(worker.due(false))
+        assertTrue(worker.await(false, {
+            if ("等待确认" in it) {
+                assertTrue(worker.startManually())
+                announce(now, "18:00")
+            } else if ("点击确认" in it) store.maintenanceReconnectConfirmed = true
+        }) { assertEquals("18:05", Policy.clock(now)); true })
+        assertFalse(worker.manualRunOverrideForEpoch)
+        assertFalse(JSONObject(signal.readText()).getBoolean("active"))
+    }
+
+    @Test fun manualThursdayOverrideCannotSilenceRealMaintenance() {
+        EmergencyStopBus.resetForNewRun()
+        try {
+            var now = at("15:30")
+            val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+            assertTrue(worker.await(false, { assertTrue(worker.startManually()) }) { error("automatic launch") })
+            assertTrue(worker.manualRunOverrideForEpoch)
+            now = at("16:15")
+            assertFalse(worker.due(false))
+            assertFalse(worker.connectionLost())
+            announce(now)
+            assertTrue(worker.due(false))
+            assertFalse(worker.manualRunOverrideForEpoch)
+            assertFalse(worker.await(false, {
+                assertTrue("[维护停机]" in it && "点击确认" in it)
+                assertFalse(worker.startManually())
+                now = at("21:30")
+            }) { error("no consent") })
+            assertTrue(EmergencyStopBus.isStopping())
+        } finally {
+            EmergencyStopBus.resetForNewRun()
+        }
+    }
+
+    @Test fun lateMaintenanceStatusAloneBacksOffEvenOutsideThursday() {
+        EmergencyStopBus.resetForNewRun()
+        var now = at("18:05") + 86_400_000L
+        val worker = MaintenanceWait(store, { now }) { _, ms -> now += ms }
+        assertFalse(worker.taskNotice(JSONObject().put("status", "connection_error")))
+        assertTrue(worker.taskNotice(JSONObject().put("status", "server_maintenance")))
+        assertTrue(worker.await(false, {
+            if ("点击确认" in it) store.maintenanceReconnectConfirmed = true
+        }) { assertTrue(store.maintenanceReconnectConfirmed); true })
+        assertEquals("18:10", Policy.clock(now))
+        assertFalse(worker.due(false))
+    }
+
+    @Test fun maintenanceWinsOverIsolationButCannotReplayUncertainStarts() {
+        val report = JSONObject().put("terminal", "server_maintenance")
+        val result = JSONObject().put("ok", false).put("task_id", "daily_events").put("report", report)
+        assertTrue(Policy.serverMaintenance(result))
+        assertTrue(Policy.safeMaintenanceRetry("daily_events", result))
+        assertFalse(Policy.safeMaintenanceRetry("multiplayer", result))
+        for (key in listOf("ticket_refill", "race_in_flight", "start_attempted", "suspected_start",
+                "starts_sent", "conflict_detections", "completed_rounds", "rounds_settled")) {
+            report.put(key, 1)
+            assertFalse(Policy.safeMaintenanceRetry("daily_events", result))
+            report.remove(key)
         }
     }
 

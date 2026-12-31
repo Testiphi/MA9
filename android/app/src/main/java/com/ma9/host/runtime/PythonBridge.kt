@@ -75,6 +75,7 @@ class PythonBridge(
     private val tapeSource: () -> Map<String, Boolean> = { emptyMap() },
     private val probeAllowed: (() -> Boolean)? = null,
     private val maintenanceBoundary: () -> Boolean = { false },
+    private val maintenanceInterrupted: () -> Boolean = { false },
     private val boundGame: String = "",
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
@@ -263,9 +264,10 @@ class PythonBridge(
 
         fun touchUp(contact: Int): Boolean = !observing && inputBackend.touchUp(contact)
 
-        fun isStopping(): Boolean = EmergencyStopBus.isStopping()
+        fun isStopping(): Boolean = EmergencyStopBus.isStopping() || maintenanceInterrupted()
 
         fun waitIfPausedOrStopping(): Boolean {
+            if (isStopping()) return true
             if (!racing && maintenanceBoundary()) {
                 // Never dispatch against a frame captured before the maintenance break.
                 inputGeometry = null

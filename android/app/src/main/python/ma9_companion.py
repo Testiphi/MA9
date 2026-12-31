@@ -41,6 +41,16 @@ def maintenance_probe(bundle, callbacks):
     ocr = BridgeOcr(callbacks, Path(bundle) / "ocr")
     rows = ocr(canvas, exclude=capture_overlay(canvas))
     text = merged(rows)
+    # The bundled engine owns the notice vocabulary and time extraction.
+    try:
+        from ma9_agent.engine.maintenance_notice import detect_maintenance_state
+    except ModuleNotFoundError as exc:
+        if exc.name != "ma9_agent.engine.maintenance_notice":
+            raise
+    else:
+        match = detect_maintenance_state(rows)
+        if match.active:
+            return "maintenance:" + (match.estimated_open_hhmm or "")
     if any(word in text for word in ("维护公告", "维护中", "停服维护", "服务器维护", "连接失败", "连接超时",
                                       "无法连接", "网络异常", "网络错误", "断开连接", "重新连接", "异地登录")):
         return "blocked"
