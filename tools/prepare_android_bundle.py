@@ -15,6 +15,13 @@ from typing import Any
 
 REQUIRED_OCR_FILES: tuple[str, ...] = ("det.onnx", "rec.onnx", "keys.txt")
 PHASE1_DATA_FILES: tuple[str, ...] = ("generated/vehicle_catalog.json",)
+OPTIONAL_PHASE2_FILES = ("sources/vehicle_cn_nicknames.json",)
+
+
+def _optional_phase2_files(data_src: Path) -> tuple[tuple[str, str], ...]:
+    return tuple((rel, rel) for rel in OPTIONAL_PHASE2_FILES if (data_src / rel).is_file())
+
+
 # Strict allowlist of public game strategy/catalog/HUD assets for Phase-2 racing APKs.
 # Each entry is ``(source_rel_under_data, staged_ascii_rel_under_data)`` so aapt2 on Windows
 # never sees non-ASCII filenames (explicitly excludes user_garage_catalog_overlay.json).
@@ -49,7 +56,14 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/vehicle_name_aliases.json", "sources/vehicle_name_aliases.json"),
     ("sources/vehicle_league_overrides.json", "sources/vehicle_league_overrides.json"),
     ("sources/champion_overrides.json", "sources/champion_overrides.json"),
+    *_optional_phase2_files(Path(__file__).resolve().parents[1] / "data"),
 )
+
+
+def phase2_data_files(data_src: Path) -> tuple[tuple[str, str], ...]:
+    """Refresh optional entries for --repo-root, even if it differs from this checkout."""
+    required = tuple(pair for pair in PHASE2_DATA_FILES if pair[0] not in OPTIONAL_PHASE2_FILES)
+    return required + _optional_phase2_files(data_src)
 
 
 def _sha256(path: Path) -> str:
@@ -181,7 +195,7 @@ def stage_android_bundle(
 
     data_count = 0
     data_bytes = 0
-    data_pairs = PHASE2_DATA_FILES if full_data else tuple((r, r) for r in PHASE1_DATA_FILES)
+    data_pairs = phase2_data_files(data_src) if full_data else tuple((r, r) for r in PHASE1_DATA_FILES)
     for src_rel, dst_rel in data_pairs:
         src_file = data_src / src_rel
         if not src_file.is_file():
