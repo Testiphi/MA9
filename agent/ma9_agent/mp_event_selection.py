@@ -84,12 +84,9 @@ class ListObservation:
 
 
 def _fuel(text):
-    match = re.fullmatch(r"(\d{1,2})/(\d{1,2})", text)
-    if match:
-        cur, capacity = map(int, match.groups())
-        if 0 <= cur <= capacity <= 12:
-            return cur, capacity
-    return None
+    from .fuel_ocr import fuel_pair
+    current, capacity = fuel_pair(text)
+    return (current, capacity) if capacity else None
 
 
 def _numeric_field(rows, area, threshold, crop, read_number, parse):

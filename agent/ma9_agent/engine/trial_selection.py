@@ -14,7 +14,7 @@ from ..car_slots import series_positions
 from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL, EMPTY_EVENT_STATUSES, classify_selection_outcome
 from ..mp_event_pool import Event
 from ..mp_event_screen import TRIAL_TIERS
-from ..viewport import layout_of_frame
+from ..viewport import capture_overlay, layout_of_frame
 from .car_picker import (
     CarPicker,
     EventColumnMemory,
@@ -95,7 +95,91 @@ def _trial_availability(league, result, pages):
     ))
 
 
-def _open_trial_garage(host: Any) -> Selection | None:
+def _trial_model(seen):
+    from .car_picker.mp_fastnav import identity, plate
+    from .car_picker.priority_selector import exact_vehicle
+    from .evidence import Car
+
+    facts = seen.facts
+    car = Car.of(facts)
+    if (seen.page != "detail" or not CarPicker._clean(seen) or capture_overlay(seen.obs.frame)
+            or any(facts.get(k) for k in ("blocked", "locked", "spend_prompt", "cost_unconfirmed"))
+            or facts.get("price") not in (None, 0)
+            or facts.get("playable") is not True or facts.get("touchdrive") is not True
+            or "发车" not in seen.read.controls or facts.get("start_lit") is not True
+            or type(car.score) is not int or car.score <= 0 or type(car.fuel) is not int or car.fuel < 1):
+        return None
+    names = [facts.get("vehicle_id"), facts.get("vehicle_title"), plate(seen.obs.rows, seen.obs.frame)]
+    keys = {identity(name) for name in names if name}
+    if len(keys) != 1:
+        return None
+    key = keys.pop()
+    model = exact_vehicle(key)
+    return (key, model.get("title") or names[1] or names[2], car)
+
+
+def _trial_binding(lobby):
+    from .car_picker.mp_fastnav import identity
+    from .car_picker.priority_selector import exact_vehicle
+
+    facts = lobby.facts
+    names = {identity(facts[k]) for k in ("bound_vehicle_id", "vehicle_id", "vehicle_title") if facts.get(k)}
+    for row in lobby.obs.rows:
+        if (row.get("confidence") or 0) < .9:
+            continue
+        for label in ("试驾车辆", "指定车辆", "唯一可用车辆"):
+            text = row.get("text", "").strip()
+            if text.startswith(label):
+                model = exact_vehicle(text[len(label):].lstrip(" ：:"))
+                if model:
+                    names.add(model["id"])
+    single = facts.get("single_car_pool") is True or "单车试驾" in (lobby.obs.text + (facts.get("title") or ""))
+    return names, single
+
+
+def accept_bound_detail(host, lobby, after, league=None, rule=None):
+    """The immediately preceding trial lobby must bind this specific direct landing."""
+    from .car_picker.policy import TRIAL_TIER_ORDER
+    from .car_picker.priority_selector import is_blacklisted, match_priority_rank, trial_rule
+
+    reject = Selection(Choice.UNSURE, "trial_detail_unverified")
+    source = lobby.facts
+    league = league or source.get("league")
+    if (lobby.page != "series" or source.get("series") != Event.TRIAL.value or not CarPicker._clean(lobby)
+            or source.get("league") != league or league not in (*TRIAL_TIER_ORDER, "未排名")
+            or after.obs.seq <= lobby.obs.seq):
+        return reject
+    bound, single = _trial_binding(lobby)
+    if len(bound) > 1 or not bound and not single:
+        return reject
+    first = _trial_model(after)
+    if first is None:
+        return reject
+    key, title, car = first
+    if not key or not title or (bound and key not in bound):
+        return reject
+    rule = rule if rule is not None else trial_rule()
+    if is_blacklisted(key, rule) or (rule.empty_fuel_behavior == "wait_selected" and rule.ordered
+                                     and match_priority_rank(key, rule) is None):
+        return reject
+    host.clock.sleep(.18)
+    fresh = host.gateway.look(force_ocr=True, force_full=True)
+    if (fresh.spec and fresh.spec.hazard) or navigation_blocked(fresh):
+        return Selection(Choice.UNSURE, "trial_detail_spend_risk", fault=Fault.SPENDING)
+    if fresh.obs.seq <= after.obs.seq or _trial_model(fresh) != first:
+        return reject
+    for seen in (after, fresh):
+        if (seen.facts.get("series", Event.TRIAL.value) != Event.TRIAL.value
+                or seen.facts.get("league", league) != league
+                or not bound and "免费试驾" not in seen.obs.text):
+            return reject
+        host.gateway.purse.read(seen.facts)
+    facts = dict(vehicle_id=key, vehicle_title=title, league=league, rating=car.score,
+                 access="free_try" if "免费试驾" in fresh.obs.text else "own", direct_detail=True)
+    return Selection(Choice.READY, "selected_ready", car.score, facts, car=car)
+
+
+def _open_trial_garage(host: Any, league=None, rule=None) -> Selection | None:
     """Open the Trial car list from ``series`` lobby if not already on ``garage``."""
     for attempt in range(8):
         if attempt:
@@ -128,6 +212,8 @@ def _open_trial_garage(host: Any) -> Selection | None:
                 return Selection(Choice.UNSURE, "trial_list_spend_risk", fault=Fault.SPENDING)
             if after.page == "garage":
                 return None
+            if after.page == "detail":
+                return accept_bound_detail(host, seen, after, league, rule)
         return Selection(Choice.UNSURE, "trial_garage_not_opened")
     return Selection(Choice.UNSURE, "trial_lobby_unverified")
 
@@ -156,8 +242,15 @@ def choose_trial_car(
     car_priority_overrides=None,
 ) -> tuple[Selection, dict[str, Any]]:
     """Select the strongest eligible fuelled Trial car via ``CarPicker`` (zero Start taps)."""
-    if failed := _open_trial_garage(host):
-        return failed, {"phase": failed.reason}
+    from .car_picker.priority_selector import priority_rule, trial_context
+    rule = trial_context.get()
+    if rule is None or car_priority_overrides is not None:
+        rule = priority_rule("mp2_trial", car_priority_overrides=car_priority_overrides,
+                             root=host.root, data_dir=getattr(host, "data_root", None))
+    if landing := _open_trial_garage(host, league, rule):
+        if landing.choice is Choice.READY:
+            return with_preview(landing), {}
+        return landing, {"phase": landing.reason}
     # Clear page ROI hint so CarPicker's initial garage card scan reads full visible car rows.
     host.observer.invalidate_cache()
 
@@ -176,11 +269,6 @@ def choose_trial_car(
         origin_sighting_detector=origin_sighting,
         swipe_planner=trial_swipe_points,
     )
-    from .car_picker.priority_selector import priority_rule, trial_context
-    rule = trial_context.get()
-    if rule is None or car_priority_overrides is not None:
-        rule = priority_rule("mp2_trial", car_priority_overrides=car_priority_overrides,
-                             root=host.root, data_dir=getattr(host, "data_root", None))
     policy = TrialCarPolicy(player_league=league, allow_weak=allow_weak, rule=rule)
     key = f"series.trial:{league}:{allow_weak}"
     pages = []

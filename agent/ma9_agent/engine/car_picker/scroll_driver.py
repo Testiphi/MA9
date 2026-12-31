@@ -173,8 +173,8 @@ def main_card_point(frame, card, *, grid=False):
         if grid:
             return None
         px, py = x + round(.34*w), y + round(.61*h)
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    left = layout.active_left + layout.safe_inset_left
+    right = layout.active_right - layout.safe_inset_right
     if left+.1*w <= px < right-.1*w and .15*h <= py < layout.canvas_height-.15*h:
         return px, py
     return None
@@ -300,6 +300,69 @@ class ViewportMemory:
         return len(self.unresolved_slots)
 
 
+def landing_frame(picker, before, *, discovery, same_column=False):
+    from .policy import DailyEventCarPolicy, LootCarPolicy
+    daily = isinstance(picker.policy, DailyEventCarPolicy)
+    supported = daily or isinstance(picker.policy, LootCarPolicy) and before.page == "loot_garage"
+    clean = supported and before.page in picker.scroller.garage_pages and picker._clean(before)
+    quick = clean and same_column
+    if not quick:
+        picker.clock.sleep(.18)
+    glance = getattr(getattr(picker.gateway, "observer", None), "glance", None)
+    if clean and glance and (quick or (not discovery and before is picker.scroller.last_settled)):
+        shot = glance()
+        if (shot.complete is True and shot.seq > before.obs.seq and not shot.apart(before.obs)
+                and np.array_equal(shot.frame, before.obs.frame)
+                and carousel_distance(shot.frame, before.obs.frame) < 2.8):
+            return before, True
+    if quick:
+        picker.clock.sleep(.18)
+    return picker.gateway.look(force_ocr=True), False
+
+def ticket_issue(seen):
+    """Only a fresh event panel with its physical X is a ticket exhaustion witness."""
+    from ..chart import Press
+    from ..loot_ticket_policy import close_ticket_prompt, ticket_prompt
+    if seen.page != "purchase" or not ticket_prompt(seen):
+        return None
+    if isinstance(close_ticket_prompt(seen), Press):
+        return FaultError(Fault.TRANSIENT, "tickets_exhausted")
+    return FaultError(Fault.SPENDING, "ticket_close_unconfirmed")
+
+
+def settled_first_page(picker, seen, cards, anchored, recovered):
+    """Retry a blank entrance once. A probe cannot carry the previous origin forward."""
+    from .types import PickerResult, PickerStatus
+    driver = picker.scroller
+    strict = bool(getattr(picker.policy, "slot_order", ()))
+    if cards:
+        return seen, cards, anchored, 0
+    for attempt in range(2):
+        if not picker._clean(seen) or seen.page not in driver.garage_pages or seen.facts.get("price"):
+            return PickerResult(PickerStatus.UNSURE, "garage_unconfirmed")
+        previous = seen
+        if attempt:
+            if strict or recovered or picker.max_swipes < 1:
+                break
+            step = driver.step("next", before=seen)
+            if isinstance(step, SwipeOpenedDetail):
+                return step
+            seen = driver.last_settled or driver.wait_settled_garage()
+        else:
+            seen = driver.wait_settled_garage()
+        if isinstance(seen, SwipeOpenedDetail):
+            return seen
+        if (seen.obs.seq <= previous.obs.seq or not picker._clean(seen) or seen.page != previous.page
+                or seen.facts.get("price")):
+            break
+        anchored = driver.at_origin(seen)
+        if strict and not anchored:
+            return PickerResult(PickerStatus.UNSURE, "slot_origin_unconfirmed")
+        if cards := picker._visible(seen):
+            return seen, cards, anchored, attempt
+    return PickerResult(PickerStatus.UNSURE, "garage_cards_unreadable")
+
+
 class GarageScrollDriver:
     """Safe horizontal scroll driver over ``Gateway`` with 2-frame stationary checks."""
 
@@ -325,6 +388,8 @@ class GarageScrollDriver:
         self.moves = {"prev": 0, "next": 0}
 
     def _validate_sighting(self, seen: Sighting) -> None:
+        if issue := ticket_issue(seen):
+            raise issue
         if seen.spec is not None and (seen.spec.hazard or seen.spec.modal):
             fault = Fault.SESSION if seen.page == "conflict" else (
                 Fault.SPENDING if seen.spec.hazard else Fault.TRANSIENT

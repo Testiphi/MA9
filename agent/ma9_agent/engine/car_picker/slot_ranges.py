@@ -168,13 +168,12 @@ def parse_car_slot_spec(
 
 
 def _slot_identity_keys(cand: CarCandidate) -> tuple[str, ...]:
-    keys: list[str] = []
-    for raw in (cand.vehicle_id, cand.title):
-        if raw:
-            cleaned = re.sub(r"[\W_]", "", unicodedata.normalize("NFKD", raw).casefold())
-            if cleaned:
-                keys.append(cleaned)
-    return tuple(dict.fromkeys(keys))
+    # A common short title must never override different recognized model IDs.
+    if cand.vehicle_id:
+        return ("id:" + cand.vehicle_id,)
+    name = unicodedata.normalize("NFKD", cand.title or "").casefold()
+    key = re.sub(r"[\W_]", "", name)
+    return ("name:" + key,) if key else ()
 
 
 class SlotIndexTracker:
@@ -188,8 +187,6 @@ class SlotIndexTracker:
 
     def __init__(self) -> None:
         self._by_key: dict[str, int] = {}
-        self._last_max: int = 0
-        self._last_complete_col: int = -1
         self._row_split_y: float | None = None
         self._col_pitch: float | None = None
 
@@ -248,86 +245,43 @@ class SlotIndexTracker:
         cols = self._cluster_columns(visible)
         rel_cols = self._relative_col_offsets(cols, card_h)
 
-        if at_left:
-            col_base = 0
-        else:
-            votes: dict[int, int] = {}
-            for rel_c, (_, entries) in zip(rel_cols, cols):
-                for _, row, c in entries:
-                    for k in _slot_identity_keys(c):
-                        known = self._by_key.get(k)
-                        if known is not None and (known - 1) % 2 == row:
-                            cand_base = (known - 1) // 2 - rel_c
-                            if cand_base >= 0:
-                                votes[cand_base] = votes.get(cand_base, 0) + 1
-            if votes:
-                top_votes = max(votes.values())
-                winners = [b for b, cnt in votes.items() if cnt == top_votes]
-                col_base = winners[0] if len(winners) == 1 else max(0, self._last_complete_col + 1)
-            else:
-                col_base = max(0, self._last_complete_col + 1)
+        offsets = {i: 2 * rel + row + 1
+                   for rel, (_, entries) in zip(rel_cols, cols) for i, row, _ in entries}
+        return self._number(visible, [offsets[i] for i in range(len(visible))], at_left)
 
-        assigned: list[CarCandidate | None] = [None] * len(visible)
-        full_w_min = int(round(card_h * 1.70))
-        for rel_c, (_, entries) in zip(rel_cols, cols):
-            gcol = col_base + rel_c
-            col_has_id = False
-            col_is_full = len(entries) >= 2
-            for orig_idx, row, c in entries:
-                slot = 2 * gcol + row + 1
-                assigned[orig_idx] = replace(c, slot=slot)
-                keys = _slot_identity_keys(c)
-                if keys:
-                    col_has_id = True
-                    for k in keys:
-                        self._by_key[k] = slot
-                if int(c.box[2]) >= full_w_min:
-                    col_is_full = True
-            if col_is_full or col_has_id:
-                self._last_complete_col = max(self._last_complete_col, gcol)
-                self._last_max = max(self._last_max, 2 * gcol + 2)
-        return [c for c in assigned if c is not None]
+    def _number(self, visible, local, at_left):
+        # Only the preceding verified viewport may establish continuity. Neither
+        # a supplied local slot nor the previous maximum proves a skipped column.
+        offsets = {self._by_key[k] - slot for c, slot in zip(visible, local)
+                   for k in _slot_identity_keys(c) if k in self._by_key}
+        self._by_key.clear()
+        base = 0 if at_left else offsets.pop() if len(offsets) == 1 else -1
+        if base < 0 or base % 2:
+            return [replace(c, slot=None) for c in visible]
+        numbered = [replace(c, slot=base + slot) for c, slot in zip(visible, local)]
+        for c in numbered:
+            for key in _slot_identity_keys(c):
+                if self._by_key.setdefault(key, c.slot) != c.slot:
+                    self._by_key.clear()
+                    return [replace(card, slot=None) for card in visible]
+        return numbered
 
     def assign(self, visible: Sequence[CarCandidate], *, at_left: bool) -> list[CarCandidate]:
         if not visible:
+            self._by_key.clear()
             return []
-        existing_slots = [c.slot for c in visible if c.slot is not None]
-        if not at_left and len(existing_slots) == len(visible) and min(existing_slots) > 1:
-            # Caller/test already assigned global non-origin slot numbers -> record & preserve.
-            for c in visible:
-                for k in _slot_identity_keys(c):
-                    self._by_key[k] = int(c.slot)
-                self._last_max = max(self._last_max, int(c.slot))
-                self._last_complete_col = max(self._last_complete_col, (int(c.slot) - 1) // 2)
-            return list(visible)
-
-        if self._has_grid_geometry(visible):
+        if self._has_grid_geometry(visible) or (len(visible) == 1 and min(visible[0].box[2:]) >= 60):
             return self._assign_grid(visible, at_left=at_left)
+        return self._number(visible, range(1, len(visible)+1), at_left)
 
-        if at_left:
-            base = 0
-        else:
-            offsets = {
-                self._by_key[k] - idx
-                for idx, c in enumerate(visible, start=1)
-                for k in _slot_identity_keys(c)
-                if k in self._by_key
-            }
-            if len(offsets) == 1:
-                cand_base = next(iter(offsets))
-                base = cand_base if cand_base >= 0 else self._last_max
-            else:
-                base = self._last_max
 
-        out: list[CarCandidate] = []
-        for idx, c in enumerate(visible, start=1):
-            slot = base + idx
-            out.append(replace(c, slot=slot))
-            for k in _slot_identity_keys(c):
-                self._by_key[k] = slot
-        self._last_max = max(self._last_max, base + len(visible))
-        self._last_complete_col = max(self._last_complete_col, (self._last_max - 1) // 2)
-        return out
+def survey_decision(policy, visible, summary):
+    # Specialized daily policies may implement their own ranking without slot support.
+    order = getattr(policy, "slot_order", ())
+    plan = getattr(policy, "plan", None)
+    if order and plan is not None and not plan.stop:
+        return decide_by_slot_order(order, visible, summary, is_eligible=policy.is_eligible)
+    return policy.decide(visible, summary)
 
 
 def decide_by_slot_order(
@@ -339,6 +293,8 @@ def decide_by_slot_order(
     prefer: Callable[[CarCandidate], bool] | None = None,
 ) -> tuple[PolicyAction, CarCandidate | None, str]:
     """Select the first eligible car matching ``slot_order`` priority across viewports."""
+    if any(c.slot is None for c in visible):
+        return PolicyAction.UNSURE, None, "slot_origin_unconfirmed"
     by_slot_vis = {c.slot: c for c in visible if c.slot is not None}
     seen_by_slot: dict[int, CarCandidate] = {}
     for c in (*summary.candidates_seen, *visible):
