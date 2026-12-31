@@ -153,6 +153,15 @@ class Observer:
         from .portal_pages import with_navigation_controls
         return with_navigation_controls(self.catalog.read(obs), self._root)
 
+    def _finish_read(self, shot, rows, began) -> Sighting:
+        # Settlement votes and shop exits need the first pass timestamp during classification.
+        # Gateway freshness starts only after synchronous field OCR has also finished.
+        seen = self._classify(replace(shot, rows=rows, complete=True, ocr_done=self.clock.monotonic()))
+        finished = self.clock.monotonic()
+        if shot.seq:
+            self.reading = finished - began
+        return replace(seen, obs=replace(seen.obs, ocr_done=finished))
+
     def _hint_known(self, seen):
         safe = (self._roi_provider is not None and seen.spec and not seen.spec.hazard and not seen.spec.modal and not seen.read.provisional
                 and max(seen.raw.level, seen.risk.level) < Risk.OFFER and not probe_has_prompt(seen))
@@ -207,15 +216,13 @@ class Observer:
         except UnmappedRegion:
             self.check()
             return None
-        finished = self.clock.monotonic()
-        self.reading = finished - began
         self.ocr_calls += 1
         self.roi_ocr_calls += 1
         self.last_roi_mode = "roi"
         h, w = shot.frame.shape[:2]
         self.last_pixel_ratio = roi_union_pixels(rects, shot.frame.shape) / (h * w)
         self.check()
-        return self._classify(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        return self._finish_read(shot, rows, began)
 
     def _needs_full(self, seen):
         if seen.read.prefer_full_ocr:
@@ -317,14 +324,11 @@ class Observer:
     def _read_full(self, shot: Observation) -> Sighting:
         began = self.clock.monotonic()
         rows = tuple(self._recognize(shot.frame))
-        finished = self.clock.monotonic()
-        if shot.seq:
-            self.reading = finished - began
         self.ocr_calls += 1
         self.full_ocr_calls += 1
         self.last_roi_mode, self.last_pixel_ratio = "full", 1.0
         self.check()
-        seen = self._classify(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        seen = self._finish_read(shot, rows, began)
         if self._full_only == seen.page and seen.page in GUARDED_HINTS and not self._needs_full(seen):
             self._full_only = None
         if shot.seq and self._needs_full(seen):
