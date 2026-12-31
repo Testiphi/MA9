@@ -32,7 +32,7 @@ from .overlay_pages import (
 from .page_pack import PagePack
 from .receipt_trade import (ambiguous_garage_exit, receipt_stats, recover_receipt_continue, reveal_trade_pairs, settlement_caption,
                             single_card_award, single_receipt_continue)
-from .screen_risk import reveal_awards
+from .screen_risk import reveal_awards, token_awards, token_showcase
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -417,14 +417,14 @@ def offer(obs: Observation, *, read_line=None):
 _RECEIPT = re.compile("获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
 
 def _token_titles(obs: Observation) -> tuple:
-    from .screen_risk import token_awards
-
     return _rows_of(obs, (title for title, _ in obs.once(token_awards)))
 
-
 def receipt(obs: Observation, root: Path | None = None, read_line=None):
-    if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
+    short = "蓝币" in obs.text and re.search("获得奖励|已获得|收下|确定", obs.text)
+    if not (short or _RECEIPT.search(obs.text)) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
+    if short:
+        return obs.once(token_showcase)
     status = settlement_caption(obs) if obs.once(single_card_award) else ()
     if status:
         obs = replace(obs, rows=tuple(r for r in obs.rows if r not in status))

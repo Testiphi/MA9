@@ -9,11 +9,11 @@ from ..popup_vision import modal_close_evidence
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
 from ..screen_risk import SPEND, TRADE_CAPTION, receipt_control_veto, spend_text, store_grid
 from ..viewport import action_layout, layout_of_frame
-from .evidence import Observation, Risk, assess_risk
+from .evidence import Control, Observation, PageRead, Risk, assess_risk
 from .gallery_semantics import carousel_slots
 from .gallery_ticket import _TRIAL_INTRO
 from .menu_evidence import _button_face, _two_buttons, button_risk, positive_spend_modal, trial_poster_tail
-from .receipt_trade import _rows_matching_words, passive_trade_pairs
+from .receipt_trade import _rows_matching_words, passive_trade_pairs, single_receipt_continue
 
 
 def league_glyph_only(obs, button, classify):
@@ -115,6 +115,56 @@ def token_awards(obs):
     return tuple((t, value) for t, value in pairs if sum(v is value for _, v in pairs) == 1)
 
 
+def _earned_heading(obs):
+    """A short heading needs independent evidence of a blue award card below it."""
+    if not obs.complete or obs.ocr_reused or obs.reused_from is not None or not action_layout(obs.frame):
+        return False
+    h, w = obs.frame.shape[:2]
+    if not any(t.score >= .90 and t.y < .20*h and .25*w < t.x < .75*w
+               and re.fullmatch(r"(?:恭喜|(?:你)?(?:获得了这些奖励|获得奖励|已获得))[!！]?", t.text)
+               for t in obs.evidence.words):
+        return False
+    awards = obs.once(token_awards)
+    return bool(awards) and all(min(t.score, v.score) >= .85 and _blue_card(obs.frame, t, v, h/720)
+                                for t, v in awards)
+
+
+def token_showcase(obs):
+    """Verify one unpriced reward footer without reading the car, rarity or blueprint count."""
+    if "蓝币" not in obs.text or not obs.once(_earned_heading) or obs.once(positive_spend_modal):
+        return None
+    h, w = obs.frame.shape[:2]
+    exit_word = only(t for t in obs.evidence.words if t.y > .83*h)
+    if (not exit_word or exit_word.score < .90 or exit_word.text not in {"继续", "收下", "确定"}
+            or not .70*w < exit_word.x < .97*w or not .84*h < exit_word.y < .97*h):
+        return None
+    button = Control(exit_word.text, exit_word.point)
+    if button.label == "继续" and not single_receipt_continue(obs, button):
+        return None
+    face = _button_face(obs.frame, *button.point)
+    if not face or _two_buttons(obs.frame, layout_of_frame(obs.frame)):
+        return None
+    x, y, width, height = face
+    if np.mean(np.min(obs.frame[y:y+height, x:x+width, :3], axis=2) > 200) < .60:
+        return None
+    awards = obs.once(token_awards)
+    titles = _rows_matching_words(obs, (title for title, _ in awards))
+    caption = _rows_matching_words(obs, (exit_word,)) if button.label == "确定" else ()
+    body = replace(obs, rows=tuple(r for r in obs.rows if r not in caption)) if caption else obs
+    if (assess_risk(body.rows, obs.frame, explained=titles).level != Risk.CLEAR
+            or token_receipt_veto(body, button, titles)):
+        return None
+    identity = tuple((round(t.x / 20), t.text, v.text) for t, v in awards)
+    return PageRead((button.label, *identity), controls={"继续": button}, explained=(*titles, *caption))
+
+
+def showcase_identity(image, rows, target):
+    read = token_showcase(Observation(1, 0., image, tuple(rows)))
+    if read and read.controls["继续"].point == target and read.controls["继续"].label == "继续":
+        return read.identity
+    return None
+
+
 def token_receipt_veto(obs, button, explained):
     """Check residual sale cues and the measured contact, independent of card count."""
     trades = ()
@@ -131,8 +181,9 @@ def token_receipt_veto(obs, button, explained):
     explained = (*explained, *_rows_matching_words(obs, (t for t, _ in awards)))
     rest = [r for r in obs.rows if not any(r is item for item in explained)]
     conversion = bool(trades) and "获得了这些奖励" in obs.text
-    if (receipt_control_veto(rest, obs.frame) or re.search("消费|票券|特惠|解锁|商店", obs.text)
-            or (not conversion and ("恭喜" in obs.text) != ("获得了这些奖励" in obs.text))
+    if (receipt_control_veto(rest, obs.frame) or re.search("消费|票券|特惠|解锁|商店|补充|刷新|元|円", obs.text)
+            or (not conversion and ("恭喜" in obs.text) != ("获得了这些奖励" in obs.text)
+                and not obs.once(_earned_heading))
             or obs.once(positive_spend_modal)):
         return True
     # A second amount printed inside the card above its earned quantity is ambiguous.
