@@ -782,6 +782,9 @@ class DailyEvents(Loot):
         raise RuntimeError("未连续确认同一活动入口")
 
     def navigate(self, *, allow_skip=False):
+        from .daily_routine import credits_cleanup
+        cleanup = credits_cleanup(self)
+        cleanup()
         self.home_to_gallery()
         if self.hub_button():
             return
@@ -797,6 +800,8 @@ class DailyEvents(Loot):
         inspected = []
         sweep = GallerySweep(1 if self.hunt else -1)
         for step in range(40):
+            if cleanup():
+                sweep.reset_view()
             if not self.gallery():
                 sweep.reset_view()
                 self.read(.7)
@@ -831,6 +836,9 @@ class DailyEvents(Loot):
                     if self.hub_button():
                         return
                     self.read(.4)
+                if cleanup():
+                    self.event = None
+                    continue
                 break
             if not self.preview_gallery_card(inspected, allow_slots=sweep.edges > 0 or self.grade == "credits"):
                 sweep.observe(self.frame)
@@ -848,7 +856,7 @@ class DailyEvents(Loot):
             else:
                 sweep.reset_view()
         target = f"（{self.hunt_car}）" if self.hunt_car else ""
-        raise RuntimeError(f"没有找到可进入的{self.label}{target}，未点领取")
+        raise RuntimeError(f"没有找到可进入的{self.label}{target}")
 
 
     def _cup_prize_card(self, *, verified_card=None):

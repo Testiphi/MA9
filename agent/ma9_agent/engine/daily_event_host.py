@@ -36,7 +36,7 @@ from .daily_event_pages import HuntEntry, match_gallery_daily_entry
 from .hunt_picker import hunt_policy
 from .hunt_session import HuntSession
 from .hunt_objectives import gallery_blueprint_maxed
-from .evidence import Control
+from .evidence import Risk, Control
 from .menu_evidence import button_risk, navigation_blocked
 from ..screen_probe import complete_card, fresh_read
 from .car_picker.scroll_driver import main_card_point, carousel_distance
@@ -49,10 +49,21 @@ from .resource_pack import ResourceResolver
 
 if TYPE_CHECKING:
     from .host import Host
-
 _DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflict"})
 _CUP_GRADES = frozenset(screen.GRADES)
 _EVENT_GARAGE_PAGES = frozenset({"daily_event_garage", "loot_garage"})
+
+def _card_risk(seen, card, point):
+    from . import menu_evidence
+    from ..screen_risk import SPEND, PRICE_OR_CONFIRMATION
+    if button_risk is not menu_evidence.button_risk:
+        return button_risk(seen.obs, point, size=(90, 56), artwork=True)
+    if hasattr(menu_evidence, "vehicle_card_tap_risk"):
+        return menu_evidence.vehicle_card_tap_risk(seen, card, point, size=(90, 56))
+    return (type(card.capacity) is not int or type(card.fuel) is not int or not 0 <= card.fuel <= card.capacity
+            or card.capacity <= 0 or not card.title
+            or any(t in seen.obs.text for t in ("锁", "升级", "购买", "充值"))
+            or SPEND.search(seen.obs.text) or PRICE_OR_CONFIRMATION.search(seen.obs.text))
 
 @dataclass(frozen=True)
 class TicketReconciliation:
@@ -117,7 +128,6 @@ def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, ra
     return dict(doc, actions=[actions.get(a.get("id"), a) for a in doc["actions"]])
 
 def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tuple[str, str, str]:
-    """Normalize a desktop/Android daily event selector into ``(mode_key, label, ev_arg)``."""
     raw = str(event or "").strip()
     low = raw.lower()
     if family == "daily_condition" or low == "condition":
@@ -133,8 +143,6 @@ def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tu
 
 @dataclass
 class DailyEventHost:
-    """Unified pure engine host for ``daily.cups``, ``daily.hunt``, and ``daily.condition``."""
-
     host: "Host"
     catalog: Any
     mode_key: str = "daily.cups"
@@ -189,6 +197,10 @@ class DailyEventHost:
             self._sweep.cup_directory = self._ev_dir
         self._sweep.direction = 1 if self.mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native") else -1
 
+    def _resolve_event_image_dir(self):
+        ev = ResourceResolver(self.host.root, self.host.data_root).image_dir() / "daily_events"
+        return ev if ev.is_dir() else None
+
     def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
         try:
             resolver = ResourceResolver(self.host.root, self.host.data_root)
@@ -200,27 +212,18 @@ class DailyEventHost:
         except (OSError, ValueError):
             return ()
 
-    def _resolve_event_image_dir(self) -> Path | None:
-        base = ResourceResolver(self.host.root, self.host.data_root).image_dir()
-        ev = base / "daily_events"
-        return ev if ev.is_dir() else None
-
     @property
     def cup_grade(self) -> str | None:
         if self.mode_key != "daily.cups":
             return None
-        raw = str(self.event_arg or self.options.get("grade") or "cups").strip()
-        if raw.lower() == "cups":
-            return "cups"
-        up = raw.upper()
-        if up not in _CUP_GRADES:
-            raise ValueError(f"invalid cup grade: {raw!r}")
-        return up
+        up = str(self.event_arg or self.options.get("grade") or "cups").strip().upper()
+        if up not in _CUP_GRADES and up != "CUPS":
+            raise ValueError(f"invalid cup grade: {up!r}")
+        return "cups" if up == "CUPS" else up
 
     @property
     def hunt_car(self) -> str | None:
-        hunt = self.mode_key in ("daily.hunt", "daily.hunt_native")
-        raw = hunt and (self.options.get("hunt_car") or self.options.get("car"))
+        raw = self.hunt_session and (self.options.get("hunt_car") or self.options.get("car"))
         return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
     @property
@@ -288,6 +291,8 @@ class DailyEventHost:
     def seek_gallery(self) -> bool:
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_full=True)
+        if seen.page == "ended_daily_reward_hub":
+            return True
         if phase := gallery_failure(seen, self._sweep):
             self.last_error_facts = dict(phase=phase)
             return False
@@ -296,7 +301,7 @@ class DailyEventHost:
             return self.condition_rotation.seek(self, seen)
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.host.gateway.purse.read(seen.facts)
-        if ctrl := self._match_gallery_entry(seen.obs):
+        if (ctrl := self._match_gallery_entry(seen.obs)) and ctrl.label == "进入":
             risky = button_risk(seen.obs, ctrl.point, label=ctrl.label)
             if not risky and self._tap_confirmed_gallery_entry(ctrl):
                 return True
@@ -354,6 +359,7 @@ class DailyEventHost:
         self._drained.difference_update(self._column_memory.tracked_keys(key, getattr(self.host, "ledger", None)))
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         policy = events.apply_policy(policy, events.daily(self), self.host)
+        rejected = getattr(getattr(run, "memo", None), "rejected", ())
         scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas,
                                       garage_pages=_EVENT_GARAGE_PAGES)
         picker = CarPicker(
@@ -361,7 +367,7 @@ class DailyEventHost:
             fuel_popup=lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen, allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,
                 refill_counts=self._free_fuel_counts, exhausted_cars=self._free_fuel_exhausted),
-            fuel_skipped=self._fuel_skipped,
+            fuel_skipped=self._fuel_skipped | set(map(canonical_car_key, rejected)) if rejected else self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
@@ -370,6 +376,8 @@ class DailyEventHost:
         self.host.observer.invalidate_cache()
         mode = self.options.get("car_browse_mode", "swipe")
         picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run)
+        if self.mode_key == "daily.cups":
+            self.skipped_cup_cars.update(getattr(picker, "blocked_skipped", ()))
         picked = empty_pool_result(picked, policy, self._column_memory, key)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
@@ -385,7 +393,7 @@ class DailyEventHost:
         previous = None
         for _ in range(2):
             seen = picker.scroller.wait_settled_garage()
-            if navigation_blocked(seen) or not fresh_read(seen) or seen.facts.get("price"):
+            if navigation_blocked(seen) or seen.risk.level >= Risk.OFFER or not fresh_read(seen) or seen.facts.get("price"):
                 return PickerResult(PickerStatus.UNSURE, "garage_unconfirmed")
             cards = [c for c in picker._visible(seen) if complete_card(seen.obs.frame, c)]
             if not cards:
@@ -394,7 +402,7 @@ class DailyEventHost:
             _, target, _ = policy.decide(cards, ScanSummary(0, True, general, general, 0))
             card = target or cards[0]
             point = main_card_point(seen.obs.frame, card, grid=sum(c.box == card.box for c in cards) > 1)
-            if not point or button_risk(seen.obs, point, size=(90, 56), artwork=True):
+            if not point or _card_risk(seen, card, point):
                 return PickerResult(PickerStatus.UNSURE, "garage_card_blocked")
             if previous and (previous[:2] != (card, point) or seen.obs.seq <= previous[2].seq
                              or carousel_distance(previous[2].frame, seen.obs.frame) >= 3):
@@ -480,22 +488,18 @@ class DailyEventHost:
             self.on_progress(rec, out_facts)
         return rec
 
-def build_bridged_daily_event_job(
-    host: "Host", strategies: Any, *, mode_key: str,
-    daily_options: Mapping[str, Any] | None, daily_event_arg: str | None, preview: bool,
-) -> tuple[DailyEventHost, Any, dict[str, Any]]:
-    """Construct pure ``DailyEventHost`` + declarative daily event Job for ``bridge.py``."""
+def build_bridged_daily_event_job(host, strategies, *, mode_key, daily_options, daily_event_arg,
+                                  preview) -> tuple[DailyEventHost, Any, dict[str, Any]]:
     port = DailyEventHost(host, strategies, mode_key=mode_key, event_arg=daily_event_arg,
                           options=dict(daily_options or {}), preview=preview)
     common = dict(name=mode_key, preview=preview, on_settled=port.on_settled, journal=host.journal)
-    if mode_key == "daily.cups":
-        job = CupsEventJob(host.gateway, host.clock, port, target_grade=port.cup_grade,
-                           skipped_cars=port.skipped_cup_cars, **common)
-    elif mode_key in ("daily.hunt", "daily.hunt_native"):
-        job = HuntEventJob(host.gateway, host.clock, port, target_car=port.hunt_car, **common)
-    elif mode_key == "daily.condition":
-        job = ConditionEventJob(host.gateway, host.clock, port, target_keyword=port.condition_keyword,
-                                stop_loss=port.stop_loss, **common)
+    args = host.gateway, host.clock, port
+    if port.cup_grade:
+        job = CupsEventJob(*args, target_grade=port.cup_grade, skipped_cars=port.skipped_cup_cars, **common)
+    elif port.hunt_session:
+        job = HuntEventJob(*args, target_car=port.hunt_car, **common)
+    elif port.condition_rotation:
+        job = ConditionEventJob(*args, target_keyword=port.condition_keyword, stop_loss=port.stop_loss, **common)
     else:
         raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
     meta = {"mode": mode_key, "reconciliations": port.reconciliations}
@@ -505,10 +509,7 @@ def build_bridged_daily_event_job(
             meta[name] = rotation.report
     return port, job, meta
 
-def run_android_daily_event_task(
-    session: Any, task_id: str, opts: Mapping[str, Any], started: float, conflict: str,
-    execute_fn: Callable[..., Any], result_cls: Any,
-) -> Any:
+def run_android_daily_event_task(session, task_id, opts, started, conflict, execute_fn, result_cls) -> Any:
     if opts.get("refill"):
         raise ValueError("state engine daily events never buy or refill tickets")
     limit = android_round_limit(opts)
