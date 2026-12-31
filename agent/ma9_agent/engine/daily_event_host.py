@@ -36,7 +36,7 @@ from .live_events import load_live_events, skip_closed
 from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, browse_details
 from .daily_event_pages import HuntEntry, match_gallery_daily_entry
-from .hunt_picker import hunt_policy
+from .hunt_picker import HuntGaragePicker, hunt_policy
 from .hunt_session import HuntSession
 from .hunt_objectives import gallery_blueprint_maxed
 from .evidence import Car, Risk, Control
@@ -357,7 +357,7 @@ class DailyEventHost:
         custom = getattr(policy, "solo", None)
         rejected = getattr(getattr(run, "memo", None), "rejected", ())
         scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES)
-        picker = CarPicker(
+        picker = (HuntGaragePicker if self.hunt_session and self.hunt_session.plan else CarPicker)(
             self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
             fuel_popup=lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen, allow_free_refill=self.options.get("allow_free_fuel_fast_forward") is True,

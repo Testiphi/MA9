@@ -565,7 +565,9 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             result.stop_reason = result.report["reason"] = "task_slice_reached"
         return result
     def execute(*args, daily_options, **kwargs):
+        from .custom_tape_runner import solo_options
         extra = {k: opts[k] for k in ANDROID_UI_OPTIONS if k in opts}
+        extra.update(solo_options(opts))
         if opts.get("mode") != "race":
             extra.pop("allow_pass_free_refill", None)
         if opts.get("event") == "condition" and extra.get("condition_keyword") and not daily_options.get("event_keyword"):

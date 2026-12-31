@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Protocol
+from ..screen_probe import detail_vehicle
+from .car_picker.slot_ranges import decide_by_slot_order
 from .solo_memo_and_priority import SoloCards
 from .car_picker import (CarPicker, LootCarPolicy, PickerResult, PickerStatus, PolicyAction,
                          candidate_keys, canonical_car_key)
@@ -126,6 +128,18 @@ def choose_loot(run: Run) -> Any:
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
 
+def _wrong_model(seen, candidate, catalog):
+    if not candidate or not isinstance(catalog, Mapping) or not catalog:
+        return False
+    if not candidate.title and candidate.vehicle_id not in catalog:
+        return False
+    # The detail ROI already contains the two name strips. Only a unique,
+    # high-confidence catalogue match can contradict the selected vehicle.
+    actual = detail_vehicle(seen.obs, catalog)
+    return bool(actual and not (candidate_keys(candidate) & {
+        canonical_car_key(actual.get("id")), canonical_car_key(actual["title"])}))
+
+
 def at_loot_detail(run: Run, now) -> Any:
     """Treat vehicle statistics as telemetry. A free launch still needs fresh control evidence."""
     memo: LootRound = run.memo
@@ -150,6 +164,9 @@ def at_loot_detail(run: Run, now) -> Any:
         return Fail(Fault.HOST, "chosen_car_not_identified")
     if facts.get("playable") is not True:
         return Wait("start_not_lit")
+    reader = getattr(memo.port, "_card_reader", None)
+    if _wrong_model(now, getattr(picked, "candidate", None), getattr(reader, "catalog", None)):
+        return Fail(Fault.HOST, "loot_detail_unconfirmed")
     score = car.score or chosen.score or picked.facts.get("score")
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
@@ -201,6 +218,11 @@ class _LootPolicy(LootCarPolicy):
     required_keys: frozenset[str] | None = None
     credit_sink_mode: bool = False
     repeat: bool = False
+    explicit_priority: bool = False
+
+    @property
+    def swipe_budget(self):
+        return 24 if self.slot_order or self.explicit_priority or getattr(self, "solo", None) else 2
 
     def is_eligible(self, candidate):
         if not super().is_eligible(candidate):
@@ -237,8 +259,9 @@ class _LootPolicy(LootCarPolicy):
 
     def decide(self, visible, summary):
         if self.slot_order:
-            action, car, reason = self._decide_by_slots(visible, summary)
-            if action == PolicyAction.SCROLL_PREV:
+            # A tuned car must not outrank an earlier user slot.
+            action, car, reason = decide_by_slot_order(self.slot_order, visible, summary, is_eligible=self.is_eligible)
+            if action == PolicyAction.SCROLL_PREV and (summary.at_left_edge or not summary.swipes):
                 return PolicyAction.UNSURE, None, "scan_not_at_end"
             return action, car, reason
         if self.greedy_after_swipes is not None:
@@ -274,17 +297,16 @@ class LootPicker(CarPicker):
         # A dry detail may bring us back here within the same pick.
         moves = getattr(self.scroller, "moves", {})
         used = moves.get("next", 0) if isinstance(moves, dict) else 0
-        self.max_swipes = max(0, min(self.max_swipes, 2 - used))
+        self.max_swipes = max(0, min(self.max_swipes, self.policy.swipe_budget - used))
         return self._survey(run, seen, origin, discovery=True)
 
     def _visible(self, seen):
-        if getattr(self.policy, "solo", None):
+        if self.policy.slot_order or getattr(self.policy, "solo", None):
             return self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
                                             read_line=self.read_line)
         cards = self.reader.read_visible(seen.obs.frame, seen.obs.rows, priority_only=True,
                                          read_line=self.read_line)
-        if not any(c.uncertain for c in cards) or (
-                not self.policy.slot_order and any(self.policy.is_eligible(c) for c in self._exclude(cards))):
+        if not any(c.uncertain for c in cards) or any(self.policy.is_eligible(c) for c in self._exclude(cards)):
             return cards
         return self.reader.read_visible(seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi,
                                         read_line=self.read_line)
@@ -295,6 +317,15 @@ class LootPicker(CarPicker):
                 yield replace(card, playable=False, fuel=0, reason="no_fuel")
             else:
                 yield card
+
+    def _confirm_detail_landing(self, candidate, summary):
+        result = super()._confirm_detail_landing(candidate, summary)
+        if result.status is not PickerStatus.READY:
+            return result
+        seen = result.detail_sighting or getattr(self.gateway.tracker, "last", None)
+        if seen and _wrong_model(seen, candidate, getattr(self.reader, "catalog", None)):
+            return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate, summary=summary)
+        return result
 
     def _reconfirm_and_tap_card(self, before, candidate, **kwargs):
         return super()._reconfirm_and_tap_card(before, candidate, discovery=True, same_column=True)

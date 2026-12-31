@@ -65,9 +65,11 @@ class _DailyRoundBase:
     claims: DailyClaims = field(default_factory=DailyClaims)
     rejected: set[str] = field(default_factory=set)
     bounces: int = 0
+    rejection_sample: tuple | None = None
     boundary: RoundBoundary | None = None
 
     def reset_approach(self):
+        self.rejection_sample = None
         self.hub_seen = False
         self.event_identity = self.tickets_before = self.selection = self.refill_request = None
         self.gallery_frame = None
@@ -169,13 +171,27 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
     balance = run.purse.monitor(facts)
     if memo.refill_attempted and (veto := post_refill_guard(run, now)):
         return veto
+    previous, memo.rejection_sample = memo.rejection_sample, None
     fuel = facts.get("fuel")
     if (type(fuel) is int and fuel == 0 or facts.get("blocked")) and facts.get("touchdrive") is not False:
         name = picked and (picked.facts.get("vehicle_title") or getattr(picked.candidate, "title", None))
         if (allow_back and name and run.permit is None and not run.launched and run.race is None and memo.bounces < 3
                 and now.risk.level == Risk.CLEAR and not navigation_blocked(now) and now.spec and not now.spec.hazard
                 and now.complete and not now.obs.ocr_reused and "返回" in now.read.controls):
-            def rejected(_facts, _sent):
+            reason = facts.get("blocked") or "no_fuel"
+            if facts.get("spend_prompt") or str(reason).startswith(("currency_guard:", "spend_prompt")):
+                return Fail(Fault.SPENDING, "detail_spend_risk")
+            if (now.raw.level != Risk.CLEAR or now.read.provisional or now.obs.reused_from is not None
+                    or facts.get("cost_unconfirmed")):
+                return Wait("confirm_car_unavailable")
+            identity = (name, reason, Car.of(facts), facts.get("vehicle_id"), facts.get("vehicle_title"))
+            if previous != (now.obs.seq - 1, identity) or run.streak < 2:
+                memo.rejection_sample = now.obs.seq, identity
+                return Wait("confirm_car_unavailable")
+
+            def rejected(_facts, sent):
+                if not sent:
+                    return
                 memo.rejected.add(name)
                 memo.bounces += 1
                 if isinstance(memo, CupsRound):

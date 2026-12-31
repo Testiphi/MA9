@@ -24,7 +24,7 @@ from .gallery_navigation import gallery_approach, gallery_search, hub_home, hunt
 from .gateway import Effect
 from .ledger import ARMED, PRESSED, REJECTED
 from .loot_cycle_bridge import RoundBoundary, condition_pool_result
-from .loot_flow import reward_notice_controls, solo_transitions
+from .loot_flow import confirm_detail_exit, reward_notice_controls, solo_transitions
 from .hunt_session import hunt_hub, reward_page, scan_hunt
 from .mp_flow import BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_purchase, dismiss_server_error, entered, go, loaded, press, result, returned
 from .nav import make_navigate_state
@@ -305,6 +305,7 @@ def _handle_picker_outcome(run: Run, picked: PickerResult, *, from_garage=False)
 def _check_car(run, now):
     if now.facts.get("fuel") == 0 or now.facts.get("blocked"):
         return _at_ticketed_detail(run, now)
+    run.memo.rejection_sample = None
     run.carry_sighting(now)
     return Go("refill_check" if run.memo.refill_request and not run.memo.refill_attempted else "start")
 
@@ -398,7 +399,7 @@ def _solo_gallery(run, now):
 
 def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, return_handler: Callable = _returned_event) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
-    detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
+    detail = confirm_detail_exit(direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK))
     direct = dict(loading=condition_in_race, race=condition_in_race) if condition else {}
     hub_exits = {"hunt_scan", "launch", "refill_check", "pass_exit"} if hunt else {"launch", "condition_scan", "drive"} if condition else set()
     pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")

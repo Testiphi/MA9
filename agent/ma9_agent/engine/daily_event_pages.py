@@ -318,6 +318,18 @@ def daily_cups_hub(obs: Observation, *, root=None, data_root=None, read_line=Non
         prefer_full_ocr=bool(not ranking_tab and not pass_locked and not goals),
     )
 
+
+def _split_ticket_counter(obs, bounds):
+    # The green numerator and white "/10" often form separate detector boxes.
+    # Only use this to classify a garage, never to authorize ticket consumption.
+    words = sorted(obs.evidence.region(bounds, .70), key=lambda w: w.x)
+    pairs = [(a, b) for a, b in zip(words, words[1:])
+             if re.fullmatch(r"(?:[0-9]|10)", a.text) and re.fullmatch(r"/10[+?]?", b.text)
+             and abs(a.y - b.y) <= min(a.height, b.height) * .35
+             and abs(b.x - a.x - (a.width + b.width) / 2) <= min(a.height, b.height) * .6]
+    return len(pairs) == 1
+
+
 def daily_event_garage(obs: Observation, *, root: Path | None = None, read_line=None) -> PageRead | None:
     """Vehicle selection carousel for Daily Condition Events, Daily Car Hunt, and Class Cups."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
@@ -329,7 +341,8 @@ def daily_event_garage(obs: Observation, *, root: Path | None = None, read_line=
     if not has_marker and "选择参与此赛事的车辆" in obs.text:
         layout = layout_of_frame(obs.frame)
         t_rect = layout.bounds_ltrb_to_canvas((880, 68, 1265, 168), "right", v_anchor="top")
-        has_marker = screen.fraction(list(obs.rows), t_rect, maximum=10, minimum=0.70) is not None
+        has_marker = (screen.fraction(list(obs.rows), t_rect, maximum=10, minimum=0.70) is not None
+                      or _split_ticket_counter(obs, t_rect))
     if not has_marker:
         return None
     controls = {**_back(obs), **_home(obs, root)}

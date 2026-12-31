@@ -304,6 +304,20 @@ def _await_loot_hub(run: Run, now) -> Any:
     return Go("approach")
 
 
+def confirm_detail_exit(route):
+    # Prescribed cars and ranked hunts can land directly on a valid detail.
+    def handle(run, now):
+        decision = route(run, now)
+        if (isinstance(decision, Press) and decision.effect == Effect.BACK
+                and now.risk.level == Risk.CLEAR and run.streak < 2):
+            memo = run.memo
+            request = memo.garage_request_input if isinstance(memo, LootRound) else (0 if memo.hub_seen else None)
+            if request is not None and run.inputs > request:
+                return Wait("confirm_garage_transition")
+        return decision
+    return handle
+
+
 def arrived_at_garage(run: Run, now: Sighting) -> Go | Press:
     verified = getattr(run.memo.port, "event_context_verified", None)
     if verified is not True and (verified is False or not run.memo.legacy_hub_entry):
@@ -399,7 +413,7 @@ LOOT_STATES = {
         State(
             "hub", frames=1, poll=.20, single_frame_transition=True,
             on=dict(loot_hub=at_loot_hub, loot_garage=arrived_at_garage, reveal=at_loot_reveal,
-                    receipt=at_hub_receipt, detail=press("返回", Effect.BACK), menu=at_hub_menu, home=at_hub_menu),
+                    receipt=at_hub_receipt, detail=confirm_detail_exit(press("返回", Effect.BACK)), menu=at_hub_menu, home=at_hub_menu),
             exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(90, inputs=12), exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
             probe_pages=_LOOT_PAGES, next_probes=_LOOT_NEXT,

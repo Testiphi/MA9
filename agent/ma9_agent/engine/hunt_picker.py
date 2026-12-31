@@ -4,12 +4,34 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterable, Sequence
 
+from .car_picker.picker import CarPicker
 from .car_picker.policy import DailyEventCarPolicy, candidate_keys, canonical_car_key
 from .car_picker.types import CarCandidate, PolicyAction, ScanSummary
 from .evidence import Car
 
 if TYPE_CHECKING:
     from .hunt_efficiency import HuntPlan
+
+
+class HuntGaragePicker(CarPicker):
+    """Reacquire a surveyed target once after the carousel settles, never replay input."""
+
+    def _reconfirm_and_tap_card(self, before, candidate, **kwargs):
+        if super()._reconfirm_and_tap_card(before, candidate, **kwargs):
+            return True
+        # foreign_input clears tracker.last even if the tap was not acknowledged.
+        last = getattr(self.gateway.tracker, "last", None)
+        if (not last or last.obs.seq <= before.obs.seq or last.page not in self.scroller.garage_pages
+                or not self._clean(last) or last.facts.get("price") or not candidate.vehicle_id
+                or self.policy.slot_order or candidate.uncertain):
+            return False
+        settled = self.scroller.wait_settled_garage()
+        if (settled.page not in self.scroller.garage_pages or not self._clean(settled)
+                or settled.facts.get("price") or settled.obs.seq <= last.obs.seq):
+            return False
+        matches = [card for card in self._exclude(self._visible(settled))
+                   if card.vehicle_id == candidate.vehicle_id and self.policy.matches_recheck(candidate, card)]
+        return len(matches) == 1 and super()._reconfirm_and_tap_card(settled, matches[0], discovery=True)
 
 
 def _seek(summary: ScanSummary, target: str = ""):

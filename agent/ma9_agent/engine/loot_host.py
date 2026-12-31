@@ -248,11 +248,12 @@ class LootHost:
             slot_order=slot_order,
             drained_ids=frozenset(self._drained),
             absent_ids=frozenset(self._absent_priority),
-            priority_swipes=2,
+            explicit_priority=bool(self.options.get("cars") and priority_ids),
         )
         if not self.options.get("cars"):
             policy = events.apply_policy(policy, events.loot(self.host), self.host, loot_mode=True)
         policy = ordered_policy(policy, "loot", self)
+        policy = replace(policy, priority_swipes=policy.swipe_budget)
         custom = getattr(policy, "solo", None)
         self._card_reader.unowned_only = None
         self._card_reader.owned_cards = {}
@@ -269,7 +270,7 @@ class LootHost:
             self._card_reader,
             scroller,
             policy,
-            max_swipes=24 if custom else 2,
+            max_swipes=policy.swipe_budget,
             tap_fn=self.host.tap,
             fuel_popup=picker_popup(self.host.gateway, lambda car, seen: handle_fuel_fast_forward(
                 self.host, run, car, seen,
