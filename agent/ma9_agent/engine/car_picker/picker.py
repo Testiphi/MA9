@@ -12,6 +12,7 @@ from ..evidence import Car, Risk, Sighting
 from ..gateway import Effect, Gateway
 from ..menu_evidence import button_risk, navigation_blocked
 from ..recovery import Fault, FaultError
+from . import scroll_driver
 from .card_reader import CardReader
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
 from .policy import DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, LootCarPolicy, TrialCarPolicy, candidate_keys
@@ -124,12 +125,9 @@ class CarPicker:
                 or owned_view(before.obs.frame) != owned_view(fresh.obs.frame)):
             return False
         scope = {"recheck": candidate} if isinstance(self.policy, LootCarPolicy) else {}
-        rechecked = self.reader.read_visible(
-            fresh.obs.frame, fresh.obs.rows, reread_roi=None if reused else self.reread_roi,
-            read_line=None if reused else self.read_line, **scope
-        )
-        # Only fill missing evidence on the internal pixel fast path. A positive
-        # mismatch must never get a second chance to match the old target.
+        rechecked = self.reader.read_visible(fresh.obs.frame, fresh.obs.rows,
+            reread_roi=None if reused else self.reread_roi, read_line=None if reused else self.read_line, **scope)
+        # On pixel reuse, fill only missing fuel evidence. Never retry a positive mismatch.
         if reused and (not rechecked or all(c.uncertain and c.reason == "fuel_unverified"
                                            and candidate_keys(c) & candidate_keys(candidate) for c in rechecked)):
             rechecked = self.reader.read_visible(fresh.obs.frame, fresh.obs.rows, reread_roi=self.reread_roi,
@@ -155,7 +153,9 @@ class CarPicker:
         if button_risk is not menu_evidence.button_risk or not card_tap_fn and not garage:
             unsafe = button_risk(fresh.obs, point, size=(90, 56), artwork=True)
         elif card_tap_fn:
-            unsafe = card_tap_fn(fresh, same, point, size=(90, 56))
+            ov = scroll_driver.capture_overlay(fresh.obs.frame)
+            unsafe = (ov and menu_evidence.card_overlay_risk(ov, same.box, point)
+                      or card_tap_fn(fresh, same, point, size=(90, 56)))
         else:
             unsafe = (not (same.vehicle_id or same.title) or risk_words(fresh.obs.rows)
                       or card_contact_blocked(fresh, same, point))

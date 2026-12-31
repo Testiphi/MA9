@@ -518,7 +518,7 @@ _INTRO = ("lobby", "series")
 
 STATES = {s.name: s for s in (
     replace(resume_trial(make_navigate_state("approach", F(_INTRO), on_target=at_introduction,
-        extra_on=dict(RESULTS, hub=at_hub, lobby=at_introduction, series=at_introduction),
+        extra_on=dict(RESULTS, hub=at_hub, lobby=at_introduction, series=at_introduction, detail=press("返回", Effect.BACK)),
         pages=(*MENUS, "menu"), waits=F({"reveal", "matching", "loading", "race"}), exits=F({"lobby"}),
         extra_effects=SETTLE_EFFECTS,
     )), probe_pages=("hub",), next_probes={"hub": _INTRO, "garage": _INTRO}),

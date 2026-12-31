@@ -244,6 +244,13 @@ def navigation_blocked(seen):
     return bool(spec and (spec.hazard or spec.modal)) or navigation_modal(seen)
 
 
+def card_overlay_risk(cover, box, point, size=(90, 56)):
+    (x, y), (w, h) = point, size
+    bx, by, bw, bh = box
+    return (cover[0] < bx+bw and cover[2] > bx and cover[1] < by+bh and cover[3] > by
+            or cover[0] < x+w//2 and cover[2] > x-w//2 and cover[1] < y+h//2 and cover[3] > y-h//2)
+
+
 def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int, int] = (90, 56)) -> bool:
     """Only a verified garage card can explain paint at the measured tap."""
     obs = getattr(seen, "obs", seen)
@@ -253,23 +260,21 @@ def vehicle_card_tap_risk(seen, card, point: tuple[int, int], *, size: tuple[int
     if (not layout or navigation_blocked(seen) or (getattr(seen, "facts", None) or {}).get("price")
             or getattr(getattr(seen, "risk", None), "level", Risk.CLEAR) >= Risk.OFFER):
         return True
-    x, y = point
-    w, h = size
-    bounds = x-w//2, y-h//2, x+w//2, y+h//2
-    cover = capture_overlay(obs.frame)
+    (x, y), (w, h) = point, size
+    box, cover = getattr(card, "box", None), capture_overlay(obs.frame)
+    valid_box = isinstance(box, (tuple, list)) and len(box) == 4
     if (not layout.active_left <= x < layout.active_right or not 0 <= y < layout.canvas_height
-            or min(size) < 2 or cover and cover[0] < bounds[2] and cover[2] > bounds[0]
-            and cover[1] < bounds[3] and cover[3] > bounds[1]):
+            or min(size) < 2 or cover and (not valid_box or card_overlay_risk(cover, box, point, size))):
         return True
     fuel, capacity = getattr(card, "fuel", None), getattr(card, "capacity", None)
-    box = getattr(card, "box", None)
     if (card is not None and not getattr(card, "uncertain", True)
             and (getattr(card, "vehicle_id", None) or getattr(card, "title", None))
             and getattr(card, "reason", "") != "locked_or_upgrade" and type(fuel) is int
             and (fuel >= 1 or fuel == 0 and type(capacity) is int and capacity > 0)
-            and isinstance(box, (tuple, list)) and len(box) == 4):
+            and valid_box):
         bx, by, bw, bh = box
         if bx <= x < bx+bw and by <= y < by+bh:
+            bounds = x-w//2, y-h//2, x+w//2, y+h//2
             words = tuple(obs.evidence.region((bx, by, bx+bw, by+bh), 0))
             text = ("|".join(w.text for w in words) + "|" + "".join(w.text for w in words)).upper()
             return bool(SPEND.search(text) or _PROMPT.search(text)
