@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from ..car_slots import LeagueOrders, SlotOrder, interface_slots, parse_car_slot_spec, read_slots
 from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL, AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
+from ..device_port import AndroidContextBridge
 from ..models import League
 from ..mp_car_exclusions import CarExclusions
 from ..mp_car_policy import (
@@ -57,7 +58,9 @@ def _classic_dry_cars(found, host, strategy, league):
         if detail.get("fuel_cur") != 0 and card.get("fuel_status") != "NO_OIL":
             continue
         dry.append((card, detail.get("grade") or attempt.get("grade"), None))
-    if (found.get("card_counts") or {}).get("no_oil"):
+    if "dry_cars" in found:
+        dry.extend((card, None, at) for card, at in found["dry_cars"])
+    elif (found.get("card_counts") or {}).get("no_oil"):
         dry.extend((card, None, at) for (pool, _), (card, at) in strategy.get("_last_units", {}).items()
                    if pool == league)
     catalog = None
@@ -90,16 +93,22 @@ def build_classic_strategy_and_ranks(host: Any, base_strategy: Mapping[str, Any]
         if source is None:
             source = ResourceResolver(root, data_root).resolve_resource("data/sources/mp_car_selection_strategy.json")
         base = load_mp_car_selection_strategy(source)
+    # The Android bridge emits False even when the task has no rank option.
+    # Preserve explicit overrides and legacy desktop callers that supplied False.
+    legacy = options.get("allow_rank_fallback")
+    if legacy is False and isinstance(host.context, AndroidContextBridge) and not options.get("rank_fallback_explicit"):
+        legacy = None
     strategy = build_effective_car_strategy(
         base,
         car_selection_mode=str(options.get("car_selection_mode", "smart_priority")),
         custom_priority_cars=options.get("custom_priority_cars"),
         zero_swipe_fast_reuse=options.get("zero_swipe_fast_reuse"),
         allow_lower_league_fallback=options.get("allow_lower_league_fallback"),
+        rank_fallback_policy=options.get("rank_fallback_policy"),
+        allow_rank_fallback=legacy,
+        rank_fallback_explicit=options.get("rank_fallback_explicit"),
     )
     configure_fuel_policy(strategy, options.get("fuel_policy"))
-    if options.get("allow_rank_fallback") is not None:
-        strategy["allow_rank_fallback"] = bool(options["allow_rank_fallback"])
     slots = interface_slots(host.context, scope="classic")
     if slots is None:
         slots = {lg.label: cfg for lg in League if (cfg := read_slots(data_root, "classic." + lg.label))}
@@ -142,7 +151,8 @@ def advance_classic_fuel(strategy: dict[str, Any], settled_facts: Mapping[str, A
         last_units = strategy.setdefault("_last_units", {})
         key = row["player_league"], _norm_car_key(model)
         if detail.get("fuel") == 1:
-            last_units[key] = (dict(card, vehicle_title=model), time.time())
+            rating = (raw_sel.get("performance") or {}).get("rating") or card.get("rating")
+            last_units[key] = (dict(card, vehicle_title=model, rating=rating, league=raw_sel.get("league")), time.time())
         else:
             last_units.pop(key, None)
 
