@@ -10,6 +10,8 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from .fuel_ocr import card_fuel, fuel_pair
+from .screen_evidence import Evidence
 from .garage_ticket_timer import without_ticket_refill_timer
 from .models import League, Rect
 from .viewport import capture_overlay, template_scales, to_height_720p
@@ -195,6 +197,11 @@ def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, i
     height, canvas_w = frame.shape[:2]
     if height > 730:
         return _tall_card_boxes(frame, layout, partial)
+    # A shifted upper card's bottom border can look like a complete lower
+    # card in the standard windows. Prefer a measured wide grid on these screens.
+    wide = _ultrawide_card_boxes(frame, partial) if layout.is_ultrawide else []
+    if any(full and y < height // 2 for _, y, _, _, full in wide):
+        return wide
     boxes = []
     for ref in (194, 435):
         center = round(layout.y_to_canvas(ref, "center"))
@@ -226,9 +233,7 @@ def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, i
                     continue
                 row.append((left, top, width, h, full))
         boxes.extend(sorted(row))
-    if not boxes and layout.is_ultrawide:
-        return _ultrawide_card_boxes(frame, partial)
-    return boxes
+    return boxes or wide
 
 
 def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -236,12 +241,9 @@ def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
 
 
 def fuel_fraction(text):
-    match = re.fullmatch(r"(\d{1,2})[/／](\d{1,2})", text)
-    if match:
-        cur, cap = map(int, match.groups())
-        if 0 <= cur <= cap and 3 <= cap <= 12:
-            return cur, cap
-    return None
+    """Fraction-only API. Non-numeric empty markers have no denominator."""
+    current, tank = fuel_pair(text)
+    return (current, tank) if tank is not None else None
 
 
 def column_pitch(boxes):
@@ -479,13 +481,10 @@ def _inside(item: dict[str, Any], roi: tuple[int, int, int, int]) -> bool:
 
 
 def parse_fuel(items: list[dict[str, Any]]) -> int | None:
-    for item in items:
-        match = re.search(r"(-?\d+)\s*[/／]\s*(-?\d+)", item["text"])
-        if match:
-            current, maximum = map(int, match.groups())
-            if 0 <= current <= maximum and maximum > 0:
-                return current
-    return None
+    values = {fuel_pair(item["text"])[0] for item in items} - {None}
+    if 0 in values:
+        return 0
+    return values.pop() if len(values) == 1 else None
 
 
 def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
@@ -508,7 +507,7 @@ def read_card_records(image, ocr, catalog, retry_ocr=None, *, boxes=None, paired
     for x, y, width, height in boxes:
         box = x, y, width, height
         name_roi = card_roi(box, 305, 122, 135, 52)
-        fuel_roi = card_roi(box, 8, 177, 90, 48)
+        fuel_roi = card_roi(box, 8, 177, 118, 48)
         names = [item for item in ocr if _inside(item, name_roi)]
         fuels = [item for item in ocr if _inside(item, fuel_roi)]
         card_catalog = filter_catalog_for_lego(
@@ -517,6 +516,11 @@ def read_card_records(image, ocr, catalog, retry_ocr=None, *, boxes=None, paired
         )
         vehicle = match_vehicle(names, card_catalog, league)
         fuel = parse_fuel(fuels)
+        if retry_fuel and fuel is None:
+            # A bare "717" needs both a green pill and visible slash ink.
+            pair = card_fuel(Evidence.for_frame(fuels, frame), frame, box)
+            if pair:
+                fuel = pair[0]
         if retry_ocr is not None and (vehicle is None or vehicle["confidence"] < .98):
             local = match_vehicle(retry_ocr(name_roi), card_catalog, league)
             if local is not None and (vehicle is None or local["confidence"] >= .9):

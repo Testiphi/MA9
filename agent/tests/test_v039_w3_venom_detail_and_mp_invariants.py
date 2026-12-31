@@ -92,9 +92,10 @@ def test_import_parts_never_garage(replay):
 
 @pytest.mark.parametrize("cap", [7, 8, 9, 10, 12, 13, 15])
 def test_tank_capacity(cap):
-    for cur in [0, 1, cap]:
+    for cur in [0, 1, cap, cap+1, 65535, 65536]:
         assert _parse_fuel_pair([{"text": f"{cur}/{cap}"}]) == (cur, cap)
-    for text in [f"{cap+1}/{cap}", "10/16", "0/0", "2026/1/1", "7/7/12", "比分7/7", "717"]:
+    assert _parse_fuel_pair([{"text": "10/16"}]) == (10, 16)
+    for text in ["0/0", "2026/1/1", "7/7/12", "比分7/7", "717"]:
         assert _parse_fuel_pair([{"text": text}]) == (None, None)
 
 
@@ -162,16 +163,16 @@ def test_split_thousands_requires_independent_exact_score(replay):
         assert mp_pages._score(obs, lambda *_: [wrong]) is None
 
 
-def test_trial_extended_fractions_keep_conflicts_unplayable(replay):
+def test_trial_positive_fractions_include_overflow(replay):
     seen = replay(GARAGE)
     reader = TrialCardReader(ROOT, player_league="小白")
-    for label in ("7/7", "10/10", "12/12", "13/13", "14/15", "0/15", "16/15", "16/16"):
+    for label in ("7/7", "10/10", "12/12", "13/13", "14/15", "0/15", "16/15", "16/16", "65536/7", "0/7"):
         rows = tuple(dict(w, text=label) if w["text"] == "4/4" else w for w in seen.obs.rows)
         card = reader.read_visible(seen.obs.frame, rows)[0]
         cur, cap = map(int, label.split("/"))
-        assert card.playable is (0 < cur <= cap <= 15)
-        if cur <= cap <= 15:
-            assert (card.fuel, card.capacity) == (cur, cap)
+        assert card.playable is (cur > 0)
+        assert (card.fuel, card.capacity) == (min(cur, cap), cap)
+        assert card.reason == ("ready" if cur else "no_fuel")
 
 
 def test_detail_retry_never_replays_a_pending_start():

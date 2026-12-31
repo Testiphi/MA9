@@ -1,14 +1,7 @@
-"""Pure car-selection policy layer (zero cv2 / numpy / OCR / image dependencies).
-
-Defines ``CarSelectionPolicy`` and the first concrete policy ``LootCarPolicy``.
-Because this module operates strictly on ``CarCandidate`` and ``ScanSummary``,
-every edge case (priority order, rewind to fallback, drained-tank rotation,
-and the end-of-list ``EMPTY`` outcome) is 100%
-unit-testable without synthetic images.
-"""
+"""Pure car selection from current cards and scan history."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import re
 from typing import Mapping, Protocol, Sequence
 import unicodedata
@@ -87,11 +80,27 @@ def candidate_keys(candidate: CarCandidate) -> frozenset[str]:
 class CarSelectionPolicy(Protocol):
     """Pure decision protocol shared across Daily Car Loot, MP Series, MP Classic, and Cups."""
 
-    def decide(
-        self,
-        visible: Sequence[CarCandidate],
-        summary: ScanSummary,
-    ) -> tuple[PolicyAction, CarCandidate | None, str]: ...
+    def decide(self, visible: Sequence[CarCandidate], summary: ScanSummary) -> tuple[PolicyAction, CarCandidate | None, str]: ...
+
+
+def _greedy_pick(policy, visible, ready, summary, targets):
+    """Use history to stop searching, never as a tap coordinate."""
+    budget = policy.greedy_after_swipes or 0
+    current = {key: c for c in ready for key in candidate_keys(c)}
+    for target in targets:
+        if target in current:
+            return PolicyAction.PICK, current[target], f"priority:{target}"
+    dry = {canonical_car_key(k) for k in policy.drained_ids}
+    dry.update(k for c in (*summary.candidates_seen, *visible) if c.fuel == 0 for k in candidate_keys(c))
+    end = summary.at_right_edge or summary.swept_to_end or summary.swipes >= summary.max_swipes
+    exhausted = bool(targets or getattr(policy, "priority_ids", ())) and set(targets) <= dry
+    if ready and policy.allow_any_fallback and (end or summary.swipes >= budget or exhausted):
+        return PolicyAction.PICK, max(ready, key=lambda c: (c.score or 0, c.fuel)), "highest_score"
+    if not end:
+        return PolicyAction.SCROLL_NEXT, None, "seeking_priority"
+    if summary.fuelled_seen_ids or any(policy.is_eligible(c) for c in summary.candidates_seen):
+        return PolicyAction.UNSURE, None, "car_not_ready"
+    return policy._finish_without_pick(summary)
 
 
 @dataclass(frozen=True)
@@ -112,6 +121,7 @@ class LootCarPolicy:
     allow_any_fallback: bool = True
     absent_ids: frozenset[str] = frozenset()
     priority_swipes: int = 3
+    greedy_after_swipes: int | None = field(default=None, kw_only=True)
 
     def is_eligible(self, candidate: CarCandidate) -> bool:
         return (candidate.playable and not candidate.uncertain
@@ -150,19 +160,6 @@ class LootCarPolicy:
         reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
         return PolicyAction.UNSURE, None, reason
 
-    def _decide_by_slots(
-        self,
-        visible: Sequence[CarCandidate],
-        summary: ScanSummary,
-    ) -> tuple[PolicyAction, CarCandidate | None, str]:
-        return decide_by_slot_order(
-            self.slot_order,
-            visible,
-            summary,
-            is_eligible=self.is_eligible,
-            prefer=self.preferred,
-        )
-
     def _ordered_targets(self, refuelled: set[str]) -> tuple[str, ...]:
         skip = {canonical_car_key(k) for k in self.absent_ids | self.drained_ids} - refuelled
         keys = (canonical_car_key(k) for k in self.priority_ids)
@@ -182,17 +179,16 @@ class LootCarPolicy:
         return (set(self.priority_ids) <= set(DEFAULT_LOOT_PRIORITY)
                 and any(self.beyond_priority_rank(c) for c in (*visible, *summary.candidates_seen)))
 
-    def decide(
-        self,
-        visible: Sequence[CarCandidate],
-        summary: ScanSummary,
-    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+    def decide(self, visible: Sequence[CarCandidate], summary: ScanSummary) -> tuple[PolicyAction, CarCandidate | None, str]:
         if self.slot_order:
-            return self._decide_by_slots(visible, summary)
+            return decide_by_slot_order(self.slot_order, visible, summary, is_eligible=self.is_eligible, prefer=self.preferred)
 
         eligible_visible = [c for c in visible if self.is_eligible(c)]
         targets = self._ordered_targets({key for car in eligible_visible for key in candidate_keys(car)}
                                         | {canonical_car_key(key) for key in summary.fuelled_seen_ids})
+        # The loot host already opts into fast farming via credit_sink_mode.
+        if self.greedy_after_swipes is not None or getattr(self, "credit_sink_mode", False):
+            return _greedy_pick(self, visible, eligible_visible, summary, targets)
         if not self.priority_ids:
             if eligible_visible:
                 return PolicyAction.PICK, max(eligible_visible, key=self.preferred), "first_eligible"
@@ -369,11 +365,7 @@ class TrialCarPolicy:
             return None
         return {"tier": candidate.tier, "regulated": candidate.regulated}
 
-    def decide(
-        self,
-        visible: Sequence[CarCandidate],
-        summary: ScanSummary,
-    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+    def decide(self, visible: Sequence[CarCandidate], summary: ScanSummary) -> tuple[PolicyAction, CarCandidate | None, str]:
         if self.max_tier_idx < 0:
             return PolicyAction.UNSURE, None, "league_unverified"
         survey_done = bool(summary.swept_to_end or summary.at_right_edge or summary.locked_tier_reached)
@@ -428,7 +420,7 @@ class DailyEventCarPolicy:
     - ``allow_any_fallback``: ``False`` for Cups (never race a non-goal car); ``True``
       for Car Hunt and general Condition goals.
     - ``prefer_highest_score``: sweeps to select the strongest fuelled car in general pool.
-    - Returns ``EMPTY`` after the sweep or at the right edge when no eligible target remains.
+    - greedy_after_swipes optionally limits priority search before picking a visible fallback.
     """
 
     priority_cars: tuple[str, ...] = ()
@@ -439,6 +431,7 @@ class DailyEventCarPolicy:
     strict_priority_order: bool = True
     min_score: int = 0
     required_keys: frozenset[str] | None = None
+    greedy_after_swipes: int | None = field(default=None, kw_only=True)
 
     def _ordered_targets(self) -> tuple[str, ...]:
         drained = {canonical_car_key(k) for k in self.drained_ids}
@@ -575,20 +568,13 @@ class DailyEventCarPolicy:
             return PolicyAction.SCROLL_NEXT, None, f"seek:{best.vehicle_id or best.title}"
         return PolicyAction.UNSURE, None, "relocation_failed"
 
-    def decide(
-        self,
-        visible: Sequence[CarCandidate],
-        summary: ScanSummary,
-    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+    def decide(self, visible: Sequence[CarCandidate], summary: ScanSummary) -> tuple[PolicyAction, CarCandidate | None, str]:
         if self.slot_order:
-            return decide_by_slot_order(
-                self.slot_order,
-                visible,
-                summary,
-                is_eligible=self.is_eligible,
-            )
+            return decide_by_slot_order(self.slot_order, visible, summary, is_eligible=self.is_eligible)
         eligible_visible = [c for c in visible if self.is_eligible(c)]
         targets = self._ordered_targets()
+        if self.greedy_after_swipes is not None:
+            return _greedy_pick(self, visible, eligible_visible, summary, targets)
         if targets:
             verdict = self._decide_priority(visible, eligible_visible, summary, targets)
             if verdict is not None:

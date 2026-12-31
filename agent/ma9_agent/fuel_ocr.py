@@ -6,7 +6,6 @@ import cv2
 import numpy as np
 
 from .screen_evidence import center, compact
-from .vehicle_screen import card_patch, card_region, card_roi
 from .viewport import REF_HEIGHT, REF_WIDTH, layout_of_frame
 
 _BUCKET = r"[凶区囚回因図图田口☒×XQ]?"
@@ -37,6 +36,7 @@ def merged_fraction(text):
 
 
 def _pill_slash(frame, box):
+    from .vehicle_screen import card_patch
     # Resampling can split a thin slash at the darker threshold used for digits.
     patch = card_patch(frame, box, 30, 188, 54, 28)
     if not patch.size:
@@ -52,8 +52,9 @@ def _pill_slash(frame, box):
     return False
 
 
-def trial_fuel(ev, frame, box, read_num, reread_roi):
+def card_fuel(ev, frame, box, read_num=None, reread_roi=None):
     """Only infer a missing slash when the pill itself shows the stroke."""
+    from .vehicle_screen import card_patch, card_region, card_roi
     words = list(ev.region(card_region(box, 6, 177, 126, 224), 0))
     pairs = {fuel_pair(w.text) for w in words} - {(None, None)}
     pill = card_patch(frame, box, 12, 190, 68, 24)
@@ -73,7 +74,7 @@ def trial_fuel(ev, frame, box, read_num, reread_roi):
     if len(numbers) > 1:
         return None
     roi = card_roi(box, 30, 183, 45, 35)
-    local = read_num(roi) or ""
+    local = (read_num(roi) if read_num else "") or ""
     if not local and reread_roi:
         x, y, w, h = roi
         words = list(ev.for_frame(reread_roi(roi) or (), frame).region((x, y, x+w, y+h), .90))
@@ -89,6 +90,9 @@ def trial_fuel(ev, frame, box, read_num, reread_roi):
     if green >= .35 and _pill_slash(frame, box):
         return observed or inferred
     return None
+
+
+trial_fuel = card_fuel  # Compatibility with the trial picker.
 
 
 def _pulsing(frame, start) -> bool:

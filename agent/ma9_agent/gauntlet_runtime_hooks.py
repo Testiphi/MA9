@@ -411,6 +411,36 @@ def _verified_trial_models(rows, identity):
     return result
 
 
+def _add_race_evidence(row, decision, assets, data):
+    """Attach the verified result and the planned defense slot to a tape."""
+    evidence = row["result_evidence"]
+    slot, trace = row["round"], row["race_summary"]
+    if evidence.get("series") in ("attack", "qualification", "ranked_defense") and row["result_confirmed"]:
+        row["settlement_rewards"] = dict(race_time=evidence.get("race_time"))
+        row["recognized_track"] = dict(city=evidence.get("city"), track=evidence.get("track"),
+                                       method=evidence["series"] + "_result")
+        if evidence.get("car_words"):
+            from .vehicle_screen import match_vehicle
+            try:
+                vehicles = json.loads((assets / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+                car = match_vehicle(evidence["car_words"], vehicles)
+                if car and car["confidence"] >= .98:
+                    row["selection"] = dict(card=dict(vehicle_id=car["id"], vehicle_title=car["title"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                evidence["car_unverified"] = True
+    if (decision.metadata.get("series_kind") == "ranked_defense" and slot
+            and decision.metadata.get("ranked_defense") and trace.get("binding") == "matched"):
+        evidence["planned_slot"] = decision.metadata["ranked_defense"][slot-1]
+    elif decision.metadata.get("series_kind") == "qualification" and slot:
+        try:
+            plan = json.loads((data / "debug/duel_defense_plan_live.json").read_bytes())
+            assigned = plan["slots"][slot - 1]
+            if assigned["slot"] == slot:
+                evidence["planned_slot"] = assigned
+        except (OSError, KeyError, IndexError, ValueError, TypeError):
+            pass
+
+
 def make_td_race_runner_hook(
     *,
     root: Path | None = None,
@@ -574,30 +604,7 @@ def make_td_race_runner_hook(
                         trace["route_promoted"] = record_win(data, doc, evidence, trace)
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         trace["certification_error"] = type(exc).__name__
-                if evidence.get("series") in ("attack", "qualification", "ranked_defense") and ok:
-                    row["settlement_rewards"] = dict(race_time=evidence.get("race_time"))
-                    row["recognized_track"] = dict(city=evidence.get("city"), track=evidence.get("track"),
-                                                   method=evidence["series"] + "_result")
-                    if evidence.get("car_words"):
-                        from .vehicle_screen import match_vehicle
-                        try:
-                            vehicles = json.loads((assets / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
-                            car = match_vehicle(evidence["car_words"], vehicles)
-                            if car and car["confidence"] >= .98:
-                                row["selection"] = dict(card=dict(vehicle_id=car["id"], vehicle_title=car["title"]))
-                        except (OSError, ValueError, KeyError, TypeError):
-                            evidence["car_unverified"] = True
-                if (decision.metadata.get("series_kind")=="ranked_defense" and slot
-                        and decision.metadata.get("ranked_defense") and trace.get("binding")=="matched"):
-                    row["result_evidence"]["planned_slot"] = decision.metadata["ranked_defense"][slot-1]
-                elif decision.metadata.get("series_kind") == "qualification" and slot:
-                    try:
-                        plan = json.loads((data / "debug/duel_defense_plan_live.json").read_bytes())
-                        assigned = plan["slots"][slot - 1]
-                        if assigned["slot"] == slot:
-                            row["result_evidence"]["planned_slot"] = assigned
-                    except (OSError, KeyError, IndexError, ValueError, TypeError):
-                        pass
+                _add_race_evidence(row, decision, assets, data)
                 trace["tape"] = tape.save(context, data / "debug", session, "gauntlet", row)
 
     return _hook
