@@ -1,10 +1,4 @@
-"""Multi-column Trial Challenge (``series.trial``) vision and local-ROI card reader.
-
-Supports variable columns per tier shield (1, 2, or more), empty bottom slots,
-top 5 tier shield shortcut bar with active pink underline, vertical dotted +
-shield dividers, orange ``规定车辆`` maxed free-trial ribbons, and both 16:9
-and Y700 16:10 (1280x802) viewports without hardcoded ``pitch=591`` assumptions.
-"""
+"""Multi-column Trial Challenge (``series.trial``) vision and local-ROI card reader."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,15 +9,14 @@ from typing import Any, Callable, Literal, Sequence
 import cv2
 import numpy as np
 
+from ...fuel_ocr import trial_fuel
 from ...garage_ticket_timer import without_ticket_refill_timer
 from ...mp_event_screen import TRIAL_TIERS
 from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import risk_words
 from ...td_hud_ultrawide import ultrawide_shield_centers
 from ...vehicle_screen import (
-    card_region,
-    card_roi,
-    current_score,
+    _ultrawide_card_boxes, card_region, card_roi, current_score,
     detect_cards,
     filter_catalog_for_lego,
     is_lego_technic_card,
@@ -35,7 +28,6 @@ from .card_reader import (
     CardReader,
     _card_warning_ribbon,
     _locked,
-    _read_card_fuel,
     _read_card_score,
     is_regulated_ribbon,
 )
@@ -145,7 +137,15 @@ def detect_trial_cards(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
     """Share the measured garage grid and return complete cards in column order."""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return []
-    return sorted(detect_cards(frame), key=lambda b: (b[0] // 40, b[1]))
+    boxes = detect_cards(frame)
+    canvas, layout = to_height_720p(frame)
+    # A shifted grid can yield only the bottom row in the standard windows.
+    if layout.is_ultrawide and boxes and max(b[1] for b in boxes) - min(b[1] for b in boxes) < boxes[0][3]:
+        wide = [b[:4] for b in _ultrawide_card_boxes(canvas, False) if b[4]]
+        if len(wide) > len(boxes) and all(any(abs(x-a) < 16 and abs(y-b) < h*.1
+                                             for a, b, _, _ in wide) for x, y, _, h in boxes):
+            boxes = wide
+    return sorted(boxes, key=lambda b: (b[0] // 40, b[1]))
 
 
 def _count_vertical_dots(frame: np.ndarray, cx: int, y0: int, y1: int) -> int:
@@ -275,7 +275,7 @@ def detect_trial_dividers(
         probes.append(("left", col_xs[0] - round(68 * scale)))
     for a, b in zip(col_xs, col_xs[1:]):
         if b - (a + card_w) >= round(80 * scale):
-            probes.append(("gap", (a + card_w + b) // 2))
+            probes.append(("gap", (a + card_w + b + 1) // 2))
     if fw - (col_xs[-1] + card_w) >= round(85 * scale):
         probes.append(("right", col_xs[-1] + card_w + round(68 * scale)))
 
@@ -290,6 +290,16 @@ def detect_trial_dividers(
         dots_bot = _count_vertical_dots(frame, cx, bot_y0, bot_y1)
         has_dots = dots_top >= 4 and dots_bot >= 4
         tier = _read_divider_tier(frame, ev, cx, shield_y, reread, read_line, dotted_gap=has_dots and kind == "gap")
+        # A toast may occlude the dotted line. Require both shield stars and
+        # a matching label before treating the next column as a higher tier.
+        if tier is None and kind == "gap" and dots_top and dots_bot:
+            stars = _shield_stars(frame, cx, shield_y)
+            labels = {w.text for w in ev.region((cx-52, shield_y-34, cx+52, shield_y+34), 0)
+                      if w.text in TRIAL_TIERS}
+            if stars > 1:
+                tier = _read_divider_tier(frame, ev, cx, shield_y + round(scale * 14), reread, read_line)
+                if tier is None and stars <= len(TRIAL_TIERS) and labels == {TRIAL_TIERS[stars-1]}:
+                    tier = TRIAL_TIERS[stars-1]
         if tier is not None or has_dots:
             if kind == "left" and found:
                 has_dots |= found.pop().has_dots
@@ -464,15 +474,9 @@ class TrialCardReader(CardReader):
         return None
 
     def _read_one_card(
-        self,
-        frame: np.ndarray,
-        ev: Evidence,
-        row_list: list[dict],
-        box: tuple[int, int, int, int],
-        slot: int,
-        col_tiers: dict[int, str | None],
-        cat_values: list[dict[str, Any]],
-        league_hint: Any,
+        self, frame: np.ndarray, ev: Evidence, row_list: list[dict],
+        box: tuple[int, int, int, int], slot: int, col_tiers: dict[int, str | None],
+        cat_values: list[dict[str, Any]], league_hint: Any,
         read_num: Callable[[tuple[int, int, int, int]], str],
         reread_roi: Callable[[tuple[int, int, int, int]], list[dict]] | None,
     ) -> CarCandidate:
@@ -484,20 +488,30 @@ class TrialCardReader(CardReader):
             cat_values, True if is_lego_technic_card(row_list, box) else None
         )
         veh = match_vehicle(names, card_cat, league_hint)
+        if not veh or veh["confidence"] < .87:
+            # OCR often changes the final zero in a numeric model code to O.
+            digits = [dict(r, text=re.sub(r"(?<=\d)[Oo]\b", "0", r["text"])) for r in names]
+            if digits != names:
+                veh = match_vehicle(digits, card_cat, league_hint) or veh
         if reread_roi is not None and (veh is None or veh["confidence"] < 0.98):
             local = match_vehicle(reread_roi(name_roi), card_cat, league_hint)
             if local is not None and (veh is None or local["confidence"] >= 0.90):
                 veh = local
+        if reread_roi is not None and (veh is None or veh["confidence"] < .87):
+            model = reread_roi(card_roi(box, 316, 143, 113, 21))
+            veh = match_vehicle(model, card_cat, league_hint) or veh
         vid = str(veh["id"]) if veh and veh.get("confidence", 0.0) >= 0.87 else None
         tier = self._col_key(x, col_tiers)
         if tier is None and vid is not None:
             tier = self._known_tiers.get(vid)
         elif tier is not None and vid is not None:
             self._known_tiers[vid] = tier
+        pair = trial_fuel(ev, frame, box, read_num, reread_roi)
+        fuel_cur, fuel_cap = pair or (None, None)
         if tier in TRIAL_TIERS and self.max_tier_idx >= 0 and TRIAL_TIERS.index(tier) > self.max_tier_idx:
             title = self.catalog.get(vid, {}).get("title") if vid else None
             return CarCandidate(
-                vid, title, None, None, None, None, None, None, tap_pt, box,
+                vid, title, None, None, fuel_cur, fuel_cap, None, None, tap_pt, box,
                 playable=False, uncertain=False, reason="higher_league", slot=slot, tier=tier,
             )
         if vid is None:
@@ -510,15 +524,7 @@ class TrialCardReader(CardReader):
         max_score, max_stars = cat_entry.get("maximum"), cat_entry.get("max_stars")
         labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
         regulated = is_regulated_ribbon(frame, box, labels)
-        fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
-        if fuel_bad:
-            # The shared reader caps ordinary card tanks at 12. Require an explicit, isolated fraction above it.
-            word = only(w for w in ev.region(card_region(box, 6, 177, 97, 224), 0) if re.search(r"\d", w.text))
-            if word and word.score >= .90 and re.fullmatch(r"\d{1,2}[/／]1[3-5]", word.text):
-                cur, cap = map(int, re.split("[/／]", word.text))
-                if cur <= cap:
-                    fuel_pair, fuel_bad = (cur, cap), False
-        if _locked(ev, frame, box, labels, fuel_pair) or (not regulated and _card_warning_ribbon(frame, box)):
+        if _locked(ev, frame, box, labels, pair) or (not regulated and _card_warning_ribbon(frame, box)):
             return CarCandidate(
                 vid, title, None, max_score, 0, None, None, max_stars, tap_pt, box,
                 playable=False, uncertain=False, reason="locked_or_upgrade", slot=slot,
@@ -531,7 +537,6 @@ class TrialCardReader(CardReader):
                 tier=tier, regulated=regulated,
             )
         score, score_bad = _read_trial_score(ev, box, max_score, read_num, regulated)
-        fuel_cur, fuel_cap = fuel_pair if not fuel_bad and fuel_pair is not None else (None, None)
         if fuel_cur is None or score_bad or score is None:
             why = "score_conflict" if (score_bad or score is None) else "fuel_unverified"
             return CarCandidate(
@@ -579,8 +584,7 @@ class TrialCardReader(CardReader):
         league_hint = selected_league(frame)
         return tuple(
             self._read_one_card(
-                frame, ev, row_list, box, slot_offset + idx, col_tiers,
-                cat_values, league_hint, read_num, reread_roi,
+                frame, ev, row_list, box, slot_offset + idx, col_tiers, cat_values, league_hint, read_num, reread_roi,
             )
             for idx, box in enumerate(boxes, start=1)
         )

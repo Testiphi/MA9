@@ -6,14 +6,13 @@ from functools import partial
 from pathlib import Path
 import re
 
-from ..button_frames import play_pulse
+from ..fuel_ocr import _detail_italic_fuel_rows, _detail_status_rows, _fuel, _pulsing
 from ..currency_guard import has_blue_token_pixels
-from ..daily_event_screen import (_scaled_template, confirm_full_detail_meter, image_folder, match as art,
+from ..daily_event_screen import (_scaled_template, confirm_full_detail_meter, image_folder,
                                   ticket_cost, tickets)
-from ..daily_start_label import TICKET_ICON, blocked_fuel_rows, unsafe_button_text, verified_start_rows
-from ..detail_fuel_italic import (detail_fuel_glyph_proof as _detail_fuel_glyph_proof,
-                                  detail_italic_fuel_rows as _italic_fuel_rows)
-from ..mp_classic_screen import (MP_DETAIL_PLAY_BTN_ROI_720P, detail_fuel_rows, read_mp_detail_status,
+from ..daily_start_label import TICKET_ICON, unsafe_button_text, verified_start_rows
+from ..detail_fuel_italic import detail_fuel_glyph_proof as _detail_fuel_glyph_proof
+from ..mp_classic_screen import (MP_DETAIL_PLAY_BTN_ROI_720P, read_mp_detail_status,
                                  read_mp_lobby_status, selected_league)
 from ..mp_detail_match import detail_identity, detail_score_field, position_title
 from ..mp_event_pool import Event, TRIAL_TITLES
@@ -477,33 +476,6 @@ def _detail_button(obs, images, read_line, read_part, original):
     return start, price, rows, zero, False, None
 
 
-def _pulsing(frame, start: Control | None) -> bool:
-    if start is None or play_pulse(frame, start.point):
-        return start is not None
-    x, y = start.point
-    b, g, r = (frame[y - 15:y + 15, x - 54:x + 54, i].astype(float) for i in range(3))
-    on_the_way = (b >= 26) & (b < 230) & (g >= 238) & (abs(r - 195 - (b - 18) * 60 / 237) <= 12)
-    return bool(on_the_way.size and on_the_way.mean() >= .35)
-
-
-def _detail_italic_fuel_rows(obs: Observation, seen, start: Control | None, read_part) -> list:
-    """Verify an italic-slash fuel fraction (e.g. ``7/7`` or ``7/8``) via pixel slant + local crop."""
-    read_roi = partial(read_part, obs.frame) if read_part is not None else None
-    return _italic_fuel_rows(obs.frame, obs.rows, seen, read_roi, pulse=_pulsing(obs.frame, start))
-
-
-def _fuel(obs: Observation, seen, start: Control | None, images: Path | None, read_part) -> list:
-    if seen.blocked_reason or (start and not seen.play_button_text):
-        return blocked_fuel_rows(obs, layout_of_frame(obs.frame), read_part)
-    if images and art(obs.frame, images / "daily_loot", "full6", layout_of_frame(obs.frame).bounds_ltrb_to_canvas(
-            (500, 630, 595, 696), "center", v_anchor="bottom"), .993):
-        box = layout_of_frame(obs.frame).roi_xywh_to_canvas((519, 647, 52, 33), "center", v_anchor="bottom")
-        return [dict(text="6/6", confidence=1.0, box=list(box))]
-    rows = detail_fuel_rows(obs.frame, obs.rows, partial(read_part, obs.frame), detail=seen,
-                            pulse=_pulsing(obs.frame, start)) if read_part else []
-    return rows or _detail_italic_fuel_rows(obs, seen, start, read_part)
-
-
 def _tickets(obs: Observation, images: Path, read_line, read_part) -> int | None:
     where = obs.frame, obs.rows, images / "daily_events"
     line, part = (read and partial(read, obs.frame) for read in (read_line, read_part))
@@ -527,6 +499,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if original is not obs and images and ticket_cost(original.frame, images / "daily_events", True):
         obs = original
     start, price, rows, zero_verified, shimmer, veto = _detail_button(obs, images, read_line, read_part, original)
+    rows = _detail_status_rows(rows, obs.frame)
     status = partial(read_mp_detail_status, obs.frame, require_verified_fuel=True, allow_pulse=price is None)
     seen = status(rows)
     if seen.touchdrive_on is None and read_part and not seen.blocked_reason:
@@ -535,8 +508,8 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
             seen = status(rows)
     if seen.touchdrive_on is None:
         return None
-    if (seen.fuel_cur is None and seen.blocked_reason not in ("spend_prompt", "currency_guard:blue_token_on_play_button", "conflicting_fuel")
-            and (more := _fuel(obs, seen, start, images, read_part))):
+    if (seen.fuel_max is None and seen.fuel_cur != 0 and seen.blocked_reason not in ("spend_prompt", "currency_guard:blue_token_on_play_button", "conflicting_fuel")
+            and (more := _fuel(replace(obs, rows=tuple(rows)), replace(seen, fuel_cur=None), start, images, read_part))):
         seen = status([*rows, *more])
     score, figures = _score(obs, read_part), _figures(obs)
     usable = start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
