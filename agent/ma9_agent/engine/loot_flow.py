@@ -1,16 +1,18 @@
 """Zero-ticket daily.loot. Only launch may start a race."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import re
 from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
-from .evidence import Car, Control, Risk, Sighting
+from .evidence import Car, Control, Risk, Sighting, assess_risk
 from .gallery_navigation import GalleryRecovery, gallery_approach, gallery_search, hub_home
 from .gallery_semantics import next_preview, retry_unchanged_preview
 from .gateway import Effect, Gateway, Stopped
+from .loot_cycle_bridge import RoundBoundary
 from .loot_ticket_policy import TICKETS_PER_RACE, conflicting_cost, dismiss_loot_purchase, gallery_entry, start_barrier
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_server_error,
@@ -24,6 +26,38 @@ F = frozenset
 _APPROACH_BUDGET = Budget(360, inputs=40)
 _MAX_SWEEPS = 16
 _TARGETS = {"战利品入口", "战利品卡片"}
+
+
+@contextmanager
+def reward_notice_controls(catalog):
+    """Resolve only the generic overlay conflict on a verified free challenge notice."""
+    pages = catalog.pages
+    purchase, notice = pages.get("purchase"), pages.get("notice")
+    if not purchase or not notice:
+        yield
+        return
+
+    def read(obs):
+        hit = purchase.read(obs)
+        if (not hit or hit.controls or hit.facts.get("reason") != "unresolved_spend_overlay"
+                or not obs.complete or obs.ocr_reused or obs.reused_from is not None
+                or "仍然挑战" not in obs.text or "没有更多" not in obs.text):
+            return hit
+        # The notice reader checks modal geometry, prices and the actual challenge contact.
+        proof = notice.read(obs)
+        if (proof and not proof.provisional and proof.facts.get("kind") == "no_more_rewards"
+                and "仍然挑战" in proof.controls):
+            risk = assess_risk(obs.rows, obs.frame)
+            close = proof.controls.get("关闭")
+            if risk.level == Risk.CLEAR or (risk.words == ("取消",) and close and close.label == "取消"):
+                return None
+        return hit
+
+    try:
+        pages["purchase"] = replace(purchase, read=read)
+        yield
+    finally:
+        pages["purchase"] = purchase
 
 
 class LootPort(Protocol):
@@ -72,6 +106,11 @@ class LootRound:
     driven: bool = False
     _awards: set[tuple[int, int]] = field(default_factory=set)
     _unconfirmed: set[tuple[int, int]] = field(default_factory=set)
+    boundary: RoundBoundary | None = None
+
+    @property
+    def has_remaining_goal(self):
+        return not self.preview and getattr(self.port, "options", {}).get("credit_sink_mode") is True
 
     def reset_approach(self):
         self.garage_request_input = self.garage_arrival = self.gallery_since = None
@@ -408,6 +447,9 @@ def at_loot_detail(run: Run, now) -> Any:
     sel_facts = dict(picked.facts) if picked is not None else {}
     if memo.preview:
         return Finish("preview", dict(facts, selection=sel_facts, balance=balance, car_score=score))
+    # Garage inspection can cross the deadline. Yield before reserving a cycle start.
+    if memo.boundary and (reason := memo.boundary.reason()):
+        return Finish("goal", dict(reason=reason))
     check_routes = getattr(memo.port, "preflight_routes", None)
     if check_routes is not None and not check_routes():
         return Fail(Fault.HOST, "route_missing")
@@ -549,6 +591,7 @@ class LootJob:
         from .mode_plugin import ActionIntent
 
         self.name, self.port, self.preview = name, port, preview
+        self.boundary = RoundBoundary(clock, {} if preview else getattr(port, "options", {}), loot=True)
         if getattr(port, "event_context_verified", None) is True:
             port.event_context_verified = False
         self.before_launch = before_launch
@@ -560,6 +603,8 @@ class LootJob:
     def run(self) -> Outcome:
         from .loot_pages import LootDetailCatalog
 
+        if not self.engine.ledger.in_flight and (reason := self.boundary.reason()):
+            return Outcome("finished", "goal", "done", facts=dict(reason=reason))
         port_settled = getattr(self.port, "on_settled", None)
         extra_settled = self.on_settled
 
@@ -576,7 +621,8 @@ class LootJob:
                 raise FaultError(Fault.HOST, "loot_settlement_callback_failed") from exc
 
         cb = _combined_settled if (callable(port_settled) or callable(extra_settled)) else None
-        memo = LootRound(self.port, preview=self.preview, before_launch=self.before_launch, on_settled=cb)
+        memo = LootRound(self.port, preview=self.preview, before_launch=self.before_launch, on_settled=cb,
+                         boundary=self.boundary)
         host = getattr(self.port, "host", None)
         root, read_line = getattr(host, "root", None), getattr(host, "read_line", None)
         observer = self.engine.gateway.observer
@@ -585,7 +631,8 @@ class LootJob:
             # The picker and final permit check must use the same proof. Other jobs share this observer.
             if getattr(host, "observer", None) is observer and root is not None and callable(read_line):
                 observer.catalog = LootDetailCatalog(original, root, read_line)
-            result = self.engine.run(self.name, memo)
+            with reward_notice_controls(original):
+                result = self.engine.run(self.name, memo)
         finally:
             observer.catalog = original
         # Campaign already bounds consecutive missing pages. A counter miss alone is not a wallet fault.
@@ -597,4 +644,5 @@ class LootJob:
         error = getattr(self.port, "route_info", {}).get("error")
         if error == "input_unconfirmed" and result.kind == "finished":
             return Outcome("failed", error, result.state, Fault.HOST, facts=result.facts)
+        self.boundary.record(result)
         return result

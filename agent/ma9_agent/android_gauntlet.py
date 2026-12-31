@@ -8,6 +8,7 @@ import time
 from .engine.ledger import LedgerError, StartBlocked
 from .gauntlet_daily_fsm import GauntletDailyPolicy, GauntletScreenState, observe_gauntlet_screen
 from .gauntlet_guard import DailyGuard, Halt
+from .gauntlet_cruise import cruise_options
 from .gauntlet_options import finish_at_three
 from .gauntlet_mobile_defense import DEFENSE_EVENTS, MobileDefenseRun, defense_options
 from .gauntlet_mobile_garage import bounded_lineup, garage_page, read_current_garage
@@ -41,8 +42,12 @@ def options(opts):
     rounds = opts.get("rounds", 1)
     raw_limit = opts.get("run_limit", str(rounds))
     limit = _LIMIT.get(raw_limit) if isinstance(raw_limit, str) else None
+    cruise_options(opts)
     if finish_at_three(opts) and event != "ranked":
-        raise ValueError("下防打擂台仅适用于已进组挑战")
+        # The Android qualifier is a separate, explicit single-run request. Never
+        # reinterpret an unscoped ranked preset or a standalone three-win stop.
+        if event != "qualifier" or opts.get("sandbag_mode") is not True or opts.get("rounds") != 1:
+            raise ValueError("资格赛下防需要明确单次运行，三胜收手仅适用于已进组挑战")
     if (event not in ("ranked", "qualifier") or mode not in ("preview", "race")
             or (event == "qualifier" and (mode != "race" or limit != 1))
             or type(rounds) is not int or not 1 <= rounds <= 5 or limit is None
@@ -166,11 +171,19 @@ def _ranked(host, policy, strategy, catalog, log, ledger, races, record):
     )
 
 
-def _runner(bundle, catalog, log, state, *, attack_state=None):
+def _runner(bundle, catalog, log, state, *, attack_state=None, cruise=(False, None)):
     return make_td_race_runner_hook(root=bundle, strategy_catalog=catalog,
                                     allowed_strategy_statuses=("verified_live", "scouted"),
                                     state=state, attack_state=attack_state, start_timeout_s=210.0,
-                                    max_duration_s=480.0, evidence_dir=log / "guards")
+                                    max_duration_s=480.0, evidence_dir=log / "guards", cruise=cruise)
+
+
+def _qualification_runner(bundle, catalog, log, races, opts, record):
+    cruise = cruise_options(opts)
+    record.update(qualifier_cruise=cruise[0], sandbag_qualifier_target_sec=cruise[1])
+    if cruise[0]:
+        return _runner(bundle, catalog, log, races, cruise=cruise)
+    return _runner(bundle, catalog, log, races)
 
 
 def _report_ledger(record, ledger, races):
@@ -244,7 +257,7 @@ def _defense(host, opts, started):
         ledger = MobileGauntletLedger(data / "config", log, 1, kind="qualification")
         strategy = json.loads((bundle / "data/generated/duel_mea_strategy.json").read_bytes())
         hold = MobileDefenseHold(host, opts, strategy, log / "guards")
-        runner = _runner(bundle, _series_catalog(host.context, bundle), log, races)
+        runner = _qualification_runner(bundle, _series_catalog(host.context, bundle), log, races, opts, record)
         host._emit_log(f"[{label}] 正在核对擂台排名和已有防守成绩。")
         ok, status, text = MobileDefenseRun(host, strategy, ledger, runner, hold, record, log / "guards").execute()
     except Halt as exc:
@@ -308,11 +321,11 @@ def run_android_gauntlet(host, opts, started):
     log.mkdir(parents=True)
     host._emit_log(f"[{label}] " + ("代跑五场，保留结果页" if qualifier else
                    f"最多使用 {limit} 张已有对决券" if live else "预演，停在挑战前"))
-    if live and finish_at_three(opts):
+    if live and not qualifier and finish_at_three(opts):
         host._emit_log(f"[{label}] 提前三胜将停在结果页，需手动确认结算，账本核验前无法再次启动。")
     races, history = TDRaceHookState(), []
     record = dict(mode=mode, event=event, session=log.name, refreshes=0, races=races.summaries,
-                  sandbag_mode=opts.get("sandbag_mode") is True, finish_at_three=finish_at_three(opts),
+                  sandbag_mode=opts.get("sandbag_mode") is True, finish_at_three=not qualifier and finish_at_three(opts),
                   screen=None, hold_screen=qualifier, submitted=False,
                   completed_challenges=0, pending_challenge=False, ticket_debits=[],
                   blue_before=None, blue_after=None)
@@ -326,8 +339,8 @@ def run_android_gauntlet(host, opts, started):
         if qualifier:
             from .gauntlet_mobile_qualifier import run_qualification
 
-            times = run_qualification(host.context, strategy, _runner(bundle, catalog, log, races), ledger,
-                                      log / "guards")
+            runner = _qualification_runner(bundle, catalog, log, races, opts, record)
+            times = run_qualification(host.context, strategy, runner, ledger, log / "guards")
             record.update(phase="stop_hold_qualified", screen="qualification_results", reason="qualification_held",
                           qualification_times_ms=times)
             ok, status, text = True, "completed", "五场资格赛成绩已保留在结果页，请自行决定何时进组。"

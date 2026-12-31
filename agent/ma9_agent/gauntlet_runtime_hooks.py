@@ -34,6 +34,7 @@ from .gauntlet_daily_fsm import (
     GauntletStepDecision,
 )
 from .gauntlet_guard import FULL, DailyGuard, GuardedHook, Halt, reject_risk
+from .gauntlet_cruise import cruise_options, sandbag_cruise_policy
 from .gauntlet_race_guard import RaceMonitor
 from .gauntlet_lineup_plan import planning_checkpoint, preview_attack_lineup
 from .gauntlet_lineup_viewport import LineupViewport
@@ -418,6 +419,7 @@ def make_td_race_runner_hook(
     wait_for_icons: bool = False,
     enable_aerial_guard: bool = True,
     smart_drive_fallback: bool = True,
+    cruise: tuple[bool, float | None] = (False, None),
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
     post_race_missing_s: float = 2.5,
@@ -487,21 +489,34 @@ def make_td_race_runner_hook(
             if trace["binding"] == "matched":
                 doc = trial_strategy(data, doc, details, arena_model=hook_state.trial_models.get(slot))
             reader = _build_reader(assets)
+            drive_assist = not control_idle
+            if (decision.metadata.get("series_kind") in ("qualification", "ranked_defense")
+                    and decision.action in (GauntletActionKind.START_QUALIFICATION_RACES,
+                                            GauntletActionKind.ADVANCE_BO5_NEXT_RACE)):
+                enabled, target = cruise if cruise[0] else cruise_options(decision.metadata)
+                if enabled:
+                    # Unscripted TD avoids scripted 360s and the smart/aerial exit bursts.
+                    # Keep AttackDriveCheck, HUD-gap handling and settlement verification active.
+                    reader = sandbag_cruise_policy(reader, target, trace)
+                    doc, drive_assist = None, False
+                    trace["binding"] = "qualifier_cruise"
             io.check()
             capture = monitor.capture
             drive = None
             if root is not None and race_fn is run_td_strategy_race:
                 tape = TrainingTape(doc, keep_images=False, wait_for_icons=wait_for_icons,
-                                    smart_drive_fallback=smart_drive_fallback and not control_idle,
-                                    enable_aerial_guard=enable_aerial_guard and not control_idle)
+                                    smart_drive_fallback=smart_drive_fallback and drive_assist,
+                                    enable_aerial_guard=enable_aerial_guard and drive_assist)
+                if trace.get("qualifier_cruise"):
+                    tape.settings.update(qualifier_cruise=True, sandbag_qualifier_target_sec=target)
                 if decision.metadata.get("series_kind") in ("attack", "qualification", "ranked_defense") and not control_idle:
                     from .gauntlet_drive import AttackDriveCheck, drive_label
                     drive = trace["drive_check"] = tape.settings["drive_check"] = {}
                     capture = AttackDriveCheck(monitor, drive_label(assets), drive, tape).capture
             summary = race_fn(
                 context, doc, **({"training_tape": tape} if tape is not None else {}), hud_reader=reader, wait_for_icons=wait_for_icons,
-                enable_aerial_guard=enable_aerial_guard and not control_idle,
-                smart_drive_fallback=smart_drive_fallback and not control_idle,
+                enable_aerial_guard=enable_aerial_guard and drive_assist,
+                smart_drive_fallback=smart_drive_fallback and drive_assist,
                 max_duration_s=max_duration_s, start_timeout_s=start_timeout_s,
                 post_race_missing_s=post_race_missing_s,
                 capture_fn=capture, on_hud_gap=lambda frame: overlay.gap(

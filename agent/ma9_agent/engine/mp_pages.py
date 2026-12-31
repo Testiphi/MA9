@@ -20,7 +20,7 @@ from ..mp_event_pool import Event, TRIAL_TITLES
 from ..mp_event_screen import SUBTITLES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
 from ..mp_stats import parse_top_bar_currencies
-from ..popup_recognition import classify_common_popup
+from ..popup_recognition import classify_common_popup as _classify_popup
 from ..screen_evidence import center, compact, confidence, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import capture_overlay, layout_of_frame
@@ -46,6 +46,29 @@ _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|�
 _CAPTIONS = "最大速度", "加速", "操控性", "氮气"
 _FIGURE = re.compile(r"\D?(\d{2,3}[.,]\d{1,2}|[1-6]\d{2})")
 _START_AREA = (972, 608, 1240, 693)
+
+
+def classify_common_popup(ocr_words, *, frame=None, **options):
+    """Recheck a word-only veto against the exact row proved by an MP result reader."""
+    popup = _classify_popup(ocr_words, frame=frame, **options)
+    if (not popup or popup.target or frame is None or not options.get("allow_settlement")
+            or popup.reason not in {"forbidden_purchase_no_safe_dismiss", "reward_spend_overlay"}):
+        return popup
+    obs = Observation(0, 0., frame, tuple(ocr_words))
+    if popup.reason == "forbidden_purchase_no_safe_dismiss":
+        page = promotion(obs)
+        if not page or "领取" not in page.controls or not page.facts.get("blue_award"):
+            return popup
+    else:
+        page = standings(obs)
+        if not page or "继续" not in page.controls:
+            return popup
+    if (len(page.explained) != 1 or page.provisional
+            or assess_risk(obs.rows, frame, explained=page.explained).level != Risk.CLEAR):
+        return popup
+    # Keep the original rows for PageCatalog and the gateway. A second veto still wins.
+    remaining = [row for row in obs.rows if row is not page.explained[0]]
+    return _classify_popup(remaining, frame=frame, **options)
 
 
 def matching(obs: Observation):

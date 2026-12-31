@@ -17,6 +17,20 @@ from .canvas_gestures import (
 CARD_WAIT = .55
 
 
+def hunt_key(title, obs, *, gallery):
+    """Use the verified model and heading, independent of the carousel's screen position."""
+    from ..daily_event_screen import event_heading_bounds, text_in, vehicle_key
+
+    model = vehicle_key(title)
+    if not model or getattr(obs, "frame", None) is None:
+        return model
+    heading = text_in(obs.rows, event_heading_bounds(layout_of_frame(obs.frame), gallery))
+    for variant in ("史诗寻车", "通行证寻车", "传奇寻车"):
+        if variant in heading:
+            return f"{variant}:{model}"
+    return model
+
+
 @dataclass
 class GalleryRecovery:
     poster: bool = False
@@ -350,9 +364,15 @@ class GallerySweep:
     cup_search: bool = False
     cup_directory: Path | None = None
     cups_seen: bool = False
+    hunt_search: bool = False
+    hunt_slots: list[tuple[object, int]] = field(default_factory=list)
 
     def can_preview(self, x, name=""):
-        return len(self.preview_slots) < 2 and all(
+        if self.hunt_search and self.origin:
+            group, offset = self.origin
+            if any(g is group and abs(pos - (offset + x)) <= 60 for g, pos in self.hunt_slots):
+                return False
+        return (self.hunt_search or len(self.preview_slots) < 2) and all(
             old is not None and abs(x-old) > 60 and (not name or name != key) for old, key in self.preview_slots)
 
     def observe(self, host, seen, port=None):
@@ -379,8 +399,9 @@ class GallerySweep:
         self.edges, self.complete, self.unconfirmed = 0, False, False
         self.pending_art = None
         self.preview_slots.clear()
+        self.hunt_slots.clear()
         self.cup_slots = self.cups_seen = False
-        if self.cup_search:
+        if self.cup_search or self.hunt_search:
             self.direction = 1
         self.blocked = ""
 
@@ -488,7 +509,11 @@ class GallerySweep:
             port.last_error_facts = dict(phase="gallery_input_unconfirmed")
             return self._reject("gallery_input_unconfirmed")
         port.host.clock.sleep(CARD_WAIT)
-        port._inspected_tiles.append(tile.copy())
+        if self.hunt_search and self.origin:
+            group, offset = self.origin
+            self.hunt_slots.append((group, offset + x))
+        else:
+            port._inspected_tiles.append(tile.copy())
         return True
 
     def _drag(self, frame, layout, fast, duration_ms, poster):

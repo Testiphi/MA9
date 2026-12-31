@@ -17,13 +17,13 @@ from .daily_event_pages import arrow_detail, gallery_claim
 from .rank_claim_hub import DailyClaims, reward_overlay
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car, Risk, Sighting
-from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home
+from .gallery_navigation import GalleryRecovery, GallerySweep, gallery_approach, gallery_search, hub_home, hunt_key
 from .gateway import Effect
 from .ledger import ARMED, PRESSED, REJECTED
-from .loot_cycle_bridge import condition_pool_result
-from .loot_flow import solo_transitions
+from .loot_cycle_bridge import RoundBoundary, condition_pool_result
+from .loot_flow import reward_notice_controls, solo_transitions
 from .hunt_rank_detail import HuntRankDetail
-from .hunt_session import hunt_hub as at_hunt_hub, reward_page, scan_hunt
+from .hunt_session import hunt_hub, reward_page, scan_hunt
 from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, Drive, accepted, dismiss_purchase,
                       dismiss_server_error, entered, go, loaded, press, reselect, result, returned)
 from .nav import make_navigate_state
@@ -59,7 +59,11 @@ def daily_reward_controls(port, claims):
         pages["daily_gallery"] = replace(gallery, read=read_gallery)
         for name, spec in overlays.items():
             pages[name] = reward_overlay(spec, pages["ended_daily_reward_hub"].read)
-        yield
+        if getattr(port, "hunt_session", None):
+            with reward_notice_controls(catalog):
+                yield
+        else:
+            yield
     finally:
         pages["daily_gallery"] = gallery
         pages.update(overlays)
@@ -108,6 +112,7 @@ class _DailyRoundBase:
     claims: DailyClaims = field(default_factory=DailyClaims)
     rejected: set[str] = field(default_factory=set)
     bounces: int = 0
+    boundary: RoundBoundary | None = None
 
     def reset_approach(self):
         self.hub_seen = False
@@ -164,6 +169,7 @@ def _at_gallery(run: Run, now: Any) -> Any:
             and run.memo.claims.wait_for_flash(now, getattr(sweep, "origin", None))):
         return Wait("gallery_claim_flash")
     if ("赛事入口" in controls and now.risk.level <= Risk.GLYPH
+            and not (isinstance(run.memo, HuntRound) and getattr(run.memo.port, "hunt_rotation", None))
             and (not isinstance(run.memo, CupsRound) or not getattr(run.memo.port, "cups_rotation", None)
                  or controls["赛事入口"].same(run.memo.port._match_gallery_entry(now.obs)))):
         return Press("赛事入口", Effect.OPEN)
@@ -195,6 +201,8 @@ def _seek_gallery(run: Run) -> Any:
         memo.gallery_sweeps = 0
         if rotation or cups_rot:
             return rotation.exhausted_search(memo.port) if rotation else cups_rot.exhausted_search(confirmed=True)
+        if hunts := getattr(memo.port, "hunt_rotation", None):
+            return hunts.exhausted_search()
         return Finish("closed", dict(reason="daily_event_unavailable"))
     return Go("approach")
 
@@ -239,6 +247,21 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     return _open_garage(run, now.read.controls if now.read else {})
+
+def at_hunt_hub(run: Run, now: Any) -> Any:
+    rotation = getattr(run.memo.port, "hunt_rotation", None)
+    if rotation:
+        # A new chart can still be looking at the old garage's parent hub.
+        if rotation.returning:
+            return Press("返回", Effect.BACK, then="approach")
+        title = now.facts.get("car_title")
+        if title and not rotation.active_key and now.facts.get("event_kind", "hunt") == "hunt":
+            key = hunt_key(title, getattr(now, "obs", None), gallery=False)
+            if not rotation.accepts(key):
+                return Press("返回", Effect.BACK, then="approach")
+            rotation.active_key = key
+    return hunt_hub(run, now)
+
 
 def _direct_hunt_detail(run: Run, now: Any) -> Any:
     state = getattr((memo := run.memo).port, "hunt_session", None)
@@ -414,6 +437,8 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
             return Wait("detail_identity_unconfirmed")
     if memo.preview:
         return Finish("preview", dict(facts, selection=sel_facts, balance=balance, car_score=car.score))
+    if memo.boundary and not memo.refill_attempted and (reason := memo.boundary.reason()):
+        return Finish("goal", dict(reason=reason))
     return Press("票券发车", Effect.START_RACE, then="drive", facts=dict(
         before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
         vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity, ticket_button_verified=True))
@@ -556,7 +581,8 @@ class _DailyJob:
         self.name, self.port, self.preview = name or self.default_name, port, preview
         self.cooling = {}
         options.pop("speed_only_cars", None)
-        self.options = dict(options, preview=preview, on_settled=on_settled)
+        self.boundary = RoundBoundary(clock, {} if preview else getattr(port, "options", {}))
+        self.options = dict(options, preview=preview, on_settled=on_settled, boundary=self.boundary)
         if self.round_type is ConditionRound:
             self.options["stop_loss"] = options.get("stop_loss") or CarTimedStopLoss()
         if self.round_type is CupsRound and options.get("skipped_cars") is None:
@@ -572,13 +598,21 @@ class _DailyJob:
         rotation = getattr(self.port, self.rotation, None) if self.rotation else None
         claims = self.claims
         for _ in range(self.attempts if rotation else 1):
+            if not self.engine.ledger.in_flight and (reason := self.boundary.reason()):
+                return Outcome("finished", "goal", "done", facts=dict(reason=reason))
             memo = self.round_type(self.port, claims=claims, **self.options)
             with daily_reward_controls(self.port, claims):
                 outcome = self.engine.run(self.name, memo)
+            self.boundary.record(outcome)
+            if outcome.facts.get("reason") == "task_slice_reached":
+                return outcome
             if isinstance(memo, ConditionRound):
                 outcome = condition_pool_result(outcome, memo.event_identity, self.cooling)
             if not rotation or not rotation.advance(memo, outcome, self.engine.journal):
                 break
+        else:
+            if isinstance(memo, HuntRound):
+                return Outcome("failed", "gallery_search_unconfirmed", "approach", Fault.TRANSIENT)
         return rotation.finalize(outcome) if rotation and isinstance(memo, CupsRound) else outcome
 
 class ConditionEventJob(_DailyJob):
@@ -587,7 +621,7 @@ class ConditionEventJob(_DailyJob):
 
 class HuntEventJob(_DailyJob):
     chart, round_type, default_name = HUNT_EVENT_CHART, HuntRound, "daily.hunt_native"
-    rotation, attempts = None, 1
+    rotation, attempts = "hunt_rotation", 16
 
 class CupsEventJob(_DailyJob):
     chart, round_type, default_name = CUPS_EVENT_CHART, CupsRound, "daily.cups"

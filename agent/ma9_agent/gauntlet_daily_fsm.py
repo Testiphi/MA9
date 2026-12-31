@@ -275,10 +275,25 @@ class GauntletDailyPolicy:
     confirmed_only: bool = False
     ranked_attack_only: bool = False
     claim_daily_chests: bool = True
+    sandbag_mode: bool = False
+    qualifier_cruise: bool | None = None
+    sandbag_qualifier_target_sec: float | None = None
+
+    def qualification_options(self):
+        from .gauntlet_cruise import cruise_options
+
+        opts = dict(sandbag_mode=self.sandbag_mode, sandbag_qualifier_target_sec=self.sandbag_qualifier_target_sec)
+        if self.qualifier_cruise is not None:
+            opts["qualifier_cruise"] = self.qualifier_cruise
+        enabled, target = cruise_options(opts)
+        return dict(qualifier_cruise=True, sandbag_qualifier_target_sec=target) if enabled else {}
 
     def __post_init__(self):
         # A string mode must not silently bypass the identity-based dry-run gate.
         object.__setattr__(self, "mode", GauntletDailyMode(self.mode))
+        self.qualification_options()  # Reject invalid timing parameters before any race input.
+        if self.sandbag_mode and self.mode is GauntletDailyMode.SANDBAG_DAILY and not self.ranked_attack_only:
+            object.__setattr__(self, "finish_at_three", True)
         if self.ranked_attack_only:
             if (self.mode is not GauntletDailyMode.SANDBAG_DAILY or not self.confirmed_only
                     or self.allow_ticket_fill or self.daily_blue_tickets or self.allow_coin_refresh
@@ -1469,7 +1484,8 @@ class GauntletDailyStateMachine:
                 screen=obs.screen,
                 target=gauntlet_coord("qual_play_btn", frame),
                 starts_race=True,
-                metadata={"series_kind": "qualification", "race_slot": 1, "strategies": []},
+                metadata={"series_kind": "qualification", "race_slot": 1, "strategies": [],
+                          **self.policy.qualification_options()},
             )
 
         # 8. Qualification Results (5 races complete -> Hold vs Submit)
@@ -1911,6 +1927,7 @@ class GauntletDailyStateMachine:
                     "strategies": self._resolve_attack_track_strategies(mem.last_planned_tracks),
                     "bo5_wins_observed": mem.bo5_wins_observed,
                     "control_score_idle": control_idle,
+                    **(self.policy.qualification_options() if kind == "qualification" else {}),
                 },
             )
 
