@@ -10,7 +10,8 @@ import time
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
-from .cycle_bridge import _cancel_expired_cycle_reservation
+from ..race_limits import android_round_limit
+from .cycle_bridge import _cancel_expired_cycle_reservation, bridge_hours, bridge_rounds
 from .ledger import StartWithheld
 from .recovery import Fault, FaultError
 
@@ -432,6 +433,26 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
 
 
 _PASS_GRANT = object()
+_TASK_SOURCE = object()
+
+
+def android_bridge_limits(opts):
+    """Validate the Android preset independently of the engine's custom count."""
+    try:
+        return opts, bridge_rounds(android_round_limit(opts))
+    except ValueError:
+        # Older hosts reject large custom counts. Keep every other preset check.
+        custom = opts.get("custom_rounds")
+        if opts.get("mode") != "race" or type(custom) is not int or custom < 1:
+            raise
+    preset = dict(opts)
+    del preset["custom_rounds"]
+    android_round_limit(preset)
+    # The daily adapter understands the available-resources preset. The bridge
+    # supplies the actual finite limit to the job, keeping hunt_rank single-run.
+    preset.update(rounds=-1, run_limit="available")
+    preset[_TASK_SOURCE] = opts
+    return preset, bridge_rounds(custom)
 
 
 def daily_task_options(opts, task_id, event, data_root):
@@ -439,6 +460,7 @@ def daily_task_options(opts, task_id, event, data_root):
     from ..event_refill import ticket_refill_for
     from .cups_rotation import ALL_CUP_GRADES, selected_grades
 
+    opts = opts.get(_TASK_SOURCE, opts)  # Bind refill counters to the original task, never to a preset copy.
     keys = ("car", "hunt_car", "target_car", "car_name", "event_keyword", "condition_keyword", "keyword",
             "car_order", "car_slot_spec", "cup_grades", "cups_continue_for_packs")
     options = {key: opts[key] for key in keys if opts.get(key)}
@@ -481,11 +503,14 @@ def run_android_loot_task(
     mode = str(opts.get("mode", "select")).strip().lower()
     live = mode == "race"
     sink = live and opts.get("credit_sink_mode") is True
-    rounds = -1 if sink else int(opts.get("rounds", 1))
-    max_rounds = (None if rounds == -1 else rounds) if live else 1
+    raw = opts.get("custom_rounds")
+    if raw is None:
+        raw = -1 if sink else opts.get("rounds", 1)
+    max_rounds = bridge_rounds(raw) if live else 1
+    rounds = -1 if max_rounds is None else max_rounds
     label = "车辆战利品"
     cycle = getattr(session.context, "basic_cycle", None)
-    hours = 2.0 if max_rounds is None else max(0.5, max_rounds * 0.25)
+    hours = bridge_hours(max_rounds)
     if cycle is not None and live and getattr(cycle, "duration", 0):
         hours = min(hours, max(0.05, float(cycle.remaining()) / 3600.0))
     loot_opts: dict[str, Any] = {"track": str(opts.get("track", "自动识别") or "自动识别")}

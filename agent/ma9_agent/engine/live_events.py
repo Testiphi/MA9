@@ -210,7 +210,7 @@ def _card(raw, ids):
         _check_str(car, "priority_cars[]", max_len=120) for car in cars)})
     if type(card.ticket_cost) is not int or not 0 <= card.ticket_cost <= 2:
         raise ValueError("live_events invalid ticket_cost")
-    if type(card.default_rounds) is not int or not (card.default_rounds == -1 or 1 <= card.default_rounds <= 999):
+    if type(card.default_rounds) is not int or not (card.default_rounds == -1 or 1 <= card.default_rounds <= 9999):
         raise ValueError("live_events invalid default_rounds")
     if card.stage is not None and (type(card.stage) is not int or not 1 <= card.stage <= 30):
         raise ValueError("live_events invalid stage")
