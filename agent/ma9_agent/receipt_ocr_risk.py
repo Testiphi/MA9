@@ -6,7 +6,18 @@ from .screen_evidence import merged
 # Scope the exception to the currency suffix only. A price or action elsewhere still wins.
 _NAME = r"[\u3400-\u9fff]{1,4}(?<![金蓝藍代银銀])(?<![俱倶][乐樂]部)(?<![赛賽]季)[币幣]"
 _UNIT = r"(?:元(?!旦|宵)|[圆圓块塊円])"
-_CODE = r"(?<![A-Z])[A-Z]{3}(?![A-Z])"
+# OCR compacts amount/code pairs. Keep ASCII letter boundaries, but never infer
+# a currency from arbitrary three-letter vehicle badges on a race leaderboard.
+_ISO = (
+    "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD "
+    "CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL "
+    "GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW "
+    "KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD "
+    "NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE "
+    "SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED "
+    "VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG"
+)
+_CODE = rf"(?<![A-Z])(?:{_ISO.replace(' ', '|')})(?![A-Z])"
 _MONEY = rf"(?:{_NAME}|{_UNIT}|{_CODE})"
 _SEPARATORS = re.compile(r"[\s()（）\[\]【】{}<>《》「」『』:：,，;；·•\-_/\\|~～]+")
 _GAP = r"[ ×X*]*"

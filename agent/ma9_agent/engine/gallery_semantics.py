@@ -212,12 +212,13 @@ def poster_rows(obs, slots, *, credits=False):
     if not layout:
         return ()
     h, left = layout.canvas_height, layout.active_left
+    hero_width = layout.active_width * (.58 if layout.active_width < 1.70*h else .52)
     rows = []
     for row in obs.rows:
         if confidence(row) < .85 or len(row.get("box") or ()) != 4:
             continue
         x, y, w, height = row["box"]
-        if left <= x < x+w < left+.52*layout.active_width and .24*h < y < y+height < .57*h:
+        if left <= x < x+w < left+hero_width and .24*h < y < y+height < .57*h:
             rows.append((row, x, y, height))
     title = only(item for item in rows if compact(item[0]["text"]) == "限时充值奖励"
                  and item[1]-left < .26*h and item[3] > .05*h)

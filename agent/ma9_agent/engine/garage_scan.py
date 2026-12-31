@@ -23,6 +23,7 @@ from ..gauntlet_mobile_garage import garage_page, garage_views
 from ..global_garage_prepare_observation import observe
 from ..screen_risk import CRITICAL
 from ..viewport import capture_overlay, layout_of_frame
+from .garage_scan_layout import control_delta, extra_height, grid_view, panel_view
 from .common_pages import _back, _home, _tabs
 from .evidence import Observation, Risk, assess_risk
 from .ledger import CLOSED, Entry
@@ -63,7 +64,8 @@ def _center(roi, offset):
 
 def _panel(obs):
     # The modal is centered, whereas the garage funnel belongs to the right edge.
-    frame = obs.frame
+    projected = panel_view(obs)
+    frame = projected.frame
     width, height = screen.SUPPORTED_SIZE
     layout = layout_of_frame(frame)
     left, right = layout.safe_content_bounds()
@@ -76,7 +78,7 @@ def _panel(obs):
         if screen.classify_page(crop)["page"] != screen.PAGE_FILTER_PANEL:
             continue
         rows = []
-        for row in obs.rows:
+        for row in projected.rows:
             if len(row.get("box") or ()) == 4:
                 l, t, w, h = row["box"]
                 if x <= l and l+w <= x+width:
@@ -89,11 +91,13 @@ def _panel(obs):
 
 def _car_icon(obs, count):
     """The counter OCR may include the white car. Require roof, windshield, body and wheels."""
-    if not count:
-        return None
     layout = layout_of_frame(obs.frame)
     x, y, w, h = layout.roi_xywh_to_canvas((0, 4, 300, 49), "left", v_anchor="top")
     words = [word for word in obs.evidence.region((x, y, x+w, y+h), .97) if word.text == str(count)]
+    if not count:
+        # A fused icon + digits is only a locator, never inventory evidence.
+        words = [w for w in obs.evidence.region((x, y, x+w, y+h), .75)
+                 if re.fullmatch(r"门[1-9]\d{1,2}", w.text) and w.width > 1.8*h]
     if len(words) != 1:
         return None
     mask = (obs.frame[y:y+h, x:x+w].min(axis=2) > 150).astype(np.uint8)
@@ -124,24 +128,30 @@ def _identify(obs, root):
         count = extract_garage_total_cars_from_texts(obs.evidence.words, frame)
         point = entry.point if entry else _car_icon(obs, count)
         return _View(obs, "home", point, hint=count or 0) if point else None
-    if garage_page(frame, obs.rows):
-        views = list(garage_views(frame, obs.rows))
+    grid = obs.once(grid_view) or obs
+    if garage_page(grid.frame, grid.rows):
+        views = list(garage_views(grid.frame, grid.rows))
         if not views:
             return None
         first, rows = views[0]
-        right = views[-1][0]
+        dy = control_delta(frame, "filter")
+        right = frame[dy:dy+screen.SUPPORTED_SIZE[1]] if dy else views[-1][0]
         if controls.observe_filter_control(right)[0]:
             layout = layout_of_frame(frame)
             _, end = layout.safe_content_bounds()
-            point = _center(controls.FILTER_BUTTON_ROI, end-right.shape[1])
+            x, y = _center(controls.FILTER_BUTTON_ROI, end-right.shape[1])
+            point = (x, y+dy)
             reading = observe(first, rows, session_id="garage", frame_id=obs.seq)
             return _View(obs, "list", point, origin=reading.observation.at_d_start is True)
+    if extra_height(frame) and ("车库等级" in obs.text or "筛选条件" in obs.text):
+        return None  # Unverified inventory is not a navigation page.
     exit_control = _home(obs, root).get("主页") or _back(obs).get("返回")
     return _View(obs, "exit", exit_control.point) if exit_control else None
 
 
 def _proofs(obs, catalog, session):
     """Global cards have different geometry from race cards. Use the RAW inventory parser."""
+    obs = obs.once(grid_view) or obs
     proofs, disputes = {}, set()
     by_id = {car["id"]: car for car in catalog}
     for image, rows in garage_views(obs.frame, obs.rows):
@@ -179,7 +189,8 @@ class _End:
         self.r_seen = False
 
     def update(self, views, swiped):
-        images = [list(garage_views(v.obs.frame, v.obs.rows))[-1][0] for v in views]
+        grids = (v.obs.once(grid_view) or v.obs for v in views)
+        images = [list(garage_views(o.frame, o.rows))[-1][0] for o in grids]
         a, b = map(tail.layout, images)
         for layout in (a, b):
             if layout.get("different_section_marker_visible"):
@@ -226,7 +237,8 @@ def _safe_view(obs, root):
 
 
 def _same_view(first, second):
-    return (first and second and (first.page, first.owned, first.hint, first.offset) ==
+    return (first and second and first.obs.frame.shape == second.obs.frame.shape
+            and (first.page, first.owned, first.hint, first.offset) ==
             (second.page, second.owned, second.hint, second.offset) and
             (first.point == second.point or first.point and second.point and math.dist(first.point, second.point) <= 5))
 
@@ -308,7 +320,7 @@ class _Scan:
             self.wait(.08)
         raise _Stop("unverified_page")
 
-    def act(self, view, action):
+    def act(self, view, action, *, paired=False):
         self.check()
         _ledger_clear(self.ledger)
         _check(view.obs.seq == self.seq, "stale_frame")
@@ -326,17 +338,19 @@ class _Scan:
             _check(view.page == "list", "wrong_page")
             layout = layout_of_frame(obs.frame)
             start = layout.point_to_canvas((1050, 360), "center", v_anchor="center")
-            # Keep a full column in the next window instead of flinging past both rows.
-            end = layout.point_to_canvas((740 if action == "scroll" else 370, 360), "center", v_anchor="center")
+            # Two columns after a stationary confirmation, one for a rolling pair.
+            distance = 710 if paired else 310 if action == "scroll" else 680
+            end = layout.point_to_canvas((1050-distance, 360), "center", v_anchor="center")
             if action == "rewind":
                 start, end = end, start
             self.check()
-            ok = self.port.swipe(*start, *end, 320)
+            ok = self.port.swipe(*start, *end, 460 if paired else 320)
         else:
             point = view.point
             if view.page == "filter" and action in ("toggle", "apply"):
                 roi = controls.CHECKBOX_ROI if action == "toggle" else controls.DONE_BUTTON_ROI
-                point = _center(roi, view.offset)
+                x, y = _center(roi, view.offset)
+                point = (x, y+control_delta(obs.frame, action))
             else:
                 _check((view.page, action) in {("list", "filter"), ("home", "garage"), ("exit", "home")},
                        "unsafe_action")
@@ -364,7 +378,7 @@ class _Scan:
         _check(view.page in ("list", "filter"), "garage_unverified")
         return view
 
-    def filtered(self, view, target):
+    def filtered(self, view, target, *, catalog=None):
         if view.page == "list":
             self.act(view, "filter")
             _, view = self.pair("filter")
@@ -380,6 +394,10 @@ class _Scan:
         _, check = self.pair("filter")
         _check(check.owned == target, "filter_unconfirmed")
         self.act(check, "apply")
+        if catalog is not None and target == "on":
+            # Parse the first pair only after persistence was proven. Do that work
+            # during the transition, before the next action frame starts ageing.
+            self.collect(pair, catalog)
         return self.pair("list")
 
     def report(self):
@@ -409,26 +427,45 @@ class _Scan:
             self.seen.add(vid)
             self.report()
 
+    def _closing(self):
+        return self.changed and self.until - time.monotonic() < self.reserve
+
     def survey(self, view, catalog):
-        pair = self.filtered(view, "on")
+        started = time.monotonic()
+        pair = self.filtered(view, "on", catalog=catalog)
+        # Budget a symmetric toggle/reopen/close using actual device latency.
+        self.reserve = max(_RESTORE_RESERVE, min(36., time.monotonic()-started))
         for _ in range(12):
-            if self.changed and self.until - time.monotonic() < _RESTORE_RESERVE:
+            if self._closing():
                 return pair[1], False
             if all(v.origin for v in pair):
                 break
-            self.act(pair[1], "rewind")
+            previous = pair[1]
+            self.act(previous, "rewind")
             pair = self.pair("list")
+            if all(np.array_equal(previous.obs.frame, v.obs.frame) for v in pair):
+                break  # Motionless is a reason to stop rewinding, not proof of origin.
         origin = all(v.origin for v in pair)
         end = _End()
         for step in range(200):
             terminal = end.update(pair, step > 0)
             self.collect(pair, catalog)
             self.check()
-            if terminal:
+            if terminal or self._closing():
                 break
-            if self.changed and self.until - time.monotonic() < _RESTORE_RESERVE:
-                break  # reserve the remaining budget for verified filter restoration
-            self.act(pair[1], "scroll")
+            # A rolling intersection loses every exact name that was clipped or
+            # misread in the previous viewport. Re-read these before scrolling.
+            pending = self.last_proofs[1].keys() - self.seen
+            paired = not step
+            if step and pending:
+                fresh = self.capture()
+                _check(_same_view(pair[1], fresh), "page_changed")
+                pair = pair[1], fresh
+                self.collect(pair, catalog)
+                paired = bool(pending & self.seen)
+                if self._closing():
+                    break
+            self.act(pair[1], "scroll", paired=paired)
             current = self.capture()
             if not _same_view(pair[1], current):
                 pair = self.pair("list")

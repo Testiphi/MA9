@@ -9,6 +9,15 @@ if TYPE_CHECKING:
     from .ledger import Entry, Receipt
 
 
+def leaderboard_status(obs):
+    from ..screen_evidence import compact
+    # A thin MA9 status line can sit above the actual leaderboard.
+    return tuple(r for r in obs.rows if re.fullmatch(
+        r"(?:第\d+/\d+局[·•]?)?冲线完赛,正在确认结算奖励(?:。·测算中)?", compact(r.get("text")))
+        and len(r.get("box") or ()) == 4 for x, y, w, h in [r["box"]]
+        if 0 <= y < 20 and 100 < x < 320 and 0 < h <= 24 and 0 < w < 300)
+
+
 _HUBS = {
     "daily.loot": ("loot_hub", None),
     "daily.cups": ("daily_cups_hub", "grade"),

@@ -319,19 +319,18 @@ def standings(obs: Observation):
 
 
 def solo_result(obs: Observation):
+    from .solo_finish import clock_mark, leaderboard_status
     has_hdr = "比赛结果" in obs.text or ("你的用时" in obs.text and "车名" in obs.text and "隐藏" in obs.text)
     if not has_hdr or "用时" not in obs.text or obs.once(_result).standings or obs.once(_hud):
         return None
     button = _continue(obs)
     values = dict(obs.once(_result).values)
     if "race_time" not in values and "获胜者" not in obs.text:
-        from .solo_finish import clock_mark
-
         times = {w.text.removeprefix("你的用时").lstrip(":") for w in obs.evidence.words
                  if w.score >= .85 and w.y < 200 and w.x < obs.frame.shape[1]/2}
         if timer := only(t for t in times if clock_mark(t)):
             values["race_time"] = timer
-    return PageRead((), values, {"继续": button} if button else {})
+    return PageRead((), values, {"继续": button} if button else {}, explained=leaderboard_status(obs))
 
 def _rows_of(obs: Observation, words) -> tuple:
     places = {(w.text, w.x, w.y) for w in words}

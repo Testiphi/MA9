@@ -62,6 +62,23 @@ def moving_poster(obs):
     return bool(len(slots) >= 4 and parts and assess_risk(obs.rows, obs.frame, explained=parts).level == Risk.CLEAR)
 
 
+def _ticket_countdown(obs):
+    """Only the label of the aligned top-bar refill timer, never a refill action."""
+    layout = action_layout(obs.frame)
+    if not layout or not obs.complete or obs.ocr_reused:
+        return ()
+    h, right, width = layout.canvas_height, layout.active_right, layout.active_width
+    band = [(r, compact(r.get("text")), x, x+w, y+height/2) for r in obs.rows
+            if len(r.get("box") or ()) == 4 for x, y, w, height in [r["box"]]
+            if right-.39*width <= x < x+w <= right and .09*h < y+height/2 < .17*h and 16 <= height <= 42]
+    labels = [r for r, text, x, end, y in band if text == "补充:" and 38 <= end-x <= 72
+              and any(re.fullmatch(r"(?:\d{1,2}分)?\d{1,2}秒", timer)
+                      and 0 <= start-end <= 40 and abs(ty-y) <= 8 for _, timer, start, _, ty in band)
+              and any(re.fullmatch(r"(?:10|\d)/10[+]?", tickets) and tx > end+100
+                      and abs(ty-y) <= 8 for _, tickets, tx, _, ty in band)]
+    return tuple(labels) if len(labels) == 1 else ()
+
+
 def poster_veto(obs):
     from ..screen_risk import receipt_control_veto
     from .gallery_semantics import carousel_slots, poster_rows
@@ -77,7 +94,7 @@ def poster_veto(obs):
     if "试驾赛事" in obs.text:
         from .screen_risk import wrapped_trial_rows
         parts = wrapped_trial_rows(obs.rows, obs.frame)
-    passive = (*parts, *timer, *hub_status(obs))
+    passive = (*parts, *timer, *hub_status(obs), *(_ticket_countdown(obs) if parts else ()))
     rest = [r for r in obs.rows if not any(r is p for p in passive)]
     # A quantity under the previous prize column is not the adjacent currency label's amount.
     for i, row in enumerate(rest):
