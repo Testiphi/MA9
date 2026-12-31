@@ -24,6 +24,8 @@ class FuelPopupTests(TestCase):
         p, car, other = picker(hook), candidate("Car A"), candidate("Car B")
         unknown = NS(page=None)
         p.gateway.look.return_value = unknown
+        p.clock.monotonic.return_value = 0.0
+        p.scroller.garage_pages = {"garage"}
         stopped = p._confirm_detail_landing(car, Mock())
         self.assertEqual(stopped.reason, "fuel_temporarily_skipped")
         hook.assert_called_once_with(car, unknown)

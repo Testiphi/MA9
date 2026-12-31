@@ -226,7 +226,14 @@ class SeasonControlTests(TestCase):
                     patch.object(module, "season_tab_selected", return_value=False):
                 with self.assertRaisesRegex(RuntimeError,"画面尺寸变化"):
                     enter(session)
-            session.tap.assert_not_called()
+            if module is entry:
+                session.tap.assert_not_called()
+            else:
+                # Season entry may switch tabs, never select an event card on unstable frames.
+                self.assertLessEqual(session.tap.call_count, 2)
+                for call in session.tap.call_args_list:
+                    self.assertEqual(call.args[-1], "切换赛季赛事")
+            session.tap.reset_mock()
             session.swipe.assert_not_called()
             session.frame = first
             session.read.side_effect = None
@@ -236,7 +243,14 @@ class SeasonControlTests(TestCase):
                     patch.object(module, "season_tab_selected", side_effect=[False,None]*13):
                 with self.assertRaisesRegex(RuntimeError,"season_tab_unconfirmed"):
                     enter(session)
-            session.tap.assert_not_called()
+            if module is entry:
+                session.tap.assert_not_called()
+            else:
+                # Season entry may switch tabs, never select an event card on unstable frames.
+                self.assertLessEqual(session.tap.call_count, 2)
+                for call in session.tap.call_args_list:
+                    self.assertEqual(call.args[-1], "切换赛季赛事")
+            session.tap.reset_mock()
             session.swipe.assert_not_called()
 
 
@@ -446,8 +460,9 @@ class MultiControlTests(TestCase):
             self.assertEqual(detail_score_field(f,rows), (3676,3766))
             self.assertEqual(detail_identity(rows,frame=f)[1], 3676)
             self.assertEqual(current_score("3,676／3,766"), 3676)
+            self.assertEqual(detail_score_field(f, [field("676/3,766")]), (676, 3766))
             for bad in ([field("3,766/3,676")], [field("3,676/3,766",.93)],
-                        [field("/3,766")], [field("676/3,766")], rows+[field("0",.02)]):
+                        [field("/3,766")], [field("76/3,766")], rows+[field("0",.02)]):
                 self.assertFalse(detail_score_field(f,bad))
 
     def test_multiplayer_waits_for_both_car_rows_and_wallet_before_selection(self):

@@ -14,11 +14,14 @@ Enforces Phase 1 structural invariants across ``agent/``:
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
+import gc
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import NamedTuple
 import unittest
 from unittest import mock
 import warnings
@@ -156,7 +159,7 @@ LEGACY_FILE_LINE_CAPS: dict[str, int] = {
     "ma9_agent/mp_event_rewards.py": 1967,
     "ma9_agent/mp_event_runtime.py": 1065,
     "ma9_agent/mp_stats.py": 997,
-    "ma9_agent/n74.py": 2940,
+    "ma9_agent/n74.py": 2936,
     "ma9_agent/nav_index.py": 2037,
     "ma9_agent/navigation.py": 884,
     "ma9_agent/popup_recognition.py": 980,
@@ -164,7 +167,7 @@ LEGACY_FILE_LINE_CAPS: dict[str, int] = {
     "ma9_agent/race_controller.py": 1244,
     "ma9_agent/race_strategy_schema.py": 908,
     "ma9_agent/screen_risk.py": 902,
-    "ma9_agent/season_special.py": 1751,
+    "ma9_agent/season_special.py": 1748,
     "ma9_agent/td_hud_reader.py": 849,
     "ma9_agent/td_race_adapter.py": 987,
     "ma9_agent/track_recognizer.py": 903,
@@ -341,9 +344,9 @@ LEGACY_GOD_LINE_AND_SYMBOL_CAPS: dict[str, tuple[int, int]] = {
     "ma9_agent/mp_car_selection.py": (1262, 26),
     "ma9_agent/mp_event_rewards.py": (1967, 80),
     "ma9_agent/mp_event_runtime.py": (1065, 55),
-    "ma9_agent/n74.py": (2940, 103),
+    "ma9_agent/n74.py": (2936, 103),
     "ma9_agent/nav_index.py": (2037, 50),
-    "ma9_agent/season_special.py": (1751, 60),
+    "ma9_agent/season_special.py": (1748, 60),
 }
 
 # Single Car-Picker / Race-Launch Entrypoint Guard: frozen shrink-only caps outside ma9_agent/engine/.
@@ -375,8 +378,56 @@ FROZEN_NON_ENGINE_SWIPE_CALLS: dict[str, int] = {
 }
 
 
-def legacy_cap_headroom(threshold: int = 32) -> list[str]:
+MAX_LEGACY_L1_MODE_REFS: dict[str, int] = {
+    "car_picker/card_reader.py": 1,  # daily_loot template directory
+    "car_picker/column_memory.py": 7,  # trial settlement and per-league memory prefixes
+    "car_picker/mp_fastnav.py": 3,  # classic memory prefixes
+    "car_picker/mp_memo_adapter.py": 1,  # classic memory prefix
+    "ledger.py": 2,  # daily.loot receipt and coin cap
+    "menu_evidence.py": 3,  # daily.gallery, mp.hub, daily_loot
+    "purse.py": 1,  # daily.loot_hub navigation node
+}
+
+
+# Counts alone would allow replacing one legacy mode with a new one.
+_L1_LEGACY_LITERALS = {
+    "car_picker/card_reader.py": ["daily_loot"],
+    "car_picker/column_memory.py": ["classic:"] * 5 + ["series.trial", "series.trial:"],
+    "car_picker/mp_fastnav.py": ["classic:"] * 3,
+    "car_picker/mp_memo_adapter.py": ["classic:"],
+    "ledger.py": ["daily.loot"] * 2,
+    "menu_evidence.py": ["daily.gallery", "daily_loot", "mp.hub"],
+    "purse.py": ["daily.loot_hub"],
+}
+
+
+def l1_mode_refs(source):
+    tree = ast.parse(source)
+    hits = set()
+    modes = set(DEFAULT_REGISTRY.keys()) | {"season_special", "gauntlet", "car_hunt", "free_pack", "daily_loot"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if (node.value.startswith(("daily.", "mp.", "season.", "gauntlet.", "series.", "classic:"))
+                    or node.value in modes):
+                hits.add(node)
+        if isinstance(node, ast.Compare):
+            terms = [node.left, *node.comparators]
+            for left, op, right in zip(terms, node.ops, terms[1:]):
+                if not isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                    continue
+                for key, value in ((left, right), (right, left)):
+                    if any((isinstance(k, ast.Name) and k.id == "mode_key")
+                           or (isinstance(k, ast.Attribute) and k.attr == "mode_key")
+                           or (isinstance(k, ast.Constant) and k.value == "mode_key") for k in ast.walk(key)):
+                        hits.update(v for v in ast.walk(value) if isinstance(v, ast.Constant)
+                                    and isinstance(v.value, str) and v.value)
+    return sorted((node.lineno, node.value) for node in hits)
+
+
+def legacy_cap_headroom(threshold: int = 32, *, max_slack: int | None = None) -> list[str]:
     """Run this file with --audit-legacy-caps [lines] to list both tables to tighten."""
+    if max_slack is not None:
+        threshold = max_slack + 1
     if threshold < 1:
         raise ValueError("threshold must be positive")
     suggestions = []
@@ -421,7 +472,7 @@ def _previous_cap_tables():
             node.target.id: ast.literal_eval(node.value)
             for node in ast.parse(source).body
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
-            and node.target.id in {"LEGACY_FILE_LINE_CAPS", "LEGACY_FUNC_LINE_CAPS", "LEGACY_GOD_LINE_AND_SYMBOL_CAPS"}
+            and node.target.id in {"LEGACY_FILE_LINE_CAPS", "LEGACY_FUNC_LINE_CAPS", "LEGACY_GOD_LINE_AND_SYMBOL_CAPS", "MAX_LEGACY_L1_MODE_REFS"}
         }
 
 
@@ -457,11 +508,64 @@ def _resolve_py310_executable(
     return None
 
 
-def _scan_py311_plus_violations(source: str, rel: str) -> list[str]:
+class _Analysis(NamedTuple):
+    functions: list
+    classes: int
+    swipes: int
+    violations: list
+    imports: list
+    crops: list
+
+
+@lru_cache(maxsize=640)
+def _analysis(source: str, rel: str):
+    """Reuse a single AST analysis across size, import and crop guards."""
+    # These short-lived trees otherwise trigger collections of unrelated pytest
+    # fixtures. Restore the caller's GC state on errors as well as normal return.
+    enabled = gc.isenabled()
+    try:
+        gc.disable()
+        return _scan_source(source, rel)
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def _scan_source(source: str, rel: str):
     tree = ast.parse(source, filename=rel)
+    nodes = []
+    funcs = []
+    swipes = classes = 0
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.append((node.name, node.lineno, node.end_lineno - node.lineno + 1))
+        elif isinstance(node, ast.ClassDef):
+            classes += 1
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            swipes += node.func.attr in ("post_swipe", "swipe", "swipe_horizontal", "swipe_vertical")
+        if type(node).__name__ in {"Import", "ImportFrom", "Attribute", "TryStar", "TypeAlias", "TemplateStr",
+                                   "ClassDef", "FunctionDef", "AsyncFunctionDef"}:
+            nodes.append(node)
+    imports, crops = [], []
+    if rel.startswith("ma9_agent/engine/"):
+        pkg = Path(rel).with_suffix("").parts
+        imports = _imported_targets(nodes, pkg)
+        crops = _crop_lines(tree, rel.removeprefix("ma9_agent/engine/"))
+    return _Analysis(funcs, classes, swipes, _compatibility(nodes, rel), imports, crops)
+
+
+def _metrics(source: str, rel: str):
+    return _analysis(source, rel)[:4]
+
+
+def _scan_py311_plus_violations(source: str, rel: str) -> list[str]:
+    return _metrics(source, rel)[3]
+
+
+def _compatibility(nodes, rel):
     violations: list[str] = []
     mod_aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in FORBIDDEN_PY311_PLUS_MODULES or alias.name.split(".")[0] == "tomllib":
@@ -483,7 +587,7 @@ def _scan_py311_plus_violations(source: str, rel: str) -> list[str]:
     try_star_cls = getattr(ast, "TryStar", None)
     type_alias_cls = getattr(ast, "TypeAlias", None)
     tpl_str_cls = getattr(ast, "TemplateStr", None)
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             target_mod = mod_aliases.get(node.value.id)
             if target_mod in FORBIDDEN_PY311_PLUS_STDLIB_ATTRS and node.attr in FORBIDDEN_PY311_PLUS_STDLIB_ATTRS[target_mod]:
@@ -499,9 +603,9 @@ def _scan_py311_plus_violations(source: str, rel: str) -> list[str]:
     return violations
 
 
-def _imported_targets(tree: ast.AST, pkg_parts: tuple[str, ...]) -> list[tuple[int, str]]:
+def _imported_targets(tree: ast.AST | list, pkg_parts: tuple[str, ...]) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in (ast.walk(tree) if isinstance(tree, ast.AST) else tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 found.append((node.lineno, alias.name))
@@ -616,8 +720,12 @@ class _PixelCropVisitor(ast.NodeVisitor):
 
 
 def _raw_page_crops(source: str, *, filename: str | None = None) -> list[int]:
+    return _crop_lines(ast.parse(source, filename=filename or "<snippet>"), filename)
+
+
+def _crop_lines(tree, filename):
     visitor = _PixelCropVisitor()
-    visitor.visit(ast.parse(source, filename=filename or "<snippet>"))
+    visitor.visit(tree)
     if filename == "loot_pages.py":
         visitor.lines.extend(node.lineno for node in visitor.unclassified)
     elif filename:
@@ -633,7 +741,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         violations = []
         for path in paths:
             rel = path.relative_to(ENGINE_DIR).as_posix()
-            for line in _raw_page_crops(path.read_text("utf-8"), filename=rel):
+            for line in _analysis(path.read_text("utf-8"), "ma9_agent/engine/" + rel).crops:
                 violations.append(f"{rel}:{line}")
         self.assertEqual(violations, [], f"Scale spatial crop bounds with the viewport: {violations}")
 
@@ -650,9 +758,7 @@ class ArchitectureGuardTests(unittest.TestCase):
             if "__pycache__" in path.parts:
                 continue
             rel = path.relative_to(ENGINE_DIR).as_posix()
-            pkg_parts = ("ma9_agent", "engine", *path.relative_to(ENGINE_DIR).with_suffix("").parts)
-            tree = ast.parse(path.read_text("utf-8"), filename=rel)
-            imports = _imported_targets(tree, pkg_parts)
+            imports = _analysis(path.read_text("utf-8"), "ma9_agent/engine/" + rel).imports
             for lineno, target in imports:
                 parts = set(target.split("."))
                 top = target.split(".")[0]
@@ -680,6 +786,22 @@ class ArchitectureGuardTests(unittest.TestCase):
             "    importlib.import_module(mod)\n"
             "print('NO_MAA_OK', len(" + repr(modules) + "))\n"
         )
+        require_py310 = os.environ.get("MA9_REQUIRE_PY310", "").strip().lower() in {"1", "true", "yes"}
+        try:
+            # The fast gate checks the active environment. Automatic discovery
+            # of a second runtime stays in the full suite. Explicit CI pins win.
+            fast = os.environ.get("MA9_TIER") == "0"
+            explicit = require_py310 or os.environ.get("MA9_PY310_EXE")
+            py310 = _resolve_py310_executable() if explicit or not fast else None
+        except FileNotFoundError as exc:
+            self.fail(str(exc))
+            return
+        if py310 is None:
+            if require_py310:
+                self.fail(
+                    "MA9_REQUIRE_PY310=1 requires a Python 3.10 interpreter, but none was found "
+                    "(checked MA9_PY310_EXE, python3.10, the running interpreter and py -3.10)."
+                )
         proc = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", "-c", probe_no_maa],
             cwd=str(AGENT_DIR),
@@ -690,19 +812,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"{sys.executable} failed:\n{proc.stderr}\n{proc.stdout}")
         self.assertIn("NO_MAA_OK", proc.stdout)
 
-        require_py310 = os.environ.get("MA9_REQUIRE_PY310", "").strip().lower() in {"1", "true", "yes"}
-        try:
-            py310 = _resolve_py310_executable()
-        except FileNotFoundError as exc:
-            self.fail(str(exc))
-            return
-        if py310 is None:
-            if require_py310:
-                self.fail(
-                    "MA9_REQUIRE_PY310=1 requires a Python 3.10 interpreter, but none was found "
-                    "(checked MA9_PY310_EXE, python3.10, the running interpreter and py -3.10)."
-                )
-        else:
+        if py310 is not None:
             probe_py310 = (
                 "import builtins, importlib, pathlib, sys, types\n"
                 "assert sys.version_info[:2] == (3, 10), f'Expected Python 3.10, got {sys.version}'\n"
@@ -837,6 +947,25 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual([k for k in LEGACY_FILE_LINE_CAPS if "engine/" in k], [])
         self.assertEqual([k for k in LEGACY_FUNC_LINE_CAPS if "engine/" in k], [])
 
+    def test_legacy_headroom(self):
+        self.assertEqual(legacy_cap_headroom(max_slack=15), [])
+
+    def test_l1_mode_refs(self):
+        files = [ENGINE_DIR / f"{name}.py" for name in ("chart", "gateway", "observer", "purse", "ledger", "menu_evidence")]
+        files.extend(sorted((ENGINE_DIR / "car_picker").rglob("*.py")))
+        counts = {}
+        for path in files:
+            rel = path.relative_to(ENGINE_DIR).as_posix()
+            refs = l1_mode_refs(path.read_text("utf-8"))
+            if refs:
+                counts[rel] = len(refs)
+            self.assertLessEqual(len(refs), MAX_LEGACY_L1_MODE_REFS.get(rel, 0), (rel, refs))
+            self.assertCountEqual([value for _, value in refs], _L1_LEGACY_LITERALS.get(rel, []), rel)
+        self.assertEqual(counts, MAX_LEGACY_L1_MODE_REFS, "Remove retired exemptions")
+        self.assertEqual(len(l1_mode_refs('job.mode_key in {"new", "other"}')), 2)
+        self.assertEqual(len(l1_mode_refs('"special" == mode_key')), 1)
+        self.assertEqual(len(l1_mode_refs('key = "daily.credits"')), 1)
+
     def test_legacy_cap_tables_never_increase(self):
         for rel, (lines, _) in LEGACY_GOD_LINE_AND_SYMBOL_CAPS.items():
             self.assertEqual(lines, LEGACY_FILE_LINE_CAPS.get(rel, MAX_FILE_LINES), rel)
@@ -857,14 +986,11 @@ class ArchitectureGuardTests(unittest.TestCase):
             file_cap = LEGACY_FILE_LINE_CAPS.get(rel, MAX_FILE_LINES)
             if line_count > file_cap:
                 file_violations.append(f"{rel}: {line_count} lines > cap {file_cap}")
-            tree = ast.parse(source, filename=rel)
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    fn_lines = node.end_lineno - node.lineno + 1
-                    key = f"{rel}:{node.name}"
-                    fn_cap = LEGACY_FUNC_LINE_CAPS.get(key, MAX_FUNC_LINES)
-                    if fn_lines > fn_cap:
-                        func_violations.append(f"{key}@{node.lineno}: {fn_lines} lines > cap {fn_cap}")
+            for name, line, fn_lines in _metrics(source, rel)[0]:
+                key = f"{rel}:{name}"
+                fn_cap = LEGACY_FUNC_LINE_CAPS.get(key, MAX_FUNC_LINES)
+                if fn_lines > fn_cap:
+                    func_violations.append(f"{key}@{line}: {fn_lines} lines > cap {fn_cap}")
         self.assertEqual(file_violations, [])
         self.assertEqual(func_violations, [])
 
@@ -1003,8 +1129,8 @@ class ArchitectureGuardTests(unittest.TestCase):
                 continue  # Deleting a legacy god module after migration is encouraged.
             src = path.read_text("utf-8")
             lines = len(src.splitlines())
-            tree = ast.parse(src, filename=rel)
-            defs = sum(1 for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+            funcs, classes, _, _ = _metrics(src, rel)
+            defs = len(funcs) + classes
             if lines > max_lines:
                 violations.append(f"{rel}: {lines} lines > frozen legacy cap {max_lines}")
             if defs > max_defs:
@@ -1020,19 +1146,13 @@ class ArchitectureGuardTests(unittest.TestCase):
             rel = path.relative_to(AGENT_DIR).as_posix()
             if rel.startswith("tests/") or rel.startswith("ma9_agent/engine/"):
                 continue
-            tree = ast.parse(path.read_text("utf-8"), filename=rel)
-            fn_hits = [n.name for n in ast.walk(tree)
-                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn_pat.search(n.name)]
+            funcs, _, swipes, _ = _metrics(path.read_text("utf-8"), rel)
+            fn_hits = [name for name, _, _ in funcs if fn_pat.search(name)]
             if len(fn_hits) > FROZEN_NON_ENGINE_SELECT_START_FUNCS.get(rel, 0):
                 violations.append(
                     f"{rel}: {len(fn_hits)} select/start funcs {fn_hits} > cap "
                     f"{FROZEN_NON_ENGINE_SELECT_START_FUNCS.get(rel, 0)} (build inside engine/ only)"
                 )
-            swipes = sum(
-                1 for n in ast.walk(tree)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                and n.func.attr in ("post_swipe", "swipe", "swipe_horizontal", "swipe_vertical")
-            )
             if swipes > FROZEN_NON_ENGINE_SWIPE_CALLS.get(rel, 0):
                 violations.append(
                     f"{rel}: {swipes} swipe calls > cap {FROZEN_NON_ENGINE_SWIPE_CALLS.get(rel, 0)} "

@@ -113,7 +113,7 @@ def test_explorer_polls_early_and_flushes_once():
     nodes = [nav_index.ScreenObservation(n, layout=action_layout(image), anchors={"go": (80, 30)}) for n in "ABC"]
     edges = [nav_index.NavEdge("go", a, b, "tap") for a, b in ("AB", "BC")]
     x.observe = lambda **_: (image, [], nodes[x.port.tap.call_count])
-    x.graph._applicable_edges.side_effect = x.graph.plan_route.side_effect = lambda *_: [edges[x.port.tap.call_count]]
+    x.graph._applicable_edges.side_effect = x.graph.plan_route.side_effect = lambda *_, **kwargs: [edges[x.port.tap.call_count]]
     with patch.object(nav_index, "control_allowed", return_value=True):
         assert x.navigate_to("C").node_id == "C"
     assert x.sleep.call_args_list == [call(.32), call(.35)] * 2
@@ -227,7 +227,7 @@ def test_android_auto_and_stage_range(tmp_path):
 
 def test_android_zero_cost_options_and_round_limits(tmp_path):
     host = AndroidHostSession(ROOT, tmp_path, supports_multitouch=True)
-    opts = dict(mode="race", inter_race_rest_sec=7, min_car_score=900, preferred_car_keywords=["GT"],
+    opts = dict(mode="race", car_browse_mode="detail_arrow", inter_race_rest_sec=7, min_car_score=900, preferred_car_keywords=["GT"],
                 hunt_stop_on_finite_done=False, condition_keyword="速度", allow_weak=True,
                 allow_rank_fallback=True, upload_race_tape_enabled=True)
     with (patch.object(host, "_probe_live_account_conflict", return_value=False),
@@ -239,7 +239,7 @@ def test_android_zero_cost_options_and_round_limits(tmp_path):
                 host._run_daily_loot(dict(opts, rounds=rounds), 0)
             assert execute.call_args.kwargs["max_rounds"] == (None if rounds == -1 else rounds)
             daily = execute.call_args.kwargs["daily_options"]
-            assert all(daily[k] == opts[k] for k in bridge.ANDROID_UI_OPTIONS)
+            assert all(daily[k] == opts[k] for k in bridge.ANDROID_UI_OPTIONS if k in opts)
         with pytest.raises(StopIteration):
             host._run_ticket_event("daily_events", dict(opts, event="condition"), 0)
         assert execute.call_args.kwargs["daily_options"]["event_keyword"] == "速度"

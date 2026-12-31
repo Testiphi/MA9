@@ -365,7 +365,7 @@ class RotatingHandoff(unittest.TestCase):
                     final = frame.copy()
                     if reason == "changed":
                         final[507:596, 235:607] = 241
-                    series.guard = DailyGuard(self.ctx, Mock(side_effect=[frame, frame, final]),
+                    series.guard = DailyGuard(self.ctx, Mock(side_effect=[frame, frame]+[final]*50),
                                               lambda *_: listing.words, lambda _: None, None)
                     series._head = Mock(side_effect=AssertionError("unexpected positioning"))
                     series._intro = Mock(return_value=(series.lobby, listing))

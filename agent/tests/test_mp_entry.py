@@ -144,7 +144,7 @@ class EntryTests(TestCase):
             self.assertEqual(self.replay([(f,rows),hub()],goal),(True,[("click",1250,30)]))
         ctrl = _FakeController()
         ctx = _FakeContext(ctrl)
-        seq = iter([rows,rows,rows+[word("购买", 615,410)]])
+        seq = iter([rows,rows+[word("购买", 615,410)]])
         with patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
             self.assertFalse(reach_multiplayer(ctx,ROOT,"classic",capture=lambda _:f,
                                                ocr=lambda *_:next(seq),sleep=lambda _:None))

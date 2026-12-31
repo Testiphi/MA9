@@ -2,7 +2,12 @@
 from dataclasses import replace
 from unittest import TestCase
 
+from pathlib import Path
+import sys
+
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ma9_agent.engine.evidence import Control, Observation, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Effect, Gateway, Verdict
@@ -42,7 +47,7 @@ class ScopeTests(TestCase):
         blue[620:644, 1124:1148] = (242, 117, 14)
         self.assertIsNot(self.verdict(replace(self.obs, frame=blue)), Verdict.SENT)
 
-    def test_only_a_foreground_dialog_or_local_label_can_veto_an_ordinary_control(self):
+    def test_global_purchase_cues_and_foreground_dialog_veto_ordinary_controls(self):
         self.frame[430:490, 160:435] = 245
         self.frame[430:490, 740:1013] = (14, 216, 168)
         for cue in ("通行证", "车辆升星", "购买", "补充", "解锁", "蓝币", "充值", "刷新", "30"):
@@ -50,7 +55,11 @@ class ScopeTests(TestCase):
                 obs = replace(self.obs, rows=(*self.obs.rows, word(cue, 332, 115)))
                 self.assertFalse(navigation_modal(obs))
                 for label in ("探索赛事", "战利品卡片", "选车", "进入", "跳过"):
-                    self.assertEqual(self.verdict(obs, label, Effect.OPEN), Verdict.SENT)
+                    verdict = self.verdict(obs, label, Effect.OPEN)
+                    if cue in ("购买", "补充", "充值"):
+                        self.assertEqual(verdict, Verdict.HOLD)
+                    else:
+                        self.assertEqual(verdict, Verdict.SENT)
         dim = self.frame.copy()
         dim[:60] = 32
         no_text = replace(self.obs, frame=dim)

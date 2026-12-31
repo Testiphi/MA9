@@ -50,7 +50,7 @@ def states(**changes):
 
 
 def press_start(run, now):
-    return Press("开始", Effect.START_RACE, then="race", facts=dict(before=BEFORE))
+    return Press("开始", Effect.START_RACE, then="race", facts=dict(before=BEFORE, price=0, zero_ticket_verified=True))
 
 
 def refuse(run, now):
@@ -82,7 +82,7 @@ class World:
             self.page = self.pending.pop(0)[1]
         page = self.popups[-1] if self.popups else self.page
         buttons = self.BUTTONS.get(page, ())
-        return car(BEFORE, buttons=buttons) if page == "detail" else Screen(page, buttons=buttons)
+        return car(BEFORE, price=0, zero_ticket_verified=True, buttons=buttons) if page == "detail" else Screen(page, buttons=buttons)
 
     def tap(self, x, y):
         label = self.rig.taps[-1]
@@ -207,13 +207,13 @@ class EngineTests(unittest.TestCase):
         launch = State("launch", run=act, exits=frozenset({"race"}), effects=frozenset(effects))
         world = World(self, home=State("home", on=dict(home=lambda r, n: Go("launch")), exits=frozenset({"launch"})),
                       launch=launch, **options)
-        world.screen, screen = lambda: car(BEFORE, "开始", page=world.page, buttons=("开始",)), world.screen
+        world.screen, screen = lambda: car(BEFORE, "开始", page=world.page, price=0, zero_ticket_verified=True, buttons=("开始",)), world.screen
         world.rig.screen = world.screen
         return world
 
     def launch(self, run, taps, **facts):
         return run.launch(lambda: taps.append(1) or True, at=(640, 312), pages=frozenset({"home"}),
-                          **{**dict(before=BEFORE), **facts})
+                          **{**dict(before=BEFORE, price=0, zero_ticket_verified=True), **facts})
 
     def test_only_a_declared_state_may_start_whoever_asks(self):
         for effects, preview, sent in (((), False, 0), ((Effect.OPEN,), False, 0), ((Effect.START_RACE,), True, 0),
@@ -263,7 +263,7 @@ class EngineTests(unittest.TestCase):
         world.chart = Chart("demo", "home", world.chart.states, reconcile="reconcile",
                             interrupts={**world.chart.interrupts, "notice": Interrupt(later)})
         pages = iter(["home"] * 6)
-        world.rig.screen = lambda: car(BEFORE, "开始", page=next(pages, "notice"))
+        world.rig.screen = lambda: car(BEFORE, "开始", page=next(pages, "notice"), price=0, zero_ticket_verified=True)
         self.assertEqual((world.run().fault, taps, len(kept)), (Fault.BUG, [], 1))   # A popup.
         self.assertRaises(ChartError, self.launch, kept[-1], taps)        # Its own run, after the end.
         self.assertEqual((taps, world.rig.ledger.used()), ([], 0))
@@ -277,7 +277,7 @@ class EngineTests(unittest.TestCase):
 
                 def screen():
                     shown.append(1)
-                    return car(BEFORE, "开始", page="home", **{**good, **(changes if len(shown) >= last else {})})
+                    return car(BEFORE, "开始", page="home", price=0, zero_ticket_verified=True, **{**good, **(changes if len(shown) >= last else {})})
 
                 def act(run):
                     shown.clear()
@@ -291,7 +291,7 @@ class EngineTests(unittest.TestCase):
     def test_a_counter_change_before_the_start_is_telemetry(self):
         taps = []
         world = self.activity(lambda run: self.launch(run, taps), Effect.START_RACE)
-        world.rig.screen = lambda: car((599, 5000), "开始", page="home")
+        world.rig.screen = lambda: car((599, 5000), "开始", page="home", price=0, zero_ticket_verified=True)
         world.run()
         self.assertEqual((taps, world.rig.ledger.used()), ([1], 1))
 
@@ -299,7 +299,7 @@ class EngineTests(unittest.TestCase):
         taps = []
 
         def act(run):
-            world.rig.screen = lambda: world.rig.gateway.purse.reconnect() or car(BEFORE, "开始", page="home")
+            world.rig.screen = lambda: world.rig.gateway.purse.reconnect() or car(BEFORE, "开始", page="home", price=0, zero_ticket_verified=True)
             self.launch(run, taps)
         world = self.activity(act, Effect.START_RACE)
         outcome = world.run()
@@ -334,13 +334,23 @@ class EngineTests(unittest.TestCase):
             world = World(self, home=State("home", on=dict(home=broken), exits=frozenset({"launch"})))
             self.assertEqual(world.run().fault, fault, repr(error))
 
-    def test_unknown_cost_still_needs_proof_but_counter_changes_do_not_veto(self):
+    def test_no_price_or_zero_without_proof_cannot_launch(self):
+        for price in (None, 0):
+            taps = []
+            world = self.activity(lambda run: self.launch(run, taps, before=None, price=price,
+                                                          zero_ticket_verified=False), Effect.START_RACE)
+            world.run()
+            self.assertEqual(taps, [])
+            self.assertEqual(world.rig.ledger.used(), 0)
+
+    def test_proven_zero_price_accepts_optional_wallet_telemetry(self):
         for before in (None, (599, 5000), (600, 4999)):
             taps = []
             world = self.activity(lambda run: self.launch(run, taps, before=before), Effect.START_RACE)
             world.rig.gateway.purse.check(BEFORE)
             world.run()
-            self.assertEqual(taps, [] if before is None else [1])
+            self.assertEqual(taps, [1])
+            self.assertEqual(world.rig.ledger.used(), 1)
 
     def test_time_and_stop_are_checked_when_the_start_is_sent(self):
         """An activity can take longer than the run has left."""
@@ -368,11 +378,11 @@ class EngineTests(unittest.TestCase):
             for balance, word in zip(balances, ("", "开始")):
                 self.word = word
                 try:
-                    run.launch(lambda: True, at=(640, 312), pages=frozenset({"menu"}), before=balance)
+                    run.launch(lambda: True, at=(640, 312), pages=frozenset({"menu"}), before=balance, price=0, zero_ticket_verified=True)
                 except FaultError:
                     continue
             return Fail(Fault.TRANSIENT, "enough")
-        rig = Rig([spec("menu")], lambda: car((500, 3400), *filter(None, [self.word]), page="menu"))
+        rig = Rig([spec("menu")], lambda: car((500, 3400), *filter(None, [self.word]), page="menu", price=0, zero_ticket_verified=True))
         self.addCleanup(rig.close)
         chart = Chart("held", "act", {"act": State("act", run=act, effects=frozenset({Effect.START_RACE}))})
         with mock.patch.object(Chart, "checked", lambda chart, pages=None: chart):
@@ -938,7 +948,7 @@ class CampaignTests(unittest.TestCase):
 
     def test_a_fallen_rating_ends_the_job_for_this_run_and_today(self):
         for result in ("round", "guarded", "uncredited"):
-            a, b = self.job(done(result, guard="降段保护")), self.job(done(), "b")
+            a, b = self.job(done(result, guard="降段保护")), self.job(done(), "b", seconds=1500)
             report = self.campaign(a, b).run(seconds=2 * DAY)
             self.assertEqual((len(a.runs), report.status), (1, "deadline"), result)
             self.assertGreater(len(b.runs), 100)

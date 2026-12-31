@@ -447,7 +447,7 @@ class StartDeliveryTests(unittest.TestCase):
                                           post_lobby=dict(entry["lobby"], rating=1235, milestone_score=20)), False)
                         else:
                             run.settled_loot((blue, 14200), 1, earned, session="probe")
-                    if fault in ("decrease", "wrong_gain"):
+                    if fault == "wrong_gain":
                         acknowledge()
                         self.assertEqual(run.total_settled(), 1)
                         self.assertFalse(run.active_start or run.suspected_start)

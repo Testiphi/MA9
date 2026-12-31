@@ -250,7 +250,7 @@ class IndependentDetailTests(unittest.TestCase):
                            box=[210 if i < 2 else (801 if event is Event.TRIAL else 673),
                                 195 if i % 2 == 0 else 432, 452, 227]) for i, c in enumerate(cars)]]
             session._survey = lambda row: (None, list(zip(pages[0], cars)), {c.title: c for c in cars})
-            session._inspect = lambda c, _: c
+            session._inspect = lambda c, _, seen=None: c
             session.car_slots = slot_order([2, 3])
             row = {"event_pages": pages}
             self.assertIs(session._choose(row), cars[1])

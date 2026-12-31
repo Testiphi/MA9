@@ -184,7 +184,7 @@ class TestEventScreen(unittest.TestCase):
             clean = [dict(fused, text="开始今1")]
             layout = obj.layout()
             self.assertTrue(s.obscured_single_ticket_label(layout, [fused], 1))
-            self.assertIsNone(s.verified_start_rows(layout, [fused], 1))
+            self.assertEqual(s.verified_start_rows(layout, [fused], 1), [dict(fused, text="开始")])
             for invalid in (0, True, 2, None):
                 self.assertFalse(s.obscured_single_ticket_label(layout, [fused], invalid))
             for bad in ([dict(fused, text="开始今2")], [dict(fused, text="开始今！9元")],
@@ -643,7 +643,7 @@ class TestEventScreen(unittest.TestCase):
         plan = hunt_drift_plan(base, s.MACH, 3097)
         self.assertEqual(json.dumps(base), saved)
         self.assertEqual([p["id"] for a, p in zip(base["actions"], plan["actions"]) if a != p],
-                         ["curve_drift_sw", "late_drift_sw"])
+                         ["x2_drift_sw", "curve_drift_sw", "late_drift_sw"])
         self.assertIs(hunt_drift_plan(base, s.MACH, 3096), base)
         self.assertIs(hunt_drift_plan(base, CUP[-1].car, 3097), base)
         other = dict(base, event_id=34)
@@ -791,7 +791,7 @@ class TestEventScreen(unittest.TestCase):
                 strip.add("使用" + car + "完成比赛", prefix + "包", None, "blue")
                 view = strip.read(expected_title=car)
                 timed, finish = view.cards
-                self.assertEqual((timed.reward, timed.target_ms, timed.met), ("pack", 35000, True))
+                self.assertEqual((timed.reward, timed.target_ms, timed.met), ("pack", None, True))
                 self.assertEqual((finish.reward, finish.car, finish.met), ("pack", car, False))
                 self.assertIsNone(strip.read(expected_title="Nissan Z GT4"))
                 obs = Observation(1, 0., strip.frame, tuple(strip.rows))

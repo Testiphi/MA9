@@ -229,7 +229,7 @@ class MobileHoldTests(unittest.TestCase):
             self.assertFalse(phone.taps)
 
     def test_custom_beijing_instant_and_strict_cutoff(self):
-        for minute, sec, offset, expected in ((43, 0, -3, True), (44, 59, -3, True), (44, 59, .9, False),
+        for minute, sec, offset, expected in ((43, 0, -3, True), (44, 55, -3, True), (44, 55, 5.1, False),
                                              (43, 37, 4.64, True), (43, 37, 4.641, False), (43, 37, 6, False)):
             due = SUNDAY.replace(minute=minute, second=sec)
             at = (due + timedelta(seconds=offset)).astimezone(timezone(timedelta(hours=9)))

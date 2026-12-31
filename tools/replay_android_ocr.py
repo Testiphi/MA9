@@ -30,7 +30,16 @@ class AndroidReplayOcr(OcrPipeline):
     def __init__(self, models=DEFAULT_MODELS, *, legacy=False):
         import onnxruntime as ort
         self.models = Path(models)
+        self._checkout = ROOT if self.models == DEFAULT_MODELS else None
+        if self._checkout and not (self.models / "det.onnx").exists():
+            if __package__:
+                from .offline_assets import model_checkout
+            else:
+                from offline_assets import model_checkout
+            self._checkout = model_checkout(ROOT)
+            self.models = self._checkout / "assets/resource/model/ocr"
         options = ort.SessionOptions()
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         options.intra_op_num_threads = 4
         self.det, self.rec = (ort.InferenceSession(str(self.models / f"{name}.onnx"), options,
                                                   providers=["CPUExecutionProvider"]) for name in ("det", "rec"))
@@ -49,8 +58,8 @@ class AndroidReplayOcr(OcrPipeline):
         if self._english is None:
             import onnxruntime as ort
             folder = self.models / model
-            if not folder.is_dir() and self.models == DEFAULT_MODELS:
-                folder = Path(__file__).resolve().parents[1] / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr" / model
+            if not folder.is_dir() and self._checkout:
+                folder = self._checkout / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr" / model
             session = ort.InferenceSession(str(folder / "rec.onnx"), self._options,
                                            providers=["CPUExecutionProvider"])
             self._english = session, vocabulary(folder / "keys.txt")

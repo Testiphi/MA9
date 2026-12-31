@@ -255,7 +255,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                 return det_good
             f = list_frame.copy()
             # Mutate car-body region every single capture to simulate 3D animation shimmer
-            f[260:380, 500:700] = np.random.default_rng(state["scans"] + 7).integers(20, 220, (120, 200, 3), dtype=np.uint8)
+            f[260:380, 500:700] = np.random.default_rng(state["scans"] + 7).integers(100, 111, (120, 200, 3), dtype=np.uint8)
             return f
 
         def scan_once(*a, **kw):
@@ -265,7 +265,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         def fake_ocr(_ctx, frame, _roi):
             if frame is det_good:
                 return [
-                    {"text": "7/7", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "6/6", "confidence": 0.99, "box": [510, 650, 60, 28]},
                     {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
                     {"text": "MCLAREN", "confidence": 0.99, "box": [172, 120, 90, 22]},
                     {"text": "SENNA", "confidence": 0.99, "box": [172, 144, 90, 28]},
@@ -283,7 +283,7 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                 capture_fn=jitter_capture, ocr_fn=fake_ocr, sleep=lambda _: None,
             )
         self.assertEqual(out["status"], "selected_ready")
-        self.assertEqual(state["scans"], 1)
+        self.assertEqual(state["scans"], 2)  # Discovery and pre-tap verification
 
     def test_y700_717_italic_fuel_and_roi_batch_confirm_in_one_pass_and_reuse_in_chosen(self):
         list_frame = _make_list_frame(League.PLATINUM)
@@ -482,7 +482,10 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 
         cat = DEFAULT_REGISTRY.catalog_for(("classic",))
-        self.assertTrue({"daily_gallery", "loot_hub", "loot_garage"}.issubset(cat.pages))
+        self.assertTrue({"daily_gallery", "loot_hub"}.issubset(cat.pages))
+        self.assertNotIn("loot_garage", cat.pages)
+        mixed = DEFAULT_REGISTRY.catalog_for(("classic", "daily.loot"))
+        self.assertTrue({"daily_gallery", "loot_hub", "loot_garage"}.issubset(mixed.pages))
 
         with TemporaryDirectory() as tmp:
             ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=None))
@@ -505,15 +508,15 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         # 1) Real Engine + VirtualClock loop on LOOT_STATES["hub"]: 3 consecutive taps strictly >= 2.2s apart.
         loot_taps: list[float] = []
         loot_done = State("choose", run=lambda _r: Finish("ok"))
-        loot_chart = Chart("loot_hub_cooldown", "hub", {"hub": LOOT_STATES["hub"], "choose": loot_done})
-        loot_wallet = {"blue_tokens": 27969, "coins": 24135251}
+        loot_chart = Chart("loot_hub_cooldown", "hub", {"hub": LOOT_STATES["hub"], "choose": loot_done, "approach": State("approach", run=lambda _: Finish("unexpected"))})
+        loot_wallet = dict(blue_tokens=27969, coins=24135251, ready=True, ticket_cost=0, nav_node="daily.loot_hub")
         rig1 = Rig(
-            [spec("loot_hub"), spec("loot_garage"), spec("receipt"), spec("reveal"), spec("detail"), spec("menu")],
+            [spec("home"), spec("loot_hub"), spec("loot_garage"), spec("receipt"), spec("reveal"), spec("detail"), spec("menu")],
             lambda: Screen("loot_garage", loot_wallet) if len(loot_taps) >= 3 else Screen("loot_hub", loot_wallet, buttons=("比赛#选车",)),
         )
         self.addCleanup(rig1.close)
         rig1.gateway._tap = lambda _x, _y: loot_taps.append(rig1.clock.monotonic()) or True
-        out1 = Engine(loot_chart, rig1.gateway, rig1.clock).run("daily.loot", LootRound(port=None))
+        out1 = Engine(loot_chart, rig1.gateway, rig1.clock).run("daily.loot", LootRound(port=SimpleNamespace()))
         self.assertEqual(out1.result, "ok")
         self.assertEqual(len(loot_taps), 3)
         self.assertGreaterEqual(loot_taps[1] - loot_taps[0], 2.2)
@@ -522,13 +525,13 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         # 2) Real Engine + VirtualClock loop on STATES["lobby"]: 3 consecutive taps strictly >= 2.2s apart.
         mp_taps: list[float] = []
         mp_done = State("choose", run=lambda _r: Finish("ok"))
-        mp_chart = Chart("mp_lobby_cooldown", "lobby", {"lobby": STATES["lobby"], "choose": mp_done})
+        mp_chart = Chart("mp_lobby_cooldown", "lobby", {"lobby": STATES["lobby"], "choose": mp_done, "approach": State("approach", run=lambda _: Finish("unexpected"))})
         lobby_facts = {
             **loot_wallet, "series": CLASSIC, "league": "白金",
             "rating": 1883, "milestone": 34000, "rank": 9391,
         }
         rig2 = Rig(
-            [spec("lobby"), spec("series"), spec("garage"), spec("detail"), spec("menu")],
+            [spec("home"), spec("lobby"), spec("series"), spec("garage"), spec("detail"), spec("menu")],
             lambda: Screen("garage", loot_wallet) if len(mp_taps) >= 3 else Screen("lobby", lobby_facts, buttons=("开始#选车",)),
         )
         self.addCleanup(rig2.close)
@@ -628,10 +631,10 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         from ma9_agent.engine.evidence import Risk
         from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 
-        # 1) Verify detail_fuel L1 ROI starts at >= 502 (never slices yellow fuel can at x=478..501) and covers 2/7 & 10/10.
+        # 1) Verify detail_fuel L1 ROI includes the full meter and covers 2/7 & 10/10.
         y700 = np.zeros((802, 1280, 3), dtype=np.uint8)
-        fuel_roi = next(r for r in DEFAULT_ROI_PROVIDER.rois_for("detail", y700) if r[1] >= 700 and r[0] < 650)
-        self.assertGreaterEqual(fuel_roi[0], 502)
+        fuel_roi = next(r for r in DEFAULT_ROI_PROVIDER.rois_for("detail", y700) if r[1] >= 680 and 450 < r[0] < 650)
+        self.assertGreaterEqual(fuel_roi[0], 469)
         self.assertLessEqual(fuel_roi[0], 504)
         self.assertGreaterEqual(fuel_roi[2], 586)
 

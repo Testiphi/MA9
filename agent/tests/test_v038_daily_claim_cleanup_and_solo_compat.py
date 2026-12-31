@@ -203,7 +203,9 @@ def test_bounce_before_permit_then_rotate(fuel, blocked):
     memo.bounces = 3
     assert isinstance(flow._at_ticketed_detail(run, seen), Fail)
     memo.bounces = 0
-    back = flow._check_car(run, seen)
+    assert isinstance(flow._check_car(run, seen), flow.Wait)
+    run.streak = 2
+    back = flow._check_car(run, replace(seen, obs=replace(seen.obs, seq=2, at=.3)))
     assert isinstance(back, Press) and back.effect is Effect.BACK and back.then == "choose"
     back.on_dispatch({}, True)
     result = flow._choose_event(run)
@@ -250,17 +252,24 @@ def test_onnx_mumu_flash_then_skip_visited_and_preview_live_d():
 
     path = Path(r"E:\hzz\work\MA9\debug\codex_pipeline\runs\v038_wave1\v038_gallery_check.png")
     frame = capture_canvas(cv2.imdecode(np.fromfile(path, np.uint8), 1))[0]
-    ocr = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+    ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", Path(__file__).resolve().parents[2] / "assets/resource/model/ocr")))
     white = Observation(1, 0., frame, tuple(ocr(frame)))
     port, catalog = cup_port()
     assert catalog.read(white).page == "daily_gallery"
     assert "daily_gallery" not in catalog.pages["ended_daily_reward_hub"].covers
     assert "自动领取未激活" in white.text and "03天14小时" in white.text
+    # The full frame has an unverified refill prompt. Keep that veto, and
+    # replay the lit / unlit phases without the prompt for the positive path.
+    assert "补充:" in white.text
+    raw_rows = white.rows
+    white = replace(white, rows=tuple(r for r in raw_rows if r["text"] != "补充:"))
     # The supplied capture is the white pulse. Simulate its gold phase on the same strip.
     gold = _mark(replace(white, frame=frame.copy()), grade=None)
     tracker = Tracker()
     claims = flow.DailyClaims()
     with flow.daily_reward_controls(port, claims):
+        raw_lit = replace(gold, rows=(*raw_rows, gold.rows[-1]))
+        assert "领取结算入口" not in catalog.read(raw_lit).read.controls
         for seq, obs in enumerate((white, gold, white, gold, gold), 1):
             seen = catalog.read(replace(obs, seq=seq, at=.3*seq))
             assert seen.page == "daily_gallery" and tracker.push(seen) == seq

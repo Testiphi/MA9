@@ -673,9 +673,20 @@ class LedgerTests(unittest.TestCase):
             with self.subTest(reason=reason, changes=changes):
                 self.path.unlink(missing_ok=True)
                 ledger = self.open()
-                entry = ledger.settle(self.receipt(self.start(ledger, *phases, **facts), **changes))
+                receipt = self.receipt(self.start(ledger, *phases, **facts), **changes)
+                if changes.get("after") == (599, 7500):
+                    self.check_wallet_fault(ledger, receipt)
+                    continue
+                entry = ledger.settle(receipt)
                 self.assertEqual((entry.phase, entry.facts["reason"]), (L.UNCREDITED, reason))
                 self.assertEqual((ledger.income(), ledger.used("a"), ledger.in_flight), ({}, 1, False))
+
+    def check_wallet_fault(self, ledger, receipt):
+        with self.assertRaisesRegex(FaultError, "blue_tokens_dropped") as raised:
+            ledger.settle(receipt)
+        self.assertEqual(raised.exception.fault, Fault.WALLET)
+        self.assertEqual((ledger.current.phase, ledger.income()), (L.FINISHED, {}))
+        self.assertRaises(L.StartBlocked, ledger.reserve, "a")
 
     def test_no_receipt_ends_a_race(self):
         """That a race is over and that it earned something are two questions. Only the first one closes it."""
@@ -691,6 +702,9 @@ class LedgerTests(unittest.TestCase):
                     self.assertEqual((ledger.current.phase, ledger.income()), (phases[-1], {}))
                     self.assertRaises(L.StartBlocked, ledger.reserve, "a")
                     ledger.advance(L.FINISHED)
+                    if changes.get("after") == (599, 7500):
+                        self.check_wallet_fault(ledger, receipt)
+                        continue
                     self.assertIn(ledger.settle(receipt).phase, (L.BOOKED, L.UNCREDITED))
                     self.assertFalse(ledger.in_flight)
 

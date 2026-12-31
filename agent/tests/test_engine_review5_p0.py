@@ -64,7 +64,7 @@ class GapBypassTests(unittest.TestCase):
 
         def play(hooks):
             d.page = ports.GOOD
-            hooks.launch(send, at=ports.START, before=ports.BEFORE, car=ports.CAR, shown=d.page)
+            hooks.launch(send, at=ports.START, before=ports.BEFORE, price=0, zero_ticket_verified=True, car=ports.CAR, shown=d.page)
             raise Stopped
 
         job = DailyJob("daily.loot", d.gateway, d.clock, SimpleNamespace(play=play))
@@ -128,7 +128,7 @@ class GapBypassTests(unittest.TestCase):
 
                 def play(hooks):
                     d.page = ports.GOOD
-                    hooks.launch(send, at=ports.START, before=ports.BEFORE, car=ports.CAR, shown=d.page)
+                    hooks.launch(send, at=ports.START, before=ports.BEFORE, price=0, zero_ticket_verified=True, car=ports.CAR, shown=d.page)
                     raise Stopped
 
                 job = DailyJob("daily.loot", d.gateway, d.clock, SimpleNamespace(play=play))

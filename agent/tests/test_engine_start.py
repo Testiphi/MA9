@@ -27,7 +27,7 @@ from ma9_agent.engine.recovery import Fault, FaultError, day_start
 
 MISSION_R = "车辆详情_Porsche Mission R_可开始_TouchDrive开"   # Score 3229 and five units of fuel, like the J50.
 BEFORE = (500, 10000)
-GOOD = car(BEFORE, "开始", figures=FIGURES)
+GOOD = car(BEFORE, "开始", figures=FIGURES, price=0, zero_ticket_verified=True)
 CAR = Car.of(GOOD.facts)
 START = (640, 312)
 FULL = OSError(errno.ENOSPC, "No space left on device")
@@ -41,7 +41,7 @@ WRONG = dict(
     unnamed=dict(figures=None, score=None))
 
 
-OPTIONAL = {"unreadable_tank", "more_tokens", "more_coins", "half_a_balance", "unnamed"}
+OPTIONAL = {"more_than_full", "less_than_chosen", "other_tank", "unreadable_tank", "more_tokens", "more_coins", "half_a_balance", "unnamed"}
 
 
 def wrong(name):
@@ -168,7 +168,7 @@ class EventPageTests(unittest.TestCase):
     def test_the_price_is_measured_and_read(self):
         for options, facts in ((dict(), (1, 8, True)), (dict(price=2), (2, 8, True)), (dict(printed="开始今"), (1, 8, True)),
                                (dict(printed="开始1"), (1, 8, True)), (dict(printed="开始今2"), (1, 8, False)),
-                               (dict(price=2, printed="开始今1"), (2, 8, False)), (dict(printed="开始今!"), (1, 8, False)),
+                               (dict(price=2, printed="开始今1"), (2, 8, False)), (dict(printed="开始今!"), (1, 8, True)),
                                (dict(left="0/10"), (1, 0, True)), (dict(left="8/1"), (1, None, True))):
             seen = self.see(*self.page(**options), catalog=self.ticket_catalog)
             self.assertEqual((seen.page, tuple(seen.facts[k] for k in ("price", "tickets", "playable"))), ("detail", facts), options)
@@ -196,8 +196,8 @@ class EventPageTests(unittest.TestCase):
         frame, rows = shot(J50)
         without = [r for r in rows if r["text"] != "5/5"]
         fuel, = (r for r in rows if r["text"] == "5/5")
-        for found, expected in (([fuel], (5, 5, True)), ([dict(fuel, confidence=.5)], (None, None, False)), ([], (None, None, False)),
-                                ([dict(fuel, text="购买"), fuel], (None, None, False)), ([dict(fuel, text="575")], (None, None, False))):
+        for found, expected in (([fuel], (5, 5, True)), ([dict(fuel, confidence=.5)], (1, None, True)), ([], (1, None, True)),
+                                ([dict(fuel, text="购买"), fuel], (1, None, True)), ([dict(fuel, text="575")], (1, None, True))):
             catalog = PageCatalog(multiplayer_pages(ROOT, None, lambda image, roi: found))
             facts = self.see(frame, without, catalog).facts
             self.assertEqual(tuple(facts[k] for k in ("fuel", "tank", "playable")), expected, found)
@@ -232,6 +232,8 @@ class PermitTests(unittest.TestCase):
                 left[:] = after_arm
 
         def play(hooks):
+            if "price" not in chosen:
+                chosen.update(price=0, zero_ticket_verified=True)
             left[:] = screens
             hooks.launch(lambda: sent.append(rig.shown) or True, at=START, before=BEFORE, **chosen)
             return Played("failed", "done", Fault.HOST)
@@ -268,21 +270,19 @@ class PermitTests(unittest.TestCase):
     def test_the_engine_reads_the_page_of_the_session_as_well(self):
         claim = Car(None, 3229, 3, 3)
         self.assertEqual(self.start([GOOD], car=claim, shown=GOOD), 1)
-        for shown in (Screen("menu"), Screen(None), wrong("other_score"), wrong("other_tank"), wrong("less_than_chosen")):
+        for shown in (Screen("menu"), Screen(None), wrong("other_score"), wrong("empty"), wrong("unreadable_fuel")):
             self.assertEqual((self.start([GOOD], car=claim, shown=shown), self.outcome.result),
                              (0, "start_not_proven:chosen_car_not_confirmed"), shown)
         # Its figures come from that page, so a twin that is there later is another car.
         self.assertEqual(self.start([wrong("other_figures")], car=claim, shown=GOOD), 0)
 
-    def test_a_car_that_is_named_has_to_be_told_from_its_twins(self):
-        """The fourth review: 350.5 was not read when the car was chosen, and its twin took over the permit."""
-        claim, unread = Car(None, 3229, 3, 3), wrong("unnamed")
-        for chosen in (dict(car=claim), dict(shown=unread), dict(car=claim, shown=unread),
-                       dict(car=claim, shown=replace(GOOD, facts={**GOOD.facts, "figures": None}))):
-            for pages in ([GOOD], [wrong("other_figures")]):       # Not even its own page may complete it later.
-                self.assertEqual((self.start(pages, **chosen), self.outcome.result, self.outcome.fault, self.rig.ledger.used()),
-                                 (0, "start_not_proven:chosen_car_not_identified", Fault.TRANSIENT, 0), chosen)
-        self.assertEqual(self.start([GOOD], car=CAR, shown=unread), 1)     # The activity itself knew them.
+    def test_delegated_permit_preserves_identified_car_even_when_shown_is_partial(self):
+        unread = wrong("unnamed")
+        for chosen in (dict(car=CAR), dict(car=CAR, shown=unread), dict(shown=GOOD)):
+            self.assertEqual(self.start([GOOD], **chosen), 1)
+            self.assertEqual(self.start([wrong("other_figures")], **chosen), 0)
+            self.assertEqual(self.rig.ledger.used(), 0)
+            self.assertEqual(self.start([wrong("other_score")], **chosen), 0)
 
     def test_another_day_or_sign_in_ends_the_permit(self):
         """Before the start is on record nothing happened, and the event is looked up again. After it only a person knows."""
@@ -306,7 +306,7 @@ class PermitTests(unittest.TestCase):
                         turn()
 
                 def play(hooks):
-                    hooks.launch(lambda: sent.append(1) or True, at=START, before=BEFORE, car=CAR)
+                    hooks.launch(lambda: sent.append(1) or True, at=START, before=BEFORE, car=CAR, price=0, zero_ticket_verified=True)
                     return Played("failed", "done", Fault.HOST)
                 with mock.patch.object(rig.ledger, "_write", write):
                     outcome = DailyJob("daily.loot", rig.gateway, rig.clock, SimpleNamespace(play=play)).run()
@@ -357,7 +357,7 @@ class PermitTests(unittest.TestCase):
         def play(hooks):
             before_ocr = observer.ocr_calls
             hooks.launch(lambda: taps.append((1060, 650)) or True, at=(1060, 650),
-                         before=(facts["blue_tokens"], facts["coins"]), car=Car.of(facts), shown=frames[0])
+                         before=(facts["blue_tokens"], facts["coins"]), price=0, free_play_verified=True, car=Car.of(facts), shown=frames[0])
             launch_ocrs.append(observer.ocr_calls - before_ocr)
             return Played("failed", "done", Fault.HOST)
 
@@ -368,13 +368,13 @@ class PermitTests(unittest.TestCase):
     def test_a_race_that_costs_tickets_needs_them(self):
         """``shown`` is what the engine measures itself: the price on the button, and the tickets that are left."""
         for asked, shown, word, sent in (((3, 1), (3, 1), "开始1", 1), ((1, 1), (1, 1), "开始", 1), ((3, 1), (4, 1), "开始1", 1),
-                                         ((3, 2), (3, 2), "开始2", 1), ((None, 0), (None, None), "开始", 1),
+                                         ((3, 2), (3, 2), "开始2", 1), ((None, 0), (None, None), "开始", 0),
                                          ((0, 1), (0, 1), "开始1", 0), ((None, 1), (3, 1), "开始1", 0), ((1, 2), (1, 2), "开始2", 0),
                                          ((3, 1), (2, 1), "开始1", 0), ((3, 1), (5, 1), "开始1", 0), ((3, 1), (None, 1), "开始1", 0),
                                          ((3, 1), (3, 2), "开始1", 0), ((3, 1), (3, None), "开始1", 0), ((3, 1), (3, 1), "开始2", 0),
                                          ((None, 0), (3, 1), "开始", 0), ((None, 0), (None, None), "开始1", 0),
                                          ((None, None), (3, 1), "开始", 0), ((3, 1), (3, 1), "开始票", 0)):
-            page = replace(GOOD, words=(word,), facts=dict(GOOD.facts, tickets=shown[0], price=shown[1]))
+            page = replace(GOOD, words=(word,), facts=dict(GOOD.facts, tickets=shown[0], price=shown[1], zero_ticket_verified=False))
             self.assertEqual(self.start([page], car=CAR, tickets=asked[0], price=asked[1]), sent, (asked, shown, word))
 
 

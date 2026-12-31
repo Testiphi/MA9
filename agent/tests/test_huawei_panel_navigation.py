@@ -106,8 +106,12 @@ class MenuSurfaceTests(unittest.TestCase):
         gate = Gateway(ob, self.fail, None)
         for _ in range(3):
             seen = gate.look()
-        self.assertEqual((ob.roi_ocr_calls, full.call_count), (1, 2))
-        self.assertEqual((seen.raw.level, seen.risk.level), (Risk.OFFER, Risk.CLEAR))
-        self.assertGreaterEqual(gate.tracker.streak, 2)
+        self.assertEqual((ob.roi_ocr_calls, full.call_count), (2, 1))
+        self.assertEqual((seen.raw.level, seen.risk.level), (Risk.CLEAR, Risk.CLEAR))
+        self.assertEqual(gate.tracker.streak, 1)  # Fresh evidence starts a new streak.
+        ob.clock.sleep(.3)
+        gate.look(force_full=True)
+        self.assertEqual(full.call_count, 2)
+        self.assertEqual(gate.tracker.last.read.explained, (banner,))
         ob.invalidate_cache()
         self.assertIsNone(ob._full_only)

@@ -24,6 +24,7 @@ for _p in (ROOT / "agent", ROOT / "tools"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from offline_assets import model_checkout
 from ma9_agent.android_host import (
     AndroidHostSession,
     DEFAULT_ANDROID_FREE_REWARDS_TARGETS,
@@ -242,7 +243,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             data_root = tmp_path / "android_files_dir"
 
             # 1. Stage clean bundle & verify privacy boundaries
-            manifest = stage_android_bundle(ROOT, android_main, full_data=False)
+            manifest = stage_android_bundle(ROOT, android_main, model_root=model_checkout(ROOT), full_data=False)
             self.assertFalse(manifest["personal_data_included"])
             self.assertGreaterEqual(manifest["python_modules"], 80)
             self.assertEqual(manifest["data_files"], 1)
@@ -418,7 +419,7 @@ class AndroidMvpHostTests(unittest.TestCase):
         self.assertIn("computeIsotropicCaptureSize", cap_kt)
 
         # Verify keys.txt line count aligns with PP-OCRv5 rec.onnx 18,385 CTC classes (blank + keys + space)
-        keys_lines = (ROOT / "assets/resource/model/ocr/keys.txt").read_text(encoding="utf-8").splitlines()
+        keys_lines = (model_checkout(ROOT) / "assets/resource/model/ocr/keys.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(keys_lines) + 2, 18385)
 
         gradle = (android_root / "app/build.gradle.kts").read_text(encoding="utf-8")
@@ -476,7 +477,7 @@ class AndroidMvpHostTests(unittest.TestCase):
         self.assertEqual(PHASE1_TASK_IDS, ("screen_probe", "free_rewards", "treasure_hunt", "webhook_test"))
         self.assertEqual(PHASE2_PREP_TASK_IDS, ("latency_probe", "clear_interrupted"))
         self.assertEqual(PHASE2_PILOT_TASK_IDS,
-                         ("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet"))
+                         ("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "route_test"))
         self.assertEqual(PHASE2_LOCKED_TASK_IDS, ())
         store = (android_root / "app/src/main/java/com/ma9/host/runtime/OverlayConfigStore.kt").read_text("utf-8")
         self.assertIn('TaskSlot("gauntlet", "擂台", "多人", unlocked = true)', store)
@@ -737,17 +738,21 @@ class AndroidMvpHostTests(unittest.TestCase):
             (root / "data/generated").mkdir(parents=True)
             (root / "data/generated/vehicle_catalog.json").write_text('{"vehicles":[]}', encoding="utf-8")
 
-            # Part A: Shop auto-jumps straight to 狂飙寻宝 with gold-yellow 免费 dice visible (even without yellow badge!)
+            # Part A: Shop auto-jumps straight to 狂飙寻宝 with gold-yellow 免费 dice visible with a verified notification badge
             shop_frame = np.full((802, 1280, 3), 24, dtype=np.uint8)
             shop_frame[8:48, 100:1150] = 200  # Bright top bar
             shop_frame[12:46, 642:680] = (230, 140, 20)  # Blue token icon
             shop_frame[585:610, 84:172] = (14, 190, 220)  # 狂飙寻宝 active gold-yellow glyph
             shop_frame[335:375, 990:1140] = (14, 177, 203)  # Gold-yellow 免费 button
 
-            claimed = {"done": False}
+            shop_frame[566:580, 225:240] = (14, 190, 220)
+            claimed = {"done": False, "show": False}
             taps: list[tuple[int, int]] = []
 
             def shop_rows():
+                if claimed["show"]:
+                    claimed["show"] = False
+                    return [dict(text="获得了这些奖励", confidence=.98, box=[550, 190, 180, 30])]
                 rows = [
                     {"text": "高级通行证", "confidence": 0.98, "box": [84, 72, 108, 24]},
                     {"text": "卡牌包", "confidence": 0.98, "box": [84, 508, 66, 30]},
@@ -764,7 +769,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             def on_shop_tap(x: int, y: int, _c: int = 0) -> bool:
                 taps.append((x, y))
                 if abs(x - 1064) <= 25 and abs(y - 355) <= 25:
-                    claimed["done"] = True
+                    claimed["done"] = claimed["show"] = True
                 return True
 
             port_a = CallableDevicePort(
@@ -826,7 +831,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             (bundle / "data/generated/vehicle_catalog.json").write_text('{"vehicles":[]}', encoding="utf-8")
 
             # 1. Shop 多人游戏 tab has its gold-yellow 免费 pack 3 horizontal swipes to the right
-            #    and NO yellow [!] badge on the sidebar, while top-bar 免费包! is lit!
+            #    and a yellow [!] badge on the sidebar, while top-bar 免费包! is lit!
             state = {"page": 0, "tab": "卡牌包", "claimed_mp": False}
             swipes: list[tuple[int, int, int, int]] = []
 
@@ -835,6 +840,7 @@ class AndroidMvpHostTests(unittest.TestCase):
                 f[8:48, 100:1150] = 200
                 f[12:46, 642:680] = (230, 140, 20)
                 if not state["claimed_mp"]:
+                    f[706:719, 225:240] = (14, 190, 220)
                     f[8:48, 1005:1205] = (14, 177, 203)  # Top-bar 免费包! glowing gold-yellow
                 # Distinct card artwork intensity per horizontal page so end-of-scroll detector sees motion
                 f[220:650, 280:1200] = (30 + state["page"] * 25, 40 + state["page"] * 20, 55)
@@ -847,6 +853,8 @@ class AndroidMvpHostTests(unittest.TestCase):
                 return f
 
             def make_shop_rows() -> list[dict]:
+                if state.pop("show", False):
+                    return [dict(text="获得了这些奖励", confidence=.98, box=[550, 190, 180, 30])]
                 rows = [
                     {"text": "高级通行证", "confidence": 0.98, "box": [84, 72, 108, 24]},
                     {"text": "卡牌包", "confidence": 0.98, "box": [84, 508, 66, 30]},
@@ -866,7 +874,7 @@ class AndroidMvpHostTests(unittest.TestCase):
                     state["tab"] = "多人游戏"
                     state["page"] = 0
                 elif state["tab"] == "多人游戏" and state["page"] >= 3 and abs(x - 1064) <= 30 and abs(y - 355) <= 30:
-                    state["claimed_mp"] = True
+                    state["claimed_mp"] = state["show"] = True
                 return True
 
             def on_swipe(x1: int, y1: int, x2: int, y2: int, ms: int, _c: int = 0) -> bool:
@@ -1021,7 +1029,7 @@ class AndroidMvpHostTests(unittest.TestCase):
 
             # 3. Phase-2 full_data bundle staging includes strategies + td_progress_digits.npz + pure-ASCII CN top CSV,
             #    strictly excluding user_garage_catalog_overlay.json and ANY non-ASCII filenames (aapt2 safe!)
-            manifest = stage_android_bundle(ROOT, android_main, full_data=True)
+            manifest = stage_android_bundle(ROOT, android_main, model_root=model_checkout(ROOT), full_data=True)
             bundle_root = android_main / "assets/ma9_bundle"
             self.assertFalse(manifest["personal_data_included"])
             self.assertTrue((bundle_root / "data/generated/td_progress_digits.npz").is_file())
@@ -1654,7 +1662,11 @@ class AndroidMvpHostTests(unittest.TestCase):
         store_kt = (android_java / "runtime/OverlayConfigStore.kt").read_text(encoding="utf-8")
         for label in ("不顶", "立刻", "30分钟", "60分钟"):
             self.assertIn(label, tabs_kt)
-            self.assertIn(label, codec_kt)
+            if not label.endswith("分钟"):
+                self.assertIn(label, codec_kt)
+        self.assertIn('"${policy.dropLast(1)}分钟"', codec_kt)
+        for duration in ("30m", "60m"):
+            self.assertIn(f'= "{duration}"', prefs_kt)
         self.assertIn('get() = taskConfig.accountConflictPolicy', prefs_kt)
         self.assertIn('taskConfig.accountConflictPolicy = value', prefs_kt)
         self.assertIn('DEFAULT_CONFLICT_POLICY = "30m"', store_kt)
@@ -1668,8 +1680,9 @@ class AndroidMvpHostTests(unittest.TestCase):
         #    10-race rotation stop, Beijing timezone rollover, and receipt deduplication.
         service_kt = (android_java / "service/Ma9ForegroundService.kt").read_text(encoding="utf-8")
         cycle_helper_kt = (android_java / "overlay/OverlayCycleHelper.kt").read_text(encoding="utf-8")
-        self.assertIn('"10" to "10 局"', tabs_kt)
-        self.assertIn('addCycleBtn("check", "三项预演")', cycle_helper_kt)
+        self.assertIn("比赛局数", tabs_kt)
+        self.assertIn("dailyLootRounds", codec_kt)
+        self.assertIn('addCycleBtn("once", "常规一轮", row)', cycle_helper_kt)
         self.assertIn('addCycleBtn("regular", "满 10 局停", row, targetRaces = 10)', cycle_helper_kt)
         self.assertIn('private var cycleScope = OverlayCycleHelper.SCOPE_ALL', tabs_kt)
         self.assertIn('const val SCOPE_ALL = "all"', cycle_helper_kt)
@@ -1682,11 +1695,11 @@ class AndroidMvpHostTests(unittest.TestCase):
             self.assertIn(f'"{scope}"', service_kt)
         mp_detail_kt = (android_java / "overlay/MpSeriesDetailControls.kt").read_text(encoding="utf-8")
         self.assertIn("MpSeriesDetailControls.append(", tabs_kt)
-        self.assertIn("OverlayCycleHelper.appendMultiplayerCycleSection(", mp_detail_kt)
+        self.assertIn("OverlayCycleHelper.appendMultiplayerCycleSection(", tabs_kt)
         self.assertIn('put("scope", spec.scope)', cycle_helper_kt)
         self.assertIn('!scopeValid', service_kt)
         self.assertIn('cycleRequest.getString("scope")', service_kt)
-        self.assertIn('val previewKind = kind in setOf("check", "preview")', service_kt)
+        self.assertIn('item.taskId == "engine_preview" || item.params.opt("mode") == "preview"', service_kt)
         self.assertIn("target_races", service_kt)
         self.assertIn('callAttr("emergency_stop", rotationStopReason)', service_kt)
         self.assertIn('callAttr("close", rotationStopReason, rotationEmergency)', service_kt)

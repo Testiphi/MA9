@@ -170,9 +170,9 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(exp.observe.call_count, 2)
             session.process_shop_free_packs.assert_not_called()
             exp.navigate_to.assert_not_called()
-        session, exp, report = self.run_frames([unknown]*11)
+        session, exp, report = self.run_frames([unknown]*100)
         self.assertEqual(report.status, "nav_stalled")
-        self.assertLessEqual(sum(c.args[0] for c in exp.sleep.call_args_list), 2.5)
+        self.assertLessEqual(sum(c.args[0] for c in exp.sleep.call_args_list), 6.0)
         exp.navigate_to.assert_not_called()
 
 

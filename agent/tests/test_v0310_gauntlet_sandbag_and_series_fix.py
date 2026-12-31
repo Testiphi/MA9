@@ -140,7 +140,8 @@ def test_catalog_keeps_payment_evidence_and_raw_row_identity():
     loss = dict(text="¥12", confidence=.7, box=[330, 567, 50, 28])
     obs = Observation(2, 1, frame, (*rows, loss))
     seen = catalog.read(obs)
-    assert seen.page == "standings" and seen.raw.level == Risk.OFFER and seen.read.explained[0] is loss
+    assert seen.page == "purchase" and seen.risk.level >= Risk.OFFER
+    assert loss not in seen.read.explained and "继续" not in seen.read.controls
     for extra in (dict(loss), dict(loss, text="购买"), dict(loss, text="¥5", box=[555, 400, 40, 24])):
         assert catalog.read(replace(obs, rows=(*obs.rows, extra))).page == "purchase"
 

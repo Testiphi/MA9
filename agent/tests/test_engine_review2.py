@@ -29,7 +29,7 @@ from ma9_agent.engine.recovery import Fault
 
 START = (640, 312)
 BALANCE = (500, 10000)
-CAR = car(BALANCE, "开始")
+CAR = car(BALANCE, "开始", price=0, zero_ticket_verified=True)
 STARTS = frozenset({Effect.START_RACE})
 DETAIL = frozenset({"detail"})
 
@@ -48,7 +48,7 @@ def abrupt(folder, phase):
             f.write(b"T")
         return True
     def play(h):
-        h.launch(issue, at=START, before=BALANCE)
+        h.launch(issue, at=START, price=0, zero_ticket_verified=True, before=BALANCE)
         if phase == L.UNRESOLVED:  # Simulate a legacy build leaving its old on-disk phase.
             r.ledger.advance(L.UNRESOLVED)
         if phase in (L.VERIFIED, L.BOOKED):
@@ -80,7 +80,7 @@ class Check(unittest.TestCase):
 
     def daily(self, r, starts, *, name="daily.loot", before=BALANCE):
         def play(h):
-            h.launch(lambda: starts.append(round(r.clock.monotonic(), 4)) or True, at=START, before=before)
+            h.launch(lambda: starts.append(round(r.clock.monotonic(), 4)) or True, at=START, price=0, zero_ticket_verified=True, before=before)
             return Played("failed", "赛道未确认")
         return DailyJob(name, r.gateway, r.clock, NS(play=play), journal=r.journal)
 
@@ -192,7 +192,7 @@ class Check(unittest.TestCase):
         before = facts["blue_tokens"] + delta, facts["coins"]
         gate.purse.check(before)
         def play(h):
-            h.launch(lambda: sends.append(1) or True, at=(1060,650), before=before)
+            h.launch(lambda: sends.append(1) or True, at=(1060,650), price=0, free_play_verified=True, before=before)
             return Played("failed", "stop after probe", Fault.HOST)
         DailyJob("daily.loot", gate, r.clock, NS(play=play)).run()
         return sends
@@ -246,7 +246,7 @@ class Check(unittest.TestCase):
     def test_16a_activity_without_authority_valid_preconditions(self):
         r, starts = self.rig(), []
         def choose(run):
-            run.launch(lambda: starts.append(1) or True, at=START, before=BALANCE, pages=DETAIL)
+            run.launch(lambda: starts.append(1) or True, at=START, price=0, zero_ticket_verified=True, before=BALANCE, pages=DETAIL)
             return Fail(Fault.HOST, "probe")
         chart = Chart("test", "choose", {"choose": State("choose", run=choose)})
         self.assertEqual(chart.problems(), [])
@@ -257,7 +257,7 @@ class Check(unittest.TestCase):
         r, starts = self.rig(), []
         def interrupt(run, seen):
             r.screen = lambda: CAR
-            run.launch(lambda: starts.append(1) or True, at=START, before=BALANCE, pages=DETAIL)
+            run.launch(lambda: starts.append(1) or True, at=START, price=0, zero_ticket_verified=True, before=BALANCE, pages=DETAIL)
             return Fail(Fault.HOST, "probe")
         r.screen = lambda: Screen("notice")
         chart = Chart("test", "launch", {

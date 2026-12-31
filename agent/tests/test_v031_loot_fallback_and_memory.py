@@ -113,6 +113,8 @@ class FallbackAndMemory(unittest.TestCase):
                        hunt_policy(HuntPlan(allow_any_fallback=True), ()), TrialCarPolicy("小白")):
             with self.subTest(policy=type(policy).__name__):
                 memory = EventColumnMemory()
+                if isinstance(policy, TrialCarPolicy):
+                    pages = [[replace(second, fuel=0, playable=False)], [first]]
                 p = self.picker(policy, pages, memory)
                 self.assertEqual(p.pick().candidate, first)
                 self.assertTrue(memory.get("event").survey_complete)
@@ -124,8 +126,12 @@ class FallbackAndMemory(unittest.TestCase):
                 self.assertEqual(again.scroller.steps, [])
                 self.assertEqual(again.scroller.origin_calls, 0)
                 if isinstance(policy, TrialCarPolicy):
+                    memory = EventColumnMemory()
                     host = NS(gateway=NS(purse=NS(session="s")), ledger=NS(entries={}),
                               _trial_memory_session="s", _trial_memory=memory)
+                    # Both positions have since been verified on a fresh survey.
+                    memory.remember("event", second, 0, survey_complete=True)
+                    memory.remember("event", first, 1, survey_complete=True)
                     pending = (1, "event", ready.car, {"alpha"})
                     host._trial_last_fuel = pending
                     self.assertIn("alpha", _trial_memory(host, "event").get("event").car_keys)
@@ -174,5 +180,5 @@ class FallbackAndMemory(unittest.TestCase):
             self.assertEqual(session.report["hunt_rounds"][0]["met"], 0)
             session.cards = (replace(limited, done=1), pack)
             read.return_value = (session.cards, True)
-            session._after_board(Mock())
+            session.settled(Mock(), facts, NS(ok=True), 35000)
             read.assert_called_once()

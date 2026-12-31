@@ -7,7 +7,7 @@ from ma9_agent.engine.chart import Chart, Engine, State, Wait
 from ma9_agent.engine.evidence import Control, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
 from ma9_agent.engine.ledger import CANCELLED, StartBlocked, StartLedger
-from ma9_agent.engine.observer import DIM_SCREEN_PAUSE_PROMPT, DimScreenPause, _brightness
+from ma9_agent.engine.observer import DIM_SCREEN_PAUSE_PROMPT, DimScreenPause
 from ma9_agent.engine.recovery import Fault
 
 
@@ -99,7 +99,7 @@ def test_post_race_logo_keeps_ocr_and_breaks_dim_streak_after_cliff(p995, p999):
     frame[:8], frame[-8:-2], frame[-2:] = 27, 36, 41
     frame[31:41, 59:69] = p995
     frame[35:37, 59:69] = p999
-    assert _brightness(frame) == [27, 30, 36, 41, p995, p999]
+    assert np.percentile(frame[..., 0], (5, 50, 95, 98, 99.5, 99.9)).tolist() == [27, 30, 36, 41, p995, p999]
     gate, obs, clock, _ = setup_gate(picture(255), frame, picture(42), *([frame]*11), picture(42))
     gate.look()
     assert gate.look().complete and obs.peak_p98 == 255 and not obs.dim_hold

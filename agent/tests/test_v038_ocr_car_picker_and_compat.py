@@ -35,7 +35,8 @@ def picker(cards, *, memory=None):
     gateway.tracker.streak = 2
     gateway.press.return_value.dispatched = True
     policy = DailyEventCarPolicy(priority_cars=tuple(c.title for c in cards), strict_priority_order=False)
-    return CarPicker(gateway, Mock(), _FakeReader(scroller), scroller, policy,
+    from engine_kit import VirtualClock
+    return CarPicker(gateway, VirtualClock(), _FakeReader(scroller), scroller, policy,
                      tap_fn=Mock(return_value=True), journal=Mock(), column_memory=memory, event_key="event")
 
 
@@ -102,7 +103,7 @@ def test_clean_repeated_detail_back(lock):
     dry = _detail_sighting(5, fuel=0)
     dry.facts.update(blocked=lock, playable=False)
     p.gateway.look.side_effect = [p.scroller._sight(), dry, replace(dry, obs=replace(dry.obs, seq=6)),
-                                  p.scroller._sight(), _detail_sighting(8)]
+                                  p.scroller._sight(), p.scroller._sight(), p.scroller._sight(), _detail_sighting(8)]
     result = p.pick()
     p.gateway.press.assert_called_once_with("返回", Effect.BACK)
     if lock:
@@ -143,6 +144,8 @@ def test_back_budget_and_hazard():
     p = picker(cars)
     sequence = []
     for i in range(5):
+        if i:
+            sequence.extend([p.scroller._sight(), p.scroller._sight()])
         sequence.extend([p.scroller._sight(), _detail_sighting(i*3+2, fuel=0), _detail_sighting(i*3+3, fuel=0)])
     p.gateway.look.side_effect = sequence
     assert p.pick().reason == "fuel_skip_budget"

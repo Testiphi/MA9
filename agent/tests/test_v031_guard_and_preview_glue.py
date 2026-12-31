@@ -72,7 +72,8 @@ def test_shade_veto_survives_explanations_and_no_page_match():
 
 @pytest.mark.parametrize("unranked", [True, False])
 def test_trial_scan_survives_picker_and_android_preview(unranked):
-    host = Mock(_trial_last_fuel=None, _trial_memory_session=None)
+    from pathlib import Path
+    host = Mock(root=Path(__file__).resolve().parents[2], data_root=None, _trial_last_fuel=None, _trial_memory_session=None)
     car = NS(vehicle_id="best", title="Car", score=1000, fuel=2, max_score=1000, regulated=False, tier="D")
     scanned = [NS(vehicle_id=k, reason=k) for k in ("no_fuel", "below_floor", "locked")]
     result = NS(status=trial_selection.PickerStatus.READY, car=car, candidate=car,

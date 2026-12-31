@@ -66,7 +66,7 @@ class TrialReturn(TestCase):
         root = Path(__file__).resolve().parents[2]
         qa = root.parents[1] / "v026_dual_qa_20261229/w3_mumu"
         raw = cv2.imread(str(qa / "49_mid_detail.png"))
-        ocr = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))
+        ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", Path(__file__).resolve().parents[2] / "assets/resource/model/ocr")))
         catalog = DEFAULT_REGISTRY.catalog_for(
             ["series.trial"], root=root, read_part=ocr,
             read_line=lambda f, r, **kw: ocr(f, r, only_rec=True, **kw))

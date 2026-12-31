@@ -223,6 +223,11 @@ class N74Tests(unittest.TestCase):
         prior = dict(car=car.car, rating=car.rating, library="lib", map=["明珠港口","漫步南京路",41],
                      gained=[], variant=None)
         pct = progress_percent(goals)
+        # This fork requires both historical p92 suppressions. Current catalog can differ.
+        plan = deepcopy(plan)
+        for key in ("sw_suppress_ranges", "blue_suppress_ranges"):
+            plan["nitro_policy"][key] = [[92, 93]]
+        original = deepcopy(plan)
         result = nanjing_finish(plan, car, goals, pct, prior, "lib")
         expected = deepcopy(original)
         expected["actions"][-2]["exit_nitro"] = "none"
@@ -483,6 +488,13 @@ class N74Tests(unittest.TestCase):
         goals = {"赢得比赛":[2,2], "累计桶滚:3":[0,6],
                  **{"打破比赛用时纪录:"+t:[0,n] for t,n in times.items()}}
         pct = progress_percent(goals)
+        # The archived fork is defined for a yellow tap. A blue route must stay intact.
+        tap = next(a for a in plan["actions"] if a["id"] == "mp_05_tap_nitro_p26")
+        if tap["action"] != "nitro_yellow":
+            self.assertIs(timed_fork(plan,19,car,goals,pct)[0], plan)
+        tap.update(action="nitro_yellow")
+        tap.pop("blue_fallback_ms", None)
+        original = deepcopy(plan)
         variant, name = timed_fork(plan,19,car,goals,pct)
         self.assertEqual(name,"n74_leaps_right_27")
         self.assertEqual(plan,original)

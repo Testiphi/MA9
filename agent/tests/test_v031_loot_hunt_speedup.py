@@ -25,7 +25,7 @@ from test_td_race_adapter import FakeContext, FakeController, TDHudReader, _rend
 class SoloTiming(unittest.TestCase):
     def test_only_clean_hub_can_transition_without_input(self):
         state = LOOT_STATES["approach"]
-        self.assertEqual((state.frames, state.probe_pages), (1, ("loot_hub",)))
+        self.assertEqual((state.frames, state.probe_pages), (1, ("loot_hub", "daily_gallery", "loot_garage", "receipt", "reveal", "home")))
         self.assertNotIn(Effect.START_RACE, state.effects)
         self.assertEqual(LOOT_STATES["launch"].frames, 2)
         run = NS(streak=1, launched=False, permit=None)
@@ -94,7 +94,8 @@ class SoloTiming(unittest.TestCase):
                                            on_hud_gap=probe, monotonic=lambda: ctrl.frame_idx/8, max_duration_s=4)
             self.assertEqual(summary.status, "finished_race")
             self.assertEqual(probes, [2, 4, 6, 8] if end >= 98 else [4, 13, 15, 17])
-            self.assertEqual(pulses, [(1, (1, "", 0)), (3, (3, "", 0)), (5, (end, "", 0))])
+            self.assertEqual(pulses, [])  # Progress alone is not a recorded action.
+            self.assertGreaterEqual(reader.read_frame.call_count, len(progress))
             self.assertFalse(summary.control_events or ctrl.events)
 
     def test_wide_clear_strip_and_single_card_fallback(self):
@@ -103,7 +104,7 @@ class SoloTiming(unittest.TestCase):
             seen = _garage_sighting(1, "daily_hunt_hub", frame=frame)
             w = layout.canvas_height // 3
             xs = [layout.canvas_width//2 - w//2 + i*(w+w//10) for i in (-1, 0, 1)]
-            cards = tuple(HuntObjective("finish", cx=x+w//2, box=(x, w, w, w+w//5)) for x in xs)
+            cards = tuple(HuntObjective("finish", reward="blueprint", cx=x+w//2, box=(x, w, w, w+w//5)) for x in xs)
             view = HuntView("car", cards, False, False)
             single = replace(view, cards=cards[1:2])
             for direction in (1, -1):
@@ -157,7 +158,7 @@ class SoloTiming(unittest.TestCase):
         controls = {"返回": Control("返回", (86, 36)), "主页": Control("主页", (1484, 36))}
         hud = replace(seen, read=replace(seen.read, controls=controls))
         for x, direction in ((122, -1), (1178, 1)):
-            card = HuntObjective("finish", cx=x+135, box=(x, 257, 270, 316))
+            card = HuntObjective("finish", reward="blueprint", cx=x+135, box=(x, 257, 270, 316))
             view = HuntView("car", (card,), False, True)
             sweep._plan(seen, view, layout, direction)
             with self.assertRaisesRegex(sweep._Incomplete, "obstructed_lane"):

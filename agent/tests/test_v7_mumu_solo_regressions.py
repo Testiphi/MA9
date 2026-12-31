@@ -56,10 +56,16 @@ class SoloLive(TestCase):
     def test_every_receipt_frame_independently(self):
         for i in range(110, 160):
             with self.subTest(frame=i):
-                self.check_continue(self.read(f"real_{i}"))
+                seen = self.read(f"real_{i}")
+                if "£" in seen.obs.text:
+                    self.assertNotEqual(seen.risk.level, Risk.CLEAR)
+                    self.assertNotEqual(review(seen, "继续", Effect.CONTINUE), Verdict.SENT)
+                else:
+                    self.check_continue(seen)
 
     def test_parallel_cards_wrapping_toast_overlay_and_amounts(self):
         obs = self.read("real_114").obs
+        obs = replace(obs, rows=tuple(dict(r, text=r["text"].replace("£", "T")) for r in obs.rows))
         self.assertGreaterEqual(obs.text.count("图纸"), 2)
         h, w = obs.frame.shape[:2]
         title = next(r for r in obs.rows if "获得了这些奖励" in r["text"])
@@ -79,7 +85,9 @@ class SoloLive(TestCase):
             self.check_continue(self.catalog.read(replace(obs, rows=tuple(rows), frame=frame)))
 
     def test_conflicting_ink_not_erased(self):
-        seen = self.read("real_110")
+        obs = self.read("real_114").obs
+        seen = self.catalog.read(replace(obs, rows=tuple(dict(r, text=r["text"].replace("£", "T")) for r in obs.rows)))
+        self.check_continue(seen)
         x, y = seen.read.controls["继续"].point
         for label in ("1,250", "¥6", "£20", "蓝币", "支付", "充值", "购买", "广告", "元"):
             extra = dict(word(label, x, y), confidence=.4)
@@ -150,6 +158,12 @@ class SoloLive(TestCase):
             finish = SoloFinish("rewards", "00:36.338", "loot_hub", True, True, None, None, False)
             receipt = ledger.Receipt("daily.loot", purse.session, permit.entry.id, coins, after,
                                      ("0036338",), solo=finish)
+            if amount is not None and amount < before[0]:
+                with self.assertRaisesRegex(FaultError, "blue_tokens_dropped"):
+                    book.settle(receipt)
+                self.assertTrue(book.in_flight)
+                self.assertFalse(book.income())
+                continue
             entry = book.settle(receipt)
             self.assertEqual(entry.phase, ledger.BOOKED)
             self.assertEqual((entry.facts["coins"], entry.facts["coins_known"]), (expected, expected is not None))

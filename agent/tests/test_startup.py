@@ -142,7 +142,7 @@ class StartupTests(TestCase):
 
     def test_price_only_on_final_check_blocks_input_and_counts_retries(self):
         home = ("home", (1250, 30))
-        with patch("ma9_agent.navigation.route", side_effect=[home, home, ("recheck_price", None)] * 7):
+        with patch("ma9_agent.navigation.route", side_effect=[home, ("recheck_price", None)] * 7):
             self.assertFalse(self.navigate_menus([self.menu()]))
         self.assertFalse(self.ctrl.actions)
         self.assertEqual(self.trace["reason"], "popup:unverified_price_persisted")

@@ -44,7 +44,11 @@ class MixedReceiptGateTests(unittest.TestCase):
         for label in ("+", "50", "继续", "下一步", "购买", "¥6", "确认", "交易价格："):
             with self.subTest(label=label):
                 extra = dict(text=label, box=[210, 650, 40, 20], confidence=.96)
-                self.assertEqual(self.taps(image, (*rows, extra)), [])
+                # A distant glyph is outside the only permitted continuation control.
+                expected = [(1154, 658)] if label in ("+", "下一步") else []
+                self.assertEqual(self.taps(image, (*rows, extra)), expected)
+                overlap = dict(extra, box=[1130, 650, 40, 20])
+                self.assertFalse(self.taps(image, (*rows, overlap)))
 
     def test_lost_art_prevents_payout_but_only_lost_button_art_prevents_continuation(self):
         base, rows = mixed_cards(720, 0)
@@ -84,7 +88,7 @@ class LootStartGateTests(unittest.TestCase):
             return None
         picked = NS(car=Car.of(seen.facts), facts={})
         run = NS(purse=NS(monitor=lambda facts: (facts["blue_tokens"], facts["coins"])),
-                 memo=NS(selection=picked, preview=False, port=NS(), before_launch=None))
+                 memo=NS(selection=picked, preview=False, port=NS(), before_launch=None, boundary=None))
         return at_loot_detail(run, seen)
 
     def test_ticket_digit_lost_to_blur_and_ocr_can_never_become_a_zero_price(self):

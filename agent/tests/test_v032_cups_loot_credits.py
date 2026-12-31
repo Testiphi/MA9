@@ -117,7 +117,7 @@ def test_foreign_ktm_garage_and_detail_back_out_until_zero_ticket_hub():
     (daily.CUPS_EVENT_CHART, daily.CupsRound), (daily.CONDITION_EVENT_CHART, daily.ConditionRound),
     (daily.HUNT_EVENT_CHART, daily.HuntRound)])
 def test_delegated_picker_must_return_to_observer_before_back(chart, round_type):
-    run = NS(memo=round_type(Mock()))
+    run = NS(memo=round_type(Mock()), carry_sighting=Mock())
     assert chart.states["choose"].run(run) == Go("hub")
     run.memo.port.choose.assert_not_called()
     for page in ("daily_event_garage", "loot_garage"):
@@ -156,6 +156,7 @@ def android(tmp_path, monkeypatch):
     base = Hub("金币争夺战:神山垭口", 1, 10, (500, 10000), goals(False))
     state = NS(base=base, empty=True, taps=[], ctx=ctx, log=log)
     cls = credits.DailyCredits
+    state.native_navigation = cls.navigate
     def hub(run):
         run.event, run.empty_record = base.title, state.empty
         return state.base
@@ -187,6 +188,77 @@ def android(tmp_path, monkeypatch):
     return state
 
 
+@pytest.fixture
+def booked_android(android, monkeypatch, tmp_path, request):
+    # Drive the public native job. The embedded fallback has no independent
+    # proof of the pre-tap tariff and must never supply queue accounting.
+    from engine_kit import FIGURES, Screen, car
+    from ma9_agent.engine.car_picker import PickerResult, PickerStatus
+    from ma9_agent.engine.daily_event_host import reconcile_ticket_round
+    from ma9_agent.engine.evidence import Car
+    from ma9_agent.engine.mp_flow import Drive
+    from test_v0312_solo_declarative_credits_and_hunt import rig_for
+
+    monkeypatch.setenv("MA9_ACCOUNT_MEMO_PATH", str(tmp_path / "memo.json"))
+    state = NS(page="daily_credits_hub", done=False)
+
+    def current():
+        if state.page == "daily_credits_hub":
+            return Screen(state.page, dict(blue_tokens=500, coins=424200 if state.done else 10000,
+                title=android.base.title, event_kind="credits", ticket_cost=1, zero_ticket_verified=False,
+                tickets=9 if state.done else 10, goals=goals(state.done),
+                best_time="01:17.617" if state.done else None, empty_record=not state.done), ("比赛#选车",))
+        if state.page == "detail":
+            return car((500, 10000), buttons=("开始#票券发车",), score=5000, price=1, tickets=10)
+        if state.page == "solo_result":
+            return Screen(state.page, dict(race_time="01:17.617"), ("继续",))
+        return Screen(state.page, buttons=("返回",))
+
+    def tap(x, y):
+        if state.page == "detail":
+            state.page = "race"
+            return rig.start_tap_wrapper(lambda: android.taps.append((x, y)) or True)
+        state.done = state.page == "solo_result"
+        state.page = "daily_credits_hub" if state.done else "daily_event_garage"
+        return True
+
+    rig = rig_for(current, tap)
+    request.addfinalizer(rig.close)
+    rig.root, rig.data_root = ROOT, tmp_path
+    rig.clock.offset = time.time()
+    rig.ledger = rig.gateway.ledger = android.ledger()
+
+    class Port:
+        def choose(self, run, minimum):
+            assert minimum == goals()[-1].rating
+            state.page = "detail"
+            return PickerResult(PickerStatus.READY, "selected_ready", car=Car(FIGURES, 5000, 3, 3),
+                                facts={"vehicle_title": "Ferrari Roma"})
+
+        def drive(self, entered, *, joining):
+            assert not joining
+            entered()
+            state.page = "solo_result"
+            return Drive.FINISHED
+
+    def build(host, strategies, **options):
+        assert options["mode_key"] == credits.JOB and not options["preview"]
+        port = Port()
+        job = daily.CreditsEventJob(rig.gateway, rig.clock, port, journal=rig.journal)
+        def run():
+            outcome = job.run()
+            if outcome.result == "round":
+                port.reconciliations = [reconcile_ticket_round(credits.JOB, outcome.facts)]
+            return outcome
+        return port, NS(run=run), None
+
+    monkeypatch.setattr(credits.DailyCredits, "navigate", android.native_navigation)
+    monkeypatch.setattr("ma9_agent.engine.host.Host", lambda *a, **kw: rig)
+    monkeypatch.setattr("ma9_agent.engine.daily_event_host.build_bridged_daily_event_job", build)
+    return android
+
+
+@pytest.mark.usefixtures("booked_android")
 @pytest.mark.parametrize("key", ["event", "daily_event"])
 def test_host_dispatches_credits_with_queue_proof(android, tmp_path, key):
     from ma9_agent.android_host import AndroidHostSession
@@ -196,6 +268,7 @@ def test_host_dispatches_credits_with_queue_proof(android, tmp_path, key):
     assert result.report["event"] == "credits" and result.report["rounds_settled"] == 1
 
 
+@pytest.mark.usefixtures("booked_android")
 def test_android_credits_books_exactly_once_and_emits_queue_proof(android):
     ok, message = android.play()
     assert ok, message

@@ -2,12 +2,16 @@
 from datetime import datetime
 import json
 from pathlib import Path
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "android/app/src/main/python"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
 
 import ma9_companion
 from ma9_agent import android_season, mp_reward_options, season_entry
@@ -277,22 +281,23 @@ def test_disabled_route_uses_updated_pack_and_validates_saved_code(tmp_path):
     assert not (data / "route_overrides").exists()
 
 
-def test_cup_preview_prioritizes_today_then_falls_back(monkeypatch):
-    clock = Mock()
-    clock.now.return_value = datetime(2026, 12, 30)  # Wednesday, B
-    monkeypatch.setattr(daily, "datetime", clock)
-    preview = Mock(return_value=(4, True, "B"))
-    monkeypatch.setattr(daily, "cup_preview", preview)
-    port = SimpleNamespace(_ev_dir=ROOT, cups_rotation=daily.CupsRotation(), _inspected_tiles=[],
-                           _sweep=Mock(edges=0))
+def test_cup_preview_uses_active_grades_then_skips_completed(monkeypatch):
+    from ma9_agent.engine import cups_rotation
+
+    preview = Mock(side_effect=lambda frame, root, grade, *args: (4, True, "B") if grade == "B" else None)
+    monkeypatch.setattr(cups_rotation, "cup_preview", preview)
+    port = SimpleNamespace(mode_key="daily.cups", _ev_dir=ROOT, cups_rotation=cups_rotation.CupsRotation(),
+                           _inspected_tiles=[], _sweep=Mock(edges=0))
     seen = SimpleNamespace(obs=SimpleNamespace(frame=object(), rows=[]))
-    monkeypatch.setattr(port.cups_rotation, "preview_tile", Mock(return_value=None))
     daily.DailyEventHost._preview_unvisited_tile(port, seen)
+    port._sweep.preview.assert_called_once_with(port, seen, (4, True, "B"))
     assert preview.call_args.args[2] == "B"
-    port.cups_rotation.preview_tile.assert_not_called()
     port.cups_rotation.completed.add("B")
+    preview.reset_mock()
     assert not daily.DailyEventHost._preview_unvisited_tile(port, seen)
-    assert preview.call_count == 1 and port.cups_rotation.preview_tile.call_count == 1
+    assert [call.args[2] for call in preview.call_args_list] == [
+        grade for grade in port.cups_rotation.target_grades if grade != "B"]
+    port._sweep.preview.assert_called_once()
 
 
 def test_daily_loot_disabled_edit_and_restore(tmp_path):

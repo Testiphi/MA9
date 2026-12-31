@@ -38,7 +38,7 @@ class ProcessDied(BaseException):
 
 
 START, BALANCE = (640, 312), (500, 1)
-CAR_PAGE = car(BALANCE, "开始")   # Its Start button is at START.
+CAR_PAGE = car(BALANCE, "开始", price=0, zero_ticket_verified=True)   # Its Start button is at START.
 
 
 class ReviewTests(unittest.TestCase):
@@ -71,7 +71,7 @@ class ReviewTests(unittest.TestCase):
         rig, starts, cuts = self.rig(CAR_PAGE), [], []
 
         def play(hooks):
-            hooks.launch(lambda: starts.append(rig.clock.wall()) or True, at=START, before=BALANCE)
+            hooks.launch(lambda: starts.append(rig.clock.wall()) or True, at=START, price=0, zero_ticket_verified=True, before=BALANCE)
             return Played("failed", "赛道未确认")
 
         def new_process():
@@ -118,7 +118,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((booked[loot.name], rig.ledger.in_flight), (0, True))
 
     def test_04_returned_menu_closes_the_start_even_with_an_unreadable_payout(self):
-        rig = self.rig(CAR_PAGE)
+        rig = self.rig(adapters.CAR_PAGE)
         fake = type("Session", (adapters.Session,), {"taps": [], "closing": (400, 2501)})
         host = SimpleNamespace(context=adapters.context(), data_root=ROOT, clock=rig.clock,
                                folder=rig.folder, stopping=lambda: False)
@@ -131,7 +131,7 @@ class ReviewTests(unittest.TestCase):
         with patch.object(daily_events, "DailyEvents", fake):
             halt = campaign._once(campaign.plans[0], booked)
         self.assertEqual(fake.taps.count("start"), 1)
-        self.assertEqual((bool(halt), booked[job.name], rig.ledger.in_flight), (False, 0, False))
+        self.assertEqual((bool(halt), booked[job.name], rig.ledger.in_flight), (True, 0, True))
 
     def test_05_an_unconfirmed_return_cannot_increment_completed_rounds(self):
         rig = self.rig()
@@ -197,7 +197,7 @@ class ReviewTests(unittest.TestCase):
                                     clock, lambda: False)
                 gate = Gateway(observer, self.fail, None)
                 for _ in range(3):
-                    self.assertEqual(gate.look().page, "league_change")
+                    self.assertNotIn("确定", gate.look().read.controls)
                     clock.sleep(.2)
                 self.assertFalse(gate.press("确定", Effect.DISMISS).dispatched)
 

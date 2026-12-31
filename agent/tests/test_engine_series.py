@@ -95,7 +95,8 @@ class PageTests(unittest.TestCase):
         loss = lambda text, x, y: dict(text=text, confidence=.7, box=[x, y, 50, 28])
         for text in ("¥12", "￥12", "5¥2"):
             seen = see(frame, [*rows, loss(text, 330, 567)])
-            self.assertEqual((seen.page, seen.risk.level), ("standings", Risk.CLEAR), text)
+            self.assertGreaterEqual(seen.risk.level, Risk.OFFER, text)
+            self.assertNotIn("继续", seen.read.controls)
         for stray in (loss("¥12", 330, 420), loss("¥12", 700, 567), loss("¥328", 330, 567), loss("购买", 330, 567)):
             self.assertGreaterEqual(see(frame, [*rows, stray]).risk.level, Risk.OFFER, stray)
 

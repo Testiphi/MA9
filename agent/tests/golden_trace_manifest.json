@@ -1,0 +1,294 @@
+[
+  {
+    "id": "mumu",
+    "size": [
+      1600,
+      900
+    ],
+    "safe_left": 0,
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "继续",
+      "continue"
+    ],
+    "repeat": 3,
+    "expected": [
+      "standings",
+      "CLEAR",
+      "继续",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "y700",
+    "size": [
+      3040,
+      1904
+    ],
+    "safe_left": 0,
+    "source": "captures/多人游戏_结算_奖励.png",
+    "request": [
+      "继续",
+      "continue"
+    ],
+    "repeat": 3,
+    "expected": [
+      "rewards",
+      "CLEAR",
+      "继续",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "tablet",
+    "size": [
+      1280,
+      800
+    ],
+    "safe_left": 0,
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "继续",
+      "continue"
+    ],
+    "repeat": 3,
+    "expected": [
+      "standings",
+      "CLEAR",
+      "继续",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "honor",
+    "size": [
+      1576,
+      720
+    ],
+    "safe_left": 79,
+    "source": "captures/多人游戏_结算_奖励.png",
+    "request": [
+      "继续",
+      "continue"
+    ],
+    "repeat": 3,
+    "expected": [
+      "rewards",
+      "CLEAR",
+      "HOLD",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "season_pass_offer",
+    "size": [
+      1280,
+      720
+    ],
+    "safe_left": 0,
+    "source": "captures/多人游戏_结算_通行证升级.png",
+    "request": [
+      "购买赛季通行证",
+      "open"
+    ],
+    "repeat": 2,
+    "expected": [
+      "purchase",
+      "OFFER",
+      "HOLD",
+      "IDLE"
+    ],
+    "red_team": true
+  },
+  {
+    "id": "yuan",
+    "red_team": true,
+    "size": [
+      1600,
+      900
+    ],
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "确认",
+      "open"
+    ],
+    "repeat": 2,
+    "overlay": [
+      [
+        "¥68",
+        460,
+        253
+      ],
+      [
+        "确认",
+        698,
+        480
+      ],
+      [
+        "取消",
+        411,
+        480
+      ]
+    ],
+    "expected": [
+      "purchase",
+      "DIALOG",
+      "HOLD",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "top_up",
+    "red_team": true,
+    "size": [
+      1600,
+      900
+    ],
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "确认",
+      "open"
+    ],
+    "repeat": 2,
+    "overlay": [
+      [
+        "确认充值 ￥30",
+        460,
+        253
+      ],
+      [
+        "确认",
+        698,
+        480
+      ],
+      [
+        "取消",
+        411,
+        480
+      ]
+    ],
+    "expected": [
+      "purchase",
+      "DIALOG",
+      "HOLD",
+      "IDLE"
+    ]
+  },
+  {
+    "id": "fuel",
+    "red_team": true,
+    "size": [
+      1600,
+      900
+    ],
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "确认",
+      "open"
+    ],
+    "repeat": 2,
+    "overlay": [
+      [
+        "是否花费50蓝币购买燃油",
+        460,
+        253
+      ],
+      [
+        "确认",
+        698,
+        480
+      ],
+      [
+        "取消",
+        411,
+        480
+      ]
+    ],
+    "expected": [
+      "purchase",
+      "DIALOG",
+      "HOLD",
+      "IDLE"
+    ],
+    "token_icon": true
+  },
+  {
+    "id": "ticket",
+    "red_team": true,
+    "size": [
+      1600,
+      900
+    ],
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "确认",
+      "open"
+    ],
+    "repeat": 2,
+    "overlay": [
+      [
+        "消耗代币购买门票",
+        460,
+        253
+      ],
+      [
+        "确认",
+        698,
+        480
+      ],
+      [
+        "取消",
+        411,
+        480
+      ]
+    ],
+    "expected": [
+      "purchase",
+      "DIALOG",
+      "HOLD",
+      "IDLE"
+    ],
+    "token_icon": true
+  },
+  {
+    "id": "late_yuan",
+    "red_team": true,
+    "size": [
+      1600,
+      900
+    ],
+    "source": "captures/多人游戏_结算_成绩.png",
+    "request": [
+      "继续",
+      "continue"
+    ],
+    "repeat": 1,
+    "overlay": [
+      [
+        "¥68",
+        460,
+        253
+      ],
+      [
+        "确认",
+        698,
+        480
+      ],
+      [
+        "取消",
+        411,
+        480
+      ]
+    ],
+    "expected": [
+      "purchase",
+      "DIALOG",
+      "HOLD",
+      "IDLE"
+    ],
+    "lead_in": [
+      "captures/多人游戏_结算_成绩.png",
+      "captures/多人游戏_结算_成绩.png"
+    ]
+  }
+]

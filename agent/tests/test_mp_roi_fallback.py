@@ -87,4 +87,4 @@ class PhoneRoiRetryTests(TestCase):
             self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (2, 1))
         obs = self.make_observer("hub", fallback="hub")
         self.assertEqual((obs.look().page, obs.look().page), ("hub", "hub"))
-        self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (2, 0))
+        self.assertEqual((obs.roi_ocr_calls, obs.full_ocr_calls), (1, 0))

@@ -434,6 +434,15 @@ class Batch2CrossAspectTests(unittest.TestCase):
                 car_rows = [
                     {"text": "FORD GT", "box": [450, badge_y - 54, 120, 26], "confidence": 0.96},
                 ]
+                if layout.is_ultrawide:
+                    # A floating fuel bar alone cannot establish card geometry on wide screens.
+                    self.assertFalse(fueled_cards(car_frame, car_rows))
+                    car_rows.clear()
+                    for top in (220, 458):
+                        car_frame[top:top+218, 115:551] = 165
+                        y = top + round((194 if top < 360 else 200)*218/227)
+                        car_rows.append(dict(text="FORD GT", box=[444, y-47, 96, 24], confidence=.96))
+                    car_frame[406:425, 130:183] = (40, 240, 175)
                 cards = fueled_cards(car_frame, car_rows)
                 self.assertEqual(len(cards), 1)
                 self.assertEqual(cards[0].title, "FORDGT")

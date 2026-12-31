@@ -10,7 +10,7 @@ from ma9_agent.engine.loot_flow import LOOT_STATES, LootRound
 
 class LootHubDispatchTests(unittest.TestCase):
     def visit(self, *, transition, ocr, sent=True, hold=False):
-        hub = Screen("loot_hub", dict(blue_tokens=500, coins=10000), buttons=("比赛#选车",))
+        hub = Screen("loot_hub", dict(blue_tokens=500, coins=10000, nav_node="daily.loot_hub", ticket_cost=0, ready=True), buttons=("比赛#选车",))
         garage = Screen("loot_garage")
         actions = []
 
@@ -23,7 +23,7 @@ class LootHubDispatchTests(unittest.TestCase):
             actions.append((rig.clock.now, current().page))
             return sent
 
-        rig = Rig([spec(p) for p in ("loot_hub", "loot_garage", "receipt", "reveal", "detail", "menu")],
+        rig = Rig([spec(p) for p in ("home", "loot_hub", "loot_garage", "receipt", "reveal", "detail", "menu")],
                   current, tap)
         self.addCleanup(rig.close)
         rig.reading = ocr
@@ -39,6 +39,7 @@ class LootHubDispatchTests(unittest.TestCase):
 
             rig.gateway.press = hold_once
         chart = Chart("loot_hub_dispatch", "hub", {"hub": LOOT_STATES["hub"],
+                                                    "approach": State("approach", run=lambda _: Finish("unexpected")),
                                                     "choose": State("choose", run=lambda run: Finish("chosen"))})
         outcome = Engine(chart, rig.gateway, rig.clock).run("daily.loot", LootRound(port=NS()))
         self.assertEqual(outcome.result, "chosen")

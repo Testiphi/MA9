@@ -146,7 +146,12 @@ def test_loot_search_budget(monkeypatch, tmp_path, opts, budget):
 @pytest.mark.parametrize("slots", [True, False])
 def test_explicit_loot_can_reach_fourth_page(slots):
     cards = [replace(_cand(str(i), str(i), 400), slot=i) for i in range(1, 5)]
-    scroll = _FakeScroller([(np.full((720, 1280, 3), 40+i, np.uint8), [card]) for i, card in enumerate(cards)])
+    # Numbering needs a shared vehicle between successive views. Slots are physical.
+    pages = [[card] for card in cards]
+    if slots:
+        pages = [[_cand(str(j), str(j), 400 if j <= 2 else 640, y=y) for j, y in entries] for entries in (
+            [(1, 218)], [(1, 218), (2, 380)], [(2, 380), (3, 218)], [(3, 218), (4, 380)])]
+    scroll = _FakeScroller([(np.full((720, 1280, 3), 40+i, np.uint8), page) for i, page in enumerate(pages)])
     gate = _FakeGateway(scroll)
     port = NS(host=NS(root=ROOT), options={"car_priority_overrides": {"loot": {"ordered_titles": ["4"]}}})
     policy = _LootPolicy(slot_order=(4,)) if slots else solo.ordered_policy(_LootPolicy(), "loot", port)
@@ -295,7 +300,7 @@ def test_reject_requires_two_consecutive_same_car_and_reason():
 @pytest.mark.parametrize("chart", [LOOT_CHART, daily.CUPS_EVENT_CHART, daily.HUNT_EVENT_CHART])
 def test_detail_after_open_waits_one_frame(chart):
     handler = chart.states["hub"].on["detail"]
-    memo = LootRound(NS(), garage_request_input=0) if chart is LOOT_CHART else NS(hub_seen=True, port=NS())
+    memo = LootRound(NS(), garage_request_input=0) if chart is LOOT_CHART else NS(hub_seen=True, port=NS(), refill_attempted=False, direct_origin=False)
     run = NS(memo=memo, inputs=1, streak=1)
     assert isinstance(handler(run, sighting(1)), Wait)
     run.streak = 2

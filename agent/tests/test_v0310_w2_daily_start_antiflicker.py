@@ -33,7 +33,8 @@ class Flicker(Scenario):
 
 
 @pytest.fixture
-def play(request):
+def play(request, monkeypatch, tmp_path):
+    monkeypatch.setenv("MA9_ACCOUNT_MEMO_PATH", str(tmp_path / "memo.json"))
     def execute(event="D", misses=1, **veto):
         game = Flicker(event)
         request.addfinalizer(game.rig.close)
@@ -41,7 +42,7 @@ def play(request):
         game.start_fuel = []
         port, job, _ = build_bridged_daily_event_job(
             game.rig, {}, mode_key=game.key, daily_options={},
-            daily_event_arg="cups" if event == "D" else event, preview=False)
+            daily_event_arg=event, preview=False)
         port.choose, port.drive = game.choose, game.drive
         with patch("ma9_agent.engine.hunt_session.read_hunt_board", side_effect=game.read_board):
             result = job.run()

@@ -140,7 +140,8 @@ class SharedPipelineTests(TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             copy_pipelines(root / "portable")
-            meta = stage_android_bundle(self.root, root / "mobile")
+            from tools.offline_assets import model_checkout
+            meta = stage_android_bundle(self.root, root / "mobile", model_root=model_checkout(self.root))
             from ma9_agent.ocr_models import verified_ocr_models, ENGLISH_OCR_PINS
             bundle = root / "mobile/assets/ma9_bundle"
             named = bundle / "ocr/english_v4"

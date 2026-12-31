@@ -93,7 +93,7 @@ class NotSentCancellationTests(unittest.TestCase):
 
     def test_cancelled_not_sent_maps_to_transient_and_allows_next_run(self):
         shown = [Screen("detail", buttons=("开始",), facts=dict(
-            blue_tokens=600, coins=5000, touchdrive=True, playable=True, fuel=5, tank=5,
+            blue_tokens=600, coins=5000, touchdrive=True, playable=True, fuel=5, tank=5, price=0, zero_ticket_verified=True,
             score=3229, figures=("300.0", "80.0", "60.0", "70.0")))]
         rig = Rig([spec("detail")], lambda: shown[0])
         self.addCleanup(rig.close)
@@ -103,7 +103,7 @@ class NotSentCancellationTests(unittest.TestCase):
                 run.saw(L.FINISHED)
                 run.settle(coins=100, after=(600, 5100))
                 return Finish("started")
-            return Press("开始", Effect.START_RACE, facts=dict(before=(600, 5000)))
+            return Press("开始", Effect.START_RACE, facts=dict(before=(600, 5000), price=0, zero_ticket_verified=True))
 
         chart = Chart("t", "detail", {
             "detail": State("detail", on=dict(detail=on_detail), effects=frozenset({Effect.START_RACE}),
@@ -246,6 +246,13 @@ class ZeroCoinSettlementTests(unittest.TestCase):
                 rig = Rig([])
                 self.addCleanup(rig.close)
                 sid = self._finished(rig, before=(600, 5000))
+                if name == "wallet_tokens_dropped":
+                    from ma9_agent.engine.recovery import FaultError
+                    with self.assertRaisesRegex(FaultError, "blue_tokens_dropped"):
+                        rig.ledger.settle(Receipt("daily.loot", "s", sid, **kwargs))
+                    self.assertTrue(rig.ledger.in_flight)
+                    self.assertEqual(rig.ledger.income(), {})
+                    continue
                 entry = rig.ledger.settle(Receipt("daily.loot", "s", sid, **kwargs))
                 self.assertEqual(entry.phase, L.UNCREDITED)
                 self.assertEqual(entry.facts["reason"], expected_reason)
@@ -514,9 +521,8 @@ class HazardDismissVerificationTests(unittest.TestCase):
                     word("立即购买", 985, 580, 180))
         seen_bxr = catalog.read(Observation(1, 0.0, bxr, bxr_rows))
         self.assertEqual(seen_bxr.page, "purchase")
-        self.assertEqual(list(seen_bxr.read.controls), ["X"])
-        x_pt = seen_bxr.read.controls["X"].point
-        self.assertTrue(1065 <= x_pt[0] <= 1105 and 95 <= x_pt[1] <= 130, x_pt)
+        self.assertFalse(seen_bxr.read.controls)
+        self.assertGreater(seen_bxr.risk.level, Risk.CLEAR)
 
         # Negative A: duplicate white X in top-right corner -> ambiguous -> MUST NOT return X!
         bxr_dup = bxr.copy()
@@ -540,7 +546,8 @@ class HazardDismissVerificationTests(unittest.TestCase):
                   word("立即购买", 640, 585, 180))
         seen_d = catalog.read(Observation(1, 0.0, daily_ad, d_rows))
         self.assertEqual(seen_d.page, "purchase")
-        self.assertEqual(list(seen_d.read.controls), ["X"])
+        self.assertFalse(seen_d.read.controls)
+        self.assertGreater(seen_d.risk.level, Risk.CLEAR)
 
     def test_back_to_back_distinct_purchase_popups_and_pass_toast_dismiss_cleanly(self):
         from ma9_agent.engine.mp_flow import dismiss_purchase
@@ -1096,7 +1103,7 @@ class DynamicRewardEngineTests(unittest.TestCase):
 
         # 3) Negative checks: non-blue card pixels, spending verb, second '蓝币' on button, or price MUST NOT explain!
         seen_non_blue = cat.read(Observation(2, 1.0, make_club_frame(blue_card=False), tuple(base_rows)))
-        self.assertIsNone(seen_non_blue.page)
+        self.assertGreater(seen_non_blue.risk.level, Risk.CLEAR)
         for bad_row in (
             w("消耗", 520, 255, 48, 22),
             w("购买", 758, 577, 60, 30),
@@ -1104,7 +1111,8 @@ class DynamicRewardEngineTests(unittest.TestCase):
             w("¥6", 820, 580, 44, 26),
         ):
             bad_seen = cat.read(Observation(3, 2.0, f_normal, tuple([*base_rows, bad_row])))
-            self.assertIsNone(bad_seen.page, bad_row)
+            self.assertNotEqual(bad_seen.page, seen.page, bad_row)
+            self.assertGreater(bad_seen.risk.level, Risk.CLEAR, bad_row)
 
     def test_centered_emote_trade_receipt_explains_caption_across_foil_glow_and_blocks_real_price(self):
         from pathlib import Path

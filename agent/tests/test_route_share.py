@@ -362,7 +362,7 @@ class RouteShareOverrideAndResolverTests(unittest.TestCase):
         from ma9_agent.android_host_ext import encode_recorded_route_share_json
         pair = ("明珠港口", "东方巴黎")
         with tempfile.TemporaryDirectory() as tmp:
-            season = SimpleNamespace(bundle_root=ROOT, root=Path(tmp))
+            season = SimpleNamespace(bundle_root=ROOT, root=Path(tmp), tape_mode=Loot.tape_mode)
             def replay():
                 Loot.prepare_tracks(season)
                 rules = load_loot_rules(ROOT, tmp)

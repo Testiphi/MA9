@@ -95,7 +95,7 @@ class ClassicReplay(TestCase):
         empty = [dict(r, text="0/4") if r["text"] == "414" else r for r in obs.rows]
         self.assertFalse(detail_fuel_rows(obs.frame, empty, read, detail=det))
 
-    def test_partial_full_scan_returns_to_roi(self):
+    def test_incomplete_detail_requires_full_refresh_before_fuel(self):
         obs = self.samples["top_012"]
         observer = Observer(lambda: obs.frame, lambda _: obs.rows, DEFAULT_REGISTRY.catalog_for(root=ROOT),
                             VirtualClock(), lambda: False, batch_roi=partial(read_roi_batch, self.ocr),
@@ -104,8 +104,9 @@ class ClassicReplay(TestCase):
         self.assertTrue(first.read.incomplete_fields())
         self.assertEqual(first.page, "detail")
         next_seen = observer.look()
-        self.assertEqual((observer.last_roi_mode, next_seen.facts["fuel"]), ("roi", 4))
-        self.assertEqual(observer.full_ocr_calls, 1)
+        self.assertEqual((observer.last_roi_mode, next_seen.facts["fuel"]), ("full", None))
+        self.assertEqual(observer.full_ocr_calls, 2)
+        self.assertFalse(next_seen.facts.get("playable"))
 
     def test_first_capture_counts_only_if_lit(self):
         one, two = [self.catalog.read(self.samples[name]) for name in ("top_012", "top_013")]

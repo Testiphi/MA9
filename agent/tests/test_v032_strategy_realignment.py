@@ -1,6 +1,7 @@
 """Regression checks for the offline compiler and shipped Strategy v2 tables."""
 from copy import deepcopy
 import json
+import hashlib
 from pathlib import Path
 import sys
 
@@ -26,7 +27,18 @@ def test_strict_union_and_load(bundles):
                                 for k in ("all_261", "multiplayer", "gauntlet"))
     assert (len(all_tracks), len(mp), len(gauntlet)) == (261, 178, 83)
     assert mp.keys().isdisjoint(gauntlet)
-    assert all_tracks == mp | gauntlet
+    # All tracks and the Gauntlet-specific variant ship separate action sequences.
+    special = ("高地穿梭", "高原峡谷")
+    merged = mp | gauntlet
+    differences = {k for k, track in all_tracks.items() if track != merged[k]}
+    assert differences <= {special}
+    if differences:
+        assert all_tracks[special] == dict(merged[special], actions=all_tracks[special]["actions"])
+        for table, digest in ((all_tracks, "bcdadc4dab680c52a2d4688444a99dd970984592a237f74f508f6d67faec8bd9"),
+                              (gauntlet, "81147df66a539477b2d6f1b8a4ee2d55308c08f8e8d0e1d0b75aee51fe26a560")):
+            assert hashlib.sha256(json.dumps(table[special]["actions"], sort_keys=True).encode()).hexdigest() == digest
+        with pytest.raises(ValueError, match="disagree"):
+            compiler.compile_bundles(deepcopy(bundles))
     for bundle in bundles.values():
         validate_strategy_bundle_v2(bundle)
     for track in all_tracks.values():
@@ -35,6 +47,9 @@ def test_strict_union_and_load(bundles):
 
 
 def test_fixed_point_and_no_second_write(bundles, tmp_path):
+    bundles = deepcopy(bundles)
+    city, route = "高地穿梭", "高原峡谷"
+    bundles["gauntlet"]["tracks"][city][route] = deepcopy(bundles["all_261"]["tracks"][city][route])
     original = deepcopy(bundles)
     edited = compiler.index(original["multiplayer"])
     key = next(k for k, t in edited.items() if any(

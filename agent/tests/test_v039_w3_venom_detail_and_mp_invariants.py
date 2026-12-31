@@ -111,8 +111,8 @@ def test_speed_integer_only_in_speed_row(replay):
 
 @pytest.mark.parametrize("series", [flow.CLASSIC, flow.Event.TRIAL.value])
 def test_initial_and_failed_detail_return_once(series, replay):
-    memo = flow.Round(Mock(), flow.Goal(), series=series, lobby={"league": "菜鸟"})
-    run = SimpleNamespace(memo=memo, launched=False, permit=None, log=Mock())
+    memo = flow.Round(SimpleNamespace(), flow.Goal(), series=series, lobby={"league": "菜鸟"})
+    run = SimpleNamespace(memo=memo, inputs=0, launched=False, permit=None, log=Mock())
     seen = replay(VENOM)
     for state in ("approach", "lobby"):
         back = flow.STATES[state].on["detail"](run, seen)

@@ -110,7 +110,8 @@ class HuntReplay(unittest.TestCase):
                 seen, view = self.settled([first, changed, fresh])
                 if pos > .3:
                     self.assertEqual(seen.obs.seq, 2)
-                self.assertEqual(view.cards[1].target_ms, 32750)
+                self.assertIsNone(view.cards[1].target_ms)
+                self.assertEqual(view.cards[1].reward, "blueprint")
                 start, end = sweep._plan(seen, view, layout, 1)
                 self.assertGreater(start[0], end[0])
 
@@ -155,17 +156,13 @@ class LootTickets(unittest.TestCase):
             seen = catalog.read(Observation(1, 1., frame, tuple(rows)))
             self.assertEqual(seen.page, "purchase")
             dismiss = LOOT_INTERRUPTS["purchase"].handle
-            self.assertEqual(dismiss(None, seen), Press("X", Effect.DISMISS))
-            gateway = Mock()
-            gateway.press.return_value.verdict = Verdict.SENT
-            fuel = Mock()
+            self.assertIsInstance(dismiss(None, seen), Wait)
+            self.assertNotIn("X", seen.read.controls)
+            gateway, fuel = Mock(), Mock()
             handle = picker_popup(gateway, fuel)
             for _ in range(2):
                 handle(None, seen)
-            gateway.press.assert_called_once_with("X", Effect.DISMISS)
+            gateway.press.assert_not_called()
             fuel.assert_not_called()
-            x, y = seen.read.controls["X"].point
-            bad = replace(seen.obs, rows=tuple(rows + [row("购买", x, y)]))
+            bad = replace(seen.obs, rows=tuple(rows + [row("购买", 1100, 110)]))
             self.assertIsInstance(dismiss(None, replace(seen, obs=bad)), Wait)
-            fake = replace(seen.read.controls["X"], point=(x//2, y*2))
-            self.assertIsInstance(dismiss(None, replace(seen, read=replace(seen.read, controls={"X": fake}))), Wait)

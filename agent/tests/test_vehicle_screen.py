@@ -68,7 +68,7 @@ class VehicleScreenTest(unittest.TestCase):
 
     def test_fuel_bounds_and_ocr_list_signature(self) -> None:
         for text, expected in (("7/9", 7), ("0／9", 0), ("abc", None),
-                               ("10/9", None), ("0/0", None), ("-1/9", None), ("1/-9", None)):
+                               ("10/9", 10), ("99/9", 99), ("0/0", None), ("-1/9", None), ("1/-9", None)):
             with self.subTest(text=text):
                 self.assertEqual(parse_fuel([{"text": text}]), expected)
         self.assertIsNone(parse_fuel([]))

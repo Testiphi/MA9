@@ -67,7 +67,7 @@ class SyntheticVision(TestCase):
                 word("写你车辆匹配的所有条件", 210, 668, 225), word("比赛", 1090, 640, 65)]
         self.assertNotIn(note, auto_claim_footnote_rows(rows, f))
         self.assertFalse(_non_footnote_pass_locked(Observation(1, 0., f, tuple(rows[2:])))[0])
-        self.assertTrue(_non_footnote_pass_locked(Observation(1, 0., f, tuple(rows[:-1])))[0])
+        self.assertTrue(_non_footnote_pass_locked(Observation(1, 0., f, (*rows[:-1], word("倒计时", 110, 202))))[0])
 
     def test_artwork_does_not_exempt_payment_or_tokens(self):
         f = np.full((720, 1280, 3), 30, np.uint8)
@@ -97,7 +97,7 @@ class SyntheticVision(TestCase):
         f = np.full((720, 1280, 3), 30, np.uint8)
         f[612:690, 1000:1250] = 245
         rows = [word("恭喜", 571, 35), word("你获得了这些奖励", 534, 75, 210),
-                word("交易价格:", 415, 460), word("£29", 416, 500), word("继续", 1095, 640, 60)]
+                word("交易价格:", 415, 460), word("T29", 416, 500), word("继续", 1095, 640, 60)]
         seen = read(f, rows)
         self.assertFalse(positive_spend_modal(seen))
         self.assertEqual(review(seen), Verdict.SENT)
@@ -281,11 +281,18 @@ class RecordedVision(TestCase):
 
     def test_receipt_four_crops_and_local_fuses(self):
         raw = self.image("Mreceipt1")
-        for src in (raw, raw[:, 64:], raw[:, :-64], raw[24:], raw[:-24]):
+        left_crop = raw[:, 64:]
+        for src in (raw, left_crop, raw[:, :-64], raw[24:], raw[:-24]):
             with self.subTest(shape=src.shape):
                 f = capture_canvas(src.copy())[0]
                 rows = self.ocr(f)
                 seen = read(f, rows)
+                if src is left_crop:
+                    self.assertEqual(seen.page, "receipt")
+                if seen.page is None:
+                    self.assertNotEqual(review(seen), Verdict.SENT)
+                    self.assertNotIn("继续", seen.read.controls)
+                    continue
                 self.assertEqual(seen.page, "receipt")
                 self.assertEqual(review(seen), Verdict.SENT)
                 x, y = seen.read.controls["继续"].point

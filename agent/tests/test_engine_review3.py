@@ -105,13 +105,15 @@ class Edges(unittest.TestCase):
         snap = film.CATALOG.read(Observation(1,.1,frame,tuple(rows)))
         self.assertEqual(snap.page, "detail")
         self.assertTrue(snap.facts["touchdrive"])
-        if variant in ("missing","conflict"):
+        if variant == "missing":
+            self.assertEqual((snap.facts["fuel"], snap.facts["tank"]), (1, None))
+        if variant == "conflict":
             self.assertIsNone(snap.facts["fuel"])
         if variant == "conflict":
             self.assertEqual(snap.facts["blocked"], "conflicting_fuel")
         if variant == "empty":
             self.assertEqual(snap.facts["fuel"], 0)
-        self.assertEqual(snap.facts["playable"], variant=="clean")
+        self.assertEqual(snap.facts["playable"], variant in ("clean", "missing"))
         def capture():
             r.clock.sleep(.25)
             return frame.copy()
@@ -119,11 +121,11 @@ class Edges(unittest.TestCase):
         g.purse.check(before)
         def play(hooks):
             checks.append("called")
-            hooks.launch(lambda:sent.append(1) or True,at=(1060,650),before=before)
+            hooks.launch(lambda:sent.append(1) or True,at=(1060,650),price=0,free_play_verified=True,before=before)
             return Played("failed", "done", Fault.HOST)
         out=DailyJob("daily.loot",g,r.clock,NS(play=play)).run()
         self.assertEqual(checks,["called"])
-        self.assertEqual(sent,[1] if variant=="clean" else [],
+        self.assertEqual(sent,[1] if variant in ("clean", "missing") else [],
                          (variant,snap.facts["fuel"],snap.facts["blocked"],out.result))
 
     def test_04_16_clean_daily_control(self):
@@ -227,7 +229,7 @@ class DispatchTiming(unittest.TestCase):
     def simulate(self, mode):
         when, sent = [], []
         r = Rig([spec(p.name) for p in multiplayer_pages()],
-                lambda:car((500,1),"开始",fuel=3,tank=3,score=3229,playable=True))
+                lambda:car((500,1),"开始",price=1,tickets=3,fuel=3,tank=3,score=3229,playable=True))
         self.addCleanup(r.close)
         ctx = adapters.context()
         def post_click(x,y):
@@ -406,7 +408,7 @@ class Continuity(unittest.TestCase):
         self.assertEqual((report.status,restarts,r.ledger.in_flight),("halted",[],True))
 
     def storage(self,moment):
-        r=self.rig(car((500,1),"开始",playable=True,fuel=3,tank=3,score=3229))
+        r=self.rig(car((500,1),"开始",price=1,tickets=3,playable=True,fuel=3,tank=3,score=3229))
         crashes=[]
         def no_space():
             crashes.append(moment)

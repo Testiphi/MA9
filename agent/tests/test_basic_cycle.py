@@ -142,8 +142,8 @@ class BasicCycleTests(unittest.TestCase):
         self.assertEqual(c.remaining(), 5340)
         self.assertEqual(c.online_wallet()["net"], [0, 300])
         self.assertEqual(c.online_wallet()["per_hour"], [0, 18000])
-        c.check_wallet(399, 900)
-        self.assertEqual(c.wallet, (399, 900))
+        self.assertTrue(c.check_wallet(400, 900))
+        self.assertEqual(c.wallet, (400, 900))
         with self.assertRaises(RuntimeError):
             c.resume_wallet((100, 2), 1)
         c.check_wallet(403, 1000)
@@ -624,8 +624,11 @@ class BasicCycleTests(unittest.TestCase):
         self.assertEqual(c.authorize_mp("classic",*sample("classic",1235)),"cycle_score_stop")
         self.receive(c,dict(mode="race",event="classic",phase="cycle_score_stop"),skipped=True)
         self.take(c,"trial")
-        self.assertIsNone(c.authorize_mp("trial", *sample("trial", blue=499, coins=9999)))
-        self.assertRaises(RuntimeError, c.authorize_mp, "trial", *sample("trial"))
+        with self.assertRaisesRegex(RuntimeError, "blue_tokens_dropped"):
+            c.authorize_mp("trial", *sample("trial", blue=499, coins=9999))
+        self.assertEqual(c.wallet, (500, 10000))
+        self.assertEqual(c.emergency_reason, "blue_tokens_dropped")
+        self.assertRaisesRegex(RuntimeError, "blue_tokens_dropped", c.check_wallet, 500, 10000)
 
     def test_wrong_session_wrong_task_no_debit_replay(self):
         c = self.cycle("once")

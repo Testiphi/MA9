@@ -416,7 +416,7 @@ class DeclarativeNavTests(unittest.TestCase):
             intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
         ).run()
         self.assertEqual((out_corrupt.kind, out_corrupt.fault, out_corrupt.result),
-                         ("failed", Fault.SPENDING, "unexpected_debit_amount"))
+                         ("failed", Fault.TRANSIENT, "start_not_proven:ticket_cost_unconfirmed"))
         self.assertEqual(len(rig_corrupt.ledger.entries), 0)
 
         out_duel_mismatch = DailyJob(

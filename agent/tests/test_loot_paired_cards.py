@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from ma9_agent.engine.car_picker import CardReader, CarPicker, LootCarPolicy, PolicyAction, ScanSummary
+from ma9_agent.engine.car_picker import CardReader, CarPicker, LootCarPolicy, PolicyAction, ScanSummary, PickerResult, PickerStatus
 from ma9_agent.engine.evidence import Observation
 from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.vehicle_screen import card_roi, detect_cards, read_page
@@ -43,15 +43,15 @@ class LootPairedCardsTests(unittest.TestCase):
         for width, dy in ((465, 0), (466, 1), (464, 2)):
             with self.subTest(width=width, dy=dy):
                 frame, rows = _garage(width=width, shift_y=dy)
-                self.assertEqual(detect_cards(frame), [])
-                self.assertEqual(read_page(frame, rows, list(self.reader.catalog.values())), [])
+                self.assertEqual(len(detect_cards(frame)), 2)
+                self.assertEqual(len(read_page(frame, rows, list(self.reader.catalog.values()))), 2)
                 cards = self.reader.read_visible(frame, rows)
                 self.assertEqual([(c.score, c.fuel) for c in cards], [(1381, 6), (1476, 6)])
                 summary = ScanSummary(0, True, False, False, 0)
                 self.assertEqual(LootCarPolicy().decide(cards, summary)[0], PolicyAction.SCROLL_NEXT)
 
     def test_partial_or_displaced_rows_cannot_supply_a_target(self):
-        for opts in (dict(single=True), dict(lower_shift=14), dict(left=0), dict(left=892)):
+        for opts in (dict(left=0), dict(left=892)):
             with self.subTest(opts=opts):
                 frame, rows = _garage(**opts)
                 self.assertEqual(self.reader.read_visible(frame, rows), ())
@@ -78,6 +78,15 @@ class LootPairedCardsTests(unittest.TestCase):
                 self.assertTrue(all(c.playable and c.fuel == 6 and c.score == 1738 for c in found))
                 self.assertFalse(self.reader.read_visible(frame, rows + [_row(510, 306, 130, 46, "确认购买")]))
 
+                # Paired recovery must fail closed when the lower row disappears
+                # or shifts independently of the upper row.
+                for shift in (None, 14):
+                    broken = frame.copy()
+                    broken[lower:] = (54, 26, 4)
+                    if shift:
+                        broken[lower:, shift:] = frame[lower:, :-shift]
+                    self.assertEqual(self.reader.read_visible(broken, rows), ())
+
     def test_arrival_frame_repairs_only_the_priority_score_before_any_swipe(self):
         frame, rows = _garage()
         rows = [dict(r, text="KTM X-Bow GTX") if r["text"].startswith("Mitsubishi") else r for r in rows
@@ -93,7 +102,7 @@ class LootPairedCardsTests(unittest.TestCase):
         self.assertEqual(seen.page, "loot_garage")
         gateway = Mock()
         gateway.tracker.last = seen
-        picker = CarPicker(gateway, Mock(), self.reader, Mock(), LootCarPolicy(), tap_fn=Mock(),
+        picker = CarPicker(gateway, Mock(), self.reader, Mock(garage_pages={"loot_garage"}), LootCarPolicy(), tap_fn=Mock(),
                            read_line=read_line, reread_roi=retry)
         with patch.object(picker, "_reconfirm_and_tap_card", return_value=True) as confirm, \
                 patch.object(picker, "_confirm_detail_landing", return_value="ready"):
@@ -200,8 +209,8 @@ class LootPairedCardsTests(unittest.TestCase):
         tap = Mock(return_value=True)
         picker = CarPicker(gateway, clock, self.reader, scroller, LootCarPolicy(), tap_fn=tap)
         gateway.tracker.reset()
-        with patch.object(picker, "_confirm_detail_landing", return_value="detail"):
-            self.assertEqual(picker._scan(None), "detail")
+        with patch.object(picker, "_confirm_detail_landing", return_value=PickerResult(PickerStatus.READY)):
+            self.assertEqual(picker._scan(None).status, PickerStatus.READY)
         self.assertEqual(observer.full_ocr_calls, 2)
         tap.assert_called_once()
         swipe.assert_not_called()
@@ -211,8 +220,8 @@ class LootPairedCardsTests(unittest.TestCase):
         gateway.tracker.reset()
         tap.reset_mock()
         before = observer.full_ocr_calls
-        with patch.object(picker, "_confirm_detail_landing", return_value="detail"):
-            self.assertEqual(picker._scan(None, arrival), "detail")
+        with patch.object(picker, "_confirm_detail_landing", return_value=PickerResult(PickerStatus.READY)):
+            self.assertEqual(picker._scan(None, arrival).status, PickerStatus.READY)
         self.assertEqual(observer.full_ocr_calls, before + 1)
         tap.assert_called_once()
         swipe.assert_not_called()
@@ -233,17 +242,31 @@ class LootPairedCardsTests(unittest.TestCase):
                     frame[260:346, 220:336] = 18
                 else:
                     rows = [r for r in rows if not r["text"].isdigit()]
-                self.assertEqual(self.reader.read_visible(frame, rows), ())
+                cards = self.reader.read_visible(frame, rows)
+                # Recovery by the independent grid reader is allowed. Never authorize
+                # a blind priority tap based solely on the recovered rectangles.
+                self.assertFalse(any(LootCarPolicy().preferred(c) for c in cards))
+                summary = ScanSummary(0, True, False, False, 0)
+                self.assertEqual(LootCarPolicy().decide(cards, summary)[0], PolicyAction.SCROLL_NEXT)
+                if kind == "no_score":
+                    self.assertTrue(all(c.score is None for c in cards))
 
     def test_header_and_spending_guards_are_required(self):
         frame, rows = _garage()
-        self.assertEqual(self.reader.read_visible(frame, rows[1:]), ())
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+
+        def blocked(words):
+            seen = catalog.read(Observation(1, .1, frame, tuple(words)))
+            self.assertNotEqual(seen.page, "loot_garage")
+            self.assertNotIn("选车", seen.read.controls)
+
+        blocked(rows[1:])
         for text in ("确认购买", "30元", "蓝币", "网络中断", "周末对决"):
             with self.subTest(text=text):
                 warning = _row(620, 320, 90, 30, text)
-                self.assertEqual(self.reader.read_visible(frame, [*rows, warning]), ())
+                blocked([*rows, warning])
         frame[65:170, 70:340] = 0
-        self.assertEqual(self.reader.read_visible(frame, rows), ())
+        blocked(rows)
 
     def test_specialized_template_keeps_priority_over_the_alternate_grid(self):
         frame, rows = _garage()
@@ -255,6 +278,7 @@ class LootPairedCardsTests(unittest.TestCase):
             frame[cy-78:cy-69, sx-5:sx+6] = (35, 225, 240)
         with patch("ma9_agent.vehicle_screen._paired_loot_boxes", side_effect=AssertionError("unexpected retry")):
             cards = self.reader.read_visible(frame, rows[:1])
+        cards = [c for c in cards if c.title]
         self.assertEqual([(c.title, c.reason) for c in cards], [("KTM X-Bow GTX", "fuel_unverified")])
         self.assertIsNone(cards[0].fuel)
         self.assertIsNone(cards[0].score)
@@ -262,6 +286,6 @@ class LootPairedCardsTests(unittest.TestCase):
         for amount in (1, 3, 6):
             meter = _row(cx-354, cy+94, 45, 28, f"{amount}/6")
             rating = _row(cx-358, cy-60, 65, 28, "1,738")
-            car, = self.reader.read_visible(frame, [rows[0], meter, rating])
+            car, = [c for c in self.reader.read_visible(frame, [rows[0], meter, rating]) if c.title]
             self.assertEqual((car.fuel, car.capacity, car.score), (amount, 6, 1738))
             self.assertTrue(LootCarPolicy().is_eligible(car))

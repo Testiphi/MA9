@@ -65,7 +65,8 @@ class LiveEvents(TestCase):
         windows = [scan.settled()[1] for _ in range(4)]
         self.assertTrue(sweep._stable(windows[2], windows.pop()))
         self.assertTrue(windows[-1].right_edge)
-        self.assertEqual([c.amount for c in windows[-1].cards if c.kind == "spin"], [4])
+        self.assertTrue(any(c.repeat for c in windows[-1].cards))
+        self.assertTrue(all(c.amount is None for c in windows[-1].cards))
         # These tail captures start two cards into the strip. Use the previous real
         # left edge and project the unsampled intermediate window by one card pitch.
         left = self.hunt.read(self.read(QA / "v4_mumu_9064a738/repro_samples/hunt_unstable_strip/hunt_end.png"))
@@ -74,6 +75,15 @@ class LiveEvents(TestCase):
         mid = tuple(replace(c, box=slot.box, cx=slot.cx)
                     for c, slot in zip((*start.cards[1:], windows[0].cards[2]), windows[0].cards))
         windows = [start, replace(start, cards=mid, left_edge=False), *windows]
+        # Without the retired prose amounts the four green packs all have
+        # the same identity. Both a 191px and a 482px scroll fit the middle
+        # view. Reject that ambiguity in both directions, then compare the
+        # outer views directly (only the 381px shift fits the travel bound).
+        middle = windows.pop(-2)
+        for before, after, direction in ((windows[-2], middle, 1), (middle, windows[-2], -1)):
+            with self.assertRaisesRegex(sweep._Incomplete, "uncertain_overlap"):
+                sweep._overlap(before, after, direction, scan.layout)
+
         def traverse(direction):
             prior, *rest = windows[::direction]
             cards = list(prior.cards[::direction])
@@ -94,7 +104,8 @@ class LiveEvents(TestCase):
             line = word(label, 130, 268, 126, 19)
             rows = [line, word("4", 192, 268, 18, 12)]
             card = _description(None, rows, panel, (), lambda f, roi: [line])
-            self.assertEqual(card.amount, amount)
+            self.assertIsNone(card.amount)
+            self.assertIsNone(card.total)
 
     def test_gallery_does_not_follow_a_neighbour_or_a_false_timer(self):
         directory = screen.image_folder(ROOT) / "daily_events"
@@ -139,7 +150,7 @@ class LiveEvents(TestCase):
                                 roi_provider=DEFAULT_ROI_PROVIDER)
             observer.hint_page("daily_cups_hub")
             self.check_cup(observer.look())
-            self.assertGreater(observer.full_ocr_calls, 0)
+            self.assertGreater(observer.full_ocr_calls + observer.roi_ocr_calls, 0)
 
     def test_wrapped_rules_wallet_overlay_toast_and_purchases(self):
         obs = self.hubs[0]

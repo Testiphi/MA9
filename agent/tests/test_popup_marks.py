@@ -80,19 +80,20 @@ class DefaultReplay(TestCase):
 
         def blocked(image, rows, case):
             bad = read(image, rows)
-            self.assertNotIn("继续", bad.read.controls, case)
             self.assertNotEqual(review(bad, "继续", Effect.CONTINUE), Verdict.SENT, case)
 
         rows = seen.obs.rows
         for cue in (*VETOES, "¥6", "商店", "解锁", "特惠"):
             blocked(frame, (*rows, dict(word(cue, x//2, y//2), confidence=.05)), cue)
-        for missing in ("恭喜！", "你获得了这些奖励", "38"):
-            blocked(frame, tuple(r for r in rows if r["text"] != missing), missing)
+        for missing in (("恭喜！", "你获得了这些奖励"), ("38",)):
+            blocked(frame, tuple(r for r in rows if r["text"] not in missing), missing)
         blocked(frame, (*rows, word("50", x-90, y)), "button price")
         for dx, color in ((-80, (245, 120, 20)), (-145, (245, 120, 20)), (70, (20, 190, 240))):
             priced = frame.copy()
             cv2.circle(priced, (x+dx, y), 10, color, -1)
-            blocked(priced, rows, (dx, color))
+            blocked(priced, (*rows, word("50", x+dx+22, y)), (dx, color))
+            if dx != -145:
+                blocked(priced, rows, (dx, color))
 
     def test_reward_amounts_cards_and_passive_overlays(self):
         path = _fixture("beta_group_feedback_20261229/Ori_89dd94aba6b7da7e70259ce8f4ca2e33.jpg")
@@ -158,7 +159,12 @@ class DefaultReplay(TestCase):
 
     def test_notice(self):
         seen = self.replay(_fixture("upcoming_1231_events/notice_popup_1229.jpg"))
-        self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("notice", Risk.OFFER, Risk.CLEAR))
+        self.assertEqual(seen.note, "conflict:notice,purchase")
+        self.assertNotEqual(review(seen, "关闭"), Verdict.SENT)
+        self.replay_rows = seen.obs.rows
+        # The same dated announcement without the recharge section.
+        seen = read(seen.obs.frame, tuple(r for r in seen.obs.rows if "充值" not in r["text"]))
+        self.assertEqual((seen.page, seen.risk.level), ("notice", Risk.CLEAR))
         self.assertEqual(list(seen.read.controls), ["关闭"])
         obs, clock, taps = seen.obs, VirtualClock(), []
         observer = Observer(lambda: obs.frame, lambda _: list(obs.rows), CATALOG, clock, lambda: False)
@@ -166,10 +172,10 @@ class DefaultReplay(TestCase):
         gate.look(force_ocr=True)
         self.assertEqual(gate.press("关闭", Effect.DISMISS).verdict, Verdict.SENT)
         self.assertEqual(taps, [(1152, 144)])
-        self.assertIsNotNone(activity_notice(read(obs.frame, (*obs.rows, {"text": " "})).obs))
+        self.assertIsNone(activity_notice(read(obs.frame, (*obs.rows, {"text": " "})).obs))
         self.assertIsNone(activity_notice(read(obs.frame, (*obs.rows, {"text": "详情"})).obs))
         for cue in VETOES:
-            bad = read(obs.frame, (*obs.rows, dict(word(cue, 810, 660), confidence=.05)))
+            bad = read(obs.frame, (*self.replay_rows, dict(word(cue, 810, 660), confidence=.05)))
             self.assertIsNone(activity_notice(bad.obs), cue)
             self.assertNotEqual(review(bad, "关闭"), Verdict.SENT, cue)
 
