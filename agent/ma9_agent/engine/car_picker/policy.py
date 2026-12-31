@@ -10,7 +10,7 @@ from .slot_ranges import decide_by_slot_order
 from .types import CarCandidate, PolicyAction, ScanSummary
 
 _REASONS = frozenset("""
-    garage_cards_unreadable no_car_with_fuel uncertain_cards_seen scan_not_at_end max_swipes_exceeded
+    garage_cards_unreadable no_car_with_fuel no_fuel uncertain_cards_seen scan_not_at_end max_swipes_exceeded
     detail_identity_mismatch detail_not_confirmed selected_ready fuel_skip_budget fuel_return_unconfirmed
     pass_close_unconfirmed pass_return_unconfirmed detail_back_failed garage_unexpected_page
     swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
@@ -75,6 +75,21 @@ def canonical_car_key(value: str | None) -> str:
 def candidate_keys(candidate: CarCandidate) -> frozenset[str]:
     keys = {canonical_car_key(candidate.vehicle_id), canonical_car_key(candidate.title)} - {""}
     return frozenset(keys)
+
+
+def exclude_cards(cards, dry, blocked_skipped, tap_skipped, fuel_skipped):
+    for c in cards:
+        keys = candidate_keys(c)
+        if keys & dry:
+            yield replace(c, playable=False, uncertain=False, fuel=0, reason="no_fuel")
+        elif keys & blocked_skipped:
+            yield replace(c, playable=False, uncertain=False, reason="locked_or_upgrade")
+        elif keys & tap_skipped:
+            yield replace(c, playable=False, reason="tap_skipped")
+        elif keys & fuel_skipped:
+            yield replace(c, playable=False, reason="fuel_temporarily_skipped")
+        else:
+            yield c
 
 
 class CarSelectionPolicy(Protocol):
