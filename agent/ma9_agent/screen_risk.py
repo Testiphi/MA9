@@ -11,7 +11,7 @@ CONFIRM_WORD = r"(?<!未)确认|(?<![未不待])确定|CONFIRM"
 PRICE_OR_CONFIRMATION = re.compile(rf"{CONFIRM_WORD}|取消|是否|价格|售价|兑换|CANCEL|PRICE")
 BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
-    r"RMB|购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
+    r"RMB(?=[:：]?\d)|(?<=\d)RMB|购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
     rf"广告|礼包|门票|票数不足|[¥￥$€£]|{BUY_WORD.pattern}|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
     r"REFILL|WATCHAD|TICKETS?|\d(?:元|円)"
 )

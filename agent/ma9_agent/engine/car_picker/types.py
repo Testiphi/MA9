@@ -4,6 +4,7 @@ Zero OpenCV, OCR, device, or legacy workflow imports.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Mapping
@@ -125,7 +126,8 @@ class PickerResult:
             summary = self.summary
             if summary and summary.swept_to_end:
                 facts["bottom_exhausted"] = True
-                pool = [c for c in summary.candidates_seen if c.reason not in ("higher_league", "higher_grade")]
+                seen = getattr(summary, "candidates_seen", ())
+                pool = [c for c in (seen if isinstance(seen, Iterable) else ()) if c.reason not in ("higher_league", "higher_grade")]
                 if (self.status is PickerStatus.EMPTY and pool and not summary.uncertain_count
                         and all(c.reason == "no_fuel" and c.fuel == 0 and not c.uncertain for c in pool)):
                     facts["all_empty_fuel"] = True

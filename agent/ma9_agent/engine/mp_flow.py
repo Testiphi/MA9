@@ -7,13 +7,13 @@ from typing import Any, Callable, Mapping
 
 from ..mp_event_pool import Event
 from . import ledger as L
-from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
+from .chart import Budget, Chart, Engine, Fail, Finish, Go, Outcome, Press, State, Wait
 from .evidence import Car, Risk, Vote
 from .gateway import Effect, Gateway, Stopped
 from .menu_evidence import navigation_risk
 from .mp_flow_helpers import Choice, Drive, Goal, MultiplayerPort, Selection, _standing, rating_loss
 from .mp_pages import CLASSIC
-from .mp_picker_breaker import GarageBreaker, terminal_reason
+from .mp_picker_breaker import GarageBreaker, garage_interrupt, terminal_reason
 from .mp_picker import dispatch_pick, retry_trial
 from .nav import make_navigate_state, menu_exit_wait
 from .overlay_pages import handle_notice
@@ -88,9 +88,10 @@ def at_lobby(run, now):
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
     if now.page == "lobby" and run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
         return Wait("waiting_mp_garage")
-    if stop := memo.garage.returned(run):
-        return stop
-    return Press("选车", Effect.OPEN, on_dispatch=memo.garage.dispatched) if now.page == "lobby" else Go("choose")
+    # An unanswered lobby tap is not a failed garage visit. Bound it separately.
+    if now.page == "lobby" and run.inputs >= 3:
+        return Fail(Fault.TRANSIENT, "lobby_unreadable")
+    return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
 
 def at_lobby_menu(run, now):
     if now.page == "home":
@@ -134,15 +135,16 @@ def choose(run):
     from .car_picker.picker import picker_diagnostics
     guarded = memo.series in (CLASSIC, Event.TRIAL.value) and not run.launched and not run.permit
     if guarded:
+        memo.garage.begin(getattr(run, "clock", None))
         if stop := memo.garage.blocked():
             return stop
-        memo.garage.pending = True
     picked = memo.selection = _pick_with_rules(run, memo)
     dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
     reason = terminal_reason(picked, dry, memo.garage.hint) if picked.choice is not Choice.READY else None
     run.log("choice", choice=picked.choice.value, picker_reason=reason, score=picked.score,
             **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")))
     if picked.choice is Choice.READY:
+        memo.garage.reset()
         return Go("launch")
     if guarded and reason and picked.fault is Fault.TRANSIENT:
         return memo.garage.failed_pick(run, picked, reason)
@@ -510,13 +512,13 @@ def dismiss_league_change(run, now):
 
 
 INTERRUPTS = dict(
-    notice=Interrupt(handle_notice, limit=6),
-    purchase=Interrupt(dismiss_purchase, limit=6),
-    league_change=Interrupt(dismiss_league_change, frames=3),
-    connection_error=Interrupt(press("重试", Effect.DISMISS), limit=6),
-    server_error=Interrupt(refused, exits=F({"refused"}), frames=3),
-    pause=Interrupt(press("继续比赛", Effect.DISMISS)),
-    conflict=Interrupt(lambda run, now: Fail(Fault.SESSION, "account_in_use"), effects=F()),
+    notice=garage_interrupt(handle_notice, limit=6),
+    purchase=garage_interrupt(dismiss_purchase, limit=6),
+    league_change=garage_interrupt(dismiss_league_change, frames=3),
+    connection_error=garage_interrupt(press("重试", Effect.DISMISS), limit=6),
+    server_error=garage_interrupt(refused, exits=F({"refused"}), frames=3),
+    pause=garage_interrupt(press("继续比赛", Effect.DISMISS)),
+    conflict=garage_interrupt(lambda run, now: Fail(Fault.SESSION, "account_in_use"), effects=F()),
 )
 
 MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile", taken="conflict")
@@ -571,6 +573,8 @@ class MultiplayerJob:
         memo = Round(self.port, self.goal, self.guard, self.series, self.preview, before_launch=self.before_launch,
                      on_settled=self.on_settled, require_post_lobby=self.require_post_lobby,
                      slice_due=self._slice_due, garage=self.garage)
+        if self.engine.ledger.in_flight:
+            self.garage.reset()
         outcome = self.engine.run(self.name, memo)
         outcome = self.garage.after_run(memo, self.engine, outcome)
         if outcome.kind == "finished" and outcome.result in ("round", "uncredited"):

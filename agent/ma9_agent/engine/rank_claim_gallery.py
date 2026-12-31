@@ -16,7 +16,7 @@ from .. import daily_event_screen as screen
 from ..screen_evidence import back_arrow_point, center, compact, confidence, only
 from ..screen_risk import price_near, receipt_control_veto
 from ..viewport import capture_overlay, layout_of_frame, template_scales
-from .gallery_claim_helpers import claim_region, clear_claim_face
+from .gallery_claim_helpers import clear_claim_face
 from ..vision import best_template_peak, control_pixels
 from .evidence import Control, Observation, Risk, assess_risk
 from .hunt_ranking import hunt_gallery_title
@@ -45,29 +45,6 @@ def _covered(frame, area):
                 and overlay[1] < area[3] and overlay[3] > area[1])
 
 
-def _refill_countdown(obs, layout, directory):
-    """The split 补充: MM分SS秒 caption must be next to the verified ticket meter."""
-    from .menu_evidence import _button_face
-
-    if not directory:
-        return ()
-    prefix = only(row for row in obs.rows if compact(row.get("text")) == "补充:")
-    if not prefix:
-        return ()
-    area = claim_region(layout, (762, 71), (1060, 137), "right")
-    words = sorted(obs.evidence.region(area, 0), key=lambda w: w.x)
-    if len(words) != 2 or _covered(obs.frame, area):
-        return ()
-    label, timer = words
-    if (label.text != "补充:" or min(label.score, timer.score) < .90
-            or not re.fullmatch(r"[0-5]\d分[0-5]\d秒", timer.text)
-            or abs(label.y-timer.y) > 5 or not 0 < timer.x-label.x-(label.width+timer.width)/2 <= 32
-            or _button_face(obs.frame, *label.point) or _button_face(obs.frame, *timer.point)
-            or screen.tickets(obs.frame, obs.rows, directory) is None):
-        return ()
-    return (prefix,)
-
-
 def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
     if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not back_arrow_point(obs.frame)
             or not obs.word("精选奖励", (978, 138, 1265, 295), anchor="right", v_anchor="center")
@@ -84,7 +61,6 @@ def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
         caption = screen.gallery_reward_caption(obs.frame, obs.rows, directory, lambda roi: read_line(obs.frame, roi))
         if caption is not None:
             explained = (caption,)
-    explained += _refill_countdown(obs, layout, directory)
     explained += tuple(row for row in obs.rows if wallet_row(row, layout))
     kept = [row for row in obs.rows if not any(row is known for known in explained)]
     if receipt_control_veto(kept, obs.frame) or assess_risk(kept, obs.frame).level != Risk.CLEAR:

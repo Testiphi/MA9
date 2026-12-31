@@ -241,9 +241,6 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
         from .engine.evidence import Observation
         from .engine.menu_evidence import button_risk, positive_spend_modal
         obs = Observation(0, 0., frame, tuple(rows))
-        # The older menu reader gates artwork on a preview label. Use its
-        # artwork mode only for chrome, retaining a separate vivid-token veto
-        # even with readers that accept artwork for every label.
         if chrome:
             if re.search(r"\d", local_text) and top_bar != "garage.list":
                 return False
@@ -265,6 +262,9 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
         if close_modal:  # Caller supplies only the measured pink X on a recognized preview.
             return (layout.x_to_canvas(806, "center") <= x < right-20 and 73 <= y < layout.y_to_canvas(334, "center")
                     and not re.search("(?:确认|确定|是否)(?:购买|充值|消费)|支付|付款|收银台|验证码|蓝币不足|点券不足", raw+"|"+text))
+        if shop_grid and store_grid(rows, frame=frame):
+            # Scope only a distinct, measured priced tile. Keep raw rows for all contact checks.
+            obs = Observation(0, 0., frame, tuple(r for r in rows if not _separate_shop_price(frame, r, point)))
         if positive_spend_modal(obs, exit_only=shop_exit):
             return False
         if top_bar or bottom_tab:

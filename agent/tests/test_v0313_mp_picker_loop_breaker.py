@@ -69,12 +69,12 @@ def test_real_chart_stops_second_failed_visit(session, source, expected):
                                   facts={"raw": {"card_counts": {"below_floor": 4}}})
     job = session.job
     out = job.run()
-    assert out.fault is Fault.HOST, session.rig.events[-8:]
+    assert out.result == "empty" and out.fault is None, session.rig.events[-8:]
     assert out.facts["picker_reason"] == expected
     assert out.facts["picker_source"] == source
     assert out.facts["garage_attempts"] == 2 and not out.facts["fuel_exhausted"]
-    assert "暂停" in out.result and "车单" in out.result
-    assert job.run().fault is Fault.HOST
+    assert "暂停" in out.facts["message"] and "车单" in out.facts["message"]
+    assert job.run().result == "empty"
     assert session.rig.taps == ["开始#选车"] * 2 and session.choices == 2
     assert not session.rig.ledger.in_flight
     assert job.port.last_error_facts["picker_reason"] == expected
@@ -83,8 +83,9 @@ def test_real_chart_stops_second_failed_visit(session, source, expected):
 def test_lobby_never_transitions(session):
     session.stuck = True
     out = session.job.run()
-    assert out.fault is Fault.HOST and out.facts["picker_reason"] == "picker_timeout"
-    assert session.rig.taps == ["开始#选车"] * 2 and not session.choices
+    assert out.fault is Fault.TRANSIENT and out.result == "lobby_unreadable"
+    assert not session.job.garage.failures
+    assert session.rig.taps == ["开始#选车"] * 3 and not session.choices
 
 
 @pytest.mark.parametrize("source", ["all_empty_fuel", "wait_selected", "no_playable_car_found"])
@@ -108,8 +109,31 @@ def test_campaign_retry_fresh_round_retains_failure(session):
     job = session.job
     assert job.run().fault is Fault.TRANSIENT
     session.selection = Selection(Choice.UNSURE, "max_swipes_exceeded")
-    assert job.run().fault is Fault.HOST
+    assert job.run().result == "empty"
     assert job.run().facts["garage_attempts"] == 2 and session.choices == 2
+
+
+def test_only_close_picker_failures_share_a_budget(session):
+    job = session.job
+    session.selection = Selection(Choice.UNSURE, "garage_cards_unreadable")
+    assert job.run().fault is Fault.TRANSIENT
+    session.rig.clock.sleep(61)
+    assert job.run().facts["garage_attempts"] == 1
+    assert job.run().result == "empty"
+    assert job.run().result == "empty" and session.choices == 3
+    session.rig.clock.sleep(301)
+    assert job.run().facts["garage_attempts"] == 1 and session.choices == 4
+
+
+def test_interruption_breaks_consecutive_failures(session):
+    job = session.job
+    session.selection = Selection(Choice.UNSURE, "garage_cards_unreadable")
+    assert job.run().facts["garage_attempts"] == 1
+    session.selection = Selection(Choice.UNSURE, "pass_close_unconfirmed")
+    assert job.run().fault is Fault.TRANSIENT
+    assert not job.garage.pending and not job.garage.failures
+    session.selection = Selection(Choice.UNSURE, "garage_cards_unreadable")
+    assert job.run().facts["garage_attempts"] == 1
 
 
 def test_spend_veto_does_not_retry(session):
@@ -118,7 +142,7 @@ def test_spend_veto_does_not_retry(session):
     assert session.choices == 1
 
 
-def test_entry_resets_only_on_verified_start(session):
+def test_verified_entry_clears_any_remaining_picker_failure(session):
     garage = session.job.garage
     garage.failures = 1
     race = NS(phase=ledger.PRESSED)
@@ -208,7 +232,7 @@ def test_missing_shield_hint_survives_obstructed_picker(session):
     assert memo.garage.last["picker_reason"] == "league_filter_miss"
 
 
-def test_ready_then_detail_relocation_is_still_same_round(session):
+def test_launch_ends_the_garage_loop(session):
     job = session.job
     memo = flow.Round(job.port, flow.Goal(), lobby={"league": "黄金"}, garage=job.garage)
     run = NS(memo=memo, inputs=0, permit=None, launched=False, log=session.rig.journal,
@@ -218,8 +242,8 @@ def test_ready_then_detail_relocation_is_still_same_round(session):
         assert flow.choose(run) == flow.Go("launch")
         assert flow.at_lobby(run, lobby).control == "选车"
         assert flow.choose(run) == flow.Go("launch")
-        assert flow.at_lobby(run, lobby).fault is Fault.HOST
-    assert job.garage.last["picker_reason"] == "detail_rejected"
+        assert flow.at_lobby(run, lobby).control == "选车"
+    assert not job.garage.pending and not job.garage.failures
 
 
 def test_confirmed_empty_after_first_timeout_takes_priority(session):

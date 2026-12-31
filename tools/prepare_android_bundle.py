@@ -25,7 +25,7 @@ def _optional_phase2_files(data_src: Path) -> tuple[tuple[str, str], ...]:
 # Strict allowlist of public game strategy/catalog/HUD assets for Phase-2 racing APKs.
 # Each entry is ``(source_rel_under_data, staged_ascii_rel_under_data)`` so aapt2 on Windows
 # never sees non-ASCII filenames (explicitly excludes user_garage_catalog_overlay.json).
-PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
+_REQUIRED_PHASE2_FILES: tuple[tuple[str, str], ...] = (
     ("generated/vehicle_catalog.json", "generated/vehicle_catalog.json"),
     ("generated/td_progress_digits.npz", "generated/td_progress_digits.npz"),
     ("generated/all_261_strategies_v2.json", "generated/all_261_strategies_v2.json"),
@@ -56,18 +56,19 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/vehicle_name_aliases.json", "sources/vehicle_name_aliases.json"),
     ("sources/vehicle_league_overrides.json", "sources/vehicle_league_overrides.json"),
     ("sources/champion_overrides.json", "sources/champion_overrides.json"),
-    *_optional_phase2_files(Path(__file__).resolve().parents[1] / "data"),
 )
 
 
 def phase2_data_files(data_src: Path) -> tuple[tuple[str, str], ...]:
     """Refresh optional entries for --repo-root, even if it differs from this checkout."""
-    required = tuple(pair for pair in PHASE2_DATA_FILES if pair[0] not in OPTIONAL_PHASE2_FILES)
-    pairs = required + _optional_phase2_files(data_src)
+    pairs = _REQUIRED_PHASE2_FILES + _optional_phase2_files(data_src)
     profiles = "../agent/ma9_agent/data/sources/event_profiles.json"
     if (data_src / profiles).is_file():
         pairs += ((profiles, "sources/event_profiles.json"),)
     return pairs
+
+
+PHASE2_DATA_FILES = phase2_data_files(Path(__file__).resolve().parents[1] / "data")
 
 
 def _sha256(path: Path) -> str:

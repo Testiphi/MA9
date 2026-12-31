@@ -73,7 +73,7 @@ _PROMOTION = re.compile(r"(?:多人|赛季|段位)?通行证礼包|段位礼包"
 GARAGE_PAGES = frozenset({"garage", "loot_garage", "daily_event_garage"})
 _COST = re.compile(r"RMB|[¥￥$€£]|\d[元円]|立即购买|确认(?:支付|购买|充值)|支付|付款|消耗|花费")
 _CTA = re.compile(r"充值|购买|蓝币|代币|点券|TOKENS?|PURCHASE|\bBUY\b")
-_BUTTON = re.compile(r"(?:[+＋]?充值[+＋]?|购买|PURCHASE|BUY|元|(?:\d+)?(?:蓝币|代币|点券|TOKENS?)(?:[:：]?\d+)?)")
+_BUTTON = re.compile(r"(?:[+＋]?充值[+＋]?|PURCHASE|BUY|元|代币|点券|TOKENS?|\d+(?:蓝币|代币|点券|TOKENS?)|(?:蓝币|代币|点券|TOKENS?)[:：]?\d+)")
 _CONFIRM = re.compile(rf"{CONFIRM_WORD}|取消|是否|CANCEL")
 _NEGATIVE = re.compile(r"(?:排名)?(?:未确定|不确定|待确定|未确认)")
 _PAY = r"(?:购买|充值|花费|消耗|支付|付款)"
@@ -95,18 +95,6 @@ def wallet_row(row, layout):
     x, y, w, h = row["box"]
     return (left + .48*(right-left) <= x and x+w <= right and w <= 210
             and 0 < h <= 36 and y+h <= layout.y_to_canvas(70, "stretch"))
-
-
-def dialog_outline(frame, layout):
-    """Even an unlabelled, outlined dialog can leave the host bar visible."""
-    mid = layout.x_to_canvas(640, "center")
-    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 45, 110)
-    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
-        x, y, w, h = cv2.boundingRect(contour)
-        if (430 <= w <= 1160 and 180 <= h <= 610 and abs(x+w/2-mid) < 55
-                and abs(y+h/2-layout.canvas_height/2) < 90 and cv2.contourArea(contour) > .88*w*h):
-            return True
-    return False
 
 
 def _isolated_icon(mask, *, fill=.65):
@@ -151,9 +139,9 @@ def token_icon(frame, bounds):
 
 
 def _award_titles(obs):
-    """Only a passive title may be explained. Never remove the amount or any button evidence."""
+    """Require receipt evidence for token titles and the red trade emblem misread as a pound sign."""
     from .overlay_pages import REVEAL_PROMPTS
-    from .receipt_trade import single_receipt_continue
+    from .receipt_trade import single_receipt_continue, passive_trade_pairs
     from .screen_risk import reveal_awards
 
     if obs.button(REVEAL_PROMPTS, (420, 600, 860, 712), anchor="center", v_anchor="bottom", threshold=.84):
@@ -163,11 +151,35 @@ def _award_titles(obs):
             and obs.word("你获得了这些奖励", (469, 64, 811, 140), anchor="center", threshold=.90)):
         button = obs.button("继续", (1020, 610, 1270, 714), anchor="right", v_anchor="bottom", threshold=.90)
         if button and single_receipt_continue(obs, button):
-            title = obs.word("蓝币", (280, 205, 807, 278), anchor="center", v_anchor="center")
-            if title:
-                return tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"
-                             and center(r.get("box")) == title.point)
+            from .common_pages import _token_titles
+            trades = passive_trade_pairs(obs, is_passive=True, button=button, require_card=True, hollow=True)
+            return (*_token_titles(obs), *trades)
     return ()
+
+
+def _poster_copy(obs, layout, rows):
+    """A measured carousel scopes static rule text, never a checkout or a button face."""
+    from .menu_evidence import _button_face, _gallery_poster, _two_buttons
+
+    if not obs.once(_gallery_poster) or _two_buttons(obs.frame, layout) or modal_close_evidence(obs.frame).candidate:
+        return ()
+    end = layout.y_to_canvas(455, "bottom")
+    copy = []
+    lines = spend_text(rows, frame=obs.frame).split("|")
+    headings = [r for r in rows if compact(r.get("text")) == "奖励:" and confidence(r) >= .90]
+    for row in rows:
+        p = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        if not p or not 140 <= p[1] < end:
+            continue
+        text = compact(row.get("text"))
+        # Require the reward heading on this very line (OCR can split at the colon).
+        caption = text.startswith("奖励:") or any(
+            spend_text((head, row), frame=obs.frame) == "奖励:" + text for head in headings)
+        price = text in lines and re.fullmatch(r"(?:售价)?(?:[¥￥$€]\d+(?:\.\d+)?|\d+[元円])|蓝币|充值", text)
+        reward = caption and "蓝币" in text and not re.search(r"[¥￥$€£元円]|RMB|立即购买", text)
+        if (price or reward) and not _CONFIRM.search(text) and not _button_face(obs.frame, *map(round, p)):
+            copy.append(row)
+    return tuple(copy)
 
 
 def tablet_checkout(obs, layout, raw, bounds):
@@ -175,6 +187,10 @@ def tablet_checkout(obs, layout, raw, bounds):
     if not tablet_layout(layout):
         return False
     rows = [row for row in obs.rows if not wallet_row(row, layout)]
+    if _CTA.search(raw) or _COST.search(raw):
+        passive = obs.once(_award_titles) if "蓝币" in raw or "£" in raw else ()
+        passive += _poster_copy(obs, layout, rows)
+        rows = [row for row in rows if not any(row is p for p in passive)]
     lines = raw if len(rows) == len(obs.rows) else spend_text(rows, frame=obs.frame)
     blocks = lines.upper().split("|") + [compact(r.get("text")).upper() for r in rows]
     # Keep word boundaries in English originals as well as OCR's compact runs.
@@ -185,12 +201,12 @@ def tablet_checkout(obs, layout, raw, bounds):
         return True
     left, top, right, bottom = bounds
     body = []
-    awards = obs.once(_award_titles) if "蓝币" in cues else ()
+    from .menu_evidence import _button_face
     for row in rows:
-        if any(row is award for award in awards):
-            continue
         p = center(row.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
         if not p or left <= p[0] < right and top <= p[1] < bottom:
+            if compact(row.get("text")) in {"购买", "蓝币"} and (not p or _button_face(obs.frame, *map(round, p))):
+                return True
             body.append(row)
     # A paragraph mentioning buying is common poster copy. A button or a
     # token amount stands on its own. Evaluate both split and original boxes.

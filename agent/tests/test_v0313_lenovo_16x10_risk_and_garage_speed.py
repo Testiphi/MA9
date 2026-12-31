@@ -115,6 +115,16 @@ def test_checkout_always_vetoes(tablet, page):
     assert not menu.navigation_modal(observe(tablet, page, word("50", 1080, 180), word("兑换", 1132, 717)))
 
 
+def test_rmb_requires_amount_for_global_spend_but_stays_local_on_tablet(tablet):
+    from ma9_agent.screen_risk import risk_words
+
+    assert not risk_words([word("RMB", 340, 210)])
+    for text in ("RMB 30", "30RMB", "RMB:6", "¥6"):
+        assert risk_words([word(text, 630, 420)])
+        assert menu.navigation_modal(observe(tablet, "lobby", word(text, 630, 420)))
+    assert risk_words([word("RMB", 630, 420), word("30", 680, 420)])
+
+
 def test_vehicle_numbers_and_task_counts_are_not_prices(tablet):
     for text in ("使用Mazda RX-7 Spirit R完成比赛", "使用 Mazda RX-7 Spirit R 完成比赛", "解锁3项条件",
                  "使用911 GT3完成比赛", "使用50次氮气", "使用RX-7", "驾驶F50完成3场比赛"):

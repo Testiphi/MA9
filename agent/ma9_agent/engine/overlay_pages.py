@@ -21,7 +21,6 @@ from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, purchase_visual
 from .menu_evidence import button_risk, positive_spend_modal
-from .menu_evidence_helpers import dialog_outline
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
 from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body, token_showcase
@@ -367,18 +366,18 @@ def _poster_host(obs, layout, root):
     from ..viewport import REF_HEIGHT, REF_WIDTH
     from .common_pages import _back, _home, _home_tab_controls
     from .menu_evidence import _CHECKOUT, _DECISION, _foreground, _two_buttons
-    from .gallery_background import poster_cues
+    from .gallery_background import poster_cues, poster_foreground
     frame = obs.frame
     cues = poster_cues(obs)
     if (PopupObservation(frame, obs.rows).dimmed or modal_close_evidence(frame).candidate
             or _CHECKOUT.search(cues) or _DECISION.search(cues) or re.search(rf"{CONFIRM_WORD}|是否|CANCEL", cues)
             or "取消" in cues and not _gallery_cancel_noise(obs)
-            or store_grid(obs.rows, frame=frame) or obs.once(_foreground) or _two_buttons(frame, layout)):
+            or store_grid(obs.rows, frame=frame) or poster_foreground(obs, root).once(_foreground) or _two_buttons(frame, layout)):
         return False
     header = (0, 0, REF_WIDTH, REF_HEIGHT // 5)
     anchor = (_back(obs) or _home(obs, root) or len(_home_tab_controls(obs)) >= 3
               or obs.word({"每日赛事", "探索赛事", "精选奖励", "赛季赛事"}, header, anchor="stretch"))
-    return bool(anchor) and not dialog_outline(frame, layout)
+    return bool(anchor)
 
 def purchase(obs: Observation, *, root=None):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""

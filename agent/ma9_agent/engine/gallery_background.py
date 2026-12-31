@@ -43,6 +43,19 @@ def hub_status(obs):
                  if 0 < y < 20 and 200 <= x <= 310 and 0 < w <= 60 and 0 < h <= 16)
 
 
+def poster_foreground(obs, root):
+    """Keep any unverified price. Only template-proven earned cards belong to the hub."""
+    from dataclasses import replace
+
+    if root and obs.has("单人奖励", "蓝币") and obs.complete and not obs.ocr_reused and obs.reused_from is None:
+        from .daily_event_pages import _cup_reward_explained, _event_images
+        directory = _event_images(root) / "daily_events"
+        earned = _cup_reward_explained(obs, directory, ranking=False)
+        if earned:
+            return replace(obs, rows=tuple(r for r in obs.rows if not any(r is p for p in earned)))
+    return obs
+
+
 def poster_cues(obs):
     from ..screen_evidence import merged
     from ..screen_risk import spend_text

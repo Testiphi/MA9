@@ -1,8 +1,9 @@
 """Keep failed garage visits across navigation and campaign retries of the same job."""
 from dataclasses import dataclass, field, replace
+from time import monotonic
 
 from ..cycle_policy import AVAIL_CONFIRMED_NO_FUEL
-from .chart import Fail, Finish, Go, Outcome
+from .chart import Fail, Finish, Go, Interrupt, Outcome
 from .mp_flow_helpers import Choice
 from .recovery import Fault
 
@@ -59,6 +60,14 @@ def terminal_reason(picked, retry_dry=False, hint=None):
     return None
 
 
+def garage_interrupt(handler, **options):
+    def handle(run, now):
+        if isinstance(getattr(run.memo, "garage", None), GarageBreaker):
+            run.memo.garage.reset()
+        return handler(run, now)
+    return Interrupt(handle, **options)
+
+
 @dataclass
 class GarageBreaker:
     """One outstanding garage visit. A return inside the same trial list is not a new entry."""
@@ -67,27 +76,34 @@ class GarageBreaker:
     hint: str | None = None
     last: dict = field(default_factory=dict)
     cooldown: float | None = None
+    visited_at: float | None = None
 
     def reset(self):
         self.failures, self.pending, self.last, self.cooldown, self.hint = 0, False, {}, None, None
+        self.visited_at = None
 
-    def dispatched(self, facts, sent):
-        self.pending = True  # Even an unconfirmed tap can have reached the game.
+    def expire(self, now):
+        if self.cooldown is not None:
+            if now >= self.cooldown:
+                self.reset()
+        elif self.visited_at is not None and now - self.visited_at > 60:
+            self.reset()
+
+    def begin(self, clock):
+        now = clock.monotonic() if clock else monotonic()
+        self.expire(now)
+        if self.cooldown is None:
+            self.visited_at = now
+            self.pending = True
 
     def blocked(self):
         if self.cooldown is not None:
             return Finish("empty", self.last)
-        if self.failures >= 2:
-            return Fail(Fault.HOST, self.last["message"])
-        return None
 
     def before_run(self, clock):
-        if self.cooldown is not None and clock.monotonic() >= self.cooldown:
-            self.reset()
-        if decision := self.blocked():
-            if isinstance(decision, Finish):
-                return Outcome("finished", "empty", "choose", facts=self.last)
-            return Outcome("failed", decision.reason, "choose", decision.fault, facts=self.last)
+        self.expire(clock.monotonic())
+        if self.blocked():
+            return Outcome("finished", "empty", "choose", facts=self.last)
 
     def record(self, memo, clock, log, reason, source, facts=None):
         if stop := self.blocked():
@@ -102,6 +118,7 @@ class GarageBreaker:
             delay = deadline - clock.wall() if type(deadline) in (int, float) else 0
             self.cooldown = clock.monotonic() + (delay if delay > 0 else 300)
         elif self.failures >= 2:
+            self.cooldown = (clock.monotonic() if clock else monotonic()) + 300
             message += "。连续两次选车失败，已暂停以避免反复进出车库。请核对段位车单或先扫描本号车库建档"
         else:
             message += "，本轮最多再复核一次"
@@ -113,35 +130,32 @@ class GarageBreaker:
             reason=reason, source=source, garage_attempts=self.failures, message=message)
         return self.blocked()
 
-    def returned(self, run):
-        """Called only after transition grace, before another lobby entry can be sent."""
-        if not self.pending:
-            return self.blocked()
-        memo = run.memo
-        reason = "detail_rejected" if memo.selection or getattr(memo, "reselected", False) else "picker_timeout"
-        memo.selection = None
-        return self.record(memo, run.clock, run.log, reason, "lobby_return")
-
     def failed_pick(self, run, picked, reason):
         memo = run.memo
         dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
         facts = dict(picked.facts, reason=picked.reason, retry_dry=dry)
         stop = self.record(memo, getattr(run, "clock", None), run.log, reason, picked.reason, facts)
         if stop:
-            return stop
+            return stop if self.last["fuel_exhausted"] else Fail(Fault.TRANSIENT, self.last["message"])
         memo.selection = None
         if memo.rejected_trial:
             return Fail(picked.fault, "choice:" + picked.reason)
         return Go("approach")
 
     def after_run(self, memo, engine, outcome):
-        """Chart exhaustion and relocation can bypass the delegated picker entirely."""
-        if engine.ledger.in_flight or outcome.kind != "failed":
+        """Only unresolved picker failures can carry over into a quick retry."""
+        if outcome.kind == "finished" and outcome.result == "empty" and self.cooldown is not None:
             return outcome
-        if self.pending and outcome.fault in (Fault.TRANSIENT, Fault.LOST, Fault.STUCK):
-            reason = "detail_rejected" if outcome.state == "launch" else self.hint or "picker_timeout"
-            if stop := self.record(memo, engine.clock, engine.journal, reason, outcome.result):
-                outcome = replace(outcome, fault=stop.fault, result=stop.reason)
-        if self.last and outcome.fault in (Fault.HOST, Fault.TRANSIENT, Fault.STUCK, Fault.LOST):
-            return replace(outcome, facts={**outcome.facts, **self.last})
-        return outcome
+        if (engine.ledger.in_flight or outcome.state != "choose" or outcome.kind != "failed"
+                or outcome.fault not in (Fault.TRANSIENT, Fault.LOST, Fault.STUCK)):
+            self.reset()
+            return outcome
+        if self.pending:
+            # An unclassified fault (e.g. an interrupted picker) is not evidence of a loop.
+            if not memo.selection or memo.selection.reason != "garage_cards_unreadable":
+                self.reset()
+                return outcome
+            self.record(memo, engine.clock, engine.journal, self.hint or "picker_timeout", outcome.result)
+        if self.blocked():
+            return Outcome("finished", "empty", "choose", facts=self.last)
+        return replace(outcome, facts={**outcome.facts, **self.last})

@@ -404,7 +404,7 @@ def _stage_art(frame, rows, mark, layout):
                  if re.fullmatch(r"\d[\d,.]*", compact(r.get("text")))]
         if not noise:
             return False
-        remaining = tuple(r for r in rows if r not in noise)
+        remaining = tuple(r for r in rows if r is not mark and r not in noise)
         return not positive_spend_modal(Observation(0, 0., frame=frame, rows=remaining))
     return True
 
