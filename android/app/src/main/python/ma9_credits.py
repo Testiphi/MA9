@@ -23,7 +23,8 @@ class CreditsSession(AndroidHostSession):
     def _run_ticket_event(self, tid, opts, started):
         if (tid != "daily_events" or opts.get("event") != "credits" or opts.get("mode") != "race"
                 or type(opts.get("rounds")) is not int or opts["rounds"] != 1
-                or opts.keys() - {"event", "mode", "rounds", "account_conflict_policy", "max_conflict_reconnects"}):
+                or opts.keys() - {"event", "mode", "rounds", "account_conflict_policy", "max_conflict_reconnects",
+                                  "car_priority_overrides"}):
             raise ValueError("每日金币赛仅限现有票油 1 局")
         root = self.storage.data_root
         if not gray_engine_enabled(root, mode=tid) or not self._can_live_drive(opts):
@@ -39,6 +40,18 @@ class CreditsSession(AndroidHostSession):
         log = self.storage.debug_dir / "daily_credits" / session
         log.mkdir(parents=True)
         args = SimpleNamespace(event="credits", mode="race", rounds=1, evidence=False)
+        priorities = opts.get("car_priority_overrides", {})
+        if not isinstance(priorities, dict):
+            raise ValueError("优先选车配置无效")
+        args.car_priority_overrides = priorities
+        # Credits bypasses the normal ticket bridge. Older bundles lack the shared registry.
+        try:
+            from ma9_agent.engine.bridge_priority_options import set_active_car_priority_overrides
+        except ModuleNotFoundError as exc:
+            if exc.name != "ma9_agent.engine.bridge_priority_options":
+                raise
+        else:
+            set_active_car_priority_overrides(priorities)
         race = DailyCredits(self.context, root, log, args)
         result = race.play()
         if not result:

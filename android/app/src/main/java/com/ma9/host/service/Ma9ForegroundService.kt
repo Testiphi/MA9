@@ -1096,7 +1096,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 EmergencyStopBus.awaitComposition()
                 val game = Ma9Application.shizukuBackend.recoveryWindow(EmergencyStopBus.captureEpoch())
                 check(game in BoundGameClient.MAINLAND_CHANNELS)
-                PythonBridge(sandbox, captureManager, ocrEngine, inputBackend, boundGame = checkNotNull(game), requiresInput = false,
+                PythonBridge(sandbox, captureManager, ocrEngine, inputBackend,
+                    prioritySource = { OverlayConfigStore(this).carPriorityOverridesJson }, boundGame = checkNotNull(game), requiresInput = false,
                     observing = true, overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay,
                     actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                     captureStealth = overlayController::isCaptureStealth,
@@ -1599,6 +1600,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
+                PythonBridge.configureState(sandbox.dataRoot)
                 fun maintenanceBoundary() {
                     if (park()) {
                         if (!verifyForeground() && !EmergencyStopBus.isStopping()) error(QueueRunPolicy.LANDSCAPE)
@@ -1885,6 +1887,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     } else null
                     val bridge = PythonBridge(
                         sandbox = sandbox,
+                        prioritySource = { store.carPriorityOverridesJson },
                         captureManager = captureManager,
                         ocrEngine = engine,
                         inputBackend = inputBackend,

@@ -71,6 +71,7 @@ class PythonBridge(
     private val captureManager: ScreenCaptureManager,
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
+    private val prioritySource: () -> String,
     private val boundGame: String = "",
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
@@ -400,6 +401,8 @@ class PythonBridge(
 
     fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: PyObject? = null): JSONObject {
         val py = Python.getInstance()
+        val options = priorityOptions(taskId, params, AccountMemoBridge.publish(
+            requireNotNull(sandbox.dataRoot.parentFile), prioritySource))
         val credits = taskId == "daily_events" && params.opt("event") == "credits"
         val mod = py.getModule(if (credits) "ma9_credits" else "ma9_agent.android_host")
         fun dispatch() = JSONObject(mod.callAttr(
@@ -407,7 +410,7 @@ class PythonBridge(
             sandbox.bundleRoot.absolutePath,
             sandbox.dataRoot.absolutePath,
             taskId,
-            params.toString(),
+            options.toString(),
             KotlinHostCallbacks(),
             cycle,
         ).toString())
@@ -418,6 +421,25 @@ class PythonBridge(
     }
 
     companion object {
+        internal fun configureState(dataRoot: java.io.File) {
+            val env = checkNotNull(Python.getInstance().getModule("os").get("environ"))
+            env.callAttr("__setitem__", "MA9_DATA_DIR", dataRoot.absolutePath)
+            env.callAttr("__setitem__", "MA9_ACCOUNT_MEMO_PATH", dataRoot.resolve("state/account_memo.json").absolutePath)
+        }
+
+        internal fun priorityOptions(taskId: String, params: JSONObject, latest: JSONObject): JSONObject {
+            // Claim-only and defense tasks have strict argument whitelists.
+            if (taskId !in setOf("daily_loot", "daily_events", "season_events", "multiplayer", "basic_cycle") ||
+                params.opt("mode") == "claim" || params.opt("event") == "rank_rewards") return params
+            val options = JSONObject(params.toString()).put("car_priority_overrides", latest)
+            if (taskId == "daily_events" && params.opt("event") == "credits") {
+                // The one-attempt credits session rejects generic refill and browsing switches.
+                options.remove("allow_pass_free_refill")
+                options.remove("car_browse_mode")
+            }
+            return options
+        }
+
         // scaleRectToCapture expects display [x, y, width, height] and returns capture LTRB.
         internal inline fun recognitionPixels(
             frame: ScreenCaptureManager.RgbaFrame, stealth: Boolean, initial: IntArray?,

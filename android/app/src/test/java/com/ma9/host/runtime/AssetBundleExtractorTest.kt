@@ -20,6 +20,9 @@ class AssetBundleExtractorTest {
 
     @Test fun concurrentPreparationsPublishOnceAndIncompleteUpgradePreservesPreviousBundle() {
         val root = File(folder.root, "ma9_bundle")
+        val memo = folder.root.resolve("ma9_data/state/account_memo.json")
+        memo.parentFile!!.mkdirs()
+        memo.writeText("preserve")
         val calls = AtomicInteger()
         val pool = Executors.newFixedThreadPool(4)
         try {
@@ -39,6 +42,7 @@ class AssetBundleExtractorTest {
             AssetBundleExtractor.publish(root, "a") { fail("recover without re-extraction") }
             AssetBundleExtractor.publish(root, "b", ::fill)
             assertEquals("b", File(root, ".bundle_version").readText())
+            assertEquals("preserve", memo.readText())
         } finally {
             pool.shutdownNow()
         }

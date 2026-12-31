@@ -135,6 +135,15 @@ internal class OverlayToolsHelper(
             )
         }
 
+        inner.addView(OverlayWidgets.makeButton(context, "🔄 刷新车库与赛事记忆", OverlayTheme.ACCENT_PRIMARY,
+            OverlayTheme.ACCENT_PRIMARY_PRESSED, "#FFFFFFFF", heightDp = 36f) {
+            actions.onSetImeFocusable(false)
+            val message = runCatching {
+                val count = com.ma9.host.runtime.AccountMemoBridge.refreshNegativeMemos(rawContext.filesDir)
+                "已刷新车库与赛事记忆（保留已识别车辆 $count 台），下轮将重新探测全部赛事与段位"
+            }.getOrDefault("记忆文件异常或无法写入，已保留原文件")
+            Toast.makeText(rawContext, message, Toast.LENGTH_LONG).show()
+        }, OverlayWidgets.vMargin(context, bottomDp = 8f))
         inner.addView(OverlayWidgets.makeButton(context, "↻ 同步赛季规则", OverlayTheme.ACCENT_SKY_SOFT,
             OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY, heightDp = 32f) {
             syncSeasonRules()
@@ -311,7 +320,7 @@ internal class OverlayToolsHelper(
             minLines = 2
             gravity = Gravity.TOP or Gravity.START
         }
-        val tvImpFb = OverlayWidgets.makeNote(context, "自动剔除推送地址与密钥")
+        val tvImpFb = OverlayWidgets.makeNote(context, "含选车和本机车库记忆，导入将覆盖对应记录。自动剔除推送地址与密钥。")
         val codecBtns = OverlayWidgets.actionRow(context).apply {
             layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
         }

@@ -20,7 +20,10 @@ import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
 import com.ma9.host.input.InputMode
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.runtime.AccountMemoBridge
+import com.ma9.host.runtime.CarPriorityOverrides
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.VehicleCatalogRepository
 import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
 
@@ -89,6 +92,9 @@ internal class OverlayConsoleTabs(
     }
 
     // Tab 1 refs
+    private lateinit var tasksPane: LinearLayout
+    private var picker: VehiclePriorityPickerDialog? = null
+    private var openingPicker = false
     private var taskListContainer: LinearLayout? = null
     private var taskListScroll: ScrollView? = null
     private var reorderableTaskList: ReorderableTaskList? = null
@@ -348,7 +354,42 @@ internal class OverlayConsoleTabs(
 
         split.addView(leftCol)
         split.addView(detailScroll)
-        return split
+        tasksPane = LinearLayout(context).apply { addView(split) }
+        return tasksPane
+    }
+
+    fun closePicker() {
+        openingPicker = false
+        val active = picker ?: return
+        active.releaseInput()
+        picker = null
+        tasksPane.removeViewAt(1)
+        tasksPane.getChildAt(0).visibility = View.VISIBLE
+        renderSelectedTaskDetail()
+    }
+
+    private fun openPicker(mode: String) {
+        if (openingPicker || picker != null) return
+        actions.onSetImeFocusable(false)
+        openingPicker = true
+        val task = config.selectedTaskId
+        Thread {
+            val catalog = runCatching { VehicleCatalogRepository.load(rawContext) }
+            tasksPane.post {
+                if (!openingPicker) return@post
+                openingPicker = false
+                if (!tasksPane.isShown || task != config.selectedTaskId) return@post
+                val cars = catalog.getOrNull()
+                if (cars == null) {
+                    Toast.makeText(context, "无法读取内置车表，请检查资源包", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val panel = VehiclePriorityPickerDialog(context, config, actions, mode, cars, ::closePicker)
+                tasksPane.addView(panel.build(), LinearLayout.LayoutParams(-1, -1))
+                tasksPane.getChildAt(0).visibility = View.GONE
+                picker = panel
+            }
+        }.start()
     }
 
     private fun makePresetChip(label: String, muted: Boolean = false, onClick: () -> Unit): TextView =
@@ -410,7 +451,7 @@ internal class OverlayConsoleTabs(
     }
 
     fun refreshTasksUi() {
-        if (reorderableTaskList?.dragActive == true) return
+        if (picker != null || reorderableTaskList?.dragActive == true) return
         val listHost = taskListContainer ?: return
         refreshGuardBar()
         passControls?.apply {
@@ -419,6 +460,8 @@ internal class OverlayConsoleTabs(
                 "仅限已开通至尊通行证：自动点击纯免费回油、纯免费补1票与赛后免广告3倍金币；严守零看广告、零花蓝币",
                 config.passFreePerksEnabled) {
                 config.passFreePerksEnabled = it
+                if (it) runCatching { AccountMemoBridge.onPassToggleEnabled(rawContext.filesDir) }
+                    .onFailure { Toast.makeText(context, "通行证记忆未能刷新，请检查记忆文件", Toast.LENGTH_LONG).show() }
                 renderSelectedTaskDetail()
                 actions.onConfigMutated()
             })
@@ -460,6 +503,20 @@ internal class OverlayConsoleTabs(
                 updated()
             }
         }
+        val priorityMode = when (id) {
+            "daily_loot" -> "loot"
+            "daily_credits" -> "credits"
+            "daily_cups" -> "cups"
+            "daily_hunt" -> "hunt"
+            "daily_condition", "season_events" -> "condition"
+            "mp_classic" -> "mp1"
+            "mp_trial" -> "mp2_trial"
+            else -> when (live?.category) {
+                "hunt", "hunt_rank" -> "hunt"
+                "condition", "special" -> "condition"
+                else -> null
+            }
+        }
         fun advanced(
             custom: Boolean, initiallyOpen: Boolean = false, title: String = "高级设置", body: () -> Unit = {},
         ) {
@@ -477,6 +534,16 @@ internal class OverlayConsoleTabs(
                     "daily_credits" -> "仅跑每日金币赛"
                     "daily_loot" -> "仅跑「车辆战利品」"
                     else -> "仅跑「${config.displayTitleFor(id)}」"
+                }
+                if (priorityMode != null) {
+                    val data = CarPriorityOverrides.decode(JSONObject(config.carPriorityOverridesJson))
+                    val pickerLabel = VehiclePriorityPickerDialog.summary(priorityMode, data)
+                    host.addView(OverlayWidgets.makeButton(context, pickerLabel, OverlayTheme.ACCENT_SKY_SOFT,
+                        OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY, radiusDp = 16f) {
+                        openPicker(priorityMode)
+                    }, OverlayWidgets.vMargin(context, topDp = 5f))
+                    if (data.group(priorityMode).values.all { it.ordered.isEmpty() })
+                        host.addView(OverlayWidgets.makeNote(context, "智能选车（推荐）"))
                 }
                 host.addView(makeSecondarySingleRunRow(runLabel, id))
                 body()
