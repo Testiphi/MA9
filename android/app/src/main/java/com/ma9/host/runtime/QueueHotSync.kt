@@ -14,6 +14,7 @@ import org.json.JSONObject
 internal class QueueHotSync(
     initialItems: List<OverlayConfigStore.QueuedTask>,
     val hotSyncEnabled: Boolean,
+    startedAtMs: Long = System.currentTimeMillis(),
 ) {
     data class SyncResult(
         val stopCurrent: Boolean,
@@ -31,7 +32,8 @@ internal class QueueHotSync(
     }
 
     sealed interface Step {
-        data class Run(val index: Int, val task: OverlayConfigStore.QueuedTask, val priorDeadline: Long?) : Step
+        data class Run(val index: Int, val task: OverlayConfigStore.QueuedTask, val priorDeadline: Long?,
+                       val sinkUntil: Long? = null, val fuelReturn: Boolean = false) : Step
         data class Wait(val task: OverlayConfigStore.QueuedTask, val readyAtMs: Long, val count: Int) : Step
     }
 
@@ -42,6 +44,46 @@ internal class QueueHotSync(
     private val deferredFuel = linkedMapOf<String, Slot>()
     private var active: Slot? = null
     private var started = false
+    private var gameDay = MaintenanceSchedulePolicy.epochDayAt08Shanghai(startedAtMs)
+    private val completedDaily = linkedMapOf<String, Slot>()
+
+    fun dailyDue(nowMs: Long): Boolean = synchronized(lock) {
+        MaintenanceSchedulePolicy.epochDayAt08Shanghai(nowMs) > gameDay &&
+            (completedDaily.isNotEmpty() || pending.any { MaintenanceSchedulePolicy.daily(it.source) })
+    }
+
+    private fun refreshDaily(nowMs: Long, enabled: Boolean) {
+        val day = MaintenanceSchedulePolicy.epochDayAt08Shanghai(nowMs)
+        if (day <= gameDay) return
+        gameDay = day
+        if (!enabled) return
+        val waiting = pending.filter { MaintenanceSchedulePolicy.daily(it.source) }.associateBy { it.key }
+        pending.removeAll { it.key in waiting }
+        val reset = order.mapNotNull { key ->
+            waiting[key]?.let { return@mapNotNull it }
+            val slot = completedDaily[key] ?: return@mapNotNull null
+            // Only replay the first win, even when yesterday's loot request was unlimited.
+            if (slot.source.taskId != "daily_loot") slot else Slot(slot.source.snapshot().also {
+                it.params.put("rounds", 1).remove("custom_rounds")
+            })
+        }
+        completedKeys.removeAll(completedDaily.keys)
+        completedDaily.clear()
+        pending.addAll(0, reset)
+    }
+
+    fun yieldActive(batches: RaceBatches, uptime: Long = System.nanoTime() / 1_000_000L) = synchronized(lock) {
+        val slot = checkNotNull(active)
+        // Ready vehicles must not starve behind a continuously requeued task.
+        takeDue(System.currentTimeMillis(), uptime)
+        pending.addLast(slot.copy(retry = batches.remaining()))
+        active = null
+    }
+
+    fun sinkStillIdle(readySec: Long, nowMs: Long): Boolean = synchronized(lock) {
+        pending.isEmpty() && nowMs / 1000 < readySec &&
+            deferredFuel.values.minOfOrNull { it.retry!!.nextFuelReadyAtMs / 1000 } == readySec
+    }
 
     companion object {
         fun taskKey(item: OverlayConfigStore.QueuedTask): String = item.taskInstanceId
@@ -91,22 +133,28 @@ internal class QueueHotSync(
         true
     }
 
-    fun poll(nowMs: Long = System.currentTimeMillis(), uptime: Long = System.nanoTime() / 1_000_000L): Step? =
+    private fun takeDue(nowMs: Long, uptime: Long) {
+        for (key in order) {
+            val slot = deferredFuel[key] ?: continue
+            val retry = checkNotNull(slot.retry)
+            if (uptime >= retry.deadline) completedKeys.add(key)
+            else if (nowMs >= retry.nextFuelReadyAtMs) pending.addLast(slot)
+            else continue
+            deferredFuel.remove(key)
+        }
+    }
+
+    fun poll(nowMs: Long = System.currentTimeMillis(), uptime: Long = System.nanoTime() / 1_000_000L,
+             dailyReset: Boolean = false): Step? =
         synchronized(lock) {
-            active?.let { completedKeys.add(it.key) }
+            active?.let {
+                completedKeys.add(it.key)
+                if (MaintenanceSchedulePolicy.daily(it.source)) completedDaily[it.key] = it.copy(retry = null)
+            }
             active = null
             started = true
-            if (pending.isEmpty()) {
-                // Take a single snapshot of due slots. A second dry pass goes behind all of them.
-                for (key in order) {
-                    val slot = deferredFuel[key] ?: continue
-                    val retry = checkNotNull(slot.retry)
-                    if (uptime >= retry.deadline) completedKeys.add(key)
-                    else if (nowMs >= retry.nextFuelReadyAtMs) pending.addLast(slot)
-                    else continue
-                    deferredFuel.remove(key)
-                }
-            }
+            refreshDaily(nowMs, dailyReset)
+            if (pending.isEmpty()) takeDue(nowMs, uptime)
             val next = pending.removeFirstOrNull()
             if (next == null) {
                 val first = deferredFuel.values.minByOrNull { it.retry!!.nextFuelReadyAtMs } ?: return null
@@ -114,7 +162,7 @@ internal class QueueHotSync(
             }
             active = next
             val index = completedKeys.size + 1 + order.takeWhile { it != next.key }.count { it in deferredFuel }
-            Step.Run(index, next.item.snapshot(), next.retry?.deadline)
+            Step.Run(index, next.item.snapshot(), next.retry?.deadline, fuelReturn = (next.retry?.nextFuelReadyAtMs ?: 0) > 0)
         }
 
     fun takeNext(): Pair<Int, OverlayConfigStore.QueuedTask>? =
@@ -162,6 +210,14 @@ internal class QueueHotSync(
             titlesChanged = current.source.displayName != match.displayName
             val renamed = current.rename(match.displayName)
             if (active == null) filtered.add(renamed) else active = renamed
+        }
+        // A removed or changed daily must never be resurrected with its old options.
+        val checkedByKey = checked.associateBy(::taskKey)
+        for (key in completedDaily.keys.toList()) {
+            val candidate = checkedByKey[key]
+            if (candidate != null && MaintenanceSchedulePolicy.daily(candidate) && isHotInsertAllowed(candidate))
+                completedDaily[key] = Slot(candidate.snapshot())
+            else completedDaily.remove(key)
         }
         val existing = pending.associateBy { it.key } + deferredFuel
         var skippedPaid = 0

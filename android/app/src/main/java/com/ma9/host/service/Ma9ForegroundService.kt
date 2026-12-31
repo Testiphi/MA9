@@ -42,6 +42,7 @@ import com.ma9.host.runtime.LightweightRouteRecorder
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
+import com.ma9.host.runtime.MaintenanceSchedulePolicy
 import com.ma9.host.runtime.QueueHotSync
 import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.AndroidTaskResult
@@ -84,6 +85,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     )
 
     companion object {
+        private const val ACTION_FORCE_RUN = "com.ma9.host.action.FORCE_MAINTENANCE_RUN"
         const val ACTION_START_PROJECTION = "com.ma9.host.action.START_PROJECTION"
         const val ACTION_RUN_TASK = "com.ma9.host.action.RUN_TASK"
         const val ACTION_RUN_QUEUE = "com.ma9.host.action.RUN_QUEUE"
@@ -366,7 +368,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
         }
     }
 
+    @Volatile private var maintenance: MaintenanceWait? = null
+
     private fun checkRunningFocus() {
+        if (maintenance?.sleeping == true) return
         val target = recoveryTarget ?: return
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0 || !inputSuspendController.activeRunRequiresInput) return
@@ -527,6 +532,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private val stateBusListener: (HostRunState, String?) -> Unit = state@{ newState, detail ->
         activeHotQueue?.wake()
+        if (newState == HostRunState.STOPPING) maintenance?.wake()
         if (newState != HostRunState.RUNNING) overlayController.setCaptureStealth(false)
         if (activeTaskId == "human_record" && newState in setOf(HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
             EmergencyStopBus.triggerStop("录制中断")
@@ -975,6 +981,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 }
             }
 
+            ACTION_FORCE_RUN -> if (EmergencyStopBus.currentState() == HostRunState.RUNNING) maintenance?.force()
             ACTION_PAUSE_OR_RESUME -> togglePauseOrResume()
 
             ACTION_RESTART_LAST -> restartLastTask()
@@ -1119,6 +1126,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
 
     private fun currentActiveLabel(): String {
         if (activeTaskId == "human_record") return "实操录制本局"
+        if (activeParams.opt("credit_sink_mode") == true) return "等油刷战利品金币"
         val base = activeHotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(activeTaskId, activeParams) }
         if (base.isEmpty()) return ""
         return if (activeQueueTotal > 1 && activeQueueIndex > 0) {
@@ -1478,7 +1486,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 var shellFocus: String? = null
                 var blocked = false
                 var offline = needsScreen && inputsOffline()
-                val ready = !needsScreen || !offline && GameRunStart.awaitScreenReady(
+                fun screenReady() = !needsScreen || !offline && GameRunStart.awaitScreenReady(
                     selectedGame, { MainActivity.isForeground }, {
                         // Resize schedules another overlay composition and invalidates the input epoch.
                         val wide = captureManager.refreshGeometryAndCheckLandscape()
@@ -1525,6 +1533,41 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         sent
                     },
                 )
+                var parkedMs = 0L
+                fun queueClock() = System.nanoTime() / 1_000_000L - parkedMs
+                val guard = MaintenanceWait(mainHandler, store)
+                maintenance = guard
+                fun park(): Boolean {
+                    if (!needsScreen || directTest || recoverInterrupted || defense != null ||
+                        activeParams.opt("mode") == "settle") return false
+                    val before = queueClock()
+                    val resumed = guard.await(raceInFlight) {
+                        recoveryTarget = null
+                        inputBackend.releaseAll()
+                        publishState(HostRunState.RUNNING, MaintenanceSchedulePolicy.SLEEP)
+                        broadcastLog("[维护避让] ${MaintenanceSchedulePolicy.SLEEP}")
+                        if (!scheduledStart) mainHandler.post {
+                            if (guard.sleeping) Toast.makeText(applicationContext,
+                                "周四维护期间已暂停发车，可从通知栏强制立即运行", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    if (!resumed) return false
+                    parkedMs += queueClock() - before
+                    val message = if (guard.forced) "本次维护窗口强制运行" else "恢复队列，正在检查游戏前台"
+                    publishState(HostRunState.RUNNING, message)
+                    broadcastLog("[维护避让] $message")
+                    if (!guard.forced) PythonBridge.syncSeasonRules(applicationContext) { broadcastLog("[维护避让] $it") }
+                    if (!manual && !EmergencyStopBus.isStopping()) launchGame(selectedGame, true)
+                    return true
+                }
+                fun verifyForeground(): Boolean {
+                    if (screenReady()) return true
+                    if (!guard.forced || offline || blocked || EmergencyStopBus.isStopping()) return false
+                    guard.cancelOverride()
+                    return park() && screenReady()
+                }
+                park()
+                val ready = verifyForeground()
                 val boundGame = boundSessionTarget ?: shellFocus?.takeIf { BoundGameClient.session(it) != null } ?: selectedGame
                 if (needsScreen) {
                     recoveryTarget = boundGame
@@ -1556,6 +1599,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
+                fun maintenanceBoundary() {
+                    if (park()) {
+                        if (!verifyForeground() && !EmergencyStopBus.isStopping()) error(QueueRunPolicy.LANDSCAPE)
+                        recoveryTarget = boundGame
+                    }
+                }
                 val rhythm = OverlayPrefs(this)
                 val rest = rhythm.restSeconds
                 val quiet = rhythm.quietMidnight && !directTest && defense == null
@@ -1563,6 +1612,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val until = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
                     var previous = ""
                     while (!EmergencyStopBus.waitIfPausedOrStopping() && !expired()) {
+                        maintenanceBoundary()
                         val label = when {
                             quiet && QueueRunPolicy.quietAt(java.time.LocalTime.now(GauntletDefensePolicy.beijing)) ->
                                 "跨日静默中，等待北京时间 00:05 刷新"
@@ -1580,6 +1630,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     overlayController.updateStatusLine("休息 $rest 秒，可随时停止")
                     val until = android.os.SystemClock.elapsedRealtime() + rest * 1000L
                     while (!EmergencyStopBus.waitIfPausedOrStopping() && !expired() && finishSignal?.get() != true) {
+                        maintenanceBoundary()
                         val remaining = until - android.os.SystemClock.elapsedRealtime()
                         if (remaining <= 0) break
                         Thread.sleep(minOf(remaining, 150L))
@@ -1590,14 +1641,32 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     sequence {
                         var cooling: FuelCooldown? = null
                         var refreshAt = 0L
+                        var triedSinkUntil = 0L
                         while (!EmergencyStopBus.waitIfPausedOrStopping()) {
+                            maintenanceBoundary()
+                            if (EmergencyStopBus.isStopping()) break
                             val now = System.currentTimeMillis()
-                            when (val next = hq.poll(now)) {
+                            if (store.dailyResetRerunEnabled && hq.dailyDue(now))
+                                broadcastLog("[跨日刷新] 北京时间已过 08:00，重新执行日常任务")
+                            when (val next = hq.poll(now, queueClock(), store.dailyResetRerunEnabled)) {
                                 null -> {
                                     if (cooling != null) finalDetail = "队列已结束，没有待续刷的任务"
                                     break
                                 }
                                 is QueueHotSync.Step.Wait -> {
+                                    val readySec = next.readyAtMs / 1000
+                                    if (store.idleLootCreditSinkEnabled && readySec != triedSinkUntil) {
+                                        val sink = MaintenanceSchedulePolicy.creditSink(true, now / 1000, readySec,
+                                            store.buildParamsFor("daily_loot"))
+                                        if (sink != null) {
+                                            triedSinkUntil = readySec
+                                            store.addPassPerks(sink.taskId, sink.params)
+                                            broadcastLog("[等油] 空窗期临时刷战利品金币，主车回油后切回")
+                                            yield(QueueHotSync.Step.Run(0, sink, null, readySec))
+                                            cooling = null
+                                            continue
+                                        }
+                                    }
                                     if (cooling == null || now >= refreshAt || cooling.detail != currentSnapshot.detail) {
                                         activeTaskId = next.task.taskId
                                         activeParams = next.task.params
@@ -1612,6 +1681,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                     hq.awaitFuel(next.readyAtMs)
                                 }
                                 is QueueHotSync.Step.Run -> {
+                                    triedSinkUntil = 0
                                     if (cooling != null && EmergencyStopBus.currentState() == HostRunState.RUNNING)
                                         publishState(HostRunState.RUNNING, "回到任务队列，准备继续运行")
                                     cooling = null
@@ -1677,6 +1747,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         }
                     }.mapIndexed { index, task -> QueueHotSync.Step.Run(index + 1, task, null) }
                 }
+                var retryAfterMaintenance: Boolean
                 var verified: JSONObject?
                 val dispatch = sequence {
                     var deferred = false
@@ -1686,10 +1757,20 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             yield(index to original)
                             continue
                         }
-                        if (index > 0 && !deferred && current.priorDeadline == null) restBetween()
+                        val hq = checkNotNull(hotQueue)
+                        val sinkUntil = current.sinkUntil
+                        fun preemptSink() = sinkUntil != null && (!store.idleLootCreditSinkEnabled ||
+                            !hq.sinkStillIdle(sinkUntil, System.currentTimeMillis()))
+                        fun resetDue() = store.dailyResetRerunEnabled && hq.dailyDue(System.currentTimeMillis())
+                        if (index > 0 && !deferred && current.priorDeadline == null && sinkUntil == null) restBetween()
                         deferred = false
                         waitForBoundary()
-                        val batches = RaceBatches(original, if (quiet) maxOf(1, rest) else rest, current.priorDeadline)
+                        val slice = if (hq.totalCount() > 1 && sinkUntil == null) store.taskSliceMinutes else 0
+                        val started = queueClock()
+                        // Ask for one verified receipt per race when the host must be able to yield.
+                        val single = quiet || store.maintenanceGuardEnabled || slice > 0 || sinkUntil != null ||
+                            store.dailyResetRerunEnabled && hq.totalCount() > 1
+                        val batches = RaceBatches(original, rest, current.priorDeadline, single, ::queueClock)
                         if (batches.expired()) {
                             finalDetail = "本项运行时间已到，结束等待"
                             continue
@@ -1700,21 +1781,40 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             broadcastLog("[队列] $finalDetail")
                             continue
                         }
-                        if (current.priorDeadline != null) {
+                        if (current.fuelReturn) {
                             val name = original.displayName.ifBlank { taskLabelOf(original.taskId, original.params) }
                             broadcastLog("[队列] 前序任务车辆已回油，自动折返续刷：$name")
                         }
-                        do {
+                        var handedOff = false
+                        verified = null
+                        while (!batches.expired() && !EmergencyStopBus.isStopping() && !preemptSink()) {
+                            if (verified != null) {
+                                val rotate = MaintenanceSchedulePolicy.rotate(slice, hq.totalCount(),
+                                    queueClock() - started, raceInFlight)
+                                if (rotate || resetDue()) {
+                                    if (sinkUntil == null) hq.yieldActive(batches, queueClock())
+                                    if (rotate) broadcastLog("[时间片轮转] 已刷满 $slice 分钟，切换下一任务")
+                                    handedOff = true
+                                    break
+                                }
+                            }
                             verified = null
-                            yield((current.index - 1) to batches.next())
+                            val batch = batches.next()
+                            if (slice > 0 && batch.params.opt("mode") == "race" && batch.params.opt("event") != "credits")
+                                batch.params.put("task_slice_minutes", slice)
+                            retryAfterMaintenance = false
+                            yield((current.index - 1) to batch)
+                            if (retryAfterMaintenance) continue
                             if (!batches.more(verified)) break
-                            restBetween(batches::expired)
-                            waitForBoundary(expired = batches::expired)
+                            fun interrupt() = batches.expired() || preemptSink() || resetDue()
+                            restBetween(::interrupt)
+                            waitForBoundary(expired = ::interrupt)
                             if (store.isClosed(original, Instant.now())) break
-                        } while (!batches.expired() && !EmergencyStopBus.isStopping())
+                        }
+                        if (sinkUntil != null || handedOff) continue
                         if (verified != null && !EmergencyStopBus.isStopping()) {
                             val label = currentActiveLabel()
-                            deferred = checkNotNull(hotQueue).deferFuel(batches)
+                            deferred = hq.deferFuel(batches)
                             if (deferred) {
                                 finalDetail = "本趟完成 ${batches.completed} 局，等车辆回油后自动续刷"
                                 broadcastLog("[队列] $label · $finalDetail")
@@ -1735,6 +1835,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
                         break
                     }
+                    maintenanceBoundary()
+                    if (EmergencyStopBus.isStopping()) break
+                    if (idx < 0 && !checkNotNull(hotQueue).sinkStillIdle(
+                            item.params.getLong("preempt_at_epoch"), System.currentTimeMillis())) continue
                     activeQueueIndex = idx + 1
                     activeQueueTotal = hotQueue?.totalCount() ?: activeQueueTotal
                     activeTaskId = item.taskId
@@ -1744,7 +1848,8 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     RunningMarker.markRunning(
                         File(dataRootPath()),
                         item.taskId,
-                        hotQueue?.currentDisplayName().orEmpty().ifEmpty { taskLabelOf(item.taskId, item.params) },
+                        if (idx < 0) item.displayName else hotQueue?.currentDisplayName().orEmpty()
+                            .ifEmpty { taskLabelOf(item.taskId, item.params) },
                         android.os.Process.myPid(),
                     )
                     if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
@@ -1887,7 +1992,16 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         break
                     }
                     if (!ok) {
-                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) - (hotQueue?.completedCount() ?: idx) - 1
+                        if (rotation == null && !recovering && !defenseStep && !params.has("ticket_refill") &&
+                            guard.forced && MaintenanceSchedulePolicy.connectionFailed(item.taskId, result)) {
+                            broadcastLog("[维护避让] 连接失败，退回维护休眠")
+                            guard.cancelOverride()
+                            maintenanceBoundary()
+                            retryAfterMaintenance = true
+                            continue
+                        }
+                        val remaining = (hotQueue?.totalCount() ?: queueCopy.size) -
+                            (hotQueue?.completedCount() ?: idx) - (if (idx < 0) 0 else 1)
                         val failure = AndroidTaskResult(status, result.opt("stop_reason") as? String)
                         if (receiptMatches && result.opt("ok") == false &&
                             QueueRunPolicy.canIsolateTaskFailure(failure, report, remaining,
@@ -1917,7 +2031,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     offerHold = scheduledStart && defense?.event == GauntletDefensePolicy.PREPARE &&
                         status == "completed" && report?.opt("hold_screen") == true
                     verified = report.takeIf { status == "completed" || status == "skipped" }
-                    if (status == "completed" && loot != null) overlayController.recordLootComplete()
+                    if (status == "completed" && loot != null && idx >= 0) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
                         item.taskId in setOf("daily_events", "season_events") && report != null) {
                         if (recovering && report.opt("terminal") == "finished_without_income") {
@@ -1951,6 +2065,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     }
                     broadcastLog("[$outcome] $stepLabel · $summary")
                     lastStopReason = ""
+                    if (idx < 0) continue
                     val totalNow = hotQueue?.totalCount() ?: queueCopy.size
                     activeQueueTotal = totalNow
                     finalDetail = if (totalNow > 1) {
@@ -1985,6 +2100,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                 if (userShutdownRequested || RunningMarker.shouldClearOnExit(EmergencyStopBus.lastReason)) {
                     RunningMarker.clear(File(dataRootPath()))
                 }
+                maintenance = null
                 focusCheck?.cancel(false)
                 recoveryTarget = null
                 val inputBlockedAtExit = inputSuspendController.gesturesBlocked
@@ -2207,6 +2323,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
             .setContentIntent(openIntent)
             .setOngoing(true)
         if (state == HostRunState.RUNNING) {
+            if (maintenance?.sleeping == true) {
+                val force = PendingIntent.getService(this, 40,
+                    Intent(this, Ma9ForegroundService::class.java).setAction(ACTION_FORCE_RUN), PendingIntent.FLAG_IMMUTABLE)
+                builder.addAction(android.R.drawable.ic_media_play, "强制立即运行", force)
+            }
             builder.addAction(android.R.drawable.ic_media_pause, "暂停", pauseResumeIntent)
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         } else if (state == HostRunState.PAUSED) {

@@ -92,9 +92,10 @@ internal class OverlayStatsTracker(
     private var activeTaskId: String? = null
     private var activeStartMs: Long = 0L
 
+    private val schedule = OverlayConfigStore(prefs)
     init {
-        ensureDateCurrent()
         loadDoneSet()
+        ensureDateCurrent()
     }
 
     // Align daily counter rollover with Beijing time (UTC+8), matching Python daily_loot.game_date().
@@ -114,6 +115,16 @@ internal class OverlayStatsTracker(
     }
 
     fun ensureDateCurrent(): Boolean {
+        val day = com.ma9.host.runtime.MaintenanceSchedulePolicy.epochDayAt08Shanghai(System.currentTimeMillis())
+        val key = "overlay_daily_reward_epoch_day"
+        if (day > prefs.getLong(key, Long.MIN_VALUE)) {
+            val edit = prefs.edit().putLong(key, day)
+            if (schedule.dailyResetRerunEnabled && prefs.contains(key)) {
+                doneToday.removeAll(setOf("free_rewards", "daily_loot", "daily_credits"))
+                edit.putString(KEY_DONE_TASKS_CSV, doneToday.joinToString(","))
+            }
+            edit.apply()
+        }
         val today = todayKey()
         val stored = prefs.getString(KEY_DATE, null)
         if (stored == null) {
@@ -536,6 +547,7 @@ internal object OverlayConfigCodec {
                 race.put("rounds", config.raceRounds(id))
                 if (id == "daily_condition") race.put("event_keyword", config.conditionTarget)
                 if (id == "daily_hunt") race.put("hunt_strategy", config.option(id, "hunt_strategy"))
+                    .put("hunt_target", config.option(id, "hunt_target"))
             }
             if (id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") {
                 val spec = config.carSlotSpecFor(id)
@@ -577,6 +589,11 @@ internal object OverlayConfigCodec {
         host.put("panel_alpha", ((config.panelAlpha * 100f).toInt() / 100.0))
         host.put("dock_mode", prefs.dockMode)
         host.put("dim_on_run", prefs.dimScreenOnRun)
+        host.put("hunt_all_open", config.huntAllOpen)
+        host.put("idle_loot_credit_sink", config.idleLootCreditSinkEnabled)
+        host.put("task_slice_minutes", config.taskSliceMinutes)
+        host.put("maintenance_guard_enabled", config.maintenanceGuardEnabled)
+        host.put("daily_reset_rerun_enabled", config.dailyResetRerunEnabled)
         host.put("allow_pass_free_refill", config.passFreePerksEnabled)
         host.put("low_battery_pct", prefs.lowBatteryStopPct)
         host.put("account_conflict_policy", prefs.accountConflictPolicy)
@@ -812,6 +829,7 @@ internal object OverlayConfigCodec {
                 if (id == "daily_condition" && event.has("event_keyword")) config.conditionTarget = event.optString("event_keyword")
                 if (id == "daily_hunt" && event.has("hunt_strategy")) {
                     config.option(id, "hunt_strategy", event.optString("hunt_strategy"))
+                    (event.opt("hunt_target") as? String)?.let { config.option(id, "hunt_target", it) }
                 }
             }
             if ((id in OverlayConfigStore.DAILY_TASK_IDS || id == "season_events") && event?.has("car_slot_spec") == true) {
@@ -895,6 +913,21 @@ internal object OverlayConfigCodec {
             }
             applyBool(diffs, "挂机调暗背光", prefs.dimScreenOnRun, ov, "dim_on_run") {
                 prefs.dimScreenOnRun = it
+            }
+            applyBool(diffs, "连刷全部寻车", config.huntAllOpen, ov, "hunt_all_open") { config.huntAllOpen = it }
+            applyBool(diffs, "等油刷金币", config.idleLootCreditSinkEnabled, ov, "idle_loot_credit_sink") {
+                config.idleLootCreditSinkEnabled = it
+            }
+            applyBool(diffs, "维护避让", config.maintenanceGuardEnabled, ov, "maintenance_guard_enabled") {
+                config.maintenanceGuardEnabled = it
+            }
+            applyBool(diffs, "跨日刷新", config.dailyResetRerunEnabled, ov, "daily_reset_rerun_enabled") {
+                config.dailyResetRerunEnabled = it
+            }
+            val slice = ov.opt("task_slice_minutes") as? Int
+            if (slice != null && slice in setOf(0, 40, 60, 90) && slice != config.taskSliceMinutes) {
+                diffs.add("单任务轮转时间片：${config.taskSliceMinutes} → $slice 分钟")
+                config.taskSliceMinutes = slice
             }
             if (ov.has("low_battery_pct")) {
                 val rawPct = ov.optInt("low_battery_pct", 0)

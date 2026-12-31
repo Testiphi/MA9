@@ -231,6 +231,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 /** Only advance after the service has accepted the previous session's complete receipt. */
 internal class RaceBatches(
     private val item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
+    singleRound: Boolean = false,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val p = item.params
@@ -242,7 +243,7 @@ internal class RaceBatches(
         setOf("daily_loot", "daily_events", "season_events", "multiplayer"))
     private val chunk = when {
         !live -> Int.MAX_VALUE
-        timed > 0 || rest > 0 -> 1
+        singleRound || timed > 0 || rest > 0 -> 1
         ranked -> 5
         task == "daily_loot" -> 20
         else -> Int.MAX_VALUE
@@ -307,6 +308,12 @@ internal class RaceBatches(
         val eta = seconds.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
         val backoff = minOf(300_000L shl (streak - 1).coerceIn(0, 3), 1_800_000L)
         val ready = if (eta <= nowMs + 60_000L) nowMs + backoff else minOf(eta, nowMs + 7_200_000L)
+        return remaining(ready, streak)
+    }
+
+    // A verified yield carries the original deadline and only the unused refill allowance.
+    fun remaining(ready: Long = 0L, streak: Int = 0): Retry {
+        check(left != 0)
         val next = item.snapshot()
         with(next.params) {
             remove("custom_rounds")

@@ -260,6 +260,42 @@ internal class OverlayConsoleTabs(
         }
         passControls = LinearLayout(context).also { content.addView(it) }
         content.addView(listHost)
+        val scheduling = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(OverlayWidgets.makeFieldLabel(context, "单任务轮转时间片"))
+            val choices = LinearLayout(context)
+            fun renderSlices() {
+                choices.removeAllViews()
+                choices.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
+                    "0" to "不限(默认)", "40" to "40分", "60" to "60分", "90" to "90分",
+                ), config.taskSliceMinutes.toString()) {
+                    config.taskSliceMinutes = it.toInt()
+                    renderSlices()
+                    actions.onConfigMutated()
+                })
+            }
+            renderSlices()
+            addView(choices)
+            addView(OverlayWidgets.makeSwitchRow(context, "💰 等油空窗期自动刷战利品金币",
+                subtitle = "0票多车刷金币 · 主任务回油自动切回", checked = config.idleLootCreditSinkEnabled) {
+                config.idleLootCreditSinkEnabled = it
+                actions.onConfigMutated()
+            })
+        }
+        val toggle = LinearLayout(context)
+        fun renderToggle() {
+            val open = scheduling.visibility == View.VISIBLE
+            toggle.removeAllViews()
+            toggle.addView(OverlayWidgets.makeButton(context, if (open) "高级设置 ▴" else "高级设置 ▾",
+                OverlayTheme.BTN_SECONDARY, OverlayTheme.BTN_SECONDARY_PRESSED, OverlayTheme.ACCENT_SKY) {
+                scheduling.visibility = if (open) View.GONE else View.VISIBLE
+                renderToggle()
+            })
+        }
+        renderToggle()
+        content.addView(toggle)
+        content.addView(scheduling)
         listScroll.addView(content)
         leftCol.addView(listScroll)
         guardBar = leftCol.inlineRow()
@@ -692,6 +728,15 @@ internal class OverlayConsoleTabs(
                     actions.onConfigMutated()
                 }
                 if (selected == "hunt") {
+                    host.inlineRow().field("指定寻车目标车名（留空自动）", config.option(id, "hunt_target"), actions, null) {
+                        config.option(id, "hunt_target", it)
+                        updated()
+                    }
+                    host.addView(OverlayWidgets.makeSwitchRow(context, "🔄 自动连刷全部开放寻车（①/②号双寻车轮转）",
+                        subtitle = "填写目标车名时只刷指定车辆", checked = config.huntAllOpen) {
+                        config.huntAllOpen = it
+                        updated()
+                    })
                     host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
                         "" to "自动", "finite" to "图纸满即停", "repeat" to "继续刷重复包",
                     ), config.option(id, "hunt_strategy")) {
@@ -1413,7 +1458,7 @@ internal class OverlayConsoleTabs(
         guardCard.addView(
             OverlayWidgets.makeSectionHeader(
                 context,
-                "移动端挂机保护",
+                "挂机安全与定时守护",
                 "针对手机 / 平板长挂场景优化续航与屏幕寿命",
             ),
         )
@@ -1431,6 +1476,16 @@ internal class OverlayConsoleTabs(
             OverlayWidgets.vMargin(context, bottomDp = 8f),
         )
 
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "🛠 周四下午停服维护自动避让与恢复",
+            subtitle = "北京时间 15:25 休眠 · 18:05 自动重连", checked = config.maintenanceGuardEnabled) {
+            config.maintenanceGuardEnabled = it
+            actions.onConfigMutated()
+        })
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "🌅 跨日自动刷新日常计数",
+            subtitle = "每天 08:00 自动重跑免费包/战利品首胜/金币赛", checked = config.dailyResetRerunEnabled) {
+            config.dailyResetRerunEnabled = it
+            actions.onConfigMutated()
+        })
         val batHeader = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

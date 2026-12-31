@@ -575,6 +575,22 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_PASS, false)
         set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, value).apply()
 
+    var maintenanceGuardEnabled: Boolean
+        get() = prefs.getBoolean("maintenance_guard_enabled", true)
+        set(value) = prefs.edit().putBoolean("maintenance_guard_enabled", value).apply()
+    var dailyResetRerunEnabled: Boolean
+        get() = prefs.getBoolean("daily_reset_rerun_enabled", true)
+        set(value) = prefs.edit().putBoolean("daily_reset_rerun_enabled", value).apply()
+    var huntAllOpen: Boolean
+        get() = prefs.getBoolean("hunt_all_open", true)
+        set(value) = prefs.edit().putBoolean("hunt_all_open", value).apply()
+    var idleLootCreditSinkEnabled: Boolean
+        get() = prefs.getBoolean("idle_loot_credit_sink", false)
+        set(value) = prefs.edit().putBoolean("idle_loot_credit_sink", value).apply()
+    var taskSliceMinutes: Int
+        get() = MaintenanceSchedulePolicy.slice(prefs.getInt("task_slice_minutes", 0))
+        set(value) = prefs.edit().putInt("task_slice_minutes", MaintenanceSchedulePolicy.slice(value)).apply()
+
     var passFreePerksEnabled: Boolean
         get() = prefs.getBoolean("pass_free_perks_enabled", false)
         set(value) = prefs.edit().putBoolean("pass_free_perks_enabled", value).apply()
@@ -625,8 +641,12 @@ class OverlayConfigStore internal constructor(
     private fun JSONObject.addChoices(id: String) {
         option(id, "car_keyword").takeIf { it.isNotBlank() }?.let { put("car_keyword", it) }
         option(id, "min_rank").toIntOrNull()?.takeIf { it > 0 }?.let { put("min_rank", it) }
-        if ((id == "daily_hunt" || card(id) != null) && opt("event") == "hunt")
+        if ((id == "daily_hunt" || card(id) != null) && opt("event") == "hunt") {
             option(id, "hunt_strategy").takeIf { it in setOf("finite", "repeat") }?.let { put("hunt_strategy", it) }
+            val target = option(id, "hunt_target")
+            put("hunt_all_open", huntAllOpen && target.isBlank())
+            if (target.isNotBlank()) put("hunt_car", target).put("car_name", target)
+        }
         if (opt("mode") == "race") option(id, "budget_minutes").toIntOrNull()?.takeIf { it > 0 }
             ?.let { put("budget_minutes", it) }
     }
