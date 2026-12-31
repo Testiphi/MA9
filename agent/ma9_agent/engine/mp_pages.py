@@ -516,8 +516,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     ticket_lit = price in (1, 2) and seen.play_button_lit and not seen.play_button_text
     playable = bool(usable and (seen.playable or ticket_lit))
     provisional = bool(price and read_line is None and read_part is None)
-    prescribed = "规定车辆" in obs.text
-    ticket_cnt = None
+    prescribed, ticket_cnt = "规定车辆" in obs.text, None
     if price and not provisional:
         ticket_cnt = (tickets(obs.frame, obs.rows, images / "daily_events", True) if prescribed
                       else _tickets(obs, images, read_line, read_part))
@@ -528,8 +527,8 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     wallet = page_wallet(obs, wallet, read_line)
     facts = dict(wallet, fuel=seen.fuel_cur, tank=seen.fuel_max, touchdrive=seen.touchdrive_on,
                  score=score, figures=figures, price=price, tickets=ticket_cnt, playable=playable,
-                 zero_ticket_verified=zero_verified,
-                 blocked=veto or seen.blocked_reason,
+                 zero_ticket_verified=zero_verified, blocked=veto or seen.blocked_reason,
+                 dry_label_visible=seen.fuel_cur == 0 and bool(start and seen.play_button_text),
                  pulse=not seen.blocked_reason and (shimmer or bool(usable and not playable and _pulsing(obs.frame, start))))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     facts["start_lit"] = offered and start_lit(original, start)

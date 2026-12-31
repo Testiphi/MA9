@@ -390,9 +390,7 @@ class CardReader:
         info = self._by_norm_title.get(key)
         title = info["title"] if info else DEFAULT_LOOT_TITLES.get(key, key)
         vid = str(info["id"]) if info else key
-        max_stars = (info.get("max_stars") if info else None) or (
-            4 if key == "leaf" else 3 if key in ("ktm", "zl1", "ds") else None
-        )
+        max_stars = info.get("max_stars") if info else None
         max_score = info.get("maximum") if info else None
         if cy + round(128 * scale) > fh or cx > fw or cx - round(390 * scale) < 0:
             return None
@@ -577,4 +575,11 @@ class CardReader:
                     candidates.append(extra)
         if self.use_loot_templates:
             candidates.sort(key=lambda c: (c.box[0] // 40, c.box[1]))
+        from .mp_memo_adapter import record_owned
+        for card in candidates:
+            if not card.uncertain and card.reason in ("ready", "no_fuel"):
+                labels = "".join(t for t, _, _ in words_in(ev, (card.box[0], card.box[1],
+                                 card.box[0]+card.box[2], card.box[1]+card.box[3]), 0.0))
+                if "试驾" not in labels and not is_regulated_ribbon(frame, card.box, labels):
+                    record_owned(card, self.root)
         return tuple(candidates)

@@ -459,3 +459,104 @@ def match_in_columns(
 
 
 __all__ = ["ColumnBookmark", "EventColumnMemory", "match_in_columns"]
+
+
+class MpColumnMemory:
+    '''Relative, per-pool columns only. No coordinates or fuel are persisted.'''
+
+    def __init__(self, data_root, total=None):
+        directory = Path(data_root) / "state" if isinstance(data_root, (str, os.PathLike)) else None
+        self.path = directory / "mp_column_memory.json" if directory else None
+        self.pools, self.current, self.dirty = {}, {}, False
+        self.total = total
+        if not self.path:
+            return
+        if total is None:
+            try:
+                profile = json.loads((directory / "account_memo.json").read_text("utf-8-sig"))
+                self.total = profile["garage_anchor"]["total_cars"]
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        try:
+            doc = json.loads(self.path.read_text("utf-8-sig"))
+            if doc["version"] != 1 or self.total != doc["total"]:
+                self.dirty = True
+                return
+            self.pools = {pool: {k: r for k, r in rows.items() if type(r["col"]) is int
+                                and abs(r["col"]) < 400 and type(r["score"]) is int and type(r["main"]) is bool}
+                          for pool, rows in doc["pools"].items()}
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            self.pools = {}
+
+    def observe(self, pool, cards, *, origin=None, shift=None):
+        '''Align by measured slot or common identity. Do not join disconnected views by guesswork.'''
+        from .priority_selector import vehicle_info
+        cards = [c for c in cards if not c.uncertain and (c.vehicle_id or c.title)]
+        if not cards:
+            self.current.pop(pool, None)
+            return
+        xs = []
+        for x in sorted({c.box[0] for c in cards}):
+            if not xs or x-xs[-1] > 16:
+                xs.append(x)
+        rows = self.pools.setdefault(pool, {})
+        local = {}
+        for c in cards:
+            key = c.vehicle_id or vehicle_info(c.title).get("id") or c.title
+            local[key] = (next(i for i, x in enumerate(xs) if abs(x-c.box[0]) <= 16), c)
+        bases = {(c.slot-1)//2 - i for i, c in local.values() if c.slot and pool.startswith("classic:")}
+        if origin is not None:
+            bases.add(origin)
+        overlaps = {rows[k]["col"] - i for k, (i, _) in local.items() if k in rows}
+        if len(bases) > 1 or len(overlaps) > 1 or bases and overlaps and bases != overlaps:
+            rows.clear()
+            overlaps.clear()
+            self.dirty = True
+        if len(bases) > 1:
+            self.current.pop(pool, None)
+            return
+        if bases or overlaps:
+            base = next(iter(bases or overlaps))
+        elif shift is not None and pool in self.current:
+            base = self.current[pool] + shift
+        elif not rows:
+            base = 0
+        else:
+            self.current.pop(pool, None)
+            return
+        self.current[pool] = base
+        for key, (i, c) in local.items():
+            row = dict(col=base+i, score=c.score or 0,
+                       main=bool(c.max_score and c.score and 9*c.max_score < 10*c.score <= 10*c.max_score))
+            if row != rows.get(key):
+                rows[key] = row
+                self.dirty = True
+
+    def distance(self, pool, rule, skipped):
+        from .priority_selector import is_blacklisted, match_priority_rank
+        if pool not in self.current:
+            return None
+        targets = []
+        for key, row in self.pools.get(pool, {}).items():
+            if key in skipped or is_blacklisted(key, rule):
+                continue
+            rank = match_priority_rank(key, rule)
+            if rank is not None or (not rule.ordered and row["main"]):
+                targets.append((rank or 0, -row["score"], row["col"]))
+        if targets:
+            return min(targets)[2] - self.current[pool]
+
+    def flush(self):
+        if not self.path or not self.dirty:
+            return
+        tmp = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile("w", dir=self.path.parent, delete=False, encoding="utf8") as f:
+                tmp = Path(f.name)
+                json.dump(dict(version=1, total=self.total, pools=self.pools), f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+            self.dirty = False
+        except OSError:
+            if tmp:
+                tmp.unlink(missing_ok=True)

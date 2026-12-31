@@ -347,11 +347,8 @@ def is_trial_right_tail(
 
 
 def trial_swipe_points(
-    frame: np.ndarray,
-    direction: Literal["next", "prev"],
-    wide: bool = False,
+    frame: np.ndarray, direction: Literal["next", "prev"], wide: bool = False,
 ) -> tuple[tuple[int, int], tuple[int, int], int]:
-    """Compute adaptive horizontal drag points from actual card geometry (zero hardcoded pitch)."""
     layout = layout_of_frame(frame)
     fw = int(frame.shape[1])
     boxes = detect_trial_cards(frame)

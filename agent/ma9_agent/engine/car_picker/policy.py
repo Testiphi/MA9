@@ -6,6 +6,7 @@ import re
 from typing import Mapping, Protocol, Sequence
 import unicodedata
 
+from .priority_selector import MpCarPolicy, PriorityRule, is_blacklisted, match_priority_rank, parse_rule, trial_pool, trial_rule
 from .slot_ranges import decide_by_slot_order
 from .types import CarCandidate, PolicyAction, ScanSummary
 
@@ -14,8 +15,16 @@ _REASONS = frozenset("""
     detail_identity_mismatch detail_not_confirmed selected_ready fuel_skip_budget fuel_return_unconfirmed
     pass_close_unconfirmed pass_return_unconfirmed detail_back_failed garage_unexpected_page
     swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
-    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey probe_fuel
+    wait_selected touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey probe_fuel
 """.split())
+
+
+def picker_counts(policy, visible, summary):
+    return dict(ready_count=sum(policy.is_eligible(c) for c in visible),
+                no_fuel_count=sum(c.reason == "no_fuel" for c in visible),
+                locked_count=sum(c.reason == "locked_or_upgrade" for c in visible),
+                higher_league_count=sum(c.reason == "higher_league" for c in visible),
+                uncertain=sum(c.uncertain for c in visible), swipes=summary.swipes, rewinds=summary.rewinds)
 
 
 def picker_diagnostics(reason, counts=None):
@@ -120,15 +129,7 @@ def _greedy_pick(policy, visible, ready, summary, targets):
 
 @dataclass(frozen=True)
 class LootCarPolicy:
-    """Zero-ticket Daily Car Loot policy.
-
-    - Respects ``slot_order`` when explicit 1-based positions are configured, otherwise
-      orders by ``priority_ids`` (fresh fuel overrides prior absence or depletion).
-    - Full stars and over 90% performance are ranking preferences. A confirmed
-      playable car with fuel remains eligible regardless of upgrade progress.
-    - A verified list end with no eligible car ends the job, only after resolving all candidates.
-    """
-
+    """Only verified free entries qualify. Full stars and rank are preferences."""
     priority_ids: tuple[str, ...] = DEFAULT_LOOT_PRIORITY
     full_detail_read = False
     slot_order: tuple[int, ...] = ()
@@ -271,19 +272,13 @@ TRIAL_TIER_ORDER: tuple[str, ...] = ("小白", "菜鸟", "职业", "精英", "�
 
 @dataclass(frozen=True)
 class TrialCarPolicy:
-    """Pure selection policy for ``series.trial`` (multi-column & unlocked-tier bounded).
-
-    - Surveys all unlocked tiers (``<= player_league``) left-to-right until hitting a
-      locked higher-tier divider, the right list tail, or right scroll boundary.
-    - Prefers regulated cars in unlocked tiers and strong owned cars. Falls back to weaker
-      fuelled cars only when ``allow_weak=True``.
-    - Ranks candidates by ``(-score, -fuel, vehicle_id)`` and rewinds left when the
-      strongest eligible car was seen on an earlier viewport.
-    - An unrelated unreadable card cannot hold a completed survey open.
-    """
-
+    """Survey all unlocked trial tiers before relocating the best car."""
     player_league: str
     allow_weak: bool = True
+    rule: PriorityRule = field(default_factory=trial_rule, kw_only=True)
+
+    def __post_init__(self):
+        object.__setattr__(self, "rule", parse_rule(self.rule))
 
     @property
     def max_tier_idx(self) -> int:
@@ -342,14 +337,16 @@ class TrialCarPolicy:
 
     def can_probe(self, card: CarCandidate) -> bool:
         """Only the fuel reading may be missing from a trial choice."""
-        return (card.uncertain and card.reason == "fuel_unverified" and card.fuel is None
+        return (not is_blacklisted(card, self.rule) and card.uncertain and card.reason == "fuel_unverified" and card.fuel is None
                 and bool(card.vehicle_id) and self._within_league(card)
                 and type(card.score) is int and type(card.max_score) is int
                 and 0 < card.score <= card.max_score and (self.allow_weak or self._preferred(card)))
 
-    @staticmethod
-    def probe_choice(probes, visible, at_left):
-        best = max(probes, key=lambda c: c.score)
+    def probe_choice(self, probes, visible, at_left):
+        def key(c):
+            rank = match_priority_rank(c, self.rule)
+            return (rank if rank is not None else len(self.rule.ordered), -c.score)
+        best = min(probes, key=key)
         if best in visible:
             return PolicyAction.PICK, best, "probe_fuel"
         if not at_left:
@@ -389,18 +386,14 @@ class TrialCarPolicy:
                 return PolicyAction.UNSURE, None, "max_swipes_exceeded"
             return PolicyAction.SCROLL_NEXT, None, "trial_survey"
 
-        # Merge cumulative seen candidates with fresh visible observations.
-        by_key: dict[str, CarCandidate] = {}
-        for cand in summary.candidates_seen:
-            key = canonical_car_key(cand.vehicle_id or cand.title)
-            if key:
-                by_key[key] = cand
-        for cand in visible:
-            key = canonical_car_key(cand.vehicle_id or cand.title)
-            if key:
-                by_key[key] = cand
-
-        ranked, had_weak_only = self._rank_pool(tuple(by_key.values()))
+        by_key = {key: c for c in (*summary.candidates_seen, *visible)
+                  if (key := canonical_car_key(c.vehicle_id or c.title))}
+        pool = tuple(by_key.values())
+        if self.rule:
+            pool, wait = trial_pool(self, pool)
+            if wait:
+                return PolicyAction.EMPTY, None, "wait_selected"
+        ranked, had_weak_only = self._rank_pool(pool)
         if not ranked:
             if summary.uncertain_count:
                 return PolicyAction.UNSURE, None, "uncertain_cards_seen"
@@ -426,18 +419,7 @@ class TrialCarPolicy:
 
 @dataclass(frozen=True)
 class DailyEventCarPolicy:
-    """Pure selection policy for Daily Cups, Daily Car Hunt, and Daily Condition Events.
-
-    - ``priority_cars``: ordered target titles/IDs (e.g. pending cup goal cars or
-      unlocked ``car_timed`` condition cars). Drained cars move to the tail.
-    - ``strict_priority_order``: when ``False`` (Cups), any visible eligible target is
-      picked immediately; when ``True`` (Condition), waits/rewinds for higher priority.
-    - ``allow_any_fallback``: ``False`` for Cups (never race a non-goal car); ``True``
-      for Car Hunt and general Condition goals.
-    - ``prefer_highest_score``: sweeps to select the strongest fuelled car in general pool.
-    - greedy_after_swipes optionally limits priority search before picking a visible fallback.
-    """
-
+    """Daily event selection with optional strict ordering, slot and goal filters."""
     priority_cars: tuple[str, ...] = ()
     slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()

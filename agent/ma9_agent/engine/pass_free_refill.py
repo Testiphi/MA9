@@ -14,6 +14,7 @@ from ..viewport import action_layout, capture_overlay
 from .evidence import Control, Observation, Risk, assess_risk
 from .menu_evidence import _button_face, button_risk, navigation_risk
 from .purse import balance_of
+from .car_picker.mp_memo_adapter import pass_evidence
 from .recovery import Fault, FaultError
 
 MAX_FREE_FUEL_PER_CAR = 12
@@ -29,7 +30,14 @@ def enabled(port):
     return (getattr(port, "options", None) or {}).get("allow_pass_free_refill", False) is True
 
 
+def _observe_gate(rows):
+    text = "".join(compact(row.get("text")) for row in rows)
+    if re.search(r"(购买|購買|开通|需要)(传奇|赛季|至尊)?通行证", text):
+        pass_evidence(False, "buy_pass_gate")
+
+
 def _clean_text(obs):
+    _observe_gate(obs.rows)
     # Include weak, unlocated and split veto words. No "inert" purchase or ad tiles.
     h, w = obs.frame.shape[:2]
     raw = []
@@ -156,6 +164,7 @@ class PassFreeRefill:
         purse.check(observed)
         purse.interrupt()
         self.pending = False
+        pass_evidence(True)
 
 
 def task_policy(port, *, allow_pass_free_refill=False):
@@ -183,6 +192,7 @@ def verify_balance(purse, before, observed):
 
 def inspect_wallet(purse, before, frame, rows, facts=None):
     """Latch a loss on the first reading, including a partial pair or a modal frame."""
+    _observe_gate(rows)
     top = parse_top_bar_currencies(rows, frame=frame)
     pair = None
     for source in (top, facts or {}):

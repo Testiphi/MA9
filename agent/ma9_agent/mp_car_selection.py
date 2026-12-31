@@ -12,6 +12,7 @@ import numpy as np
 from . import car_thumb_cache as thumbs, ocr_regions
 from .detail_fuel_italic import detail_fuel_or_italic_rows
 from .engine.car_picker.picker import favorite_control, favorite_heart
+from .engine.car_picker.mp_memo_adapter import classic_session
 from .engine.classic_detail_reader import (
     is_play_button_pulsing,
     is_rejected_card,
@@ -422,6 +423,7 @@ def _switch_favorite_group(context, frame, group, capture, read, sleep):
     return None
 
 
+@classic_session
 def select_mp_car_smart(
     context: Any,
     player_league: League,
@@ -440,11 +442,7 @@ def select_mp_car_smart(
     detail_sink: dict[str, Any] | None = None,
     read_detail_batch: Callable[[np.ndarray, Sequence[tuple[int, int, int, int]]], list[dict]] | None = None,
 ) -> dict[str, Any]:
-    """Select the best playable car with fuel across ``player_league`` down to BRONZE.
-
-    Stops cleanly on the verified car detail screen (TouchDrive ON, fuel > 0,
-    PLAY button confirmed, NOT Star-Up/Unlock). Never clicks Start Race.
-    """
+    """Choose a verified, fuelled car and stop at detail without pressing Start."""
     sleep = cancellable_sleep(context, sleep)
     frame = capture_fn(context)
     if selected_league(frame) is None:
@@ -483,7 +481,9 @@ def select_mp_car_smart(
     slot_map = strat.get("_car_slots") or {}
     manual = slot_map.get(player_league.label) or slot_map.get("current")
     direct = isinstance(manual, SlotOrder)
-    allow_fast_reuse = not direct and not ordered and bool(strat.get("zero_swipe_fast_reuse", True))
+    from .engine.car_picker import mp_fastnav as nav_fast
+    session_skip_set = nav_fast.current_pick.get().session_skip_set
+    allow_fast_reuse = not direct and bool(strat.get("zero_swipe_fast_reuse", True))
     allow_lower_fallback = bool(strat.get("allow_lower_league_fallback", True))
 
     attempts: list[dict[str, Any]] = []
@@ -494,7 +494,7 @@ def select_mp_car_smart(
     observations = strat.get("_observations")
     card_counts = scan.counts
 
-    def read_cards(image, **kwargs):
+    def read_cards(image, *, shift=None, **kwargs):
         from .mp_card_screen import recheck_gold_card_rating
         from .selection_runtime import read_ocr_region
 
@@ -503,6 +503,8 @@ def select_mp_car_smart(
             line = lambda pixels, roi, model: read_ocr_region(context, pixels, roi, only_rec=True, model=model)
             page["cards"] = [recheck_gold_card_rating(image, card, rank_catalog, line)
                              for card in page["cards"]]
+        nav_fast.observe_legacy(image, page["cards"], selected_league(image), scan, session_skip_set,
+                                track=not group, shift=shift, rows=kwargs.get("ocr_words", ()))
         for card in page["cards"]:
             queue_car_thumb(root or context, image, card)
         return page
@@ -532,7 +534,7 @@ def select_mp_car_smart(
 
     def eligible_card(card, league, page):
         # A cropped neighbour can borrow a visible car's name or fuel.
-        if (not card.fully_visible or card.fuel_status != "HAS_OIL"
+        if (not card.fully_visible or card.fuel_status != "HAS_OIL" or nav_fast.car_key(card) in session_skip_set
                 or exclusions.excludes(league, card.vehicle_title)):
             return False
         skip = strat.get("_refill_skip")
@@ -570,14 +572,17 @@ def select_mp_car_smart(
         slot_model: str | None = None,
     ) -> dict[str, Any] | str | None:
         nonlocal star_up_skips
-        if exclusions.excludes(league_label, card.vehicle_title, slot_model):
+        if nav_fast.car_key(card) in session_skip_set or exclusions.excludes(league_label, card.vehicle_title, slot_model):
             return None
         if _is_stopping(context):
             return "stopped"
         list_sample = None
         if expected_league is not None or repeated_frame is not None:
+            if repeated_frame is not None and not position_probe:
+                repeated_frame = repeated_frame.copy()
+                sleep(.075)
             fresh = capture_fn(context)
-            if selected_league(fresh) is None or not is_same_list_semantic(fresh, expected_league, is_dimmed_fn=is_modal_top_bar_dimmed):
+            if selected_league(fresh) is None or not is_same_list_semantic(fresh, expected_league, is_dimmed_fn=nav_fast.obscured):
                 return "position_obstructed" if position_probe else "viewport_shifted"
             if group:
                 rows = ocr_fn(context, fresh, full_frame_roi(fresh))
@@ -589,22 +594,25 @@ def select_mp_car_smart(
                     return "position_obstructed"
                 if slot_model and not stationary_with_wallet(repeated_frame, fresh):
                     return "position_obstructed"
-                if not _same_ordered_card(repeated_frame, fresh, card):
+                reread = lambda f: read_cards(f, ocr_words=ocr_fn(context, f, ocr_regions.on_frame(f, ocr_regions.CAR_LIST)),
+                                              name_aliases=name_aliases, bgr=True)
+                if not (_same_ordered_card(repeated_frame, fresh, card) if position_probe or slot_model else
+                        nav_fast.stable_card(repeated_frame, fresh, card, reread)):
                     return "ordered_resample"
             list_sample = fresh
+        if _is_stopping(context):
+            return "stopped"
+        if nav_fast.car_key(card) in session_skip_set:
+            return None
         if not _tap(context, *card.safe_target):
             if _is_stopping(context):
                 return "stopped"
             return "card_click_failed" if position_probe else "viewport_shifted"
         det_frame, det_words, det, stopped = poll_classic_detail(
-            context, frame, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep,
-            require_verified_fuel=require_verified_fuel, is_stopping=_is_stopping,
-            read_batch=read_detail_batch,
-        )
+            context, frame, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, is_stopping=_is_stopping,
+            require_verified_fuel=require_verified_fuel, read_batch=read_detail_batch)
         if stopped:
             return "stopped"
-        # A numbered slot is user input, not a remembered column. Fast reuse can
-        # also hit a saved car before the offset probe runs.
         if (not det.playable and hint and not slot_model and hint["league"] == league_label
                 and (position_probe or (page_idx == -1 and card.rating == hint["rating"]
                      and _norm_car_key(card.vehicle_title) == hint["model"]))):
@@ -724,20 +732,19 @@ def select_mp_car_smart(
                         or detail_identity(lines)[1] != card.rating or position_title(lines) != slot_model):
                     return "position_detail_changed"
         model = (performance or {}).get("model")
+        mismatch = nav_fast.wrong_classic(card, initial_title or nav_fast.plate(full_words, fresh), model, scan)
+        if mismatch:
+            strong, strength = False, dict(strength, reason="detail_identity_mismatch")
+        elif det.fuel_cur == 0 or nav_fast.lock_marker(det.blocked_reason):
+            session_skip_set.add(nav_fast.car_key(card))
         if det.playable and (reason := exclusions.detail_reason(
                 league_label, initial_title, model, full_words, fresh, rank_catalog, slot=bool(slot_model))):
             strong, strength = False, dict(strength, reason=reason)
         td_toggled = False
         if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             td_toggled = True
-            det = ensure_touchdrive_on_detail(
-                context,
-                det,
-                capture_fn=capture_fn,
-                ocr_fn=ocr_fn,
-                sleep=sleep,
-                read_detail_batch=read_detail_batch,
-            )
+            det = ensure_touchdrive_on_detail(context, det, capture_fn=capture_fn, ocr_fn=ocr_fn,
+                                            sleep=sleep, read_detail_batch=read_detail_batch)
             if det.playable and exclusions.active(league_label):
                 if _is_stopping(context):
                     return "stopped"
@@ -783,7 +790,10 @@ def select_mp_car_smart(
                 if model_glyph_evidence(full_words, selected, rank_catalog):
                     selected["_model_seed"] = True
             return selected
-        record_rejected_card(card, rejected_keys, initial_title=initial_title)
+        if mismatch:
+            card_counts["uncertain_detail"] += 1
+        else:
+            record_rejected_card(card, rejected_keys, initial_title=initial_title)
         if det.blocked_by_star_up_or_unlock:
             star_up_skips += 1
             card_counts["locked_or_star_up"] += 1
@@ -815,9 +825,10 @@ def select_mp_car_smart(
         hint = None
     # A favorite group is a separate, single-screen garage. Never reuse full-list positions.
     current = selected_league(frame)
-    if group or (allow_fast_reuse and not toggled_owned and current == player_league):
-        candidates = []
-        if current == player_league or (group and allow_lower_fallback and current is not None and current < player_league):
+    if group or (allow_fast_reuse and current == player_league):
+        for attempt in range(5):
+            if current != player_league and not (group and allow_lower_fallback and current is not None and current < player_league):
+                break
             label = current.label
             priorities = exclusions.priorities(label, leagues_map.get(label, ()))
             words = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.CAR_LIST))
@@ -825,15 +836,21 @@ def select_mp_car_smart(
             cards = filter_cards_left_of_divider(view["cards"], view["dividers"])
             count_cards(cards, label, observe_frame=frame)
             candidates = sorted((c for c in cards if eligible_card(c, label, -1)
-                                 and (not ordered or c.priority_index is not None)
+                                 and (not ordered or c.priority_index == 0)
                                  and not is_rejected_card(c, rejected_keys)),
                                 key=lambda c: _fuel_rank(c, strat, label), reverse=True)
-        for card in candidates:
-            res = _try_card(card, label, -1, expected_league=current, repeated_frame=frame if group else None)
-            if res == "stopped" or (group and isinstance(res, str)):
+            if not candidates:
+                if attempt or group or ordered or not rank_catalog:
+                    break
+                frame = nav_fast.jump_legacy(context, capture_fn, ocr_fn, sleep, current, scan)
+                if frame is None:
+                    frame = capture_fn(context)
+                    break
+                current = selected_league(frame)
+                continue
+            res = _try_card(candidates[0], label, -1, expected_league=current, repeated_frame=frame)
+            if res == "stopped" or (group and isinstance(res, str) and res != "ordered_resample"):
                 return dict(status=res, starts_race=False, league=label, star_up_skips=star_up_skips, attempts=attempts)
-            if res == "viewport_shifted":
-                break
             if isinstance(res, dict):
                 perf = res.get("performance") or {}
                 if (hint and hint["league"] == label and is_owned_filter_enabled_visual(frame)
@@ -841,6 +858,8 @@ def select_mp_car_smart(
                     res["position_probe"] = dict(page=hint["page"], swipes=0, hit="current")
                     res["owned_anchor"] = True
                 return dict(res, favorite_group=group) if group else res
+            frame = capture_fn(context)
+            current = selected_league(frame)
         if group:
             from .mp_runtime import _emit_mp_gui_log
             message = f"爱心车组 #{group} 当前无符合本段位的有油车辆，请在游戏内向该车组添加车辆或将助手车组切回「不限」"
@@ -856,8 +875,6 @@ def select_mp_car_smart(
                 and not is_blueprint_modal_open(image, bgr=True))
 
     def locate_previous(hint, priorities, trace):
-        # The current viewport may have survived settlement. Otherwise establish
-        # the same right edge as the original search before counting drags.
         for stage in ("current", "offset", "settled"):
             current = stage == "current"
             if current and (not ordered or not strat.get("zero_swipe_fast_reuse", True)
@@ -1022,9 +1039,6 @@ def select_mp_car_smart(
                     star_up_skips=star_up_skips, attempts=attempts, slot_search=search_log)
 
     def ordered_search(target, priorities):
-        # Track rejected priority indices + session rejected_keys. After a single
-        # detail rejection on the same league, re-read the current visible page
-        # and consume remaining eligible candidates before considering a re-anchor.
         rejected = set()
         best = None
         for sweep in range(min(len(priorities) + 1, 5)):
@@ -1044,6 +1058,7 @@ def select_mp_car_smart(
                 if current_tab != target:
                     scan.incomplete |= page == 0 or current_tab is None or current_tab >= target
                     break
+                retried = False
                 while True:
                     words = ocr_fn(context, fresh, ocr_regions.on_frame(fresh, ocr_regions.CAR_LIST))
                     if _is_stopping(context):
@@ -1070,7 +1085,11 @@ def select_mp_car_smart(
                         first = next((i for i in range(len(priorities)) if i not in rejected), None)
                         if idx != first and (best is None or idx > best):
                             break
-                        result = _try_card(car, target.label, page, expected_league=target)
+                        result = _try_card(car, target.label, page, expected_league=target, repeated_frame=fresh)
+                        if result == "ordered_resample" and not retried:
+                            retried = picked_any = True
+                            fresh = capture_fn(context)
+                            break
                         if result in ("ordered_resample", "viewport_shifted"):
                             return "ordered_viewport_changed"
                         if result is not None:
@@ -1084,7 +1103,7 @@ def select_mp_car_smart(
                         if _is_stopping(context):
                             return "stopped"
                         post = capture_fn(context)
-                        if not is_same_list_semantic(post, target, is_dimmed_fn=is_modal_top_bar_dimmed):
+                        if not is_same_list_semantic(post, target, is_dimmed_fn=nav_fast.obscured):
                             return "ordered_viewport_changed"
                         picked_any = True
                         fresh = post
@@ -1171,17 +1190,12 @@ def select_mp_car_smart(
                             star_up_skips=star_up_skips, attempts=attempts)
             frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
             cur_lg = selected_league(frame)
-            if cur_lg != target_league or not is_same_list_semantic(frame, target_league, is_dimmed_fn=is_modal_top_bar_dimmed):
+            if cur_lg != target_league or not is_same_list_semantic(frame, target_league, is_dimmed_fn=nav_fast.obscured):
                 scan.incomplete |= page == 0 or cur_lg is None or cur_lg >= target_league
                 break
             words = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.CAR_LIST))
-            vp = read_cards(
-                frame,
-                ocr_words=words,
-                league_priorities=prio_list,
-                name_aliases=name_aliases,
-                bgr=True,
-            )
+            vp = read_cards(frame, ocr_words=words, league_priorities=prio_list, name_aliases=name_aliases,
+                            shift=-2 if page and not league_retries else None, bgr=True)
             cards: list[MPCardVisual] = vp["cards"]
             if page == 0 and anchor.get("via_next_tab"):
                 cards = filter_cards_left_of_divider(cards, vp["dividers"])
@@ -1201,11 +1215,11 @@ def select_mp_car_smart(
             league_lost = False
             rejected_on_page = False
             for card in oil_cards:
-                res = _try_card(card, target_league.label, page, expected_league=cur_lg)
+                res = _try_card(card, target_league.label, page, expected_league=cur_lg, repeated_frame=frame)
                 if res == "stopped":
                     return dict(status="stopped", starts_race=False, league=player_league.label,
                                 star_up_skips=star_up_skips, attempts=attempts)
-                if res == "viewport_shifted":
+                if res in ("viewport_shifted", "ordered_resample"):
                     league_lost = True
                     break
                 if isinstance(res, dict):
@@ -1214,15 +1228,12 @@ def select_mp_car_smart(
                 rejected_on_page = True
                 if not _norm_car_key(card.vehicle_title) and card.rating is not None:
                     local_nameless.add((page, card.rating))
-                post_frame = capture_fn(context)
-                if not is_same_list_semantic(post_frame, target_league, is_dimmed_fn=is_modal_top_bar_dimmed):
-                    league_lost = True
-                    break
+                break  # Rebuild candidates after every detail return.
 
             if league_lost or rejected_on_page:
                 league_retries += 1
                 if league_retries <= 2 and (not league_lost or is_same_list_semantic(
-                        capture_fn(context), target_league, is_dimmed_fn=is_modal_top_bar_dimmed)):
+                        capture_fn(context), target_league, is_dimmed_fn=nav_fast.obscured)):
                     continue
                 if league_lost:
                     scan.incomplete = True
