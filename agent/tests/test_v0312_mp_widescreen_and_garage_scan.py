@@ -247,11 +247,13 @@ def test_probe_numeric_home_entry():
     assert not scan._car_icon(obs, 295)
 
 
-def test_timeout_after_positive_update(replay, monkeypatch):
+@pytest.mark.parametrize("elapsed,pending", [(111., False), (121., True)])
+def test_timeout_after_positive_update(replay, monkeypatch, elapsed, pending):
     clock = NS(t=0.)
     monkeypatch.setattr(scan, "time", NS(monotonic=lambda: clock.t))
-    result = scan.run_android_garage_scan(replay, on_progress=lambda *_: setattr(clock, "t", 111.))
-    assert result["status"] == "timeout" and result["filter_restore_pending"]
+    result = scan.run_android_garage_scan(replay, on_progress=lambda *_: setattr(clock, "t", elapsed))
+    assert result["status"] == "timeout" and result["filter_restore_pending"] is pending
+    assert replay.owned is pending and replay.page == "list"
     memo = AccountMemoStore(scan.resolve_account_memo_path(replay.data_root))
     assert memo.get_owned_vehicle_ids() == {"a"}
     assert not memo.scan_meta["whole_inventory_complete"]

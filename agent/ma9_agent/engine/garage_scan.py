@@ -29,6 +29,9 @@ from .ledger import CLOSED, Entry
 from .menu_evidence import button_risk, extract_garage_total_cars_from_texts, navigation_modal
 
 _SCAN = Lock()
+# Keep the normal scan cutoff. Only verified cleanup can use the extra window.
+_RESTORE_RESERVE = 21.
+_RESTORE_GRACE = 10.
 _FORBIDDEN = re.compile(r"试驾|未解锁|尚未解锁|锁定|未拥有|租借|限时免费|TRIAL|LOCKED|RENTAL")
 _UNSAFE = re.compile(r"TOUCHDRIVE|匹配中|比赛结果|车辆选择|开始比赛|升级车辆|解锁车辆|断开连接")
 
@@ -406,14 +409,11 @@ class _Scan:
             self.seen.add(vid)
             self.report()
 
-    def run(self):
-        self.check()
-        _ledger_clear(self.ledger)
-        catalog = processing.effective_catalog(self.root)[0]["vehicles"]
-        view = self.enter()
-        self.memo.scan_update(self.session, 0, self.hint)
+    def survey(self, view, catalog):
         pair = self.filtered(view, "on")
         for _ in range(12):
+            if self.changed and self.until - time.monotonic() < _RESTORE_RESERVE:
+                return pair[1], False
             if all(v.origin for v in pair):
                 break
             self.act(pair[1], "rewind")
@@ -426,7 +426,7 @@ class _Scan:
             self.check()
             if terminal:
                 break
-            if self.changed and self.until - time.monotonic() < 21:
+            if self.changed and self.until - time.monotonic() < _RESTORE_RESERVE:
                 break  # reserve the remaining budget for verified filter restoration
             self.act(pair[1], "scroll")
             current = self.capture()
@@ -436,9 +436,31 @@ class _Scan:
                 pair = pair[1], current
         else:
             raise _Stop("page_limit")
+        return pair[1], origin
+
+    def restore(self, view=None):
+        self.until += _RESTORE_GRACE
+        self.check()
+        if view is None:
+            # A timeout may have interrupted a transition. Never reuse its coordinates.
+            _, view = self.pair("list", "filter")
+        self.filtered(view, "off")
+        self.changed = False
+
+    def run(self):
+        self.check()
+        _ledger_clear(self.ledger)
+        catalog = processing.effective_catalog(self.root)[0]["vehicles"]
+        view = self.enter()
+        self.memo.scan_update(self.session, 0, self.hint)
+        try:
+            view, origin = self.survey(view, catalog)
+        except _Stop as exc:
+            if self.changed and str(exc) in ("timeout", "page_limit"):
+                self.restore()
+            raise
         if self.changed:
-            self.filtered(pair[1], "off")
-            self.changed = False
+            self.restore(view)
         self.check()
         if origin and self.hint == len(self.seen) and self.hint:
             meta = self.memo.scan_update(self.session, len(self.seen), self.hint, complete=True)

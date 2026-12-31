@@ -14,6 +14,7 @@ from ..menu_evidence import button_risk, navigation_blocked
 from ..recovery import Fault, FaultError
 from . import scroll_driver, mp_fastnav
 from .card_reader import CardReader
+from .credits import CreditsCarPolicy
 from .column_memory import ColumnBookmark, EventColumnMemory, match_in_columns, seek_bookmark
 from .mp_memo_adapter import trial_pass_exit, record_owned, trial_session
 from .policy import (DEFAULT_LOOT_PRIORITY, CarSelectionPolicy, DailyEventCarPolicy, LootCarPolicy, TrialCarPolicy,
@@ -517,8 +518,7 @@ class CarPicker:
         rewind_limit = max(3, self.max_swipes + 1)
         for _ in range(self.max_swipes + rewind_limit + 3):
             seen = seen or self.scroller.wait_settled_garage()
-            visible = self._visible(seen) if initial is None else initial
-            visible = tuple(self._exclude(visible))
+            visible = tuple(self._exclude(self._visible(seen) if initial is None else initial))
             if self.column_memory:
                 self.column_memory.viewport(seen.obs.frame, self.reader)
                 self.column_memory.observe(self.event_key, visible)
@@ -581,7 +581,9 @@ class CarPicker:
             direction = "next" if action is PolicyAction.SCROLL_NEXT else "prev"
             if (direction == "next" and swipes >= self.max_swipes or direction == "prev" and rewinds >= rewind_limit):
                 break
-            step = self.scroller.step(direction, before=seen)
+            fast = direction == "next" and isinstance(self.policy, CreditsCarPolicy)
+            step = (self.scroller.seek_step(direction, wide=True, before=seen) if fast
+                    else self.scroller.step(direction, before=seen))
             if isinstance(step, SwipeOpenedDetail):
                 return step
             moved, at_left, at_right = step

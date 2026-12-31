@@ -27,6 +27,7 @@ from .solo_memo_and_priority import (SoloCards as CardReader, selected_event_key
                                      should_skip_solo_event)
 from .car_picker import (CarPicker, DailyEventCarPolicy, EventColumnMemory,
                          GarageScrollDriver, PickerResult, PickerStatus, ScanSummary, canonical_car_key, parse_car_slot_spec)
+from .car_picker.credits import CreditsCarPolicy
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionCarPolicy, adapt_condition_strategy
@@ -383,6 +384,11 @@ class DailyEventHost:
         grade = str(args[0]) if mode == "cups" and args else ""
         policy = ordered_policy(policy, mode, self, grade)
         custom = getattr(policy, "solo", None)
+        fast_credits = (mode == "credits" and not custom and not policy.slot_order
+                        and not policy.priority_cars and policy.required_keys is None)
+        if fast_credits:
+            policy = CreditsCarPolicy(min_score=policy.min_score, drained_ids=policy.drained_ids,
+                                      top_rating=run.memo.before_goals[0].rating)
         rejected = getattr(getattr(run, "memo", None), "rejected", ())
         scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES)
         picker = (HuntGaragePicker if self.hunt_session and self.hunt_session.plan else CarPicker)(
@@ -393,8 +399,9 @@ class DailyEventHost:
             fuel_skipped=self._fuel_skipped | set(map(canonical_car_key, rejected)) if rejected else self._fuel_skipped,
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
-            switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
-            column_memory=None if custom else self._column_memory, event_key=key,
+            switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
+            max_swipes=policy.survey_limit if fast_credits else 24,
+            column_memory=None if custom or fast_credits else self._column_memory, event_key=key,
         )
         tracker = getattr(self.host.gateway, "tracker", None)
         seen = getattr(tracker, "last", None)
