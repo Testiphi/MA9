@@ -57,7 +57,7 @@ internal class OverlayHangupGuard(
     fun onRunStateChanged(state: HostRunState) {
         val active = state == HostRunState.RUNNING ||
             state == HostRunState.PAUSED ||
-            state == HostRunState.WAITING_INPUT
+            state == HostRunState.WAITING_MAINTENANCE || state == HostRunState.WAITING_INPUT
         if (active) {
             if (!monitoring) {
                 monitoring = true

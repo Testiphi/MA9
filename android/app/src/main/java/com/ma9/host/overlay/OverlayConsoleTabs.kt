@@ -48,6 +48,7 @@ internal class OverlayConsoleTabs(
 ) {
     interface TabActions {
         fun onRunSingleTask(taskId: String, params: JSONObject)
+        fun onStopScan()
         fun onClearLogs()
         fun onLoadWebhook(callback: (JSONObject?) -> Unit)
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
@@ -808,7 +809,7 @@ internal class OverlayConsoleTabs(
                         "mp_weekend" -> carSlots()
                         "mp_classic" -> {
                             recovery("multiplayer", JSONObject().put("event", "classic").put("mode", "settle").put("rounds", 0))
-                            host.addView(MpCarListPanel(context, rawContext, actions::onSetImeFocusable).build())
+                            host.addView(MpCarListPanel(context, rawContext, actions).build())
                             host.addView(rewardSelector.create(), OverlayWidgets.vMargin(context, topDp = 8f))
                         }
                         "mp_trial" -> OverlayCycleHelper.appendMultiplayerCycleSection(context, host, config,

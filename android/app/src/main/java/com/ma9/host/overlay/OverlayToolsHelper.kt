@@ -135,9 +135,14 @@ internal class OverlayToolsHelper(
             )
         }
 
+        inner.addView(GarageScanBar(context, actions))
         inner.addView(OverlayWidgets.makeButton(context, "🔄 刷新车库与赛事记忆", OverlayTheme.ACCENT_PRIMARY,
             OverlayTheme.ACCENT_PRIMARY_PRESSED, "#FFFFFFFF", heightDp = 36f) {
             actions.onSetImeFocusable(false)
+            if (com.ma9.host.service.Ma9ForegroundService.currentSnapshot.activeTaskId == "garage_scan") {
+                Toast.makeText(context, "请先停止车库扫描", Toast.LENGTH_SHORT).show()
+                return@makeButton
+            }
             val message = runCatching {
                 val count = com.ma9.host.runtime.AccountMemoBridge.refreshNegativeMemos(rawContext.filesDir)
                 "已刷新车库与赛事记忆（保留已识别车辆 $count 台），下轮将重新探测全部赛事与段位"

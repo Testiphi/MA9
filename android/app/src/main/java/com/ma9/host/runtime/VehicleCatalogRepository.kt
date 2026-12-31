@@ -38,11 +38,12 @@ internal class VehicleCatalogRepository private constructor(val vehicles: List<V
         const val NO_OWNED = "跑一局或扫描车库后自动点亮本号已有 ★"
 
         internal fun ownedIds(filesDir: File, cars: Map<String, String>): Set<String> {
-            val owned = AccountMemoBridge.snapshot(filesDir)?.optJSONObject("owned_vehicles") ?: return emptySet()
+            val owned = AccountMemoBridge.profile(filesDir)?.optJSONObject("owned_vehicles") ?: return emptySet()
             return cars.filter { (id, title) -> isOwned(owned.opt(id) ?: owned.opt(title)) }.keys
         }
 
-        private fun isOwned(record: Any?) = record != null && record != false && record != JSONObject.NULL
+        internal fun isOwned(record: Any?) = record == true || record is JSONObject &&
+            record.opt("owned") != false && record.opt("confirmed") != false && record.opt("locked") != true
 
         private val brands = mapOf(
             "BMW" to "宝马 bm", "Mercedes-Benz" to "奔驰 bc", "Porsche" to "保时捷 bsj",
@@ -128,7 +129,7 @@ internal class VehicleCatalogRepository private constructor(val vehicles: List<V
         }
 
         internal fun withMemo(cars: List<Vehicle>, filesDir: File): VehicleCatalogRepository {
-            val owned = AccountMemoBridge.snapshot(filesDir)?.optJSONObject("owned_vehicles")
+            val owned = AccountMemoBridge.profile(filesDir)?.optJSONObject("owned_vehicles")
             return VehicleCatalogRepository(cars.map { v ->
                 val record = owned?.opt(v.car.id) ?: owned?.opt(v.car.title)
                 val info = record as? JSONObject

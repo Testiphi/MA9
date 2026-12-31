@@ -77,12 +77,16 @@ class PythonBridge(
     private val maintenanceBoundary: () -> Boolean = { false },
     private val maintenanceInterrupted: () -> Boolean = { false },
     private val boundGame: String = "",
+    private val channelPackage: String = boundGame,
     private val requiresInput: Boolean = true,
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val actionBannerBoundsProvider: () -> IntArray? = { null },
     private val captureStealth: () -> Boolean = { false },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
+    private val canHideForFrame: () -> Boolean = { false },
+    private val restoreAfterFrame: () -> Unit = { overlayStealthSetter(false) },
+    private val garageProgress: (Int) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     private val raceInFlightChanged: (Boolean) -> Unit = {},
     private val onRaceStart: (String, String) -> Unit = { _, _ -> },
@@ -107,7 +111,24 @@ class PythonBridge(
         fun captureFrameMeta() = takeFrame(FRAME_TIMEOUT_MS)
         fun capturePageFrameMeta() = takeFrame(PAGE_FRAME_TIMEOUT_MS)
 
-        private fun takeFrame(timeoutMs: Long): IntArray {
+        // Optional critical ROI uses capture pixels, LTRB, not display XYWH.
+        fun captureRegionFrameMeta(left: Int, top: Int, right: Int, bottom: Int) =
+            takeFrame(PAGE_FRAME_TIMEOUT_MS, intArrayOf(left, top, right, bottom))
+
+        private fun takeFrame(timeoutMs: Long, roi: IntArray? = null): IntArray {
+            var hiddenAfter: Long? = null
+            try {
+                return captureFresh(timeoutMs, roi) { stamp ->
+                    hiddenAfter = stamp
+                    setOverlayStealth(true)
+                }
+            } finally {
+                if (hiddenAfter != null) restoreAfterFrame()
+            }
+        }
+
+        private fun captureFresh(timeoutMs: Long, roi: IntArray?, hide: (Long) -> Unit): IntArray {
+            var rejectedStamp = Long.MIN_VALUE
             while (true) {
                 if (probeAllowed != null) check(probeAllowed.invoke())
                 else if (waitIfPausedOrStopping()) error("stopped")
@@ -124,6 +145,8 @@ class PythonBridge(
                 }
                 // The timer can hide the banner while its last frame is still in flight.
                 val clean = captureStealth()
+                val geometry = captureManager.frameGeometry
+                val ballAtRequest = if (clean) null else overlayDisplayBoundsProvider()
                 val bannerAtRequest = if (clean) null else actionBannerBoundsProvider()
                 val frame = try {
                     captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
@@ -136,6 +159,21 @@ class PythonBridge(
                     throw err
                 }
                 if (!EmergencyStopBus.inputStillCurrent(epoch) || !EmergencyStopBus.acceptsFrame(frame.timestampNs)) continue
+                if (geometry != captureManager.frameGeometry || !captureManager.isCaptureCurrent() ||
+                    frame.timestampNs <= rejectedStamp || clean != captureStealth()) continue
+                if (rejectedStamp != Long.MIN_VALUE && !clean) error("capture_stale")
+                if (!clean && (!racing || roi != null) && canHideForFrame()) {
+                    val bounds = listOfNotNull(ballAtRequest, overlayDisplayBoundsProvider(),
+                        bannerAtRequest?.let(::bannerDisplayRect), actionBannerBoundsProvider()?.let(::bannerDisplayRect))
+                    if (bounds.any {
+                        val rect = captureManager.scaleRectToCapture(it, cw = frame.width, ch = frame.height)
+                        obstructs(rect, frame.width, frame.height, roi)
+                    }) {
+                        rejectedStamp = frame.timestampNs
+                        hide(rejectedStamp)
+                        continue // awaitComposition enforces pre-draw + timestamp floor on the new epoch.
+                    }
+                }
                 // Freeze the overlay area with the frame, before any UI transition.
                 val overlay = captureManager.scaleRectToCapture(
                     overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
@@ -156,14 +194,17 @@ class PythonBridge(
                         if (progress in 0..100) hudProgress(progress)
                     }.onFailure { nextRead = now + 3000 }
                 }
-                inputGeometry = captureManager.frameGeometry
+                if (!EmergencyStopBus.inputStillCurrent(epoch) || geometry != captureManager.frameGeometry) continue
+                inputGeometry = geometry
                 captureEpoch = epoch
                 return if (overlay == null) meta else meta + overlay
             }
         }
 
         private fun requireCurrentFrame() {
-            check((probeAllowed?.invoke() ?: !EmergencyStopBus.waitIfPausedOrStopping()) && EmergencyStopBus.inputStillCurrent(captureEpoch)) { "capture_stale" }
+            check((probeAllowed?.invoke() ?: !EmergencyStopBus.waitIfPausedOrStopping()) &&
+                EmergencyStopBus.inputStillCurrent(captureEpoch) && inputGeometry == captureManager.frameGeometry &&
+                captureManager.isCaptureCurrent()) { "capture_stale" }
         }
 
         fun takeLastRgbaBytes(): ByteArray {
@@ -287,6 +328,8 @@ class PythonBridge(
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 
         fun onLog(message: String) = onLogMessage(message)
+
+        fun onGarageProgress(count: Int) = garageProgress(count.coerceAtLeast(0))
 
         fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
             onLootConfirmed(session, rounds, coins, rate)
@@ -422,6 +465,12 @@ class PythonBridge(
 
     fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: PyObject? = null): JSONObject {
         val py = Python.getInstance()
+        if (taskId == "garage_scan") {
+            require(cycle == null && params.length() == 0 && channelPackage.contains('.'))
+            return JSONObject(py.getModule("ma9_garage").callAttr("run_scan",
+                sandbox.bundleRoot.absolutePath, sandbox.dataRoot.absolutePath,
+                channelPackage, KotlinHostCallbacks()).toString())
+        }
         val files = requireNotNull(sandbox.dataRoot.parentFile)
         val tapes = CustomEventTapeManager(files)
         val options = tapes.prepare(
@@ -448,6 +497,12 @@ class PythonBridge(
     }
 
     companion object {
+        internal fun configureChannel(dataRoot: java.io.File, channelPackage: String) {
+            val path = AccountMemoBridge.bindChannel(requireNotNull(dataRoot.parentFile), channelPackage)
+            val env = checkNotNull(Python.getInstance().getModule("os").get("environ"))
+            env.callAttr("__setitem__", "MA9_ACCOUNT_MEMO_PATH", path.absolutePath)
+        }
+
         internal fun configureState(dataRoot: java.io.File) {
             val env = checkNotNull(Python.getInstance().getModule("os").get("environ"))
             env.callAttr("__setitem__", "MA9_DATA_DIR", dataRoot.absolutePath)
@@ -478,6 +533,14 @@ class PythonBridge(
                 pixels = maskActionBanner(frame.copy(rgbaBytes = pixels), scale(bounds))
             }
             return pixels
+        }
+
+        internal fun obstructs(rect: IntArray?, width: Int, height: Int, roi: IntArray? = null): Boolean {
+            if (rect == null || rect.size != 4 || rect[0] >= rect[2] || rect[1] >= rect[3]) return false
+            fun overlaps(l: Int, t: Int, r: Int, b: Int) = l < r && t < b &&
+                rect[0] < r && rect[2] > l && rect[1] < b && rect[3] > t
+            return overlaps(0, 0, width, (height * 24 + 99) / 100) ||
+                roi != null && roi.size == 4 && overlaps(roi[0], roi[1], roi[2], roi[3])
         }
 
         internal fun bannerDisplayRect(bounds: IntArray): IntArray? {

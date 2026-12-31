@@ -22,6 +22,11 @@ internal class MaintenanceSignal(filesDir: File, startedAt: Long) {
         Notice(time, (json.opt("estimated_open_hhmm") as? String)?.takeIf(MaintenanceSchedulePolicy::validTime))
     }.getOrNull()
 
+    // A verified notice from this evening still applies across queue restarts.
+    fun currentNotice(now: Long) = initial?.takeIf {
+        it.detectedAt <= now && now < MaintenanceSchedulePolicy.cutoff(it.detectedAt)
+    }
+
     fun poll(now: Long, force: Boolean = false): Notice? {
         val stamp = file.lastModified()
         if (stamp == 0L && !force) return null

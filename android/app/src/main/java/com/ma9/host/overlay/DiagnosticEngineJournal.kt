@@ -93,7 +93,7 @@ internal object DiagnosticEngineJournal {
             "race", "standings", "solo_result", "result", "rewards", "offer", "reveal", "unknown",
             "daily_gallery", "daily_event_garage", "daily_cups_hub", "daily_hunt_hub", "condition_event_hub",
             "loot_garage", "loot_hub", "account_conflict", "connection_error", "server_error", "pause",
-            "receipt", "triple_offer",
+            "receipt", "triple_offer", "mp_garage", "credits_detail", "garage_hub", "notice", "maintenance",
         ),
         "risk" to setOf("CLEAR", "GLYPH", "ASK", "NOUN", "OFFER", "DIALOG"),
         "job" to modes,
@@ -206,6 +206,8 @@ internal object DiagnosticEngineJournal {
             val reason = when {
                 raw in inputReasons -> raw
                 raw?.startsWith("no_control:") == true -> "no_control"
+                raw in setOf("risk:unconfirmed_menu", "risk:unsafe_control", "risk:purchase_panel",
+                    "risk:spending_dialog", "risk:hazard_page", "risk:label_not_allowed") -> raw
                 raw?.startsWith("risk:") == true -> "risk_veto"
                 else -> null
             }

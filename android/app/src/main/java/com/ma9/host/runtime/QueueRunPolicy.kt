@@ -38,6 +38,65 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             "no_eligible_car", "no_playable_car", "no_playable_car_found", "no_available_car",
         )
 
+        private const val TICKETS_EMPTY = "tickets_exhausted"
+
+        private fun reconciledTickets(report: JSONObject, count: Int): Boolean {
+            if (!report.has("ticket_reconciliations")) return count == 0
+            val rows = report.optJSONArray("ticket_reconciliations") ?: return false
+            return rows.length() == count && (0 until count).all { i ->
+                val row = rows.optJSONObject(i) ?: return false
+                QueueResultProof.noPendingSpend(row) && (!row.has("ok") || row.opt("ok") == true)
+            }
+        }
+
+        // Some engines wrap a clean empty ticket pool in a failure envelope. Normalize only
+        // this exact daily race outcome. It must still pass the ordinary receipt and session checks.
+        fun resolveTicketExhaustion(
+            task: String, params: JSONObject, result: JSONObject, sawRace: Boolean,
+        ): JSONObject {
+            if (task != "daily_events" || params.opt("mode") != "race" ||
+                OverlayConfigStore.dailyCard(params.optString("event")) == null ||
+                params.has("ticket_refill") || params.has("refill") || result.opt("status") == "stopped") return result
+            val report = result.optJSONObject("report") ?: return result
+            val facts = report.optJSONObject("facts")
+            val codes = listOf(result, report).flatMap { listOf(it.opt("status_code"), it.opt("stop_reason")) }
+            val reasons = listOf(report.opt("reason"), report.opt("skip_reason"), facts?.opt("reason"))
+            if (TICKETS_EMPTY !in codes && TICKETS_EMPTY !in reasons) return result
+
+            val count = QueueResultProof.settled(report)
+            val status = if (count == 0) "skipped" else "completed"
+            val envelope = result.opt("status")
+            val normal = result.opt("ok") == true && envelope == status
+            val legacy = result.opt("ok") == false && envelope in failureEnvelopes && TICKETS_EMPTY in codes
+            // The generic empty-pool bridge can emit the same code as an empty vehicle pool.
+            val allowed = setOf("", TICKETS_EMPTY, status, "selection_failed:no_playable_car_found")
+            val terminals = setOf("empty", TICKETS_EMPTY, "round_limit", "finished", "halted", status)
+            val clean = (normal || legacy) && result.opt("task_id") == task &&
+                (report.isNull("terminal") || report.opt("terminal") in terminals) &&
+                (codes + reasons).all { it == null || it === JSONObject.NULL || it in allowed } &&
+                listOfNotNull(result, report, facts).all { node ->
+                    QueueResultProof.noPendingSpend(node) &&
+                        (!node.has("conflict_detections") || node.opt("conflict_detections") == 0) &&
+                        listOf("cause", "fault").all { node.isNull(it) || node.opt(it) in setOf("", TICKETS_EMPTY) }
+                } &&
+                count != null && count >= 0 && report.opt("starts_sent") == count &&
+                (count != 0 || !sawRace && listOf("start_sent", "start_attempted").none {
+                    report.has(it) && report.opt(it) != false
+                }) &&
+                (count != 0 || !report.has("tickets_used") || report.opt("tickets_used") == 0) &&
+                reconciledTickets(report, count)
+            // Preserve numeric types (including invalid fractional prices) and the original evidence.
+            fun copy(source: JSONObject) = JSONObject(source, source.keys().asSequence().toList().toTypedArray())
+            val resolved = copy(result)
+            if (!clean || !QueueResultProof.matches(task, params, report, status)) {
+                return resolved.put("ok", false).put("stop_reason", "ticket_receipt_conflict")
+            }
+            // Keep any booked rows for statistics, but never send another split batch or fuel retry.
+            val receipt = copy(report).put("terminal", TICKETS_EMPTY).put("fuel_exhausted", false)
+            return resolved.put("report", receipt).put("ok", true).put("status", status).put("stop_reason", TICKETS_EMPTY)
+                .put("summary", if (count == 0) "活动票已用尽，跳过本项" else "已结算 $count 局，活动票已用尽")
+        }
+
         fun canIsolateTaskFailure(
             result: AndroidTaskResult, report: JSONObject?, remainingTasks: Int,
             isRotation: Boolean, isDefense: Boolean, isRecovering: Boolean,
@@ -212,7 +271,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet" ->
                 status in setOf("completed", "skipped")
             "webhook_test" -> status in setOf("dry_run_ok", "sent", "simulated")
-            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted", "route_test" -> status == "completed"
+            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted", "route_test", "garage_scan" -> status == "completed"
             else -> false
         }
         if (!known) return false
@@ -230,11 +289,11 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
 /** Only advance after the service has accepted the previous session's complete receipt. */
 internal class RaceBatches(
-    private val item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
+    private var item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
     singleRound: Boolean = false,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    private val p = item.params
+    private val p get() = item.params
     private val task = item.taskId
     private val ranked = task == "gauntlet" && p.opt("event") == "ranked"
     private val timed = p.optInt("budget_minutes", 0)
@@ -248,7 +307,8 @@ internal class RaceBatches(
         else -> Int.MAX_VALUE
     }
     private val requested = p.optInt("custom_rounds", p.optInt("rounds", if (ranked) p.optInt("run_limit", 1) else 1))
-    val split = live && (requested > chunk || requested == -1 && chunk == 1)
+    val split get() = live && (target > chunk || target == -1 && chunk == 1)
+    private var target = requested
     private var left = requested
     private var passPaidUsed = 0L
     private var fuelReport: JSONObject? = null
@@ -264,8 +324,20 @@ internal class RaceBatches(
                 requested in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS && task in setOf("daily_events", "season_events", "multiplayer"))
         }
     }
+    // Called only at a dispatch boundary. Keep receipt history, deadlines and spend intact.
+    fun reconfigure(source: OverlayConfigStore.QueuedTask, priorSettled: Int): Boolean {
+        if (!live || ranked || source.taskInstanceId != item.taskInstanceId) return true
+        val goal = source.params.optInt("custom_rounds", source.params.optInt("rounds", 1))
+        require(OverlayConfigStore.validRounds(goal))
+        item = source.snapshot()
+        target = if (goal == -1) -1 else (goal - priorSettled).coerceAtLeast(0)
+        left = if (goal == -1) -1 else (target - completed).coerceAtLeast(0)
+        return left != 0
+    }
+
     fun next(): OverlayConfigStore.QueuedTask {
-        if (!split && (!ranked || p.has("rounds"))) return item
+        if (!split && (!ranked || p.has("rounds")) &&
+            target == p.optInt("custom_rounds", p.optInt("rounds", 1))) return item.snapshot()
         val n = if (left == -1) 1 else minOf(left, chunk)
         return item.snapshot().also {
             it.params.remove("custom_rounds")
@@ -275,7 +347,7 @@ internal class RaceBatches(
         }
     }
 
-    fun more(report: JSONObject?): Boolean {
+    fun more(report: JSONObject?, update: () -> Unit = {}): Boolean {
         if (!live || report == null) return false
         val count = if (ranked) report.opt("completed_challenges") as? Int else QueueResultProof.settled(report)
         val expected = if (left == -1) chunk else minOf(left, chunk)
@@ -286,6 +358,7 @@ internal class RaceBatches(
         if (left > 0) left -= count
         if (p.has("ticket_refill")) passPaidUsed += report.getJSONObject("ticket_refill").getInt("paid_used")
         fuelReport = report.takeIf { it.opt("fuel_exhausted") == true }
+        update()
         if (fuelReport != null || !split || count != expected || left == 0 || expired()) return false
         if (ranked) return report.opt("phase") == "stop_daily_done"
         return report.opt("starts_sent") == count && report.opt("race_in_flight") == false &&
@@ -293,7 +366,7 @@ internal class RaceBatches(
     }
 
     data class Retry(val item: OverlayConfigStore.QueuedTask, val nextFuelReadyAtMs: Long,
-                     val emptyStreak: Int, val deadline: Long)
+                     val emptyStreak: Int, val deadline: Long, val settled: Int = 0)
 
     fun retry(previousEmpty: Int, nowMs: Long): Retry? {
         val report = fuelReport ?: return null
@@ -323,7 +396,7 @@ internal class RaceBatches(
             }
             TicketRefillPolicy.applyRemaining(this, passPaidUsed)
         }
-        return Retry(next, ready, streak, deadline)
+        return Retry(next, ready, streak, deadline, completed)
     }
 }
 

@@ -1071,6 +1071,9 @@ class MainActivity : AppCompatActivity() {
                 OverlayTheme.STATE_PAUSED_TEXT,
                 "● 已暂停：${snap.activeTaskLabel}",
             )
+            HostRunState.WAITING_MAINTENANCE -> Triple(
+                OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT, "● 维护等待",
+            )
             HostRunState.WAITING_INPUT -> Triple(
                 OverlayTheme.STATE_PAUSED_SOFT,
                 OverlayTheme.STATE_PAUSED_TEXT,
@@ -1095,14 +1098,16 @@ class MainActivity : AppCompatActivity() {
         tvRunTotals.post(refreshTotals)
         tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
 
-        btnPauseResume.isEnabled = snap.state in setOf(
+        btnPauseResume.isEnabled = snap.state == HostRunState.WAITING_MAINTENANCE &&
+            com.ma9.host.service.ScheduledWindowAlarmReceiver.host?.canStartAfterPreventiveStop == true ||
+            snap.state in setOf(
             HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT,
         )
         btnPauseResume.text = when (snap.state) {
-            HostRunState.WAITING_INPUT, HostRunState.PAUSED -> "▶ 继续"
+            HostRunState.WAITING_MAINTENANCE, HostRunState.WAITING_INPUT, HostRunState.PAUSED -> "▶ 继续"
             else -> "⏸ 暂停"
         }
-        btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING ||
+        btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.WAITING_MAINTENANCE ||
             snap.state == HostRunState.PAUSED ||
             snap.state == HostRunState.WAITING_INPUT
         btnEmergencyStop.text = if (snap.state == HostRunState.STOPPING) "停止中" else "■ 停止"

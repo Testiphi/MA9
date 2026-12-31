@@ -30,6 +30,23 @@ internal class MaintenanceWait(
     private var failures = 0
     private var retryAt = 0L
 
+    private fun grant(until: Long) {
+        manualUntil = until
+        store.manualBypassUntil = until
+    }
+
+    // Use the click time, not completion of asynchronous channel / permission checks.
+    fun beginQueue(manualStartAt: Long?) {
+        val now = clock()
+        notices?.currentNotice(now)?.let { notice(it.estimate); return }
+        if (readNotice(true) || actual || Policy.delayMs(now) == 0L) return
+        val cap = Policy.cutoff(now)
+        if (manualStartAt != null && manualStartAt <= now && Policy.delayMs(manualStartAt) > 0 &&
+            Policy.cutoff(manualStartAt) == cap) {
+            if (store.manualBypassUntil == cap) manualUntil = cap else grant(cap)
+        }
+    }
+
     fun wake() = signal?.countDown()
 
     fun raceFinished() { bufferUntil = Policy.finishBufferUntil(clock()) }
@@ -70,7 +87,7 @@ internal class MaintenanceWait(
         }
         actual = true
         manualRequested = false
-        manualUntil = 0L
+        grant(0L)
         releasedUntil = 0L
     }
 
@@ -136,7 +153,7 @@ internal class MaintenanceWait(
                 readNotice(manualRequested)
                 if (manualRequested && !actual && !EmergencyStopBus.isPaused() && !EmergencyStopBus.isWaitingForInput()) {
                     manualRequested = false
-                    manualUntil = cap
+                    grant(cap)
                     return true
                 }
                 val confirmed = store.maintenanceReconnectConfirmed

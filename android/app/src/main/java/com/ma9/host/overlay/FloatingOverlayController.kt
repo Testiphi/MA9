@@ -568,6 +568,20 @@ class FloatingOverlayController(
 
     fun isCaptureStealth() = captureStealth && !isExpanded
 
+    internal fun canHideForFrame() = mode == OverlayMode.BALL && !hiddenForDialog
+
+    internal fun restoreAfterFrame() {
+        val restored = java.util.concurrent.CountDownLatch(1)
+        mainHandler.post {
+            try {
+                stealthControl.restoreAfterFrame()
+            } finally {
+                restored.countDown()
+            }
+        }
+        check(restored.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "悬浮窗恢复超时" }
+    }
+
     fun setCaptureStealth(stealth: Boolean) {
         stealthControl.setCaptureStealth(stealth && EmergencyStopBus.currentState() == HostRunState.RUNNING)
         // A pause can win the race between reading RUNNING and scheduling the lease.
@@ -1220,6 +1234,10 @@ class FloatingOverlayController(
         stats = stats,
         hangupGuard = hangupGuard,
         actions = object : OverlayConsoleTabs.TabActions {
+            override fun onStopScan() {
+                if (Ma9ForegroundService.currentSnapshot.activeTaskId == "garage_scan") triggerStopFromOverlay()
+            }
+
             override fun onRunSingleTask(taskId: String, params: JSONObject) {
                 if (allowLaunch()) callbacks.onRunSingleTask(taskId, params)
             }
@@ -1718,6 +1736,7 @@ class FloatingOverlayController(
 
         val (pillText, pillBg, pillFg) = when (currentState) {
             HostRunState.IDLE -> Triple("待命", OverlayTheme.STATE_IDLE_SOFT, OverlayTheme.STATE_IDLE)
+            HostRunState.WAITING_MAINTENANCE -> Triple("维护等待", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             HostRunState.RUNNING -> Triple("运行中$qTag", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             HostRunState.PAUSED -> Triple("已暂停$qTag", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             HostRunState.WAITING_INPUT -> Triple(
@@ -1751,7 +1770,7 @@ class FloatingOverlayController(
         priSlot.safeRemoveAllViews()
 
         if (currentState == HostRunState.RUNNING || currentState == HostRunState.PAUSED ||
-            currentState == HostRunState.WAITING_INPUT) {
+            currentState == HostRunState.WAITING_INPUT || currentState == HostRunState.WAITING_MAINTENANCE) {
             secSlot.addView(
                 OverlayWidgets.makeButton(
                     themedContext,
@@ -1768,7 +1787,7 @@ class FloatingOverlayController(
         }
         val host = com.ma9.host.service.ScheduledWindowAlarmReceiver.host
         if (host?.canStartAfterPreventiveStop == true &&
-            currentState in setOf(HostRunState.PAUSED, HostRunState.RUNNING)) {
+            currentState in setOf(HostRunState.PAUSED, HostRunState.RUNNING, HostRunState.WAITING_MAINTENANCE)) {
             priSlot.addView(OverlayWidgets.makeButton(themedContext, "▶ 开始", OverlayTheme.ACCENT_PRIMARY,
                 OverlayTheme.ACCENT_PRIMARY_PRESSED, "#FFFFFFFF", heightDp = btnH) {
                 host.startAfterPreventiveStop()
@@ -1905,6 +1924,7 @@ class FloatingOverlayController(
                 )
             }
 
+            HostRunState.WAITING_MAINTENANCE -> Unit
             HostRunState.STOPPING -> {
                 priSlot.addView(
                     OverlayWidgets.makeButton(
@@ -1986,7 +2006,7 @@ class FloatingOverlayController(
         startGuard.onStopRequested()
         if (currentState == HostRunState.RUNNING ||
             currentState == HostRunState.PAUSED ||
-            currentState == HostRunState.WAITING_INPUT
+            currentState == HostRunState.WAITING_INPUT || currentState == HostRunState.WAITING_MAINTENANCE
         ) {
             EmergencyStopBus.triggerStop("overlay_stop_button")
         }
