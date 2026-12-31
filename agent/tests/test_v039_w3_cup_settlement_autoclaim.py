@@ -39,16 +39,23 @@ def closed(label="领取奖励", *, title="D级杯", ended="赛事已结束"):
 def test_onnx_flash_stays_in_gallery_then_lime_claim():
     path = Path(r"E:\hzz\work\MA9\debug\codex_pipeline\runs\v038_wave1\v038_gallery_check.png")
     frame = capture_canvas(cv2.imdecode(np.fromfile(path, np.uint8), 1))[0]
-    rows = AndroidReplayOcr(Path(os.environ["MA9_OCR_MODELS"]))(frame)
+    rows = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", Path(__file__).resolve().parents[2] / "assets/resource/model/ocr")))(frame)
     white = Observation(1, 0., frame, tuple(rows))
     assert "D级杯" in white.text and "03天14小时" in white.text
     assert abs(flashing_claim(white)-640) < 3
+    # The full frame has an unverified refill prompt. Keep that veto, and
+    # replay the lit / unlit phases without the prompt for the positive path.
+    assert "补充:" in white.text
+    raw_rows = white.rows
+    white = replace(white, rows=tuple(r for r in raw_rows if r["text"] != "补充:"))
     port, catalog = cup_port()
     # Only the white phase is captured. Reconstruct the lit label on the same strip.
     lit = extra(replace(white, frame=frame.copy()), row("领取", 640, 670, 44, 24))
     lit.frame[650:688, 545:735] = (8, 248, 174)
     claims, tracker = DailyClaims(), Tracker()
     with flow.daily_reward_controls(port, claims):
+        raw_lit = replace(lit, rows=(*raw_rows, lit.rows[-1]))
+        assert "领取结算入口" not in catalog.read(raw_lit).read.controls
         for i, obs in enumerate((white, lit, white, lit, lit), 1):
             seen = catalog.read(replace(obs, seq=i, at=.3*i))
             assert seen.page == "daily_gallery" and tracker.push(seen) == i

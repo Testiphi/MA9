@@ -36,6 +36,7 @@ class GalleryTests(TestCase):
         far = self.view(5, ("寻车赛事", 420))
         for target, view, expected in (("hunt", left, 1), ("condition", left, 1), ("loot", right, -1), ("D", far, -1)):
             other = gallery.GallerySweep(direction=-expected, targets=(target,))
+            other.observe(host, view)
             with patch.object(gallery, "swipe_veto", return_value=None), patch.object(
                     gallery, "swipe_canvas", return_value=False) as swipe:
                 other.scroll(Mock(context=context), view, 520)
@@ -46,8 +47,10 @@ class GalleryTests(TestCase):
             other.observe(host, view)
             self.assertEqual(other.direction, -expected)
         sweep.direction = 1
-        sweep.observe(Mock(context=SimpleNamespace()), right)
-        self.assertEqual(sweep.direction, 1)
+        isolated = SimpleNamespace()
+        sweep.observe(Mock(context=isolated), right)
+        self.assertIsNot(isolated._gallery_order, context._gallery_order)
+        self.assertEqual(sweep.direction, -1)  # Known hunt is to the right of loot.
 
     def test_confirmed_card_keeps_recheck(self):
         port = Mock(hunt_session=None)
@@ -56,7 +59,7 @@ class GalleryTests(TestCase):
         port._match_gallery_entry.return_value = ctrl
         with patch.object(gallery, "gallery_purchase_button", return_value=False):
             self.assertTrue(DailyEventHost._tap_confirmed_gallery_entry(port, ctrl))
-        port.host.gateway.look.assert_called_once_with(force_ocr=True)
+        port.host.gateway.look.assert_called_once_with(force_ocr=True, force_full=True)
         self.assertEqual([c.args[0] for c in port.host.clock.sleep.call_args_list], [.25, .55])
 
 

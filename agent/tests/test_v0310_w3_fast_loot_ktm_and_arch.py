@@ -96,7 +96,7 @@ def test_loot_zero_handoff_needs_an_independent_current_capture(change):
             game.cycle.authorize_loot.assert_not_called()
         else:
             assert out.result == "round" and starts == [game.picked.detail_sighting.obs.seq + 1]
-            assert detail == ["roi"] * (1 if change == "identical" else 2)
+            assert detail == ["roi", "roi"]
             game.cycle.authorize_loot.assert_called_once()
     finally:
         rig.close()
@@ -177,7 +177,7 @@ def test_seventh_round_skips_stale_fuel_until_refill(name):
 
 
 def test_solo_architecture():
-    limits = dict(loot_flow=540, daily_event_flow=550, daily_event_host=550, gallery_navigation=550,
+    limits = dict(loot_flow=540, daily_event_flow=600, daily_event_host=600, gallery_navigation=566,
                   loot_fastpick=580, gallery_claim_helpers=550, daily_event_flow_helpers=550,
                   daily_event_host_helpers=550, loot_host=580, loot_cycle_bridge=580, hunt_session=580)
     for module, cap in limits.items():

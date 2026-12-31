@@ -63,7 +63,11 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
 def phase2_data_files(data_src: Path) -> tuple[tuple[str, str], ...]:
     """Refresh optional entries for --repo-root, even if it differs from this checkout."""
     required = tuple(pair for pair in PHASE2_DATA_FILES if pair[0] not in OPTIONAL_PHASE2_FILES)
-    return required + _optional_phase2_files(data_src)
+    pairs = required + _optional_phase2_files(data_src)
+    profiles = "../agent/ma9_agent/data/sources/event_profiles.json"
+    if (data_src / profiles).is_file():
+        pairs += ((profiles, "sources/event_profiles.json"),)
+    return pairs
 
 
 def _sha256(path: Path) -> str:
@@ -157,13 +161,15 @@ def stage_android_bundle(
     android_app_main: Path,
     *,
     full_data: bool = False,
+    model_root: Path | None = None,
 ) -> dict[str, Any]:
     """Incrementally sync clean Python kernel + read-only bundle assets into ``android/app/src/main``."""
     repo = Path(repo_root).resolve()
     main_dir = Path(android_app_main).resolve()
 
     py_src = repo / "agent/ma9_agent"
-    ocr_src = repo / "assets/resource/model/ocr"
+    model_root = model_root or repo
+    ocr_src = model_root / "assets/resource/model/ocr"
     img_src = repo / "assets/resource/image"
     data_src = repo / "data"
 
@@ -225,13 +231,13 @@ def stage_android_bundle(
     # The desktop garage reader shares the primary detector. Stage only its
     # different recognition head and vocabulary, with the desktop model pins.
     models = runpy.run_path(str(py_src / "ocr_models.py"))
-    english = repo / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr/english_v4"
+    english = model_root / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr/english_v4"
     # Only use MaaCommonAssets when the portable English model is absent.
     portable = english.exists()
     for fname, digest in models["ENGLISH_OCR_PINS"].items():
         src = english / fname
         if not portable:
-            src = (ocr_src if fname == "det.onnx" else repo / "assets/MaaCommonAssets/OCR/ppocr_v4/en_us") / fname
+            src = (ocr_src if fname == "det.onnx" else model_root / "assets/MaaCommonAssets/OCR/ppocr_v4/en_us") / fname
         dst = bundle_dst / "ocr/english_v4" / fname
         if fname == "keys.txt":
             ocr_bytes += _stage_english_keys(

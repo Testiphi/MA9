@@ -98,7 +98,8 @@ def _picker(seen, reader, frames, **kwargs):
     gateway = Mock()
     gateway.tracker.streak = 2
     gateway.look.side_effect = frames
-    return CarPicker(gateway, Mock(), reader, scroller, TrialCarPolicy("小白", allow_weak=False),
+    from engine_kit import VirtualClock
+    return CarPicker(gateway, VirtualClock(), reader, scroller, TrialCarPolicy("小白", allow_weak=False),
                      tap_fn=Mock(return_value=True), **kwargs)
 
 
@@ -163,7 +164,7 @@ def test_probe_best_dry_then_next():
     reader = Mock(last_at_tail=True)
     reader.read_visible.return_value = (low, high)
     dry = _detail_sighting(3, score=4200, fuel=0)
-    picker = _picker(garage, reader, [fresh, dry, dry, fresh, _detail_sighting(4)])
+    picker = _picker(garage, reader, [fresh, dry, dry, fresh, fresh, fresh, _detail_sighting(4)])
     result = picker.pick()
     assert result.status is PickerStatus.READY and result.candidate.vehicle_id == "low"
     assert result.candidate.playable and not result.candidate.uncertain

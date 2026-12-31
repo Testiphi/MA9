@@ -56,6 +56,7 @@ class UltrawideCutoutRegressionTests(unittest.TestCase):
         self.assertEqual(len(clean), len(footnote_rows) - 1)
 
         gate_rows = (
+            {"text": "剩余时间", "confidence": .99, "box": [220, 187, 140, 30]},
             {"text": "购买赛季通行证", "confidence": 0.99, "box": [1280, 640, 210, 36]},
             {"text": "寻车赛事", "confidence": 0.99, "box": [220, 130, 140, 40]},
         )
@@ -161,6 +162,9 @@ class UltrawideCutoutRegressionTests(unittest.TestCase):
             {"text": "£20", "confidence": 0.95, "box": [898, 492, 46, 22]},
         ]
         obs = SimpleNamespace(node_id="reward.reveal", text="继续交易价格:£20", blue_tokens=42066, layout=None)
+        self.assertIsNone(reward_controls.reward_control(frame, rows, obs))
+        rows[-1]["text"] = "T20"
+        obs.text = "继续交易价格:T20"
         ctrl = reward_controls.reward_control(frame, rows, obs)
         self.assertIsNotNone(ctrl)
         assert ctrl is not None
@@ -169,6 +173,8 @@ class UltrawideCutoutRegressionTests(unittest.TestCase):
         # Without pink trade-coin proof, £20 must remain strictly blocked
         dark = _uw_canvas(78)
         dark[630:682, 1300:1510] = 240
+        rows[-1]["text"] = "£20"
+        obs.text = "继续交易价格:£20"
         blocked = reward_controls.reward_control(dark, rows, obs)
         self.assertIsNone(blocked)
 

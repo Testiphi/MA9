@@ -231,7 +231,10 @@ class MultiResolutionAnchorRoiTests(unittest.TestCase):
                     roi_seen = CATALOG.read(Observation(2, 0.1, canvas, roi_rows))
                     self.assertEqual(roi_seen.page, expected_page, (name, label, roi_seen.note))
                     if full_seen.page == expected_page:
-                        self.assertEqual(set(roi_seen.read.controls), set(full_seen.read.controls), (name, label))
+                        expected = set(full_seen.read.controls)
+                        if expected_page == "home":
+                            expected.discard("车库")  # Garage icon lies outside the navigation strip.
+                        self.assertEqual(set(roi_seen.read.controls), expected, (name, label))
 
         # Also verify series (Trial & Weekend) across 16:9 and 16:10 Y700.
         for ev in (Event.TRIAL, Event.WEEKEND):
@@ -631,7 +634,7 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
         s1 = obs.look()
         self.assertEqual((s1.page, obs.last_roi_mode), ("menu", "full"))
         # Next frame MUST run L2 full-frame (not L1 'menu' ROI!) and immediately recover 'series'.
-        s2 = obs.look()
+        s2 = obs.look(force_full=True, force_ocr=True)
         self.assertEqual((s2.page, obs.last_roi_mode, obs.full_ocr_calls), ("series", "full", 2))
         # Once on non-fallback 'series', L1 ROI engages normally.
         s3 = obs.look()
@@ -859,7 +862,7 @@ class ModalAndSemanticDirectTapSafetyTests(unittest.TestCase):
                     at=(1060, 650),
                     before=(facts["blue_tokens"], facts["coins"]),
                     car=Car.of(facts),
-                    shown=frames_720[0],
+                    shown=frames_720[0], price=0, free_play_verified=True,
                 )
                 before_after.append(obs.ocr_calls - before_calls)
                 return Played("failed", "done", Fault.HOST)

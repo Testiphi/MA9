@@ -46,22 +46,23 @@ class NavigationScopeTests(TestCase):
         for price in ("£20", "20", "购买", "蓝币"):
             with self.subTest(price=price):
                 seen = self.read(word(price, 320, 580, 40))
-                self.assertEqual(seen.page, "receipt")
-                self.assertEqual(review(seen), Verdict.SENT)
+                if price == "20":
+                    self.assertEqual(seen.page, "receipt")
+                    self.assertEqual(review(seen), Verdict.SENT)
+                else:
+                    self.assertGreater(seen.risk.level, Risk.CLEAR)
+                    self.assertNotEqual(review(seen), Verdict.SENT)
                 self.assertNotEqual(review(self.read(word(price, 1364, 628, 40))), Verdict.SENT)
 
     def test_unexplained_reward_text_cannot_block_a_clean_button_or_permit_a_start(self):
         f = self.frame.copy()
         f[580:605] = (45, 23, 9)
         seen = self.read(word("购买通行证可得更多奖励", 166, 341, 240), image=f)
-        self.assertEqual(seen.page, "receipt")
         self.assertGreater(seen.risk.level, Risk.GLYPH)
-        self.assertIs(review(seen), Verdict.SENT)
+        self.assertIsNot(review(seen), Verdict.SENT)
         self.assertIsNot(review(seen, Effect.START_RACE), Verdict.SENT)
-        self.assertEqual(seen.read.controls["继续"].point, (1442, 644))
-        self.assertFalse(seen.facts)
         for caption in ("蓝币", "购买通行证", "活动期间可获得蓝币"):
-            self.assertIs(review(self.read(word(caption, 112, 206, 142), image=f)), Verdict.SENT, caption)
+            self.assertIsNot(review(self.read(word(caption, 112, 206, 142), image=f)), Verdict.SENT, caption)
 
     def test_nearby_price_token_or_system_prompt_still_veto_the_control(self):
         self.assertIs(review(self.read()), Verdict.SENT)
@@ -244,7 +245,6 @@ class NavigationScopeTests(TestCase):
         self.assertFalse(navigation_modal(Observation(9, 0., y700, (unlocated,))))
 
     def test_pack_advertisement_needs_an_isolated_real_cross_and_only_allows_dismiss(self):
-        from ma9_agent.engine.overlay_pages import _offer_cross
         frame = np.full((720, 1280, 3), 25, np.uint8)
         frame[72:617, 180:1100] = (9, 225, 255)
         cv2.line(frame, (1043, 102), (1071, 130), (94, 23, 245), 3)
@@ -252,16 +252,22 @@ class NavigationScopeTests(TestCase):
         words = (word("每日超能礼包", 457, 134, 366, 67), word("立即购买", 566, 538, 152, 45),
                  word("X", 1041, 99, 35, 36))
         obs = Observation(1, 0., frame, words)
-        mark = next(w for w in obs.evidence.words if w.text == "X")
-        read = _offer_cross(obs, mark)
-        self.assertIsNotNone(read)
-        self.assertEqual(list(read.controls), ["X"])
-        self.assertLessEqual(abs(read.controls["X"].point[0] - 1057), 3)
+        def check_risk(sample):
+            seen = self.catalog.read(sample)
+            self.assertGreater(seen.risk.level, Risk.CLEAR)
+            self.assertIsNot(review(seen, Effect.START_RACE), Verdict.SENT)
+            self.assertFalse(set(seen.read.controls if seen.read else ()) - {"X"})
+            return seen
+
+        check_risk(obs)
         for extra in (word("支付", 607, 387), word("取消", 478, 491), word("6", 1040, 121)):
-            self.assertIsNone(_offer_cross(replace(obs, rows=(*words, extra)), mark))
-        self.assertIsNone(_offer_cross(replace(obs, frame=bind_capture(frame.copy(), overlay=(998, 68, 1080, 178))), mark))
+            changed = check_risk(replace(obs, rows=(*words, extra)))
+            self.assertNotIn("X", changed.read.controls if changed.read else ())
+        covered = check_risk(replace(obs, frame=bind_capture(frame.copy(), overlay=(998, 68, 1080, 178))))
+        self.assertNotIn("X", covered.read.controls if covered.read else ())
         frame[92:145, 1024:1090] = (9, 225, 255)
-        self.assertIsNone(_offer_cross(obs, mark))
+        bare = check_risk(replace(obs, frame=frame.copy()))
+        self.assertNotIn("X", bare.read.controls if bare.read else ())
 
     def test_missing_balance_alone_does_not_rescan_but_unknown_cost_does(self):
         def page(obs):

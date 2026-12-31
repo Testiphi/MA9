@@ -155,7 +155,7 @@ def test_picker_carries_ticketed_detail_and_preserves_slow_path(refill, target):
     run.carry_sighting.assert_called_once_with(seen)
     assert target in chart.states["choose"].exits
     assert flow._handle_picker_outcome(run, replace(picked, detail_sighting=None), from_garage=True) == flow.Go("check_car")
-    assert chart.states["hub"].next_probes["daily_cups_hub"] == ("daily_event_garage", "loot_garage", "daily_cups_hub")
+    assert chart.states["hub"].next_probes["daily_cups_hub"] == ("daily_event_garage", "loot_garage", "daily_cups_hub", "detail")
     assert solo_transitions("loot_hub", "loot_garage")["loot_hub"] == ("loot_garage", "loot_hub")
 
 
@@ -167,6 +167,9 @@ def test_launch_can_return_to_choose_only_before_permit(fuel, blocked):
     seen = replace(seen, read=replace(seen.read, facts=dict(seen.facts, blocked=blocked),
                                      controls={"返回": Control("返回", (40, 28))}))
     launch = flow.CUPS_EVENT_CHART.states["launch"]
+    assert isinstance(launch.on["detail"](run, seen), flow.Wait)
+    run.streak = 2
+    seen = replace(seen, obs=replace(seen.obs, seq=4, at=4.))
     assert launch.on["detail"](run, seen).then == "choose" and "choose" in launch.exits
     run.permit = object()
     assert isinstance(launch.on["detail"](run, seen), flow.Fail)
@@ -174,7 +177,7 @@ def test_launch_can_return_to_choose_only_before_permit(fuel, blocked):
 
 @pytest.mark.parametrize("clean", [True, False])
 def test_daily_host_passes_clean_garage_and_produces_ticket_detail(clean):
-    port = Mock(mode_key="daily.cups", options={}, _drained=set(), _fuel_skipped=set(), skipped_cup_cars=set())
+    port = Mock(mode_key="daily.cups", hunt_session=None, options={}, _drained=set(), _fuel_skipped=set(), skipped_cup_cars=set())
     port._column_memory.tracked_keys.return_value = ()
     port._build_picker_policy_and_reader.return_value = (Mock(), Mock())
     run = Mock(memo=flow.CupsRound(port, hub_seen=True))

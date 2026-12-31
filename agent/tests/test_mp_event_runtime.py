@@ -80,7 +80,7 @@ class EventRuntimeTests(IsolatedMPTest):
             series = EventSession(Event.TRIAL, ROOT)
             series.listing, series.car, series.detail_stars = card, None, []
             series.guard = DailyGuard(ctx, lambda _: f.copy(), lambda *_: words, lambda _: None, None)
-            series._read = lambda _: Sample(f.copy(), next(samples), 1234, 22345)
+            series._read = lambda _, **options: Sample(f.copy(), next(samples), 1234, 22345)
             return series
 
         series = session(iter([partial]*6+[words]))

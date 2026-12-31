@@ -124,7 +124,8 @@ class DetailTicketMeterTests(TestCase):
 
     def test_without_local_ocr_the_catalog_is_provisional_and_has_no_ticket_count(self):
         obs, full, _ = _meter(8)
-        status = SimpleNamespace(touchdrive_on=True, fuel_cur=6, fuel_max=6, blocked_reason=None, playable=True)
+        status = SimpleNamespace(touchdrive_on=True, fuel_cur=6, fuel_max=6, blocked_reason=None, playable=True,
+                                 play_button_lit=True, play_button_text="开始")
         button = Control("开始", (1120, 655))
         with patch.object(mp_pages, "read_mp_detail_status", return_value=status), \
              patch.object(mp_pages, "_figures", return_value=("a", "b", "c", "d")), \

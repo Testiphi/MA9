@@ -144,7 +144,7 @@ class TrialHubReplay(TestCase):
 
     def test_cutout_chrome_is_not_exit_evidence(self):
         for name, page in (("46_mid_series", "series"), ("84_gallery", "daily_gallery"),
-                           ("88_loot_hub", "loot_hub"), ("90_loot_choose", "loot_garage")):
+                           ("88_loot_hub", "loot_hub"), ("90_loot_choose", "menu")):
             with self.subTest(name=name):
                 obs = self.observe(QA / f"w3_mumu/{name}.png", cutout=True)
                 top = tuple(r for r in obs.rows if r["box"][1] < 60)
@@ -182,9 +182,9 @@ class TrialHubReplay(TestCase):
         path = QA.parent / "mumu-v02-20261227/sprint1600/rc2-accept/P0-1/ps-rear-card.png"
         obs = self.observe(path, cutout=True)
         seen = self.catalog.read(obs)
-        self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("daily_gallery", Risk.OFFER, Risk.NOUN))
-        self.assertEqual(seen.risk.words, ("蓝币",))
-        self.assertTrue(can_scroll_gallery(seen))
+        self.assertEqual((seen.page, seen.raw.level, seen.risk.level), (None, Risk.OFFER, Risk.OFFER))
+        self.assertIn("购买", seen.risk.words)
+        self.assertFalse(can_scroll_gallery(seen))
         for text in ("确认购买", "支付", "￥68", "50蓝币", "购买门票", "补票", "立即购买"):
             row = dict(text=text, confidence=.99, box=[obs.frame.shape[1]//2, 365, 95, 32])
             bad = self.catalog.read(replace(obs, rows=(*obs.rows, row)))

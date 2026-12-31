@@ -104,7 +104,8 @@ class ClassicTests(unittest.TestCase):
         for inset in (59, 81):
             im, _ = capture_canvas(np.zeros((720, 1600, 3), np.uint8), safe_inset_left=inset)
             self.assertEqual([league_tab_point(im, t) for t in League],
-                             [(x, 152) for x in (744, 807, 871, 934, 998, 1061, 1125, 1188, 1252)])
+                             [(x, 152) for x in ((734, 800, 866, 932, 998, 1064, 1130, 1196, 1262) if inset == 59 else
+                                                (744, 810, 876, 942, 1008, 1076, 1142, 1208, 1274))])
 
 
 class PickerTests(unittest.TestCase):
@@ -149,7 +150,7 @@ class PickerTests(unittest.TestCase):
             a, b, _ = trial_swipe_points(im, direction)
             self.assertEqual((a[1], b[1]), (441, 441))
         self.check_trial(im, rows, ocr)
-        self.check_trial(im, rows, ocr, "未排名", 4821)
+        self.check_trial(im, rows, ocr, "未排名", 4782)
 
     def test_menu_then_detail_then_one_confirmed_back(self):
         garage, detail = sight(_make_list_frame(League.BRONZE)), sight(_make_detail_frame(), "detail")
@@ -215,6 +216,7 @@ class PickerTests(unittest.TestCase):
             reader.read_visible.side_effect = cards
             reader.last_locked_tier_reached = reader.last_at_tail = False
             gw.observer.glance.return_value = seen.obs
+            gw.look.return_value = seen
             tap = Mock(return_value=True)
             picker = CarPicker(gw, VirtualClock(), reader, scroll, LootCarPolicy(), tap_fn=tap, max_swipes=limit)
             with patch.object(picker, "_confirm_detail_landing", side_effect=lambda c, s:
@@ -224,7 +226,7 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(moves, ["next"]*depth + ["prev"]*depth)
             self.assertEqual(result.candidate, ds)
             self.assertEqual((result.summary.rewinds, result.summary.uncertain_count), (depth, 5 if high == "unknown" else 0))
-            gw.look.assert_not_called()
+            gw.look.assert_called()
 
     def test_arrival_cannot_authorize_a_changed_card(self):
         from ma9_agent.engine.car_picker.policy import DailyEventCarPolicy
@@ -307,14 +309,14 @@ class GalleryTests(unittest.TestCase):
                                              read_line=lambda f,r,**kw: ocr(f,r,only_rec=True,**kw))
         seen = pages.read(Observation(1, 0., im, ocr(im, None), complete=True))
         self.assertEqual((seen.page, seen.raw.level, seen.risk.level), ("daily_gallery", Risk.OFFER, Risk.CLEAR))
-        port = NS(_sweep=GallerySweep(), _ev_dir=ROOT/"assets/resource/image/daily_events",
+        port = NS(mode_key="daily.cups", _sweep=GallerySweep(), _ev_dir=ROOT/"assets/resource/image/daily_events",
                   _inspected_tiles=[], cups_rotation=CupsRotation(), host=Mock())
         self.assertTrue(DailyEventHost._preview_unvisited_tile(port, seen))
         port.host.tap.assert_called_once_with(386, 575)
 
     def test_unconfirmed_is_never_closed(self):
         port = NS(seek_gallery=lambda: False, cups_rotation=CupsRotation(), last_error_facts={})
-        run = NS(memo=NS(port=port, gallery_sweeps=0))
+        run = NS(memo=NS(port=port, gallery_sweeps=0, gallery_frame=None))
         for sweep in [GallerySweep(), GallerySweep(complete=True, unconfirmed=True),
                       GallerySweep(complete=True, blocked="gallery_risk")]:
             port._sweep = sweep
@@ -333,15 +335,16 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(port._inspected_tiles, [])
             port.host.tap.assert_not_called()
 
-    def test_no_change_after_preview_tap_is_not_inspection(self):
+    def test_no_change_after_preview_never_repeats_same_tap(self):
         im = _make_list_frame(League.BRONZE)
         seen = sight(im, "daily_gallery")
         sweep = GallerySweep()
         port = NS(host=Mock(), _inspected_tiles=[])
         with patch("ma9_agent.engine.menu_evidence.button_risk", return_value=False):
             self.assertTrue(sweep.preview(port, seen, (386, True, im)))
-        self.assertFalse(sweep.confirm_preview(seen))
-        self.assertTrue(sweep.unconfirmed)
+        self.assertTrue(sweep.confirm_preview(seen))
+        self.assertFalse(sweep.can_preview(386))
+        self.assertFalse(sweep.complete)
 
     def test_obscured_loot_resumes_bounded_gallery_sweep(self):
         from ma9_agent.engine.loot_flow import _MAX_SWEEPS

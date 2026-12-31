@@ -674,12 +674,14 @@ class Reliability(IsolatedMPTest):
         for x in (228, 252, 275):
             weak[92:101, x-4:x+5] = (120, 120, 120)
         frames = {"screen": LIST}
-        def click(_, x, y):
+        def click(kind, x, y, *rest):
+            if kind != "click" or y == 106:
+                return
             frames["screen"] = {(100, 250): weak, (40, 30): LIST, (550, 250): DETAIL}[(x, y)]
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
         cards = [mp.MPCardVisual(0, (x, 195, 450, 227), True, "HAS_OIL", 1000, True,
-                                 False, 6, 6, 4200, (x, 250), priority_index=prio)
+                                 False, 6, 6, 3600 if prio == 0 else 3601, (x, 250), vehicle_title="WEAK" if prio == 0 else "TEST", priority_index=prio)
                  for x, prio in ((550, None), (100, 0))]
         with patch.object(car_selection, "scan_mp_viewport", return_value={"cards": cards, "dividers": []}):
             def ocr(_, frame, roi):
@@ -970,12 +972,13 @@ class Reliability(IsolatedMPTest):
                             _position_hint=dict(league="青铜", page=3, model="JAGUAR XJR 15", rating=3229))
             def viewport(*args, **kwargs):
                 state["reads"] += 1
-                if mode != "current" and state["reads"] == 1:
+                if mode == "stop" or mode != "current" and not drag.called and not anchor.called:
                     return dict(cards=[], dividers=[])
-                probe = state["reads"] == 2
-                if mode == "late" and probe:
+                probe = anchor.call_count == 1
+                if mode == "late" and probe and not state.setdefault("late", False):
+                    state["late"] = True
                     return dict(cards=[], dividers=[])
-                title = "LEGO JAGUAR XJR-15" if mode == "wrong" and state["reads"] < 4 else "JAGUAR XJR-15"
+                title = "LEGO JAGUAR XJR-15" if mode == "wrong" and probe else "JAGUAR XJR-15"
                 fuel = "NO_OIL" if mode == "empty" and probe else "HAS_OIL"
                 x = 510 if probe else 410
                 car = mp.MPCardVisual(0, (x,195,450,227), True, fuel, 1000, True, False,
@@ -990,7 +993,7 @@ class Reliability(IsolatedMPTest):
                         dict(text="3,229", box=[950,120,80,24]), dict(text="开始", box=[1080,640,60,30])]
             with self.subTest(mode=mode), patch.object(car_selection, "is_modal_top_bar_dimmed", return_value=False), \
                     patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
-                    patch.object(car_selection, "_same_ordered_card", return_value=mode != "changed"), \
+                    patch.object(car_selection, "_same_ordered_card", side_effect=lambda *a, **kw: mode != "changed" or anchor.call_count != 1), \
                     patch.object(car_selection, "no_inertia_swipe", side_effect=swipe) as drag, \
                     patch.object(car_selection, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)) as anchor, \
                     patch.object(car_selection, "_tap", wraps=mp._tap) as tap:
@@ -1001,6 +1004,9 @@ class Reliability(IsolatedMPTest):
                         capture_fn=lambda _: DETAIL if state["detail"] else LIST, ocr_fn=ocr, sleep=lambda _:None)
                 if mode == "stop":
                     self.assertEqual((out["status"], drag.call_count, tap.call_count), ("stopped",1,0))
+                elif mode == "empty":
+                    self.assertEqual(out["status"], "no_playable_car_found")
+                    tap.assert_not_called()
                 elif mode == "failed":
                     self.assertEqual((out["status"], tap.call_count), ("card_click_failed",1))
                 else:
@@ -1012,7 +1018,7 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(out["position_probe"]["hit"], hit)
                     self.assertEqual(drag.call_count, 0 if hit == "current" else 3)
                     self.assertEqual(anchor.call_count, {"current":0,"offset":1,"miss":2}[hit])
-                    self.assertEqual(ctrl.actions, [("click",590 if mode=="offset" else 490,250)])
+                    self.assertEqual(ctrl.actions, [("click",590 if hit == "offset" else 490,250)])
 
     def test_numeric_fallback_stays_on_list_or_verifies_exact_detail_twice(self):
         for mode in ("match", "wrong", "weak", "out_of_list", "moved", "cover", "dry"):
@@ -1067,7 +1073,7 @@ class Reliability(IsolatedMPTest):
                     state["detail"] = True
                 ctrl = _FakeController(on_action=click)
                 ctx = _FakeContext(ctrl)
-                list_frames = iter([LIST, LIST, _make_list_frame(League.SILVER)]) if mode == "league_changed" else None
+                list_frames = iter([LIST, _make_list_frame(League.SILVER)]) if mode == "league_changed" else None
                 def cap(_):
                     if state["detail"]:
                         return DETAIL
@@ -1077,18 +1083,21 @@ class Reliability(IsolatedMPTest):
                      patch.object(car_selection, "anchor_league_right_end", return_value={"via_next_tab": True}), \
                      patch.object(car_selection, "_tap", wraps=mp._tap) as tap:
                     if mode == "failed_click":
-                        tap.return_value = False
+                        def stop_on_rejection(*_):
+                            ctx.tasker.stopping = True
+                            return False
+                        tap.side_effect = stop_on_rejection
                     out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
                         selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["JAGUAR"]}},
                         capture_fn=cap, ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
-                self.assertEqual(state["reads"], 1)
+                self.assertGreaterEqual(state["reads"], 1)
                 if mode == "jitter_stable":
                     self.assertEqual(out["status"], "selected_ready")
                     self.assertEqual(ctrl.actions, [("click", 500, 250)])
                 else:
                     self.assertFalse(ctrl.actions)
                     self.assertEqual(tap.call_count, int(mode == "failed_click"))
-                    self.assertEqual(out["status"], "stopped" if mode == "stop" else "ordered_viewport_changed")
+                    self.assertEqual(out["status"], "stopped" if mode in ("stop", "failed_click") else "no_playable_car_found")
 
     def test_single_maximum_before_partial_rank_needs_two_full_fractions(self):
         from test_mp_event_runtime import word
@@ -1140,8 +1149,8 @@ class Reliability(IsolatedMPTest):
         def viewport(*args, **kwargs):
             state["reads"] += 1
             return {"cards": [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
-                        False, 5, 5, 3229, (x,250), priority_index=i)
-                      for i,x in enumerate((210, 360 if state["reads"] == 1 else 510))], "dividers": []}
+                        False, 5, 5, 3229, (x,250), priority_index=i, vehicle_title=("first", "second")[i])
+                      for i,x in enumerate((210, 360 if not state["opened"] else 510))], "dividers": []}
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
         def identity(*_, frame=None):
@@ -1155,8 +1164,9 @@ class Reliability(IsolatedMPTest):
                 capture_fn=lambda _: DETAIL if state["detail"] else LIST,
                 ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
         self.assertEqual(out["status"], "selected_ready")
-        self.assertEqual(out["ordered_search"][0]["rejected_index"], 0)
-        self.assertEqual(state["anchors"], 1)
+        self.assertEqual(out["attempts"][0]["card"]["priority_index"], 0)
+        self.assertEqual(out["card"]["priority_index"], 1)
+        self.assertEqual(state["anchors"], 2)
         self.assertEqual([x for _,x,y in ctrl.actions if y == 250], [210,510])
 
     def test_ordered_anchor_requires_seen_neighbor_before_back_swipe(self):

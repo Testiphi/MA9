@@ -62,7 +62,7 @@ class Closure(TestCase):
                 self.assertIs(last, full)
                 first = view.cards[0]
                 self.assertEqual((first.reward, first.done, first.total), ("blueprint", 1, 8))
-                self.assertEqual([c.target_ms for c in view.cards if c.kind == "timed"], [35000, 36000, 37000])
+                self.assertEqual([c.reward for c in view.cards if c.repeat], ["pack"] * 3)
                 changed = replace(first, done=2)
                 self.assertFalse(sweep._stable(view, replace(view, cards=(changed, *view.cards[1:]))))
 
@@ -74,7 +74,7 @@ class Closure(TestCase):
         for cut in range(1, len(text)):
             lines = [word(text[:cut], last.cx, last.top+round(.81*last.height)),
                      word(text[cut:], last.cx, last.top+round(.91*last.height))]
-            self.assertEqual(_description(frame, lines, last, self.vehicles, None).target_ms, 37000)
+            self.assertIsNone(_description(frame, lines, last, self.vehicles, None).target_ms)
         x, y = card.cx, card.top + round(.69*card.height)
         count = word("1/8", x+8, y, 44)
         for text, confidence, expected in (("困纸", .63, "blueprint"), ("图紙", .7098, "blueprint"),
@@ -110,7 +110,7 @@ class Closure(TestCase):
     def test_ranked_gallery_to_both_ends_and_skipped(self):
         host = NS(**vars(self.reader), gateway=Mock(), observer=Mock(), clock=Mock(), journal=Mock())
         scan = gallery.GallerySweep(direction=1)
-        port = NS(mode_key="daily.hunt", hunt_session=HuntSession(True), hunt_car=None, host=host,
+        port = NS(mode_key="daily.hunt", hunt_session=HuntSession(True), hunt_rotation=None, hunt_car=None, host=host,
                   _sweep=scan, _vehicles=self.vehicles, last_error_facts={})
         frames = []
         for i, name in enumerate([*(f"rank2_{n:03}" for n in range(1, 20)), "rank2_end"], 1):

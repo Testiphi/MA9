@@ -36,11 +36,11 @@ class Carousel:
         if self.page == "condition_event_hub":
             card = (ConditionCard("打破比赛用时纪录:01:14", int(self.title in self.done), 1, "timed")
                     if self.title == TRIAL else ConditionCard("完美氮气:5", int(self.title in self.done), 1, "perfect"))
-            return Screen(self.page, dict(title=self.title, cards=(card,), ticket_cost=2, tickets=None),
+            return Screen(self.page, dict(title=self.title, cards=(card,), ticket_cost=2, tickets=8),
                           buttons=("比赛#选车", "返回"))
         if self.page == "detail":
             return car((None, None), "规定车辆" if self.title == TRIAL else "车辆性能",
-                       buttons=("开始#票券发车", "返回"), price=2, tickets=None, score=3921, fuel=4, tank=4)
+                       buttons=("开始#票券发车", "返回"), price=2, tickets=8, score=3921, fuel=4, tank=4)
         if self.page == "solo_result":
             return Screen(self.page, buttons=("继续",))
         return Screen(self.page, buttons=("返回",))
@@ -121,8 +121,8 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(result.result, "round", (result, c.rig.events[-6:]))
         self.assertEqual(c.starts, [TRIAL, DEBUT])
         self.assertFalse(c.condition_rotation.completed)
-        self.assertTrue(c.plans[0].preserve_speed)
-        self.assertIn("perfect", c.plans[1].stunt_targets)
+        self.assertIsNot(c.plans[0], c.plans[1])
+        self.assertTrue(all(not p.preserve_speed and not p.stunt_targets for p in c.plans))
         self.assertEqual(c.rig.ledger.income()["daily.condition"][0], 2)
         self.assertFalse(c.rig.ledger.in_flight)
 
@@ -212,7 +212,8 @@ class RotationTests(unittest.TestCase):
         doc = next(d for city in catalog.values() for d in city.values() if d.get("event_id") == 424)
         original = deepcopy(doc)
         before = ConditionCard("完美氮气:5", 0, 20, "perfect")
-        adjusted = adapt_condition_strategy(doc, plan_condition_round((before,)))
+        adjusted = adapt_condition_strategy(doc, replace(plan_condition_round((before,)),
+                                                         stunt_targets=frozenset({"perfect"})))
         self.assertEqual(doc, original)
         self.assertFalse(adjusted["nitro_policy"]["auto_sw"])
         self.assertFalse(adjusted["nitro_policy"]["auto_perfect_blue"])
@@ -232,6 +233,7 @@ class RotationTests(unittest.TestCase):
         from ma9_agent.race_controller import ScreenState, StrategyV2Controller, TDHudSnapshot
 
         plan = plan_condition_round((ConditionCard("完美氮气:5", 0, 20, "perfect"),))
+        plan = replace(plan, stunt_targets=frozenset({"perfect"}))
         doc = dict(schema_version=2, city="测试", track="赛道", nitro_policy={},
                    actions=[dict(progress_gte=7, action="nitro_yellow")])
         hud = TDHudSnapshot(nitro_fill=.8, in_perfect_blue_zone=True)

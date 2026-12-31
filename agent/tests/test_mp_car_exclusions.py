@@ -97,7 +97,9 @@ class ClassicCarExclusionTests(unittest.TestCase):
         result, opened, scans = self.picker(config, cards=[card(ALLOWED, 4400, 750, 0)], ordered=True)
         self.assertEqual(result["status"], "selected_ready")
         self.assertEqual(opened, [(750, 300)])
-        self.assertTrue(all(call.kwargs["league_priorities"] == [ALLOWED] for call in scans.call_args_list))
+        priorities = [c.kwargs["league_priorities"] for c in scans.call_args_list if "league_priorities" in c.kwargs]
+        self.assertIn([ALLOWED], priorities)
+        self.assertTrue(all(DISABLED not in (names or []) for names in priorities))
 
     def test_explicit_slot_skips_named_disabled_vehicle_without_opening(self):
         config = {**DISABLE, "_car_slots": {TIER.label: slot_order("1")}}

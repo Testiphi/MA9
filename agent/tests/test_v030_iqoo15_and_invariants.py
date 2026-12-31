@@ -113,10 +113,14 @@ class Invariants(TestCase):
         self.assertEqual(car.upper(), "NISSAN SKYLINE GT-R R34")
         layout = action_layout(obs.frame)
         self.assertLess(point[0], layout.active_width/3)
-        session = Mock()
-        pending = season_entry._select_sidebar(session, (car, point), None)
-        session.tap.assert_not_called()
-        self.assertIsNone(season_entry._select_sidebar(session, (car, point), pending))
+        # A verified card is tapped immediately. Seeing the same sidebar
+        # again before the hub arrives must never send another input.
+        session = NS(root=ROOT, images=screen.image_folder(ROOT), frame=obs.frame, rows=obs.rows,
+                     vehicles=self.vehicles, tap=Mock(), read=Mock(), reader=Mock(), ctx=None)
+        session.reader.read.return_value = []
+        season_entry.open_season_event(session, kind="special_event", target_car=car,
+                                       inside_predicate=lambda: session.read.call_count >= 2)
+        self.assertEqual(session.read.call_count, 2)
         session.tap.assert_called_once_with(*point, f"{car}赛事卡")
         for delta in (-12, 8, 16):
             shifted = []

@@ -41,12 +41,12 @@ class Session:
     receipt_coins = 2500                        # On the result page.
     map_source, text, summary = "loading_ocr", "", {}
     goals = {}                                  # Of each visited cup. True when something is left to win.
-    frame = car((500, 1), "开始", fuel=None, tank=None)     # What it verified. It names no fuel, like ``ready``.
+    frame = car((500, 1), "开始", price=1, tickets=3)
 
     def __init__(self, ctx, root, log, args=None):
         self.args, self.stage = args, ""
-        self.base = SimpleNamespace(balance=(500, 1), tickets=3, price=0, goals=())
-        self.ready = SimpleNamespace(car="Ferrari J50", rating=3229, fuel=None, capacity=None, tickets=3)
+        self.base = SimpleNamespace(balance=(500, 1), tickets=3, price=1, goals=())
+        self.ready = SimpleNamespace(car="Ferrari J50", rating=3229, fuel=3, capacity=3, tickets=3)
         self.receipts = []
 
     def read(self):
@@ -92,7 +92,7 @@ class Session:
             raise self.error
 
 
-CAR_PAGE = car((500, 1), "开始")   # The word is where the fake session taps.
+CAR_PAGE = car((500, 1), "开始", price=1, tickets=3)   # The word is where the fake session taps.
 
 
 class DailyTests(unittest.TestCase):
@@ -130,8 +130,13 @@ class DailyTests(unittest.TestCase):
     def test_a_changed_counter_does_not_lock_a_completed_round(self):
         for closing in ((499, 5000), (500, 0)):
             outcome, rig, _ = self.round(closing=closing)
-            self.assertIsNone(outcome.fault, closing)
-            self.assertFalse(rig.ledger.in_flight)
+            if closing[0] < 500:
+                self.assertEqual(outcome.fault, Fault.WALLET)
+                self.assertTrue(rig.ledger.in_flight)
+                self.assertEqual(rig.ledger.income(), {})
+            else:
+                self.assertIsNone(outcome.fault, closing)
+                self.assertFalse(rig.ledger.in_flight)
 
     def test_a_balance_that_does_not_fit_is_settled_by_the_numbers(self):
         """Legacy reports with an explicit error remain distinct from a changed numeric observation."""
@@ -236,6 +241,7 @@ class DailyTests(unittest.TestCase):
                 ("another balance", car((501, 1), "开始"), Fault.TRANSIENT),
                 ("a smaller balance", car((499, 1), "开始"), Fault.WALLET)):
             with self.subTest(name):
+                page.facts.update(price=1, tickets=3)
                 outcome, rig, session = self.round(page=page)
                 if "balance" in name:
                     self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (None, ["open", "start"], [L.BOOKED]))

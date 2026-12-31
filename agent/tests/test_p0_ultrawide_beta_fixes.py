@@ -62,7 +62,7 @@ class CaptureTests(TestCase):
             ViewportLayout.from_frame(portrait)
         frames = iter((portrait, phone()))
         clock = Mock()
-        clock.monotonic.side_effect = [1., 1.25, 2., 2.1, 2.2, 2.3]
+        clock.monotonic.side_effect = [1., 1.25, 2., 2.1, 2.2, 2.3, 2.4, 2.5, 2.6]
         recognize = Mock(return_value=[])
         observer = Observer(lambda: capture_canvas(next(frames))[0], recognize, PageCatalog([]), clock, lambda: False)
         shot = observer.glance()

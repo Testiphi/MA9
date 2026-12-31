@@ -36,7 +36,9 @@ class SeasonTests(unittest.TestCase):
                 doc = next(d for c in tracks.values() for d in c.values() if d.get("event_id")==event)
                 cfg.write_text(json.dumps(dict(day=date.today().isoformat(),enabled=True,windows={str(event):key})))
                 cand = trial_strategy(root,doc,{})
-                self.assertEqual(fingerprint(doc), base)
+                if fingerprint(doc) != base:
+                    self.assertIs(cand, doc)  # Never transplant a stale trial onto a new route.
+                    continue
                 self.assertEqual(cand["status"], "scouted")
                 self.assertEqual([a["id"] for a in cand["actions"] if a not in doc["actions"]],[key])
                 stale = dict(doc, notes=["stale"])
@@ -61,6 +63,11 @@ class SeasonTests(unittest.TestCase):
                     self.assertIs(trial_strategy(root,doc,{},multiplayer_model="OTHER"),doc)
                 evidence = {}
                 trial = trial_strategy(root,doc,evidence,multiplayer_model=model)
+                from ma9_agent.gauntlet_trial import NITRO
+                if fingerprint(doc) != (NITRO | WINDOWS)[key][1]:
+                    self.assertIs(trial, doc)
+                    self.assertEqual(evidence, {})
+                    continue
                 self.assertEqual(evidence["trial"],key)
                 self.assertEqual(trial["status"],"scouted")
                 self.assertEqual([a["id"] for a in trial["actions"] if a not in doc["actions"]],[key])

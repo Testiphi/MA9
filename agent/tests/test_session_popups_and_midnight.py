@@ -74,13 +74,18 @@ class SessionPopupsAndMidnightTests(unittest.TestCase):
             _row("仍然挑战", 740, 495, 140, 44),
         )
         seen = CATALOG.read(Observation(1, 0.0, frame, rows))
-        self.assertEqual(seen.page, "notice", seen.note)
+        self.assertEqual(seen.note, "conflict:notice,purchase")
+        res, taps = self._press_gateway(frame, rows, "仍然挑战", Effect.DISMISS)
+        self.assertNotEqual(res.verdict, Verdict.SENT)
+        self.assertFalse(taps)
+        # Isolate the notice contract before testing the goal branches.
+        notice = CATALOG.pages["notice"]
+        from ma9_agent.engine.evidence import PageCatalog
+        seen = PageCatalog((notice,)).read(Observation(2, .2, frame, rows))
         self.assertEqual(seen.facts.get("kind"), "no_more_rewards")
         self.assertEqual(set(seen.read.controls), {"仍然挑战", "关闭"})
 
-        # Verify Gateway allows dispatching '仍然挑战' via Effect.DISMISS, and vetoes any spend cue
-        res, taps = self._press_gateway(frame, rows, "仍然挑战", Effect.DISMISS)
-        self.assertEqual((res.verdict, len(taps)), (Verdict.SENT, 1))
+        # The full catalog must veto every additional spend cue.
         for bad in ("购买", "50蓝币", "¥6"):
             self.assertNotEqual(CATALOG.read(Observation(2, 0.2, frame, (*rows, _row(bad, 600, 380, 90, 30)))).page,
                                 "notice", bad)

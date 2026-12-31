@@ -121,8 +121,8 @@ class TripleOfferRecognitionTests(unittest.TestCase):
         clean_rows = self._mumu_triple_rows(bottom_label="错失机会")
         glint_rows = (*clean_rows, _row("£", 974, 72, 28, 28, 0.16))
         seen_glint = CATALOG.read(Observation(1, 0.0, frame, glint_rows))
-        self.assertEqual(seen_glint.page, "triple_offer")
-        self.assertTrue(seen_glint.read.provisional)
+        self.assertEqual(seen_glint.page, "purchase")
+        self.assertGreater(seen_glint.risk.level, Risk.CLEAR)
 
         with tempfile.TemporaryDirectory() as td:
             clock, taps = VirtualClock(), []
@@ -132,7 +132,7 @@ class TripleOfferRecognitionTests(unittest.TestCase):
             gw.look()
             res_hold = gw.press("错失机会", Effect.DISMISS)
             self.assertFalse(res_hold.dispatched)
-            self.assertEqual((res_hold.reason, taps), ("provisional", []))
+            self.assertEqual(taps, [])
 
             # Inject real spend words -> MUST block with 0 taps!
             for hazard in ("购买", "¥30", "确认", "点券"):
@@ -255,8 +255,8 @@ class WeekendRewardCardTests(unittest.TestCase):
             _centered("继续", 1152, 738),
         )
         seen_trade = CATALOG.read(Observation(2, 0.2, trade_frame, trade_rows))
-        self.assertEqual((seen_trade.page, seen_trade.risk.level), ("weekend_reward_card", Risk.CLEAR), seen_trade.note)
-        self.assertEqual(set(seen_trade.read.controls), {"继续"})
+        self.assertGreater(seen_trade.risk.level, Risk.CLEAR)
+        self.assertNotIn("继续", seen_trade.read.controls)
 
         # Real yen price on the same passive card -> rejected!
         bad_trade = (*trade_rows, _row("¥29", 400, 594, 52, 24, 0.95))

@@ -2,10 +2,14 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "android/app/src/main/python"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
 
 import ma9_companion as companion
 import route_share as cli

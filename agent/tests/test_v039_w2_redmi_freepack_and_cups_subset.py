@@ -159,6 +159,7 @@ def test_pack_farming_uses_best_fueled_car_then_rotates(tmp_path):
     assert policy.decide(cars, scan)[1] == cars[1]
     run.memo.rejected.add("low")
     port.choose = Mock(return_value=PickerResult(PickerStatus.EMPTY, "no_car_with_fuel"))
+    run.launched, run.permit, run.race = False, None, None
     empty = flow._choose_event(run)
     port.choose.assert_called_once_with(run, "A", ())
     assert empty.result == "empty"

@@ -137,7 +137,7 @@ class NavigationGeometryTests(TestCase):
         exp = self.explorer([f,f], [rows,rows], fail=True)
         with self.assertRaisesRegex(RuntimeError, "nav_tap_failed"):
             exp.execute_edge(next(e for e in exp.graph.edges if e.edge_id == "missions_tab:daily_goals"))
-        self.assertEqual(self.taps, [(471,110)])
+        self.assertEqual(self.taps, [(471,110)] * 2)
         self.assertEqual(exp.total_edges_executed, 0)
         exp = self.explorer([f,f], [rows,rows])
         exp.execute_edge(next(e for e in exp.graph.edges if e.edge_id == "enter:season.treasure_hunt"))

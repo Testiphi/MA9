@@ -268,14 +268,15 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(self.pressed(clean)[0]), 1)
         self.assertEqual(len(self.pressed(glare, glare, clean, clean)[0]), 1)
         taps, held = self.pressed(glare)
-        self.assertEqual((taps, held), ([(1154, 740)], []))
+        self.assertEqual(taps, [])
+        self.assertTrue(held)
         for fault in (dict(damage=True), dict(local="£48"), dict(local="49")):
             frame, rows = mixed_cards(802, -33, glare=True, **fault)
             self.assertGreaterEqual(look(frame, rows).risk.level, Risk.ASK, fault)
-            self.assertFalse(look(frame, rows).facts, fault)
-            self.assertEqual(self.pressed((frame, rows))[0], [(1154, 740)], fault)
+            self.assertNotIn("coins_earned", look(frame, rows).facts, fault)
+            self.assertFalse(self.pressed((frame, rows))[0], fault)
         self.assertEqual(self.pressed(mixed_cards(802, -33, glare=True, coins="88,000"),
-                                      mixed_cards(802, -33, glare=True, coins="89,000"), (clean[0] * 0, ()))[0], [(1154, 740)])
+                                      mixed_cards(802, -33, glare=True, coins="89,000"), (clean[0] * 0, ()))[0], [])
         for symbol in ("¥", "￥", "$", "€", "£"):
             frame, rows = glare
             dirty = (*rows, drawn.label(symbol + "6", 1105, 739))
@@ -546,9 +547,10 @@ class CloseupTests(unittest.TestCase):
             {"text": "继续", "confidence": 0.999, "box": [1122, 721, 62, 36]},
         )
         seen_ok = CATALOG.read(Observation(1, 0.0, frame, base_rows))
-        self.assertEqual(seen_ok.page, "receipt")
-        self.assertEqual(seen_ok.risk.level, Risk.CLEAR, seen_ok.risk.words)
-        self.assertIn("继续", seen_ok.read.controls)
+        # Ambiguous pound prices must fail closed even on reward artwork.
+        self.assertEqual(seen_ok.page, "purchase")
+        self.assertGreater(seen_ok.risk.level, Risk.CLEAR)
+        self.assertNotIn("继续", seen_ok.read.controls)
 
         # 2. Negative A: Colored purchase button on screen -> must NOT explain £29 / 价格!
         colored_btn_frame = frame.copy()

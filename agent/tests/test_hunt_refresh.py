@@ -13,19 +13,21 @@ from ma9_agent.engine.daily_event_host import reconcile_ticket_round
 from ma9_agent.engine.hunt_refresh import refresh_hunt_board, remember_hunt_board
 from ma9_agent.engine.observer import Stopped
 from ma9_agent.viewport import action_layout, bind_capture
-from test_hunt_sweep import Board, HuntRig, Objective, TITLE
+from test_hunt_sweep import Board, HuntRig, TITLE
+from ma9_agent.engine.hunt_objectives import HuntObjective
 
 
 def _cards():
     def make(i, ms, **kwargs):
         # A flattened board retains per-window coordinates. They are never absolute strip offsets.
         x = 82+(i % 3)*330
-        return Objective(x+156, (x, 286, 312, 365), ms, **kwargs)
+        return HuntObjective(cx=x+156, box=(x, 286, 312, 365), target_ms=ms, tone="blue",
+                             **{"kind": "timed", "reward": "pack", "met": False, **kwargs})
 
     return (
         *(make(i, 30000+i*1000, kind="car_timed", car=f"Car {i}", reward="blueprint", done=0, total=8)
           for i in range(3)),
-        *(make(i, 35000+i*1000) for i in range(3)),
+        *(make(i, None, car=f"Pack {i}") for i in range(3)),
         make(0, None, kind="spin", amount=4),
         make(1, None, kind="finish", reward="blueprint", total=1, done=1, met=True, label="完成比赛"),
         make(2, 31000, kind="car_timed", car=TITLE, reward="key", total=1, done=0, locked=True),
@@ -153,8 +155,8 @@ class HuntRefreshTests(TestCase):
 
     def test_dynamic_unknown_or_mixed_event_invalidates_the_entire_read(self):
         for index, changes in ((0, dict(done=None)), (0, dict(total=7)), (0, dict(car="Different")),
-                               (0, dict(kind="unknown")), (3, dict(target_ms=37001)), (6, dict(met=None)),
-                               (6, dict(amount=8)), (7, dict(done=0, met=False)), (7, dict(label="赢得比赛")),
+                               (0, dict(reward="unknown")), (3, dict(car="Another")), (6, dict(reward="key")),
+                               (6, dict(reward="unknown")), (7, dict(done=2)), (7, dict(total=2)),
                                (8, dict(car="Other")), (8, dict(locked=False))):
             with self.subTest(index=index, changes=changes):
                 rig = self.rig()
@@ -164,7 +166,7 @@ class HuntRefreshTests(TestCase):
 
     def test_superseded_time_badges_cannot_supply_non_timed_progress(self):
         rig = self.rig()
-        rig.goals[3] = replace(rig.goals[3], met=None)
+        rig.goals[3] = replace(rig.goals[3], met=None, target_ms=35000)
         cards, complete = rig.refresh()
         self.assertTrue(complete)
         self.assertEqual(cards[3].target_ms, 35000)

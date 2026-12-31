@@ -38,6 +38,7 @@ def browse(target=2, *, direct=False, unchanged=False, blocked=False, arrow=True
     host.tap.return_value = True
     with patch.object(DailyEventHost, "__post_init__", lambda self: None):
         port = DailyEventHost(host, {}, options={"car_browse_mode": "detail_arrow"})
+    port.hunt_session = None
     port._column_memory = Mock()
     port._column_memory.tracked_keys.return_value = ()
     policy = DailyEventCarPolicy(priority_cars=(f"Make Model{target}",), allow_any_fallback=False)

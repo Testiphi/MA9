@@ -200,7 +200,7 @@ class AuditTests(TestCase):
 
     def test_chinese_slot_identity(self):
         for title, key in (("大蜥蜴", "大蜥蜴"), ("电牛", "电牛"), ("狼 王", "狼王"), ("狼王·ＧＴ-９", "狼王gt9")):
-            self.assertEqual(_slot_identity_keys(SimpleNamespace(title=title, vehicle_id="")), (key,))
+            self.assertEqual(_slot_identity_keys(SimpleNamespace(title=title, vehicle_id="")), ("name:" + key,))
 
     def test_remote_required_only_for_deploy_and_cli_wins(self):
         with patch.dict(os.environ, MA9_RULE_PACK_REMOTE=""):

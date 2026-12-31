@@ -75,11 +75,11 @@ class Replay(DailyReplay):
 
 class ClockTest(unittest.TestCase):
     def test_format_boundaries_and_timezone(self):
-        for minute in (43, 44):
-            for sec in range(60):
+        for minute in range(35, 45):
+            for sec in range(60 if minute < 44 else 56):
                 value = f"23:{minute}:{sec:02d}"
                 self.assertEqual(validate_clock(value), value)
-        for value in ("23:42:59", "23:45:00", "23:44", "23:44:0", "23:44:60", "23:44:00\n",
+        for value in ("23:44:56", "23:44:59", "23:34:59", "23:45:00", "23:44", "23:44:0", "23:44:60", "23:44:00\n",
                       " 23:44:00", "23:44:00 ", "23:44:０１", None, True, 0):
             with self.assertRaisesRegex(ValueError, "hold_time_invalid"):
                 validate_clock(value)
@@ -102,7 +102,7 @@ class ClockTest(unittest.TestCase):
             self.assertTrue(window.missed_on_entry)
             with self.assertRaisesRegex(Halt, "hold_window_missed"):
                 window.remaining()
-        self.assertTrue(SimulatedTime(DUE+timedelta(minutes=1)).at("23:44:59").missed_on_entry)
+        self.assertTrue(SimulatedTime(DUE+timedelta(seconds=61)).at("23:44:55").missed_on_entry)
 
     def test_clock_discontinuity_and_rollover(self):
         for jump, tick in ((-1, 0), (2, 0), (0, -1), (0, 3)):
@@ -174,8 +174,8 @@ class HoldFlowTest(unittest.TestCase):
                 self.assertFalse(report.history[-1]["submitted"])
 
     def test_early_and_late_custom_times_and_delay(self):
-        for seconds in (-60, -42, 0, 59):
-            for delay in (-30, 0, .4) if seconds == 59 else (-30, 0, 4.64, 4.641):
+        for seconds in (-60, -42, 0, 55):
+            for delay in (-30, 0, .4) if seconds == 55 else (-30, 0, 4.64, 4.641):
                 with self.subTest(seconds=seconds, delay=delay), TemporaryDirectory() as temp:
                     target = DUE+timedelta(seconds=seconds)
                     ui = Replay([retained()]*4+[lobby(tickets=5)]*2,

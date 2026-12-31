@@ -29,7 +29,7 @@ def gallery(width, height):
 
 
 class CupsGalleryTests(unittest.TestCase):
-    def test_selected_hunt_confirmed_by_fresh_gallery_roi(self):
+    def test_selected_hunt_confirmed_by_fresh_full_gallery(self):
         import os
         from types import SimpleNamespace
         from ma9_agent.engine.daily_event_flow import HuntRound, _seek_gallery
@@ -56,7 +56,7 @@ class CupsGalleryTests(unittest.TestCase):
                 port = DailyEventHost(host, Mock(bundle={}), mode_key="daily.hunt", event_arg="hunt", preview=True)
                 run = SimpleNamespace(memo=HuntRound(port, preview=True))
                 self.assertEqual(_seek_gallery(run), Go("approach"))
-                self.assertEqual((observer.full_ocr_calls, observer.roi_ocr_calls), (1, 1))
+                self.assertEqual((observer.full_ocr_calls, observer.roi_ocr_calls), (2, 0))
                 self.assertEqual(port.hunt_session.title, "Lamborghini Miura Concept")
                 host.tap.assert_called_once()
                 px, py = host.tap.call_args.args
@@ -292,11 +292,11 @@ class CupsGalleryTests(unittest.TestCase):
         sweep.direction, sweep.edges = 1, 1
         outcome = CupsEventJob(rig.gateway, rig.clock, port, target_grade="cups", preview=True,
                                journal=rig.journal).run()
-        expected = ((Fault.TRANSIENT, "gallery_search_unconfirmed") if repeat
-                    else (Fault.HOST, "gallery_input_unconfirmed"))
+        # Both distinct slots are exhausted before the old 20-visit budget.
+        expected = (Fault.HOST, "gallery_input_unconfirmed")
         self.assertEqual((outcome.fault, outcome.result), expected, rig.events)
         self.assertEqual((sweep.direction, sweep.edges, sweep.complete), (1, 1, False))
-        self.assertEqual(sweep.unconfirmed, not repeat)
+        self.assertTrue(sweep.unconfirmed)
         self.assertEqual(len(port._inspected_tiles), host.tap.call_count)
         return rig.taps, [call.args for call in host.tap.call_args_list]
 
@@ -312,11 +312,12 @@ class CupsGalleryTests(unittest.TestCase):
             with self.subTest(destination=destination):
                 back, taps = self.run_preview(gallery(1584, 720), destination)
                 self.assertEqual(back, ["返回"] if destination else [])
-                self.assertEqual(taps, [(560, 575)])
+                self.assertEqual(taps, [(560, 575), (380, 575)])
 
     def test_repeated_hub_returns_do_not_reset_search_budget(self):
         back, taps = self.run_preview(gallery(1584, 720), "daily_hunt_hub", repeat=True)
-        self.assertEqual((len(back), len(taps)), (20, 20))
+        self.assertEqual(back, ['返回', '返回'])
+        self.assertEqual(taps, [(560, 575), (380, 575)])
 
     def test_weak_or_blocked_return_cannot_clear_pending_preview(self):
         seen = gallery(1584, 720)
@@ -337,4 +338,8 @@ class CupsGalleryTests(unittest.TestCase):
                 self.assertTrue(sweep.preview(Mock(_inspected_tiles=[]), seen, (560, False, tile)))
                 sweep.confirm_hub_return(frame)
                 self.assertEqual(gallery_failure(frame, sweep), reason)
-                self.assertEqual(gallery_failure(seen, sweep), "gallery_input_unconfirmed")
+                self.assertIsNotNone(sweep.pending_art)
+                self.assertFalse(sweep.can_preview(560))
+                self.assertIsNone(gallery_failure(seen, sweep))
+                self.assertIsNone(sweep.pending_art)
+                self.assertFalse(sweep.can_preview(560))

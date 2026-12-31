@@ -40,11 +40,11 @@ class Replay:
         self.selected, self.entry_rows, self.entry = _fixture(viewport, "selected")
         self.blank = bind_capture(np.full_like(self.poster, 60), layout=self.layout)
         self.hub, self.job, self.facts = {
-            "daily.loot": ("loot_hub", LootJob, dict(ticket_cost=0)),
+            "daily.loot": ("loot_hub", LootJob, dict(ticket_cost=0, zero_ticket_verified=True)),
             "daily.condition": ("condition_event_hub", ConditionEventJob,
-                                dict(title="条件赛", cards=(ConditionCard("完赛", 0, 1, "finish"),))),
-            "daily.hunt": ("daily_hunt_hub", HuntEventJob, dict(car_title="LEAF", pending_count=1)),
-            "daily.cups": ("daily_cups_hub", CupsEventJob, dict(grade="D", goals=(NS(car="LEAF", pending=True),))),
+                                dict(title="条件赛", ticket_cost=2, cards=(ConditionCard("完赛", 0, 1, "finish"),))),
+            "daily.hunt": ("daily_hunt_hub", HuntEventJob, dict(car_title="LEAF", ticket_cost=2, pending_count=1, event_kind="hunt")),
+            "daily.cups": ("daily_cups_hub", CupsEventJob, dict(grade="D", ticket_cost=1, goals=(NS(car="LEAF", pending=True),))),
         }[mode]
         self.garage = "loot_garage" if mode == "daily.loot" else "daily_event_garage"
         pages = DEFAULT_REGISTRY.catalog_for((mode,)).pages
@@ -76,7 +76,7 @@ class Replay:
         if name == "home":
             return PageRead(("daily",), dict(active_tab="home.daily"), {"探索赛事": Control("探索赛事", (950, 480))})
         if name == self.hub:
-            return PageRead(("hub",), dict(tickets=5, **self.facts), {"选车": Control("比赛", (980, 650), navigates=True)})
+            return PageRead(("hub",), dict(tickets=5, coins=5000, blue_tokens=300, **self.facts), {"选车": Control("比赛", (980, 650), navigates=True)})
         return PageRead(("garage",))
 
     def tap(self, x, y):

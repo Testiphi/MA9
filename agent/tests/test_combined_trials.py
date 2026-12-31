@@ -47,6 +47,13 @@ class CombinedTrialTests(unittest.TestCase):
                     self.assertIs(trial_strategy(self.root, doc, {}, arena_model="OTHER"), doc)
                 kwargs = {"multiplayer_model": ""} if mp else {"arena_model": NITRO[key][-1] if key in NITRO else None}
                 trial = trial_strategy(self.root, doc, evidence, **kwargs)
+                # Live strategies evolve independently of the pinned trial profile.
+                from ma9_agent.gauntlet_trial import WINDOWS
+                pin = (TIMINGS | NITRO | WINDOWS)[key][1]
+                if original != pin:
+                    self.assertIs(trial, doc)
+                    self.assertEqual(evidence, {})
+                    continue
                 self.assertEqual(evidence["trial"], key)
                 self.assertEqual(original, fingerprint(doc))
                 self.assertEqual(trial["status"], "scouted")

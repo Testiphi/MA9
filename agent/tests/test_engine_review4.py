@@ -41,6 +41,21 @@ def fragments(image,rows):
             (right,[*rows,word("UY",[520,313,62,36])]),
             (whole,[*rows,word("BUY",[486,313,96,36])]))
 
+def event_catalog(price):
+    """Preserve the captured vehicle and button. Supply the simulated event meter."""
+    from ma9_agent.engine.evidence import PageCatalog
+    detail = film.CATALOG.pages["detail"]
+
+    def read(obs):
+        page = detail.read(obs)
+        if page is None:
+            return None
+        facts = dict(page.facts, price=price, tickets=3, zero_ticket_verified=price == 0)
+        return replace(page, facts=facts)
+
+    return PageCatalog([replace(p, read=read) if p is detail else p for p in film.CATALOG.pages.values()])
+
+
 class LateRisk(unittest.TestCase):
     def scenario(self,variant):
         movie=film.Film(self)
@@ -164,7 +179,7 @@ class DailyIdentity(unittest.TestCase):
                 return viewed
             reads.append("Mission" if f is b else "J50")
             return br if f is b else ar
-        g = Gateway(Observer(capture,read,film.CATALOG,clock,lambda:False),None,clockbox.ledger)
+        g = Gateway(Observer(capture,read,event_catalog(1),clock,lambda:False),None,clockbox.ledger)
         host = NS(context=context,root=adapters.ROOT,data_root=adapters.ROOT,folder=clockbox.folder,
                   clock=clock,observer=g.observer,stopping=lambda:False,journal=clockbox.journal)
         class Session(adapters.Session):
@@ -175,6 +190,9 @@ class DailyIdentity(unittest.TestCase):
                 self.ctx,self.log,self.frame = ctx,folder,shown
                 self.base.balance=(first.facts["blue_tokens"],first.facts["coins"])
                 self.ready.fuel=self.ready.capacity=5
+                # Session hooks carry identity from the independent confirmed selection
+                # even if the final frame loses an optional performance figure.
+                self.ready.figures = first.facts["figures"]
             def play(self):
                 active.append(1)
                 self.start_race()
@@ -274,7 +292,7 @@ class Dispatch(unittest.TestCase):
         def capture():
             clock.sleep(.1);seen.append(today())
             return image
-        gateway=Gateway(Observer(capture,lambda _:ocr,film.CATALOG,clock,lambda:False),None,r.ledger)
+        gateway=Gateway(Observer(capture,lambda _:ocr,event_catalog(0),clock,lambda:False),None,r.ledger)
         host=NS(context=ctx,root=adapters.ROOT,data_root=adapters.ROOT,folder=r.folder,
                 clock=clock,observer=gateway.observer,stopping=lambda:ctx.tasker.stopping,journal=r.journal)
         def advance():
@@ -355,7 +373,7 @@ class DeliveryGap(unittest.TestCase):
             return d.click()
         def play(hooks):
             d.page=ports.GOOD
-            hooks.launch(send,at=ports.START,before=ports.BEFORE,car=ports.CAR,shown=d.page)
+            hooks.launch(send,at=ports.START,before=ports.BEFORE,price=0, zero_ticket_verified=True, car=ports.CAR,shown=d.page)
             raise Stopped
         job=DailyJob("daily.loot",d.gateway,d.clock,SimpleNamespace(play=play))
         with patch.object(obs,"_capture",capture),patch.object(obs,"_recognize",read):
@@ -450,7 +468,7 @@ class Continuity(unittest.TestCase):
         def capture():
             r.clock.sleep(.15)
             return image
-        gateway=Gateway(Observer(capture,lambda f:rows,film.CATALOG,r.clock,lambda:False),None,r.ledger)
+        gateway=Gateway(Observer(capture,lambda f:rows,event_catalog(0),r.clock,lambda:False),None,r.ledger)
         host=NS(context=ctx,root=adapters.ROOT,data_root=adapters.ROOT,folder=r.folder,clock=r.clock,
                 observer=gateway.observer,stopping=lambda:False,journal=r.journal)
         class Session(loot.Loot):

@@ -52,8 +52,8 @@ def inspect_master(controller, first, second):
     frame, wallet = screen(blank())
     intro_frame, intro_rows = trial_intro(Event.TRIAL)
     intro_rows = [dict(w, text="06天17小时") if w["text"] == "01天05小时" else w for w in intro_rows]
-    frames = iter([frame]*3 + [intro_frame]*2)
-    words = iter([wallet+first, wallet+second, intro_rows, intro_rows])
+    frames = iter([frame]*3 + [intro_frame]*8)
+    words = iter([wallet+first, wallet+second]+[intro_rows]*8)
     guard = DailyGuard(_FakeContext(controller), lambda _: next(frames),
                        lambda *_: next(words), lambda _: None, None)
     return EventSession(Event("大师系列赛"), ROOT).inspect_intro(guard, (1234, 22345))
@@ -154,8 +154,9 @@ class HubLayoutTests(TestCase):
     def test_aliases_map_to_series_not_to_neighbor_or_duel(self):
         for label in ("多人上", "多人左", "多人做", "多人1"):
             self.assertEqual(canonical_goal(label), "classic")
-        for label in ("多人中", "多人下", "多人2"):
+        for label in ("多人中", "多人2"):
             self.assertIs(canonical_goal(label), Event.TRIAL)
+        self.assertIs(canonical_goal("多人下"), Event.WEEKEND)
         self.assertIs(canonical_goal("多人右"), Event.WEEKEND)
         self.assertEqual(canonical_goal("对决"), "对决")
         for weekend in (False, True):

@@ -288,7 +288,9 @@ class MPRuntimeTest(IsolatedMPTest):
         def fake_cap(_ctx):
             if state["screen"] == "detail":
                 return _make_detail_frame(play_lit=True, td_on=state["td_on"])
-            return _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+            frame = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+            frame[431:658, 410:864] = frame[195:422, 410:864]
+            return frame
 
         def fake_ocr(_ctx, _frame, _roi):
             if state["screen"] == "detail":
@@ -298,7 +300,8 @@ class MPRuntimeTest(IsolatedMPTest):
                     {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
                     {"text": btn, "confidence": 0.99, "box": [1080, 640, 60, 30]},
                 ]
-            return [{"text": "4,375", "confidence": 0.98, "box": [430, 235, 80, 25]}]
+            return [{"text": score, "confidence": 0.98, "box": [430, y, 80, 25]}
+                    for score, y in (("4,375", 235), ("4,370", 471))]
 
         res = select_mp_car_smart(
             ctx,
@@ -408,7 +411,7 @@ class MPRuntimeTest(IsolatedMPTest):
                     {"text": "TOUCHDRIVE", "confidence": 0.99, "box": [860, 626, 95, 22]},
                     {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
                 ]
-            return []
+            return [dict(text="车辆选择", box=[80, 72, 130, 32], confidence=.99)]
 
         class Port:
             def choose(self, league: str) -> Selection:
@@ -954,7 +957,8 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                     {"text": "4/4", "box": [540, 645, 70, 30], "confidence": 0.99},
                     {"text": "TOUCHDRIVE", "box": [860, 626, 95, 22], "confidence": 0.99},
                 ]
-            return [{"text": "VANDA ELECTRICS DENDROBIUM", "box": [690, 300, 150, 30], "confidence": 0.99}]
+            return [dict(text="车辆选择", box=[80, 72, 130, 32], confidence=.99),
+                    {"text": "VANDA ELECTRICS DENDROBIUM", "box": [690, 300, 150, 30], "confidence": 0.99}]
 
         class Port:
             def choose(self, league: str) -> Selection:
@@ -1042,6 +1046,8 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                     {"text": "无敌滑流", "box": [730, 410, 120, 35], "confidence": 0.99},
                     {"text": "对决", "box": [1030, 410, 90, 35], "confidence": 0.99},
                 ]
+            if img is plat_list:
+                return [dict(text="车辆选择", box=[80, 72, 130, 32], confidence=.99)]
             if img is intro_frame:
                 return [
                     {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},

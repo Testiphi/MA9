@@ -28,7 +28,10 @@ class PassClaim(TestCase):
         tablet = _fixture("qa-v025-112-20261229/y700")
         cls.card = cls.read(tablet / "V2_vivo_queue3_loot_cups_season_02_22s.png")
         cls.claim = cls.read(tablet / "32_vivo_loot_claim_selected.png")
-        cls.flip = cls.read(tablet / "V4_vivo_selected_claim_loot_02_18s.png")
+        cls.price = cls.read(tablet / "V4_vivo_selected_claim_loot_02_18s.png")
+        # The tablet OCR rendered one trade token as a pound sign. Keep both cases.
+        cls.flip = cls.catalog.read(replace(cls.price.obs, rows=tuple(
+            dict(r, text="T34") if r["text"] == "£34" else r for r in cls.price.obs.rows)))
         cls.enter = cls.read(_fixture("v026_dual_qa_20261229/v2_proactive_y700_16x10/17_gallery.png"))
 
     @classmethod
@@ -92,7 +95,7 @@ class PassClaim(TestCase):
         obs = self.flip.obs
         layout = action_layout(obs.frame)
         h, w = obs.frame.shape[:2]
-        for value, pos in (("£34", .12), ("T380", .5), ("T1,250", .87)):
+        for value, pos in (("T34", .12), ("T380", .5), ("T1,250", .87)):
             with self.subTest(value=value):
                 rows = []
                 for r in obs.rows:
@@ -115,16 +118,18 @@ class PassClaim(TestCase):
 
     def test_prices_and_unpaired_icons_never_explained(self):
         obs = self.flip.obs
-        for text in ("¥34", "购买", "立即充值", "蓝币", "£1.99", "£0"):
-            rows = tuple(dict(r, text=text) if "£" in r["text"] else r for r in obs.rows)
-            self.assertFalse(reveal(replace(obs, rows=rows)).controls, text)
+        self.assertNotEqual(self.price.risk.level, Risk.CLEAR)
+        self.assertNotEqual(review(self.price, "跳过", Effect.CONTINUE), Verdict.SENT)
+        for text in ("£34", "¥34", "购买", "立即充值", "蓝币", "£1.99", "£0"):
+            rows = tuple(dict(r, text=text) if "T34" in r["text"] else r for r in obs.rows)
+            self.assertNotEqual(review(self.catalog.read(replace(obs, rows=rows)), "跳过", Effect.CONTINUE), Verdict.SENT, text)
         frame = bind_capture(obs.frame.copy(), layout=action_layout(obs.frame))
         for r in self.flip.read.explained:
             x, y, w, h = r["box"]
             frame[y:y+h, x:x+w] = 0
         self.assertFalse(reveal(replace(obs, frame=frame)).controls)
         frame = bind_capture(obs.frame.copy(), layout=action_layout(obs.frame))
-        x, y, w, h = next(r["box"] for r in self.flip.read.explained if "£" in r["text"])
+        x, y, w, h = next(r["box"] for r in self.flip.read.explained if "T34" in r["text"])
         frame[y:y+h, x-w//2:x] = (240, 156, 8)
         self.assertFalse(reveal(replace(obs, frame=frame)).controls)
         self.assertIsInstance(at_loot_reveal(self.run_state, replace(self.flip, risk=self.flip.raw)), Wait)

@@ -52,7 +52,7 @@ def host(*fresh, digit="2"):
 
 
 class GalleryTicketReviewTests(unittest.TestCase):
-    def test_text_on_the_swipe_lane_only_allows_a_rechecked_different_timed_body(self):
+    def test_spend_poster_blocks_both_swipe_and_timed_body(self):
         from engine_kit import VirtualClock
         from ma9_agent.engine.evidence import PageRead, PageSpec, PageCatalog
         from ma9_agent.engine.gallery_preview import preview_loot_from_trial
@@ -86,15 +86,16 @@ class GalleryTicketReviewTests(unittest.TestCase):
                                    port.tap, None)
             initial = port.gateway.look()
             self.assertEqual(initial.risk.level, Risk.OFFER)
-            self.assertTrue(can_scroll_gallery(initial, port.read_line))  # Preview taps still require review.
+            self.assertEqual(initial.note, "poster_spend_veto")
+            self.assertFalse(can_scroll_gallery(initial, port.read_line))  # Lane blocked. Review a different body.
             outcome = preview_loot_from_trial(port, initial, [])
             if not outcome:
                 port.tap.assert_not_called()
             else:
                 port.tap.assert_called_once_with(286, 575)
             return outcome
-        self.assertTrue(attempt())
-        self.assertTrue(attempt(split=True))
+        self.assertFalse(attempt())
+        self.assertFalse(attempt(split=True))
         self.assertFalse(attempt(change=True))
         for word in ("确认", "取消", "立即购买", "充值", "广告", "¥1", "关闭", "继续"):
             self.assertFalse(attempt((row(word, (240, 550, 94, 31), .05),)), word)

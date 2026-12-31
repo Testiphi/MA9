@@ -146,6 +146,7 @@ class OcrPipelineChecks(TestCase):
         with patch("ma9_agent.android_host.AndroidHostSession") as session:
             run_chaquopy_task(str(self.root),str(self.root/"data"),"screen_probe","{}",source)
         hooks = session.call_args.kwargs
+        source.isStopping = lambda: False
         frame = hooks["capture_fn"]()
         meta[:] = meta[:5]
         self.assertEqual(hooks["ocr_fn"](frame,self.roi,only_rec=True),[])
