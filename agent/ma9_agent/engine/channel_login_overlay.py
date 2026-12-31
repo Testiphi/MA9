@@ -14,7 +14,8 @@ from .menu_evidence import _two_buttons, button_risk
 
 _DEVICE = re.compile(r"(?:另(?:一台|一部|一)|其他|其它|别的|新)(?:设备|手机|终端)")
 _CONFLICT = re.compile(r"异地登[录陆]|账号冲突|帐号冲突|顶号|被挤下线|被迫下线|LOGGEDINELSEWHERE")
-_SDK = re.compile(r"灵犀互娱|九游|华为游戏中心|小米游戏中心|OPPO游戏中心|VIVO游戏中心|应用宝")
+_LENOVO_BADGES = frozenset({"联想", "LENOVO", "联想游戏中心", "LENOVO游戏中心", "乐商店"})
+_SDK = re.compile(r"灵犀互娱|九游|华为游戏中心|小米游戏中心|联想|LENOVO|乐商店|OPPO游戏中心|VIVO游戏中心|应用宝")
 _NETWORK = re.compile(r"(?:网络(?:连接)?(?:异常|错误|超时|波动|中断|不稳定|失败)|连接(?:超时|失败|中断)|"
                       r"服务器(?:错误|异常|繁忙|连接超时)|无法连接服务器)(?:[,，。!！]?请(?:稍后)?(?:重试|重新连接))?[。.!！]?")
 _TITLES = {"提示", "系统提示", "系统错误", "网络错误", "连接错误", "服务器错误", "连接失败", "网络异常"}
@@ -167,6 +168,8 @@ def needs_consent(rows):
         return True
     # Some SDK panels expose only the provider and legal links to OCR.
     raw = joined(rows)
+    if raw in _LENOVO_BADGES:
+        return False  # Provider badge alone. Never discard other rows or suppress a gate.
     return bool(_SDK.search(raw) and re.search("用户协议|隐私政策", raw))
 
 

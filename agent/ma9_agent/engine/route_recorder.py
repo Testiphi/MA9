@@ -74,6 +74,12 @@ class RecordedAction:
     source: str = "algo_recorded"
 
 
+def recording_status_text(state: str) -> str:
+    """Display a recorder state without exposing internal codes as UI text."""
+    return {"armed": "待进局录制", "recording": "局内录制中", "idle": "未录制",
+            "stopped": "录制已停止"}.get(str(state).strip().lower(), "录制状态未知")
+
+
 class LiveRouteActions:
     """Hold back overlapping actions until the brake is released, preserving DOWN order."""
 
@@ -81,8 +87,17 @@ class LiveRouteActions:
         self.emit = emit
         self.down = None
         self.pending = []
+        self.state = "armed"
+
+    @property
+    def status_text(self):
+        return recording_status_text(self.state)
+
+    def race_started(self):
+        self.state = "recording"
 
     def record(self, ms, progress, op, target=None):
+        self.race_started()
         if op == "D+":
             self.release(ms)
             self.down = ms, progress
