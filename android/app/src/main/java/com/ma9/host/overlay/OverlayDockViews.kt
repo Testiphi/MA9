@@ -107,7 +107,7 @@ internal class DockBallView(
         val ringHex = when (state) {
             HostRunState.IDLE -> OverlayTheme.STATE_IDLE
             HostRunState.RUNNING -> OverlayTheme.STATE_RUNNING
-            HostRunState.PAUSED, HostRunState.WAITING_INPUT -> OverlayTheme.STATE_PAUSED
+            HostRunState.PAUSED, HostRunState.WAITING_MAINTENANCE, HostRunState.WAITING_INPUT -> OverlayTheme.STATE_PAUSED
             HostRunState.STOPPING -> "#FFFB923C"
             HostRunState.STOPPED -> OverlayTheme.STATE_STOPPED
         }
@@ -115,6 +115,7 @@ internal class DockBallView(
         subDot.background = OverlayTheme.circleBg(context, ringHex, OverlayTheme.BG_BALL, 1.2f)
         labelView.text = when {
             state == HostRunState.RUNNING && queueTotal > 1 && queueIndex > 0 -> "$queueIndex/$queueTotal"
+            state == HostRunState.WAITING_MAINTENANCE -> "维护"
             state == HostRunState.PAUSED -> "暂停"
             state == HostRunState.WAITING_INPUT -> if (Ma9ForegroundService.inputReadyForTask()) "暂停" else "断连"
             else -> "M9"

@@ -130,6 +130,12 @@ internal class MpCarCatalog(
     fun publicName(name: String, league: String): String? =
         carsByName[name]?.name ?: defaults[league].orEmpty().firstOrNull { it == name }
 
+    fun candidates(query: String, league: String, lists: MpCarLists, owned: Set<String>?): List<MpCar> {
+        val listed = (lists.preferred(league) + lists.excluded(league)).mapTo(hashSetOf()) { identity(it, league) }
+        val matches = if (query.isBlank()) cars.sortedByDescending { it.league == league } else search(query, league)
+        return matches.filter { it.id !in listed && (owned == null || it.id in owned) }
+    }
+
     fun search(query: String, league: String): List<MpCar> {
         val text = query.trim()
         if (text.isEmpty()) return emptyList()

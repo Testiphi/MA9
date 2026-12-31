@@ -103,17 +103,29 @@ class CreditsSession(AndroidHostSession):
 def run_chaquopy_task(bundle, data, task, params, bridge, cycle):
     if cycle is not None or task != "daily_events":
         raise ValueError("金币赛不参与轮转")
+    host = create_session(CreditsSession, bundle, data, task, bridge)
+    try:
+        return host.run_task(task, json.loads(params)).to_json()
+    finally:
+        host.context.race_in_flight(False)
+        host.port.interrupt_contacts()
+
+
+def create_session(session_type, bundle, data, task, bridge):
     decoder = RgbaFrameDecoder()
     ocr = BridgeOcr(bridge, Path(bundle) / "ocr")
 
     def capture():
-        w, h, stride, left, right, *overlay = map(int, bridge.captureFrameMeta())
+        # Inventory evidence requires the entire list unobstructed, even below the currency bar.
+        meta = (bridge.captureRegionFrameMeta(0, 0, 2147483647, 2147483647)
+                if task == "garage_scan" else bridge.captureFrameMeta())
+        w, h, stride, left, right, *overlay = map(int, meta)
         host.port.update_safe_insets(left, right)
         frame = rgba_bytes_to_bgr(bytes(bridge.takeLastRgbaBytes()), w, h, stride, decoder=decoder)
         layout = ViewportLayout.from_frame(frame, safe_inset_left=left, safe_inset_right=right)
         return bind_capture(frame, layout=layout, overlay=tuple(overlay) or None)
 
-    host = CreditsSession(
+    host = session_type(
         bundle, data, capture_fn=capture,
         ocr_fn=lambda image, roi, **kw: ocr(image, roi, exclude=capture_overlay(image), **kw),
         tap_fn=bridge.tap, swipe_fn=bridge.swipe, touch_down_fn=bridge.touchDown,
@@ -124,8 +136,4 @@ def run_chaquopy_task(bundle, data, task, params, bridge, cycle):
         safe_inset_left=int(bridge.getSafeInsetLeft()), safe_inset_right=int(bridge.getSafeInsetRight()),
     )
     bind_bridge_runtime_hooks(host, bridge, task, PHASE2_PILOT_TASK_IDS)
-    try:
-        return host.run_task(task, json.loads(params)).to_json()
-    finally:
-        host.context.race_in_flight(False)
-        host.port.interrupt_contacts()
+    return host

@@ -19,6 +19,7 @@ enum class HostRunState {
     RUNNING,
     PAUSED,
     WAITING_INPUT,
+    WAITING_MAINTENANCE, // Published by the service while the worker owns a maintenance wait.
     STOPPING,
     STOPPED,
 }

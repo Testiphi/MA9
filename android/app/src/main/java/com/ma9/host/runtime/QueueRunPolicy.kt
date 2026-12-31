@@ -212,7 +212,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet" ->
                 status in setOf("completed", "skipped")
             "webhook_test" -> status in setOf("dry_run_ok", "sent", "simulated")
-            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted", "route_test" -> status == "completed"
+            "screen_probe", "latency_probe", "free_rewards", "engine_preview", "clear_interrupted", "route_test", "garage_scan" -> status == "completed"
             else -> false
         }
         if (!known) return false
@@ -230,11 +230,11 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
 
 /** Only advance after the service has accepted the previous session's complete receipt. */
 internal class RaceBatches(
-    private val item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
+    private var item: OverlayConfigStore.QueuedTask, rest: Int, priorDeadline: Long? = null,
     singleRound: Boolean = false,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    private val p = item.params
+    private val p get() = item.params
     private val task = item.taskId
     private val ranked = task == "gauntlet" && p.opt("event") == "ranked"
     private val timed = p.optInt("budget_minutes", 0)
@@ -248,7 +248,8 @@ internal class RaceBatches(
         else -> Int.MAX_VALUE
     }
     private val requested = p.optInt("custom_rounds", p.optInt("rounds", if (ranked) p.optInt("run_limit", 1) else 1))
-    val split = live && (requested > chunk || requested == -1 && chunk == 1)
+    val split get() = live && (target > chunk || target == -1 && chunk == 1)
+    private var target = requested
     private var left = requested
     private var passPaidUsed = 0L
     private var fuelReport: JSONObject? = null
@@ -264,8 +265,20 @@ internal class RaceBatches(
                 requested in 1..OverlayConfigStore.MAX_CUSTOM_ROUNDS && task in setOf("daily_events", "season_events", "multiplayer"))
         }
     }
+    // Called only at a dispatch boundary. Keep receipt history, deadlines and spend intact.
+    fun reconfigure(source: OverlayConfigStore.QueuedTask, priorSettled: Int): Boolean {
+        if (!live || ranked || source.taskInstanceId != item.taskInstanceId) return true
+        val goal = source.params.optInt("custom_rounds", source.params.optInt("rounds", 1))
+        require(OverlayConfigStore.validRounds(goal))
+        item = source.snapshot()
+        target = if (goal == -1) -1 else (goal - priorSettled).coerceAtLeast(0)
+        left = if (goal == -1) -1 else (target - completed).coerceAtLeast(0)
+        return left != 0
+    }
+
     fun next(): OverlayConfigStore.QueuedTask {
-        if (!split && (!ranked || p.has("rounds"))) return item
+        if (!split && (!ranked || p.has("rounds")) &&
+            target == p.optInt("custom_rounds", p.optInt("rounds", 1))) return item.snapshot()
         val n = if (left == -1) 1 else minOf(left, chunk)
         return item.snapshot().also {
             it.params.remove("custom_rounds")
@@ -275,7 +288,7 @@ internal class RaceBatches(
         }
     }
 
-    fun more(report: JSONObject?): Boolean {
+    fun more(report: JSONObject?, update: () -> Unit = {}): Boolean {
         if (!live || report == null) return false
         val count = if (ranked) report.opt("completed_challenges") as? Int else QueueResultProof.settled(report)
         val expected = if (left == -1) chunk else minOf(left, chunk)
@@ -286,6 +299,7 @@ internal class RaceBatches(
         if (left > 0) left -= count
         if (p.has("ticket_refill")) passPaidUsed += report.getJSONObject("ticket_refill").getInt("paid_used")
         fuelReport = report.takeIf { it.opt("fuel_exhausted") == true }
+        update()
         if (fuelReport != null || !split || count != expected || left == 0 || expired()) return false
         if (ranked) return report.opt("phase") == "stop_daily_done"
         return report.opt("starts_sent") == count && report.opt("race_in_flight") == false &&
@@ -293,7 +307,7 @@ internal class RaceBatches(
     }
 
     data class Retry(val item: OverlayConfigStore.QueuedTask, val nextFuelReadyAtMs: Long,
-                     val emptyStreak: Int, val deadline: Long)
+                     val emptyStreak: Int, val deadline: Long, val settled: Int = 0)
 
     fun retry(previousEmpty: Int, nowMs: Long): Retry? {
         val report = fuelReport ?: return null
@@ -323,7 +337,7 @@ internal class RaceBatches(
             }
             TicketRefillPolicy.applyRemaining(this, passPaidUsed)
         }
-        return Retry(next, ready, streak, deadline)
+        return Retry(next, ready, streak, deadline, completed)
     }
 }
 

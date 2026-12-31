@@ -7,8 +7,8 @@ import org.json.JSONObject
  * Thread-safe live queue hot-sync coordinator for checked overlay queues.
  *
  * Rules:
- * - Updates ONLY subsequent pending tasks (never mutates the currently executing task).
- * - Triggers a stop ONLY when the currently executing task is removed from the checked queue.
+ * - Stage edits separately. Only apply them after a verified round or before a new dispatch.
+ * - Service queues finish a removed in-flight round before handing off to the remaining slots.
  * - Never hot-inserts unconfirmed paid blue-token ticket refills or single-shot restricted tasks.
  */
 internal class QueueHotSync(
@@ -44,6 +44,34 @@ internal class QueueHotSync(
     private val deferredFuel = linkedMapOf<String, Slot>()
     private var active: Slot? = null
     private var started = false
+    private var revision = initialItems.maxOfOrNull { it.ruleVersion } ?: 0L
+    private var retiring = false
+    private var staged: OverlayConfigStore.QueuedTask? = null
+    private var moveBehind = emptySet<String>()
+    private val parked = mutableMapOf<String, Slot>()
+
+    private fun Slot.carry(next: RaceBatches.Retry) =
+        copy(retry = next.copy(settled = next.settled + (retry?.settled ?: 0)))
+
+    fun applyBoundary(batches: RaceBatches): Boolean = synchronized(lock) {
+        val slot = active ?: return false
+        if (retiring) return false
+        val next = staged ?: return true
+        staged = null
+        active = slot.copy(source = next)
+        batches.reconfigure(next, slot.retry?.settled ?: 0)
+    }
+
+    fun handoffIfReordered(batches: RaceBatches): Boolean = synchronized(lock) {
+        val slot = active ?: return false
+        if (retiring || moveBehind.isEmpty()) return false
+        val index = pending.indexOfLast { it.key in moveBehind }
+        moveBehind = emptySet()
+        if (index < 0) return false
+        pending.add(index + 1, slot.carry(batches.remaining()))
+        active = null
+        true
+    }
     private var gameDay = MaintenanceSchedulePolicy.epochDayAt08Shanghai(startedAtMs)
     private val completedDaily = linkedMapOf<String, Slot>()
 
@@ -76,7 +104,7 @@ internal class QueueHotSync(
         val slot = checkNotNull(active)
         // Ready vehicles must not starve behind a continuously requeued task.
         takeDue(System.currentTimeMillis(), uptime)
-        pending.addLast(slot.copy(retry = batches.remaining()))
+        pending.addLast(slot.carry(batches.remaining()))
         active = null
     }
 
@@ -89,7 +117,7 @@ internal class QueueHotSync(
         fun taskKey(item: OverlayConfigStore.QueuedTask): String = item.taskInstanceId
 
         fun isHotInsertAllowed(item: OverlayConfigStore.QueuedTask): Boolean {
-            if (item.taskId in setOf("gauntlet", "route_test", "clear_interrupted", "engine_preview", "webhook_test")) {
+            if (item.taskId in setOf("garage_scan", "gauntlet", "route_test", "clear_interrupted", "engine_preview", "webhook_test")) {
                 return false
             }
             if (item.params.opt("event") == "rank_rewards" || item.params.opt("mode") == "settle") {
@@ -126,9 +154,10 @@ internal class QueueHotSync(
 
     fun deferFuel(batches: RaceBatches, nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
         val slot = checkNotNull(active)
+        if (retiring) return false
         val retry = batches.retry(slot.retry?.emptyStreak ?: 0, nowMs) ?: return false
         check(taskKey(retry.item) == slot.key)
-        deferredFuel[slot.key] = slot.copy(retry = retry)
+        deferredFuel[slot.key] = slot.carry(retry)
         active = null
         true
     }
@@ -149,9 +178,12 @@ internal class QueueHotSync(
         synchronized(lock) {
             active?.let {
                 completedKeys.add(it.key)
-                if (MaintenanceSchedulePolicy.daily(it.source)) completedDaily[it.key] = it.copy(retry = null)
+                if (!retiring && MaintenanceSchedulePolicy.daily(it.source)) completedDaily[it.key] = it.copy(retry = null)
             }
             active = null
+            retiring = false
+            staged = null
+            moveBehind = emptySet()
             started = true
             refreshDaily(nowMs, dailyReset)
             if (pending.isEmpty()) takeDue(nowMs, uptime)
@@ -191,7 +223,9 @@ internal class QueueHotSync(
             ?.source?.displayName.orEmpty()
     }
 
-    fun syncFromCheckedQueue(checked: List<OverlayConfigStore.QueuedTask>): SyncResult = synchronized(lock) {
+    fun syncFromCheckedQueue(
+        checked: List<OverlayConfigStore.QueuedTask>, finishInFlight: Boolean = false,
+    ): SyncResult = synchronized(lock) {
         if (!hotSyncEnabled) return SyncResult(false, false, pending.size + deferredFuel.size)
         // Only reserve the first slot during startup. Nothing is running during a fuel wait.
         val current = active ?: pending.firstOrNull()?.takeUnless { started }
@@ -199,17 +233,31 @@ internal class QueueHotSync(
         val waiting = linkedMapOf<String, Slot>()
         val seen = HashSet(completedKeys)
         var titlesChanged = false
+        var edited = false
         if (current != null) {
             val match = checked.firstOrNull { taskKey(it) == current.key }
-            if (match == null) {
+            if (match == null && !finishInFlight) {
                 pending.clear()
                 deferredFuel.clear()
                 return SyncResult(true, true, 0)
             }
-            seen.add(current.key)
-            titlesChanged = current.source.displayName != match.displayName
-            val renamed = current.rename(match.displayName)
-            if (active == null) filtered.add(renamed) else active = renamed
+            edited = retiring != (match == null)
+            retiring = match == null && active != null
+            if (match != null) {
+                seen.add(current.key)
+                titlesChanged = current.source.displayName != match.displayName
+                val prior = staged ?: current.source
+                var renamed = current.rename(match.displayName)
+                if (prior.taskId == match.taskId && prior.params.opt("mode") == "race" &&
+                    match.params.opt("mode") == "race" && prior.params.opt("event") == match.params.opt("event") &&
+                    isHotInsertAllowed(current.source) && isHotInsertAllowed(match) && signature(prior) != signature(match)) {
+                    val next = match.snapshot().copy(ruleVersion = ++revision)
+                    if (active == null) renamed = Slot(next) else staged = next
+                    edited = true
+                }
+                staged = staged?.copy(displayName = match.displayName)
+                if (active == null) filtered.add(renamed) else active = renamed
+            }
         }
         // A removed or changed daily must never be resurrected with its old options.
         val checkedByKey = checked.associateBy(::taskKey)
@@ -219,7 +267,8 @@ internal class QueueHotSync(
                 completedDaily[key] = Slot(candidate.snapshot())
             else completedDaily.remove(key)
         }
-        val existing = pending.associateBy { it.key } + deferredFuel
+        val existing = parked + pending.associateBy { it.key } + deferredFuel
+        for ((key, slot) in existing) if (slot.retry != null && key !in checkedByKey) parked[key] = slot
         var skippedPaid = 0
         for (candidate in checked) {
             val key = taskKey(candidate)
@@ -228,18 +277,38 @@ internal class QueueHotSync(
             if (prior != null && signature(prior.source) == signature(candidate)) {
                 if (prior.source.displayName != candidate.displayName) titlesChanged = true
                 val kept = prior.rename(candidate.displayName)
-                if (key in deferredFuel) waiting[key] = kept else filtered.add(kept)
+                if ((prior.retry?.nextFuelReadyAtMs ?: 0) > 0 && (key in deferredFuel || key in parked))
+                    waiting[key] = kept else filtered.add(kept)
             } else if (isHotInsertAllowed(candidate)) {
-                filtered.add(Slot(candidate.snapshot()))
+                val fresh = candidate.snapshot().copy(ruleVersion = ++revision)
+                val retry = prior?.retry
+                if (retry == null || fresh.params.opt("mode") != "race") filtered.add(Slot(fresh))
+                else {
+                    val batches = RaceBatches(fresh, 0, retry.deadline, singleRound = true)
+                    if (!batches.reconfigure(fresh, retry.settled)) {
+                        parked[key] = prior
+                        continue
+                    }
+                    val adjusted = Slot(fresh, retry.copy(item = batches.remaining().item))
+                    if (key in deferredFuel || key in parked && retry.nextFuelReadyAtMs > 0)
+                        waiting[key] = adjusted else filtered.add(adjusted)
+                }
             } else {
                 skippedPaid++
                 continue
             }
+            parked.remove(key)
             seen.add(key)
         }
-        val changed = filtered.map { signature(it.item) } != pending.map { signature(it.item) } ||
+        val nextOrder = checked.map(::taskKey).distinct().filter { it in seen }
+        if (active != null && nextOrder != order) {
+            moveBehind = nextOrder.takeWhile { it != current?.key }.toSet()
+        }
+        val changed = edited || (active != null && nextOrder != order && moveBehind.isNotEmpty()) ||
+            filtered.map { signature(it.item) } != pending.map { signature(it.item) } ||
+            waiting.mapValues { signature(it.value.item) } != deferredFuel.mapValues { signature(it.value.item) } ||
             waiting.keys.toList() != deferredFuel.keys.toList()
-        order = checked.map(::taskKey).distinct().filter { it in seen }
+        order = nextOrder
         if (changed || titlesChanged) {
             pending.clear()
             pending.addAll(filtered)
@@ -247,7 +316,7 @@ internal class QueueHotSync(
             deferredFuel.putAll(waiting)
             lock.notifyAll()
         }
-        SyncResult(false, changed, pending.size + deferredFuel.size - (if (!started && current != null) 1 else 0),
+        SyncResult(false, changed, pending.size + deferredFuel.size - (if (!started && pending.isNotEmpty()) 1 else 0),
             skippedPaid, titlesChanged)
     }
 }

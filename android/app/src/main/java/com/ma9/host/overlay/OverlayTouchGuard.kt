@@ -64,6 +64,16 @@ internal class OverlayCaptureStealth(
         }
     }
 
+    // UI thread only. Restoring the same collapsed window changes no game geometry.
+    // A normal compose here would invalidate the clean frame before Python could read it.
+    @Synchronized fun restoreAfterFrame() {
+        if (!requested) return
+        expiry?.let(cancel)
+        expiry = null
+        requested = false
+        render(false)
+    }
+
     @Synchronized fun onDismiss() {
         expiry?.let(cancel)
         expiry = null
@@ -85,7 +95,7 @@ internal class OverlayStartGuard(
     private fun isActiveOrStopping(state: HostRunState): Boolean =
         state == HostRunState.RUNNING ||
             state == HostRunState.PAUSED ||
-            state == HostRunState.WAITING_INPUT ||
+            state == HostRunState.WAITING_MAINTENANCE || state == HostRunState.WAITING_INPUT ||
             state == HostRunState.STOPPING
 
     private fun isLaunchable(state: HostRunState): Boolean =

@@ -48,8 +48,8 @@ android {
         applicationId = "com.ma9.host"
         minSdk = 26
         targetSdk = 34
-        versionCode = 129
-        versionName = "0.3.11-beta"
+        versionCode = 130
+        versionName = "0.3.12-beta"
         buildConfigField("String", "SOURCE_REVISION", "\"$revision\"")
 
         ndk {

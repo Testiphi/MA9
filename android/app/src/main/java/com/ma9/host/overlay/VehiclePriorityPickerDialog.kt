@@ -25,15 +25,15 @@ internal class VehiclePriorityPickerDialog(
     private val config: OverlayConfigStore,
     private val actions: OverlayConsoleTabs.TabActions,
     private val mode: String,
-    private val catalog: VehicleCatalogRepository,
+    private var catalog: VehicleCatalogRepository,
     private val close: () -> Unit,
 ) {
     private var settings = CarPriorityOverrides.decode(JSONObject(config.carPriorityOverridesJson))
     private val groups get() = settings.group(mode)
     private var scope = if (mode == "cups") config.dailyCupGrades.first() else groups.keys.first()
     private var grade = scope.takeIf { mode == "cups" }
-    private val league get() = CarPriorityOverrides.leagues[scope]
-    private var owned = catalog.ownedCount(grade, league) > 0
+    private fun ownedCount() = catalog.ownedCount(null, null)
+    private var owned = config.onlyOwned(ownedCount())
     private val hint = OverlayWidgets.makeNote(context, VehicleCatalogRepository.NO_OWNED)
     private var blacklist = false
     private val selection get() = groups.getValue(scope)
@@ -93,6 +93,11 @@ internal class VehiclePriorityPickerDialog(
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             if (mode in setOf("cups", "mp1", "mp2_trial")) addView(strip(scopes))
+            addView(GarageScanBar(context, actions) {
+                catalog = VehicleCatalogRepository.load(context)
+                owned = config.onlyOwned(ownedCount())
+                render(true)
+            })
             addView(strip(filters))
             addView(hint)
         }
@@ -143,24 +148,31 @@ internal class VehiclePriorityPickerDialog(
                 scopes.addView(chip(label + suffix, key == scope) {
                     scope = key
                     if (mode == "cups") grade = key
-                    owned = catalog.ownedCount(grade, league) > 0
+                    owned = config.onlyOwned(ownedCount())
                     render(true)
                 })
             }
         }
         filters.removeAllViews()
-        val count = catalog.ownedCount(grade, league)
+        val count = ownedCount()
         hint.visibility = if (count == 0) View.VISIBLE else View.GONE
-        filters.addView(chip("★ 仅显示本号已有 ($count)", owned) { owned = count > 0; render(true) })
+        filters.addView(chip("★ 仅显示本号已有车辆 ($count)", owned) {
+            if (count > 0) {
+                config.selectOwnedFilter(true)
+                owned = true
+                render(true)
+            }
+        })
         filters.addView(chip("显示全部 ${catalog.vehicles.size} 车", !owned && grade == null) {
             grade = null
+            config.selectOwnedFilter(false)
             owned = false
             render(true)
         })
         for (key in OverlayConfigStore.CUP_GRADES) {
             filters.addView(chip(key, grade == key) {
                 grade = key
-                owned = catalog.ownedCount(grade, league) > 0
+                owned = config.onlyOwned(ownedCount())
                 render(true)
             })
         }
@@ -179,7 +191,7 @@ internal class VehiclePriorityPickerDialog(
     }
 
     private fun results(reset: Boolean) {
-        adapter.items = catalog.search(search.text.toString(), grade, owned, league)
+        adapter.items = catalog.search(search.text.toString(), grade, owned).filter { !owned || it.owned }
         adapter.notifyDataSetChanged()
         if (reset) list.setSelection(0)
     }

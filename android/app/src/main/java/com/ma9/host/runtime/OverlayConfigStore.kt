@@ -29,6 +29,7 @@ class OverlayConfigStore internal constructor(
         // Each panel slot is unique. Three separate series become one engine task type.
         val taskInstanceId: String = slotId(taskId, params),
         val displayName: String = "",
+        val ruleVersion: Long = 0L,
     ) {
         fun snapshot() = copy(params = JSONObject(params.toString()))
     }
@@ -36,7 +37,8 @@ class OverlayConfigStore internal constructor(
     internal fun observeQueue(change: () -> Unit): () -> Unit {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == KEY_CUSTOM_TASK_TITLES || key == KEY_TASK_ORDER || key == KEY_HIDDEN_TASKS ||
-                key?.startsWith("queue_") == true) change()
+                key?.startsWith("queue_") == true || key?.contains("_rounds") == true ||
+                key == "car_priority_overrides") change()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -333,6 +335,7 @@ class OverlayConfigStore internal constructor(
                     JSONObject()
                         .put("task_id", item.taskId)
                         .put("task_instance_id", item.taskInstanceId)
+                        .put("rule_version", item.ruleVersion)
                         .put("display_name", item.displayName)
                         .put("params", item.params)
                 )
@@ -364,7 +367,7 @@ class OverlayConfigStore internal constructor(
                 }
                 val normalizedId = if (lower) "multiplayer:weekend" else id
                 val title = if (normalizedId == "multiplayer:weekend" && name in weekendLabels) WEEKEND_TITLE else name
-                out.add(QueuedTask(tid, params, normalizedId, title))
+                out.add(QueuedTask(tid, params, normalizedId, title, obj.optLong("rule_version", 0L)))
             }
             return out
         }
@@ -592,6 +595,18 @@ class OverlayConfigStore internal constructor(
             require(MaintenanceSchedulePolicy.validTime(value))
             prefs.edit().putString("scheduled_start_time", value).apply()
         }
+
+    private fun ownedFilterKey() = "garage_owned_only." + filesDir?.let { AccountMemoBridge.channel(it) }.orEmpty()
+
+    internal fun onlyOwned(count: Int) = count > 0 && prefs.getBoolean(ownedFilterKey(), true)
+
+    internal fun selectOwnedFilter(enabled: Boolean) {
+        prefs.edit().putBoolean(ownedFilterKey(), enabled).apply()
+    }
+
+    internal var manualBypassUntil: Long
+        get() = prefs.getLong("maintenance_manual_until", 0L)
+        set(value) = prefs.edit().putLong("maintenance_manual_until", value).apply()
 
     var maintenanceReconnectConfirmed: Boolean
         get() = prefs.getBoolean("maintenance_reconnect_confirmed", false)

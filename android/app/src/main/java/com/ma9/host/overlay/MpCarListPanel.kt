@@ -19,8 +19,10 @@ import com.ma9.host.runtime.CarSlotRangeParser
 internal class MpCarListPanel(
     private val context: Context,
     rawContext: Context,
-    private val setImeFocusable: (Boolean, View?) -> Unit,
+    private val actions: OverlayConsoleTabs.TabActions,
 ) {
+    private val config = com.ma9.host.runtime.OverlayConfigStore(rawContext)
+    private val setImeFocusable = actions::onSetImeFocusable
     private val clipboard = rawContext.getSystemService(ClipboardManager::class.java)
     private val dataRoot = java.io.File(rawContext.filesDir, "ma9_data")
     private val store = MpCarListStore(rawContext)
@@ -31,7 +33,12 @@ internal class MpCarListPanel(
     private var onlyOwned = false
     private var page = 0
     private val ownership = column()
-    private fun ownedCount() = store.catalog.carsById.values.count { it.league == league && it.id in ownedIds }
+    private fun filter(value: Boolean) {
+        config.selectOwnedFilter(value)
+        onlyOwned = config.onlyOwned(ownedIds.size)
+        page = 0
+        renderSearch()
+    }
     private var clipboardRequest = 0
 
     private val body = column()
@@ -65,7 +72,7 @@ internal class MpCarListPanel(
             ownedIds = store.ownedIds()
             panel.visibility = View.VISIBLE
             renderLeague()
-            showStatus("修改保存后，下次启动多人任务时生效")
+            showStatus("车单修改后自动保存")
         }.onFailure { showStatus("车单暂不可用，请确认内置数据已准备好", error = true) }
     }
 
@@ -87,6 +94,12 @@ internal class MpCarListPanel(
             doAfterTextChanged { page = 0; renderSearch() }
         }
         body.addView(tabs)
+        body.addView(GarageScanBar(context, actions) {
+            ownedIds = store.ownedIds()
+            onlyOwned = config.onlyOwned(ownedIds.size)
+            page = 0
+            renderSearch()
+        })
         body.addView(ownership)
         body.addView(leagueSlotBox, OverlayWidgets.vMargin(context, topDp = 6f))
         body.addView(search, OverlayWidgets.vMargin(context, topDp = 6f))
@@ -113,7 +126,7 @@ internal class MpCarListPanel(
             }
             tabs.addView(buttonRow(*buttons.toTypedArray()))
         }
-        onlyOwned = ownedCount() > 0
+        onlyOwned = config.onlyOwned(ownedIds.size)
         page = 0
         renderLeagueSlots()
         renderOrder()
@@ -215,19 +228,14 @@ internal class MpCarListPanel(
         suggestions.safeRemoveAllViews()
         val query = search.text.toString().trim()
         val all = store.catalog.carsById.values
-        val count = ownedCount()
+        val count = ownedIds.size
         ownership.safeRemoveAllViews()
         ownership.addView(buttonRow(
-            button("★ 仅显示本号已有 ($count)", onlyOwned) { onlyOwned = count > 0; page = 0; renderSearch() },
-            button("显示全部 ${all.size} 车", !onlyOwned) { onlyOwned = false; page = 0; renderSearch() },
+            button("★ 仅显示本号已有车辆 ($count)", onlyOwned) { if (count > 0) filter(true) },
+            button("显示全部 ${all.size} 车", !onlyOwned) { filter(false) },
         ))
         if (count == 0) ownership.addView(note(com.ma9.host.runtime.VehicleCatalogRepository.NO_OWNED))
-        val listed = (lists.preferred(league) + lists.excluded(league)).mapTo(hashSetOf()) {
-            store.catalog.identity(it, league)
-        }
-        val candidates = if (query.isEmpty()) all.sortedByDescending { it.league == league }
-            else store.catalog.search(query, league)
-        val results = candidates.filter { it.id !in listed && (!onlyOwned || it.id in ownedIds && it.league == league) }
+        val results = store.catalog.candidates(query, league, lists, if (onlyOwned) ownedIds else null)
         val last = results.lastIndex.coerceAtLeast(0) / 12
         page = page.coerceIn(0, last)
         if (last > 0) suggestions.addView(buttonRow(

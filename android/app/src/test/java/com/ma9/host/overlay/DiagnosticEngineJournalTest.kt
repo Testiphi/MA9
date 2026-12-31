@@ -17,12 +17,22 @@ class DiagnosticEngineJournalTest {
         return text.trim().lines().drop(1).map { JSONObject(it) }
     }
 
+    @Test fun safeMenuPagesSurviveAndDynamicNamesAreDropped() {
+        temp.newFolder("debug", "engine")
+        val pages = listOf("lobby", "mp_garage", "loot_garage", "daily_gallery", "credits_detail",
+            "garage_hub", "notice", "maintenance")
+        val rows = export((pages + "private").map { JSONObject().put("event", "page").put("page", it) })
+        assertEquals(pages, rows.mapNotNull { it.opt("page") })
+    }
+
     @Test fun holdAndVetoKeepOnlyKnownInputReasonsAndStripDynamicDetails() {
         temp.newFolder("debug", "engine")
         val reasons = listOf("unstable", "no_control", "gap", "no_page", "start_permit", "spending_label",
             "start_label", "hazard_page", "label_not_allowed", "spending_dialog", "risk_purchase_panel",
             "risk_unsafe_control", "risk_veto", "not_seen")
         val cases = reasons.map { it to it } + listOf(
+            "risk:unconfirmed_menu" to "risk:unconfirmed_menu", "risk:unsafe_control" to "risk:unsafe_control",
+            "risk:unsafe_control:private" to "risk_veto",
             "no_control:private:menu" to "no_control", "risk:private" to "risk_veto",
             "unstable:private" to null, "risk_private" to null, "private" to null,
         )
