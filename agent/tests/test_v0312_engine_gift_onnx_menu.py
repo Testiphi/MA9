@@ -228,7 +228,9 @@ def reward_frame(ocr):
                                  "6.00", "价格:6.00", "蓝币 6.00", "金币88优惠", "赛季代币88加购",
                                  "選購", "预购", "换购", "内购", "買入", "續訂", "充", "付",
                                  "6圓", "30塊", "MOP 30", "30 SGD", "KRW 30", "AUD 30", "CAD 30",
-                                 "£30", "₩30", "US$ 30"])
+                                 "£30", "₩30", "US$ 30", "30（澳门币）", "MOP（30）", "30 [SGD]",
+                                 "（6）圆", "块【30】", "30《测试币》", "測試幣·/-30", "澳门币", "韓元",
+                                 "新币", "马币", "MOP", "SGD", "MYR", "THB", "VND", "PHP", "IDR", "INR"])
 def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cue):
     from ma9_agent.engine.common_pages import receipt
     from ma9_agent.engine.menu_evidence import gift_letter
@@ -241,7 +243,7 @@ def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cu
         assert assess_risk(bad.rows, bad.frame, explained=extra).level >= Risk.OFFER
         assert not gift_safe(bad) and not gift_letter(bad) and not receipt(bad)
         assert not legacy(clean, bad)[1]
-        if cue in ("澳门币 6.00 立即选购", "6.00 圆", "NT$ 30 选购", "CNY 6.00 立即订购", "人民币 6.00 限时抢购"):
+        if cue in ("30（澳门币）", "MOP（30）", "30 [SGD]", "澳门币 6.00 立即选购", "6.00 圆", "NT$ 30 选购", "CNY 6.00 立即订购", "人民币 6.00 限时抢购"):
             assert not legacy(bad)[1]
             gateway, _, taps = gate(bad.frame, lambda _: bad.rows)
             seen = gateway.look(force_ocr=True, force_full=True)
@@ -249,7 +251,7 @@ def test_fiat_and_orders_anywhere_veto_both_receipt_paths(gift, reward_frame, cu
             assert gateway.press("继续", Effect.CONTINUE).verdict != Verdict.SENT and not taps
 
 
-@pytest.mark.parametrize("safe", ["蓝币 88", "金币 88", "赛季代币 88", "88 藍幣", "版本 1.23.45", "v0.3.12"])
+@pytest.mark.parametrize("safe", ["蓝币 88", "金币 88", "赛季代币 88", "88 藍幣", "银币30", "代币30", "俱乐部币30", "赛季币30", "版本 1.23.45", "v0.3.12"])
 def test_race_time_and_holiday_are_not_fiat_evidence(safe):
     from ma9_agent.screen_evidence import merged
     from ma9_agent.screen_risk import RECEIPT_OFFER
