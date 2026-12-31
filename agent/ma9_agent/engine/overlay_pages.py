@@ -1,7 +1,10 @@
 """Global modal overlays and channel splash pages (`PagePack("overlays")`)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import re
+
+import cv2
 
 from ..account_conflict import account_conflict_from_ocr
 from ..mp_interruptions import (
@@ -16,8 +19,8 @@ from ..screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, st
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import action_layout, capture_overlay, layout_of_frame, to_canvas_rgb
-from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
-from .menu_evidence import positive_spend_modal
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk, purchase_visual
+from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 from .receipt_trade import verified_trade_receipt
 from .screen_risk import league_glyph_only, pass_unlock_veto, reveal_body
@@ -48,17 +51,14 @@ _NOTICES = {Kind.GAUNTLET_WELCOME_GUIDE, Kind.CHECK_IT_LATER_UNLOCK, Kind.WELCOM
             Kind.PRIME_PASS_OVER, Kind.GAMEPLAY_MECHANIC_TIP, Kind.ALL_REWARDS_COMPLETED, Kind.PACK_PREVIEW_MODAL,
             Kind.GENERIC_MODAL_CLOSE_X, Kind.EVENT_ENDED_CONVERT}
 
-
 def _popup(obs: Observation):
     from . import mp_pages
 
     fn = getattr(mp_pages, "classify_common_popup", classify_common_popup)
     return fn(obs.rows, frame=obs.frame, allow_settlement=True, inspect_loading_overlay=True)
 
-
 def _icon(label: str, point, size=(44, 44)) -> Control:
     return Control(label, (round(point[0]), round(point[1])), size)
-
 
 def _labelled(obs: Observation, point, reach=60):
     if not point:
@@ -80,7 +80,6 @@ def conflict(obs: Observation):
     if (popup and popup.kind == Kind.CONCURRENT_LOGIN) or channel.session_warning(obs.rows):
         return PageRead(prefer_full_ocr=True)
 
-
 def _reserved(obs):
     return obs.once(conflict) or obs.once(channel.channel_login) or obs.once(channel.close_only)
 
@@ -98,7 +97,6 @@ def connection_error(obs: Observation):
     facts = {"network_retry": True} if point and channel.pure_network_retry(obs) else {}
     return PageRead((), facts, controls, prefer_full_ocr=True)
 
-
 def _safe_close_point(frame, point, *, radius=34) -> bool:
     if point is None or frame is None:
         return False
@@ -110,14 +108,12 @@ def _safe_close_point(frame, point, *, radius=34) -> bool:
         return False
     return not has_blue_token_pixels(frame, (x - 25, y - 25, 50, 50))[0]
 
-
 def _wait_disclaimer_rows(obs: Observation) -> tuple:
     return tuple(
         r for r in obs.rows
         if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text"))
         and not re.search(r"[\d¥￥$€£]|购买|充值|蓝币|金币|代币|票|油", compact(r.get("text")))
     )
-
 
 def _server_three_x(obs: Observation):
     """On expanded dialogs the close glyph moves with the title bar."""
@@ -131,7 +127,6 @@ def _server_three_x(obs: Observation):
     if title.x < obs.frame.shape[1] / 2 < cross[0] and abs(cross[1] - title.y) <= title.height / 2:
         return cross
     return None
-
 
 def _server_close_control(obs: Observation, code: str) -> Control | None:
     """Verify a real pixel close-X (or single CN confirm button on no-opponents) on a dimmed single-action modal."""
@@ -193,7 +188,6 @@ def server_error(obs: Observation):
     return PageRead((code,), dict(code=code, dismissible=dismissible),
                     {"X": ctrl} if dismissible else {}, wait_rows, prefer_full_ocr=True)
 
-
 def _reveal_skip(obs: Observation) -> Control | None:
     """Verified safe skip/continue prompt on a reward card-flip reveal screen."""
     if sum(obs.text.count(prompt) for prompt in REVEAL_PROMPTS) != 1:
@@ -218,7 +212,6 @@ def pause(obs: Observation):
     point = _explicit_control(obs.frame, obs.rows, Kind.IN_RACE_PAUSE_MENU)
     return PageRead((), {}, {"继续比赛": _icon("继续比赛", point, (180, 50))} if point else {})
 
-
 def _modal_white_close_x(obs: Observation) -> tuple[int, int] | None:
     """Unique geometric white diagonal cross in the top-right corner of a dimmed foreground modal (§8 #1)."""
     if obs.frame is None:
@@ -241,14 +234,12 @@ def _modal_white_close_x(obs: Observation) -> tuple[int, int] | None:
             crosses.append((cx, cy))
     return crosses[0] if len(crosses) == 1 else None
 
-
 def _pass_unlock_toast(obs: Observation) -> bool:
     if obs.frame is None:
         return False
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((0, 540, 1280, 720), "stretch", v_anchor="bottom")
     bottom = "".join(w.text for w in obs.evidence.region(area, .50))
     return "已完成" in bottom and bool(re.search(r"还差\d+点传奇点数", bottom))
-
 
 def _pass_unlock_identity(obs: Observation) -> tuple[str, int | None, bool]:
     text = obs.text
@@ -276,22 +267,52 @@ def _pass_unlock_identity(obs: Observation) -> tuple[str, int | None, bool]:
             tier = int(raw[1:]) if (len(raw) == 3 and raw.startswith("1") and val > 60) else val
     return kind, tier, _pass_unlock_toast(obs)
 
+def _coupon_cross(obs):
+    """Verify one centered SDK card, its channel attribution and its external close mark."""
+    from .common_pages import _external_card_cross, _rows_of
 
-def _huawei_sdk_ad(obs: Observation) -> PageRead | None:
-    if not obs.complete or obs.ocr_reused or not action_layout(obs.frame):
+    frame = obs.frame
+    if (assess_risk(obs.rows, frame).level > Risk.OFFER
+            or CRITICAL.search(obs.text) or is_race_hud_alive(frame, bgr=True).alive):
+        return None
+    h, w = frame.shape[:2]
+    mask = cv2.inRange(frame, (90,)*3, (255,)*3)
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    card = only((x, y, a, b) for x, y, a, b in map(cv2.boundingRect, contours)
+                if .23*h < a < .55*h and .9*a < b < 1.2*a and abs(x+a/2-w/2)+abs(y+b/2-h/2) < .18*a)
+    if not card:
+        return None
+    x, y, a, b = card
+    body = tuple(obs.evidence.region((x, y, x+a, y+b), 0))
+    branded = any(t.score >= .8 and "华为游戏中心" in t.text and t.y > y+.8*b for t in body)
+    preference = any(t.score >= .8 and "本应用今日不再展示" in t.text and t.x > x+a and abs(t.y-y-b) < .1*b
+                     for t in obs.evidence.words)
+    if not (branded or preference) or not any(t.score >= .8 and "优惠券" in t.text for t in body):
+        return None
+    # Scope only the close check to the printed coupon copy. Preserve all rows for Gateway.
+    copy = _rows_of(obs, (t for t in body if y+.35*b < t.y < y+.8*b
+                          and re.fullmatch("支付立[减期城]|[：:]?可在支付界面查看优惠券[：:]?", t.text)))
+    point = _external_card_cross(frame, card, body)
+    if (point and not channel.spend_veto(replace(obs, rows=tuple(r for r in obs.rows if r not in copy)))
+            and not any(t.text.upper() not in {"X", "×", "✕"} and abs(t.x-point[0]) < t.width/2+.06*a
+                        and abs(t.y-point[1]) < t.height/2+.06*a for t in obs.evidence.words)
+            and not button_risk(obs, point, label="X")):
+        return point
+
+def _huawei_sdk_ad(obs: Observation, *, coupon=False) -> PageRead | None:
+    if not channel.fresh(obs):
         return None
     from .. import huawei_overlay
     from ..gauntlet_guard import Halt
 
     try:
-        close = huawei_overlay.close_control(obs.frame, obs.evidence)
+        close = _coupon_cross(obs) if coupon else huawei_overlay.close_control(obs.frame, obs.evidence)
     except Halt:
         return None
     if not _safe_close_point(obs.frame, close):
         return None
     return PageRead(("huawei_ad", close), dict(reason="huawei_sdk_ad", toast=False),
-                    {"X": _icon("X", close, (28, 28))})
-
+                    {"X": _icon("X", close, (28, 28))}, prefer_full_ocr=coupon)
 
 def _ticket_prompt(obs):
     """A ticket panel can only be closed. Ignore both refill options and the meter."""
@@ -318,7 +339,6 @@ def _ticket_prompt(obs):
         return None
     return PageRead(("event_tickets_empty",), {"reason": "event_tickets_empty"}, {"X": _icon("X", cross)})
 
-
 def _gallery_cancel_noise(obs):
     """Require blank pixels under an isolated weak OCR read below a verified reward paragraph."""
     from .evidence import assess_risk
@@ -341,10 +361,8 @@ def _gallery_cancel_noise(obs):
     return (top+height <= cancel.y <= min(top+3*height, obs.frame.shape[0]-210)
             and assess_risk(obs.rows, obs.frame, explained=(caption,)).words == ("取消",))
 
-
 def _poster_host(obs, layout, root):
     """Only page ownership changes. Preserve the full offer for the contact check."""
-    import cv2
     from ..popup_recognition import PopupObservation
     from ..popup_vision import modal_close_evidence
     from ..viewport import REF_HEIGHT, REF_WIDTH
@@ -377,19 +395,18 @@ def purchase(obs: Observation, *, root=None):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
     if obs.once(conflict) or obs.once(channel.channel_login):
         return None
+    if "优惠券" in obs.text and ("华为游戏中心" in obs.text or "本应用今日不再展示" in obs.text):
+        return _huawei_sdk_ad(obs, coupon=True) or PageRead(("coupon_unverified",), prefer_full_ocr=True)
     if panel := obs.once(channel.close_only):
         return panel
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
     if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):
-        if channel.fresh(obs) and not channel.spend_veto(obs):
-            return _ticket_prompt(obs) or PageRead(("ticket_prompt_unconfirmed",))
-        return PageRead(("ticket_prompt_unconfirmed",))
+        ticket = channel.fresh(obs) and not channel.spend_veto(obs) and _ticket_prompt(obs)
+        return ticket or PageRead(("ticket_prompt_unconfirmed",))
     popup = obs.once(_popup)
     if not popup or popup.kind not in _PURCHASE:
-        if not popup and channel.fresh(obs) and not channel.spend_veto(obs):
-            return _huawei_sdk_ad(obs)
-        return None
+        return _huawei_sdk_ad(obs) if not popup and channel.fresh(obs) and not channel.spend_veto(obs) else None
     if popup.reason == "unverified_receipt_control" and "£" not in obs.text and not obs.once(positive_spend_modal):
         return None
     layout = channel.fresh(obs)
@@ -418,15 +435,9 @@ def purchase(obs: Observation, *, root=None):
     if blocked:
         return PageRead((popup.kind.value, popup.reason), dict(reason=popup.reason), prefer_full_ocr=True)
     point = close.point if close else white_x
-    if not _safe_close_point(obs.frame, point):
-        point = None
-    key: tuple = (popup.kind.value, popup.reason)
-    toast = False
-    if unlock:
-        pass_kind, tier, toast = _pass_unlock_identity(obs)
-        key = (*key, pass_kind, tier, toast)
-    return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
-
+    controls = {"X": _icon("X", point)} if _safe_close_point(obs.frame, point) else {}
+    extra = _pass_unlock_identity(obs) if unlock else ()
+    return PageRead((popup.kind.value, popup.reason, *extra), dict(reason=popup.reason, toast=unlock and extra[-1]), controls)
 
 def _notice_safe(obs: Observation, *, centered=False) -> bool:
     if _ELSEWHERE.search(obs.text) or league_change(obs):
@@ -444,12 +455,8 @@ def _notice_safe(obs: Observation, *, centered=False) -> bool:
                       if not (pt := center(row.get("box"), max_width=layout.canvas_width,
                                            max_height=layout.canvas_height))
                       or l <= pt[0] < r and t <= pt[1] < b)
-    return not (
-        _CONTINUE_FORBID.search(text.upper())
-        or SPEND.search(spend_text(obs.rows, frame=obs.frame))
-        or store_grid(obs.rows, frame=obs.frame)
-    )
-
+    return not (_CONTINUE_FORBID.search(text.upper()) or SPEND.search(spend_text(obs.rows, frame=obs.frame))
+                or store_grid(obs.rows, frame=obs.frame))
 
 def _continue_play_notice(obs: Observation) -> PageRead | None:
     """Safe idle check-in prompt ('是否继续游玩' / '是否继续') — only taps 继续游戏 or 继续游玩."""
@@ -465,7 +472,6 @@ def _continue_play_notice(obs: Observation) -> PageRead | None:
     return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"),
                     {"关闭": Control(btn.label, btn.point, btn.size)})
 
-
 def _exit_confirm_notice(obs: Observation) -> PageRead | None:
     """Exit confirmation dialog — strictly selects '再玩一会'/'再玩一会儿' to stay in game."""
     if not _EXIT_CONFIRM.search(obs.text) or not _notice_safe(obs):
@@ -476,11 +482,8 @@ def _exit_confirm_notice(obs: Observation) -> PageRead | None:
     return PageRead(("exit_confirm_stay", btn.label), dict(kind="exit_confirm_stay"),
                     {"关闭": Control(btn.label, btn.point, btn.size)})
 
-
 def _no_more_rewards_notice(obs: Observation) -> PageRead | None:
     """'目前没有更多可获得奖励' prompt: expose 仍然挑战 and safe dismiss controls for task-goal routing."""
-    from .menu_evidence import button_risk
-
     if not _NO_MORE_REWARDS.search(obs.text) or not _notice_safe(obs, centered=True):
         return None
     controls: dict[str, Control] = {}
@@ -501,7 +504,6 @@ def _no_more_rewards_notice(obs: Observation) -> PageRead | None:
         return None
     return PageRead(("no_more_rewards", "仍然挑战" in controls, "关闭" in controls),
                     dict(kind="no_more_rewards"), controls)
-
 
 def _task_has_remaining_goal(run) -> bool:
     memo = getattr(run, "memo", None)
@@ -561,9 +563,7 @@ def notice(obs: Observation):
         return None
     if network := obs.once(channel.network_notice):
         return network
-    if obs.once(channel.system_message):
-        return None
-    if "补充票券" in obs.text:
+    if obs.once(channel.system_message) or "补充票券" in obs.text:
         return None
     popup = obs.once(_popup)
     if popup and popup.reason == "unresolved_spend_overlay":

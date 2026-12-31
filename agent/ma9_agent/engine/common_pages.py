@@ -18,7 +18,7 @@ from ..mp_hub import home_neighbor_count
 from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
-from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, navigation_template, only
+from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, home_icon_point, navigation_template, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, receipt_control_veto
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
@@ -26,21 +26,8 @@ from ..viewport import layout_of_frame
 from .evidence import Control, Observation, PageRead, PageSpec
 from .loot_wallet import page_wallet
 from .overlay_pages import (
-    OVERLAY_PAGES,
-    REVEAL_PROMPTS,
-    _icon,
-    _labelled,
-    _pass_unlock_identity,
-    _popup,
-    _reveal_skip,
-    build_overlay_page_pack,
-    conflict,
-    connection_error,
-    league_change,
-    notice,
-    pause,
-    purchase,
-    server_error,
+    OVERLAY_PAGES, REVEAL_PROMPTS, _icon, _labelled, _pass_unlock_identity, _popup, _reveal_skip,
+    build_overlay_page_pack, conflict, connection_error, league_change, notice, pause, purchase, server_error,
 )
 from .page_pack import PagePack
 from .receipt_trade import (ambiguous_garage_exit, receipt_stats, recover_receipt_continue, reveal_trade_pairs, settlement_caption,
@@ -92,23 +79,42 @@ def _wallet(obs: Observation) -> dict:
 
 
 def _back(obs: Observation) -> dict[str, Control]:
-    if obs.frame is None:
-        return {}
-    point = back_arrow_point(obs.frame)
-    if point is None:
-        return {}
-    return {"返回": _icon("返回", point, (50, 40))}
+    point = back_arrow_point(obs.frame) if obs.frame is not None else None
+    return {"返回": _icon("返回", point, (50, 40))} if point is not None else {}
 
 
 def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
     if obs.frame is None or root is None:
         return {}
-    from ..screen_evidence import home_icon_point
-
     hit = home_icon_point(obs.frame, navigation_template(root))
-    if hit is None:
-        return {}
-    return {"主页": _icon("主页", hit, (46, 46))}
+    return {"主页": _icon("主页", hit, (46, 46))} if hit is not None else {}
+
+
+def _external_card_cross(frame, card, body):
+    """Search outside the gear at the card's top edge. Never tap a predicted point alone."""
+    import cv2
+    from ..huawei_overlay import _CLOSE
+    left, top, width, height = card
+    x, y = round(left+1.47*width), round(top+.04*height)
+    side = round(.115*width)
+    patch = frame[y-side:y+side, x-side:x+side]
+    if patch.shape[:2] != (2*side, 2*side):
+        return None
+    n, q = len(_CLOSE), len(_CLOSE)//4
+    gray = cv2.resize(patch.min(axis=2), (2*n, 2*n))
+    # Match the inner X independently of the ring. A washed-out rim needs tighter alignment.
+    scores = cv2.matchTemplate(gray, _CLOSE[q:-q, q:-q], cv2.TM_CCOEFF_NORMED)[q:q+n+1, q:q+n+1]
+    _, score, _, (u, v) = cv2.minMaxLoc(abs(scores))
+    low, high, _, _ = cv2.minMaxLoc(gray[v+q:v+n-q, u+q:u+n-q])
+    if high-low < 80:
+        return None
+    ring = cv2.matchTemplate(gray, _CLOSE, cv2.TM_CCOEFF_NORMED)[v, u]
+    point = round(x+(u/n-.5)*side), round(y+(v/n-.5)*side)
+    if score >= .65 and ring >= .72:
+        return point
+    title = only(t for t in body if "优惠券未使用" in t.text and t.score >= .8)
+    if title and score >= .80 and abs(point[0]-title.x-.97*width)+abs(point[1]-title.y+.11*height) < .05*width:
+        return point
 
 
 def _storage(root: Path) -> StoragePaths:
@@ -576,18 +582,12 @@ COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
 
 def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack:
     """Common navigation, race, settlement, free-reward, and global overlay pages."""
-    base = tuple(
-        PageSpec("home", partial(home, root=root, read_line=read_line), covers=frozenset({"menu"}), rotating=True)
-        if (spec.name == "home" and (root is not None or read_line is not None))
-        else PageSpec("menu", partial(menu, root=root, read_line=read_line), rotating=True)
-        if (spec.name == "menu" and (root is not None or read_line is not None))
-        else PageSpec("rewards", partial(rewards, read_line=read_line), covers=frozenset({"solo_result"}), rotating=True)
-        if (read_line is not None and spec.name == "rewards")
-        else PageSpec("offer", partial(offer, read_line=read_line), covers=frozenset({"solo_result"}), rotating=True)
-        if (read_line is not None and spec.name == "offer")
-        else replace(spec, read=partial(purchase, root=root)) if spec.name == "purchase" and root else spec
-        for spec in COMMON_BASE_PAGES
-    )
+    readers = {"purchase": partial(purchase, root=root)} if root else {}
+    if root is not None or read_line is not None:
+        readers.update(home=partial(home, root=root, read_line=read_line), menu=partial(menu, root=root, read_line=read_line))
+    if read_line is not None:
+        readers.update(rewards=partial(rewards, read_line=read_line), offer=partial(offer, read_line=read_line))
+    base = tuple(replace(spec, read=readers[spec.name]) if spec.name in readers else spec for spec in COMMON_BASE_PAGES)
     # The bundle-backed catalogs include the MP garage. A card's pink artwork can
     # match its league underline. The standalone common pack has no garage dependency.
     covered = frozenset({"garage"}) if root is not None else frozenset()
