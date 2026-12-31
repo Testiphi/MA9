@@ -2,6 +2,7 @@
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -12,13 +13,14 @@ from ma9_agent.engine.car_picker import CarPicker, trial_swipe_points
 from ma9_agent.engine.car_picker.card_reader import _parse_fuel
 from ma9_agent.engine.car_picker.scroll_driver import main_card_point
 from ma9_agent.engine.car_picker.types import PickerResult, PickerStatus, ScanSummary
-from ma9_agent.engine.evidence import Observation
+from ma9_agent.engine.evidence import Observation, PageCatalog
 from ma9_agent.engine.mp_flow import Choice, Selection
 from ma9_agent.engine.mp_picker_breaker import terminal_reason
 from ma9_agent.engine.recovery import Fault
 from ma9_agent.models import League
 from ma9_agent.mp_classic_screen import league_tab_point
-from ma9_agent.vehicle_screen import LEAGUE_CENTERS, car_row_tops, detect_cards
+from ma9_agent.td_hud_ultrawide import ultrawide_shield_centers
+from ma9_agent.vehicle_screen import LEAGUE_CENTERS, car_row_tops, classic_shield_strip, detect_cards, selected_league
 from ma9_agent.viewport import capture_canvas
 
 
@@ -234,3 +236,110 @@ def test_uncertain_sweep_does_not_prove_dry():
     summary = ScanSummary(2, False, True, True, 1, candidates_seen=(card,))
     survey = PickerResult(PickerStatus.UNSURE, "uncertain_cards_seen", summary=summary).with_survey({})
     assert survey.facts["bottom_exhausted"] and not survey.facts.get("all_empty_fuel")
+
+
+def _shield_frame(width, height, inset, underline, offset=0):
+    raw = np.full((height, width, 3), 24, np.uint8)
+    if inset:
+        raw[:, :round(24*height/720)] = 0
+    frame, layout = capture_canvas(raw, safe_inset_left=inset)
+    if inset:
+        # Compute the physical safe center independently, with part of the OS inset already black.
+        assert layout.active_left == 24 and layout.safe_inset_left == inset-24
+        center = (layout.canvas_width + inset) / 2
+        assert ultrawide_shield_centers(frame, layout)[4] == round(center + 168)
+        xs = [round(center + 168 + 64*i) for i in range(-4, 5)]
+        shield_y, line_y = 152, 183
+    else:
+        xs = LEAGUE_CENTERS
+        shield_y, line_y = 105 + offset, 132 + offset
+    for x in xs:
+        frame[shield_y-14:shield_y+14, x-9:x+9] = (90, 110, 210)
+    if underline:
+        x = xs[int(League.PLATINUM)]
+        frame[line_y-2:line_y+3, x-18:x+18] = (90, 20, 230)
+    if inset:
+        assert ultrawide_shield_centers(frame, layout) == tuple(xs)
+    return frame
+
+
+@pytest.mark.parametrize("width,height,inset,offset", [
+    (1280, 720, 0, 0), (1280, 800, 0, -5), (2560, 1600, 0, 6), (3040, 1904, 0, 7),
+    (1576, 720, 71, 0), (2800, 1260, 76, 0),
+])
+@pytest.mark.parametrize("underline", [True, False])
+def test_garage_on_first_frame_without_navigation(width, height, inset, offset, underline):
+    frame = _shield_frame(width, height, inset, underline, offset)
+    expected = League.PLATINUM if underline else None
+    assert classic_shield_strip(frame)
+    assert selected_league(frame) == expected
+    assert mp_pages.selected_league(frame) == expected
+    row = dict(text="车辆选择", confidence=.99, box=[180, 90, 100, 26])
+    obs = Observation(1, 0., frame, (row,))
+    read = mp_pages.garage(obs)
+    assert read and not read.facts.get("trial_garage")
+    seen = PageCatalog(mp_pages.multiplayer_pages()).read(obs)
+    assert seen.page == "garage" and seen.facts["league"] == (expected.label if underline else None)
+
+
+def test_tablet_rejects_two_displaced_underlines():
+    frame = _shield_frame(1280, 800, 0, True, 6)
+    other = LEAGUE_CENTERS[6]
+    frame[125:129, other-14:other+14] = (95, 0, 248)
+    assert selected_league(frame) is None and mp_pages.selected_league(frame) is None
+
+
+@pytest.mark.parametrize("noise", ["trial", "solid", "card", "speck", "banner", "separated", "timer"])
+def test_tablet_rejects_non_classic_header(noise):
+    frame = np.full((800, 1280, 3), 24, np.uint8)
+    x = LEAGUE_CENTERS[7]
+    if noise == "trial":
+        for cx in LEAGUE_CENTERS[4:]:
+            frame[90:120, cx-10:cx+10] = (90, 110, 210)
+    elif noise == "solid":
+        frame[90:120, 540:1024] = 215
+    elif noise == "card":
+        frame[230:236, x-20:x+20] = (95, 0, 248)
+    elif noise == "banner":
+        frame[136:140, x-40:x+40] = (95, 0, 248)
+    elif noise == "separated":
+        frame[136:140:2, x-18:x+18] = (95, 0, 248)
+    elif noise == "speck":
+        frame[137, x] = (95, 0, 248)
+    else:
+        frame[118:148, x-21:x+62] = (95, 0, 248)
+        cv2.circle(frame, (x-5, 134), 9, (252, 252, 252), 2)
+        cv2.putText(frame, "3s", (x+12, 140), cv2.FONT_HERSHEY_SIMPLEX, .8, (252, 252, 252), 2)
+    assert not classic_shield_strip(frame)
+    assert selected_league(frame) is None
+    assert mp_pages.selected_league(frame) is None
+
+
+def test_real_classic_capture_keeps_garage_when_underline_disappears():
+    from test_engine_pages import shot
+    frame, rows = shot("选车_白金起点_仅拥有开启")
+    frame = frame.copy()
+    x = LEAGUE_CENTERS[int(League.PLATINUM)]
+    frame[127:141, x-24:x+24] = 20
+    assert classic_shield_strip(frame) and selected_league(frame) is None
+    seen = PageCatalog(mp_pages.multiplayer_pages()).read(Observation(1, 0., frame, rows))
+    assert seen.page == "garage" and seen.facts["league"] is None
+
+
+@pytest.mark.parametrize("width,height,offset", [(1280, 800, -5), (2560, 1600, 6), (3040, 1904, 7)])
+def test_tablet_with_measured_full_width_underline(width, height, offset):
+    from test_engine_pages import shot
+    frame, rows = shot("选车_白金起点_仅拥有开启")
+    # Retain the actual 55px underline, including its antialiased edges, through a raw capture round trip.
+    canvas_height = round(height * 1280 / width)
+    canvas = np.zeros((canvas_height, 1280, 3), np.uint8)
+    canvas[:80] = frame[:80]
+    canvas[80+offset:170+offset] = frame[80:170]
+    center = (canvas_height-720)//2
+    canvas[170+center:720+center] = frame[170:]
+    raw = cv2.resize(canvas, (width, height))
+    assert selected_league(raw) == League.PLATINUM
+    assert classic_shield_strip(raw)
+    normalized, _ = capture_canvas(raw)
+    seen = PageCatalog(mp_pages.multiplayer_pages()).read(Observation(1, 0., normalized, rows))
+    assert seen.page == "garage" and seen.facts["league"] == League.PLATINUM.label

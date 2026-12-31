@@ -49,12 +49,16 @@ def classic_shield_strip(image: np.ndarray) -> bool:
     """Prove the nine-icon strip without guessing which league is selected."""
     from .td_hud_ultrawide import ultrawide_shield_centers
     frame, layout = to_height_720p(image)
-    if not layout.is_ultrawide:
-        return False
-    centers = ultrawide_shield_centers(frame, layout)
-    pitch = (centers[-1] - centers[0]) / 8
-    half = round(pitch * .23)
-    top, bottom = layout.y_to_canvas(124, "top"), layout.y_to_canvas(176, "top")
+    frame = without_ticket_refill_timer(frame, layout)
+    if layout.is_ultrawide:
+        centers = ultrawide_shield_centers(frame, layout)
+        top, bottom = layout.y_to_canvas(124, "top"), layout.y_to_canvas(176, "top")
+    else:
+        centers = [layout.point_to_canvas((x, 104), "center", v_anchor="top")[0] for x in LEAGUE_CENTERS]
+        top = layout.y_to_canvas(83, "top")
+        bottom = min(layout.y_to_canvas(124, "stretch"), layout.y_to_canvas(129, "top"))
+    half = round((centers[-1] - centers[0]) / 8 * .23)
+
     def lit(cx):
         if not half <= cx < frame.shape[1] - half:
             return 0
@@ -72,11 +76,20 @@ def selected_league(image: np.ndarray) -> League | None:
         from .td_hud_ultrawide import has_ultrawide_league_underline, selected_league_ultrawide
         if has_ultrawide_league_underline(frame):
             return selected_league_ultrawide(frame)
+    # Bound the mixed-scale shift well above the first row of car cards.
+    radius = min(11, 4 + round((layout.y_to_canvas(132, "stretch") - 132) / 2))
     matches = []
     for league, x in zip(League, LEAGUE_CENTERS):
         px, py = layout.point_to_canvas((x, 132), "center", v_anchor="top")
-        blue, green, red = map(int, frame[py, px])
-        if red >= 190 and green < 80 and blue >= 55:
+        b, g, r = frame[py-radius:py+radius+1, px-32:px+33, :3].transpose(2, 0, 1)
+        pink = (r >= 190) & (g < 80) & (b >= 55)
+        rows = pink[:, 22:-22].sum(axis=1)
+        # Retain the reference probe. The bar spans one full tab pitch; check beyond both edges.
+        anchored = pink[radius, 32] and (not layout.is_tall or rows[radius] >= 9)
+        strong = np.flatnonzero(rows >= 12)
+        shifted = (layout.is_tall and 2 <= len(strong) <= 8 and strong[-1]-strong[0]+1 == len(strong)
+                   and rows.max() >= 14 and not pink[strong, 0].any() and not pink[strong, -1].any())
+        if anchored or shifted:
             matches.append(league)
     return matches[0] if len(matches) == 1 else None
 
