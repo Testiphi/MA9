@@ -16,20 +16,20 @@ from ..game_client import local_android
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from ..player_workflow import gui_line, stop_message
-from ..race_limits import android_round_limit
 from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report, navigation_retry
 from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
 from .car_picker.column_memory import fuel_ready_at
 from .cycle_bridge import (
-    classic_goal_from_params, clear_single_run_park, execute_bridged_batch,
+    bridge_hours, bridge_rounds, classic_goal_from_params, clear_single_run_park, execute_bridged_batch,
     format_android_mp_result, make_cycle_hooks, map_bridge_stop_code, mp_goal_for_android,
 )
 from .daily_event_host import build_bridged_daily_event_job, resolve_daily_event_route, run_android_daily_event_task
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
-from .loot_cycle_bridge import RoundBoundary, build_bridged_loot_job, journal_loot_result, run_android_loot_task
+from .loot_cycle_bridge import (RoundBoundary, android_bridge_limits, build_bridged_loot_job,
+                                journal_loot_result, run_android_loot_task)
 from .live_events import skip_closed
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
@@ -351,7 +351,7 @@ def _build_mode_job(
 
 
 def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str, preview: bool,
-                        max_rounds: int | None = 1, wait_when_parked: bool = False, hours: float = 2.0,
+                        max_rounds: int | None = 1, wait_when_parked: bool = False, hours: float | None = None,
                         goal: Goal = Goal(), use_default_series_goal: bool = True, protect_rating: bool = False,
                         conflict: str = "30m", retry_refused: bool = True,
                         strategy_override: Mapping[str, Any] | None = None, selection_options: Mapping[str, Any] | None = None,
@@ -360,10 +360,10 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         on_loot_progress: Callable[..., Any] | None = None,
                         emit_log: Callable[[str], None] | None = None, strict_rounds: bool = False) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
+    max_rounds = 1 if preview else bridge_rounds(max_rounds)
     mode_key = {"series.classic": "classic", "daily_loot": "daily.loot", "loot": "daily.loot"}.get(mode_key, mode_key)
     timing = _task_options(mode_key, daily_options if mode_key.startswith("daily.") else selection_options)
-    if mode_key.startswith("daily."):
-        daily_options = {**(daily_options or {}), **timing}
+    daily_options = {**(daily_options or {}), **timing} if mode_key.startswith("daily.") else daily_options
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
                            goal_text="预演（不发车）" if preview else f"目标 {max_rounds or '持续'} 局")
@@ -394,7 +394,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
             context.event_start_attempted = True
             return send()
         host.start_tap_wrapper = send_once
-    bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
+    bounded = _BoundedJob(raw_job, host.ledger, max_rounds=max_rounds,
                           wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds,
                           stats_root=None if preview else data_root,
                           task_slice_minutes=0 if preview else timing["task_slice_minutes"],
@@ -412,13 +412,13 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         ladders=ladders(conflict=conflict, retry_refused=retry_refused), journal=host.journal,
     )
     mirror.log("正在预演，不发车" if preview else "开始比赛任务，已识别的奖励会计入统计")
-    report = campaign.run(seconds=max(0.1, float(hours)) * HOUR)
+    report = campaign.run(seconds=(bridge_hours(max_rounds) if hours is None else max(0.1, float(hours))) * HOUR)
     new_starts = [e for eid, e in host.ledger.entries.items()
                   if eid > starts_before and e.job == mode_key and e.phase not in ("cancelled", "rejected")]
     if preview and new_starts:
         raise RuntimeError("状态机预演出现异常发车账本记录")
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.played_rounds,
-                                    preview=preview, max_rounds=(1 if preview else max_rounds))
+                                    preview=preview, max_rounds=max_rounds)
     if not ok and report.status == "halted":
         report_stop(host, mode_key, report)
     if mode_key == "daily.loot":
@@ -474,12 +474,11 @@ def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
 
     live = params.get("allow_start_race") is True
     continuous = live and params.get("repeat_batches") is True and params.get("idle_recovery") is True
-    max_rounds = None if continuous else max(1, int(params.get("max_rounds") or 1))
-    hours = 12.0 if continuous else max(1.0, (max_rounds or 1) * 0.35)
+    max_rounds = None if continuous else bridge_rounds(params.get("max_rounds", 1))
     summary = execute_bridged_job(
         context, root, mode_key="classic", module_label="多人上",
         preview=not live, max_rounds=max_rounds, wait_when_parked=continuous,
-        hours=hours, goal=classic_goal_from_params(params),
+        hours=bridge_hours(max_rounds), goal=classic_goal_from_params(params),
         protect_rating=False, conflict="30m", strategy_override=strategy,
         selection_options=params,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
@@ -498,13 +497,13 @@ def run_desktop_mp_series(context, root: Path, settings) -> bool:
     name = settings.event.name.lower()
     mode_key = f"series.{name}"
     live = bool(settings.live)
-    max_rounds = None if settings.repeat else RUN_LENGTHS.get(settings.mode, 1)
+    max_rounds = None if settings.repeat else bridge_rounds(getattr(settings, "max_rounds", RUN_LENGTHS.get(settings.mode, 1)))
     wait_idle = settings.mode in ("idle", "idle_limit")
     cap_milestone = live and settings.mode in ("milestone", "idle_limit")
     summary = execute_bridged_job(
         context, root, mode_key=mode_key, module_label=settings.event.value,
         preview=not live, max_rounds=max_rounds, wait_when_parked=wait_idle,
-        hours=6.0 if (live and max_rounds is None) else 1.5,
+        hours=bridge_hours(max_rounds),
         use_default_series_goal=cap_milestone, selection_options=_task_options(mode_key, settings),
         protect_rating=bool(getattr(settings, "protect_rating", False)),
         allow_weak=bool(getattr(settings, "allow_weak", True)),
@@ -520,8 +519,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
 
     is_loot = family in ("daily_loot", "daily.loot", "loot")
     live = getattr(options, "mode", "preview") == "race"
-    raw_rounds = getattr(options, "rounds", 1)
-    max_rounds = (None if (is_loot and raw_rounds == -1) else max(1, int(raw_rounds or 1))) if live else 1
+    max_rounds = bridge_rounds(getattr(options, "rounds", 1)) if live else 1
     if is_loot:
         mode_key, label, ev_arg = "daily.loot", "车辆战利品", "loot"
         d_opts = {"track": getattr(options, "track", "自动识别") or "自动识别"}
@@ -530,16 +528,13 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
             raise ValueError("state engine daily events never buy or refill tickets")
         ev = str(getattr(options, "event", "condition" if family == "daily_condition" else "cups"))
         mode_key, label, ev_arg = resolve_daily_event_route(ev, family=family)
-        d_opts = {
-            "claim_old": bool(getattr(options, "claim_old", False)),
-            "retry_close": bool(getattr(options, "retry_close", False)),
-            "car": getattr(options, "hunt_car", None),
-            "event_keyword": getattr(options, "event_keyword", None),
-        }
+        d_opts = dict(claim_old=bool(getattr(options, "claim_old", False)),
+                      retry_close=bool(getattr(options, "retry_close", False)),
+                      car=getattr(options, "hunt_car", None), event_keyword=getattr(options, "event_keyword", None))
     summary = execute_bridged_job(
         context, root, mode_key=mode_key, module_label=label,
         preview=not live, max_rounds=max_rounds, wait_when_parked=False,
-        hours=6.0 if max_rounds is None else max(1.0, max_rounds * 0.35),
+        hours=bridge_hours(max_rounds),
         daily_options={**d_opts, **_task_options(mode_key, options)}, daily_event_arg=ev_arg, strict_rounds=True,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
@@ -557,7 +552,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         ev, live = str(opts.get("event", "classic")), opts.get("mode", "preview") == "race"
         mode_key = "classic" if ev == "classic" else f"series.{ev}"
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
-        max_rounds = android_round_limit(opts)
+        _, max_rounds = android_bridge_limits(opts)
         if ev == "weekend" and (skipped := skip_closed(session, task_id, opts, started, result_cls)):
             return skipped
         cycle, pilot = getattr(session.context, "basic_cycle", None), getattr(session.context, "mp_single_trial", None)
@@ -573,7 +568,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
                     **{k: opts[k] for k in ("car_order", "car_slot_spec", "league_slot_orders", "reward_choices") if opts.get(k)}}
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label, preview=not live,
-            max_rounds=max_rounds, wait_when_parked=False, hours=6.0 if max_rounds is None else max(0.5, max_rounds * 0.35),
+            max_rounds=max_rounds, wait_when_parked=False, hours=bridge_hours(max_rounds),
             goal=goal, strict_rounds=cycle is None, retry_refused=opts.get("retry_refused", True) is True,
             use_default_series_goal=use_def_goal, conflict=conflict,
             allow_weak=ev == "trial" and opts.get("allow_weak_fallback", opts.get("allow_weak")) is True,
@@ -594,7 +589,11 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         extra.update(daily_options)
         extra.pop("hunt_all_open", None)  # The shared ticket adapter also copies it for cups and condition.
         extra.update(_task_options(kwargs["mode_key"], daily_options))
+        if kwargs["mode_key"] != "daily.loot":
+            kwargs["max_rounds"] = 1 if kwargs.get("daily_event_arg") == "hunt_rank" else limit
+            kwargs["hours"] = bridge_hours(kwargs["max_rounds"])
         return execute_bridged_job(*args, **kwargs, daily_options=extra)
     if task_id in ("daily_loot", "daily.loot", "loot"):
         return run_android_loot_task(session, opts, started, conflict, execute, result_cls)
-    return run_android_daily_event_task(session, task_id, opts, started, conflict, execute, result_cls)
+    preset, limit = android_bridge_limits(opts)
+    return run_android_daily_event_task(session, task_id, preset, started, conflict, execute, result_cls)

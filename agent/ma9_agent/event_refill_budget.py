@@ -145,7 +145,7 @@ class TicketBudget:
             raise TicketRefillError("特殊赛事阶段不符，未授权补票")
         if (type(mode) is not str or type(limit) is not int
                 or not (mode == "free" and limit == 0
-                        or mode == "blue" and (limit == -1 or 1 <= limit <= 99))):
+                        or mode == "blue" and (limit == -1 or 1 <= limit <= 9999))):
             raise TicketRefillError("活动票补充方式或次数无效")
         self._root = Path(data_root)
         self._task_id, self._event, self._stage = task_id, event, stage

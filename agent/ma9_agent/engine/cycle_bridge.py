@@ -6,6 +6,7 @@ legacy workflow loops.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import time
@@ -24,6 +25,19 @@ from .campaign import Report
 from .dashboard_diag import human_stop_advice
 from .ledger import ARMED, StartWithheld
 from .mp_flow import Goal, Selection
+
+
+def bridge_rounds(raw: int | str | None) -> int | None:
+    if raw is not None and type(raw) not in (int, str):
+        raise ValueError("invalid race count")
+    count = -1 if raw is None else int(raw)
+    if count < 1 and count != -1:
+        raise ValueError("invalid race count")
+    return None if count == -1 else min(count, 9999)
+
+
+def bridge_hours(rounds: int | None) -> float:
+    return 8760.0 if rounds in (None, -1) else min(8760.0, max(24.0, rounds * 0.5))
 
 
 def _takeover_message(reason):
@@ -469,7 +483,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     return result_cls(False, "multiplayer", "safety_stopped", f"{label} · {message}", reason, elapsed, base)
 
 
-def bridged_batch_report(summary: Any, *, max_rounds: int, series_event: Event | None = None,
+def bridged_batch_report(summary: Any, *, max_rounds: int | None, series_event: Event | None = None,
                          workflow_offset: int | None = None, blue_fallback: int | None = None) -> dict[str, Any]:
     """Project ``BridgeSummary`` into the bounded batch dict consumed by ``mp_workflows``."""
     facts = dict(summary.facts or {})
@@ -545,13 +559,10 @@ def execute_bridged_batch(execute_fn: Callable[..., Any], context: Any, root: An
                           emit_log: Callable[[str], None] | None = None,
                           workflow_offset: int | None = None, **kwargs) -> dict[str, Any]:
     """Execute one bounded multiplayer batch via ``execute_bridged_job``."""
-    from dataclasses import replace
-
     live = kwargs.get("allow_start_race") is True
-    max_rounds = max(1, int(kwargs.get("max_rounds") or 1))
+    max_rounds = bridge_rounds(kwargs.get("max_rounds", 1)) if live else 1
     wait_idle = bool(live and kwargs.get("idle_recovery") and not kwargs.get("rotate_on_empty"))
-    series = kwargs.get("series")
-    after_race = kwargs.get("after_race")
+    series, after_race = kwargs.get("series"), kwargs.get("after_race")
     if series is not None:
         ev = series.event
         mode_key, label = f"series.{ev.name.lower()}", ev.value
@@ -561,13 +572,13 @@ def execute_bridged_batch(execute_fn: Callable[..., Any], context: Any, root: An
         ev, mode_key, label = None, "classic", "多人上"
         goal, use_def, allow_weak = classic_goal_from_params(kwargs), False, True
 
-    step = 1 if (live and after_race is not None and max_rounds > 1) else max_rounds
+    split = live and callable(after_race)
     rounds_run = total_coins = total_starts = 0
     last = None
-    while rounds_run < max_rounds and not stopping(context):
+    while (max_rounds is None or rounds_run < max_rounds) and not stopping(context):
         last = execute_fn(
             context, root, mode_key=mode_key, module_label=label, preview=not live,
-            max_rounds=step, wait_when_parked=wait_idle, hours=max(1.0, step * 0.35),
+            max_rounds=1 if split else max_rounds, wait_when_parked=wait_idle, hours=bridge_hours(max_rounds),
             goal=goal, use_default_series_goal=use_def,
             strategy_override=kwargs.get("selection_strategy"), selection_options=kwargs,
             allow_weak=allow_weak, require_post_lobby=live, emit_log=emit_log,
@@ -575,16 +586,14 @@ def execute_bridged_batch(execute_fn: Callable[..., Any], context: Any, root: An
         rounds_run += last.booked_rounds
         total_coins += last.booked_coins
         total_starts += last.starts_sent
-        if step != 1 or not last.ok or last.status_code != "completed" or last.booked_rounds < 1:
+        if not split or not last.ok or last.status_code != "completed" or last.booked_rounds < 1:
             break
         blue_after = (last.facts.get("after") or (None, None))[0]
-        if callable(after_race) and type(blue_after) is int and not stopping(context):
+        if type(blue_after) is int and not stopping(context):
             after_race(blue_after)
     assert last is not None
-    if step == 1 and max_rounds > 1:
-        code = "completed" if rounds_run >= max_rounds else last.status_code
-        last = replace(last, status_code=code, booked_rounds=rounds_run,
-                       booked_coins=total_coins, starts_sent=total_starts)
+    if split and max_rounds != 1:
+        last = replace(last, booked_rounds=rounds_run, booked_coins=total_coins, starts_sent=total_starts)
     out = bridged_batch_report(last, max_rounds=max_rounds, series_event=ev,
                                workflow_offset=workflow_offset, blue_fallback=kwargs.get("workflow_blue"))
     _bump_batch_snapshot(data_root, context, series, int(out.get("completed_rounds") or 0))
