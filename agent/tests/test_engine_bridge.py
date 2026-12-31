@@ -35,16 +35,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class EngineBridgeTests(unittest.TestCase):
-    def test_loot_selection_log_displays_only_bounded_detail_fuel_and_known_model(self):
+    def test_loot_selection_log_displays_positive_detail_fuel_and_known_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             messages = []
             mirror = _StatusMirror(Path(tmp), "车辆战利品", emit_log=messages.append)
             mirror.on_journal_line(json.dumps(dict(event="job", name="daily.loot")))
             base = dict(event="choice", choice="ready", model="ds", fuel=2, capacity=6)
-            for changes in ({}, {"model": "private"}, {"fuel": 0}, {"capacity": 99}, {"choice": "unsure"}):
+            for changes in ({}, {"model": "private"}, {"fuel": 0}, {"capacity": 99}, {"choice": "unsure"},
+                            {"fuel": 65536, "capacity": 7}, {"capacity": 0}, {"fuel": True}):
                 mirror.on_journal_line(json.dumps({**base, **changes}))
-            self.assertEqual(len(messages), 2)
+            self.assertEqual(len(messages), 4)
             self.assertIn("DS，油量 2/6", messages[0])
+            self.assertIn("DS，油量 2/99", messages[2])
+            self.assertIn("DS，油量 65536/7", messages[3])
             self.assertNotIn("private", str(messages))
 
     def test_gray_switch_defaults_race_engines_on_and_honors_overrides(self):

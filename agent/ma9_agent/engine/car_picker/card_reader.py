@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from ...daily_event_screen import catalog as load_vehicle_catalog, image_folder, template_peak
+from ...fuel_ocr import merged_fraction
 from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import SPEND
 from ...vehicle_screen import (
@@ -36,7 +37,6 @@ from .policy import DEFAULT_LOOT_TITLES, canonical_car_key
 from .types import CarCandidate
 
 _BLOCKED = re.compile(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告")
-_FUEL_FRACTION = re.compile(r"(\d{1,2})\s*[/／|｜Il]\s*(\d{1,2})")
 _LOOT_KEYS: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
 
 
@@ -46,8 +46,7 @@ def _pending_fuel(card: CarCandidate) -> CarCandidate:
 
 def _explicit_fuel(ev, box, pair):
     area = card_region(box, 6, 177, 97, 224)
-    return any(re.fullmatch(r"\d{1,2}[/／]\d{1,2}", t) and _parse_fuel(t) == pair
-               for t, _, _ in words_in(ev, area, .90))
+    return any(fuel_fraction(t) == pair for t, _, _ in words_in(ev, area, .90))
 
 
 def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
@@ -75,29 +74,14 @@ def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
 
 def _parse_fuel_detail(text: str) -> tuple[tuple[int, int] | None, bool]:
     """Parse a fraction or an unambiguous italic slash misread as 1."""
-    raw = text.strip()
-    match = _FUEL_FRACTION.fullmatch(raw)
-    if match:
-        cur, cap = int(match.group(1)), int(match.group(2))
-        if 0 <= cur <= cap and 3 <= cap <= 12:
-            return (cur, cap), False
+    raw = "".join(text.split())
+    if re.fullmatch(r"(?:19|20)\d\d(?:[/／](?:0?[1-9]|1[0-2]))?", raw):
         return None, False
-    if raw.isdigit() and 3 <= len(raw) <= 5:
-        hits: set[tuple[int, int]] = set()
-        for idx in range(1, len(raw) - 1):
-            if raw[idx] != "1":
-                continue
-            left, right = raw[:idx], raw[idx + 1:]
-            if not (1 <= len(left) <= 2 and 1 <= len(right) <= 2):
-                continue
-            if (len(left) == 2 and left[0] == "0") or (len(right) == 2 and right[0] == "0"):
-                continue
-            cur, cap = int(left), int(right)
-            if 0 <= cur <= cap <= 12 and cap >= 3:
-                hits.add((cur, cap))
-        if len(hits) == 1:
-            return next(iter(hits)), True
-    return None, False
+    if pair := fuel_fraction(re.sub(r"(?<=\d)[|｜Il](?=\d)", "/", raw)):
+        return pair, False
+    # A bare digit sequence is never sufficient without the independent slash-ink check.
+    inferred = merged_fraction(raw)
+    return inferred, inferred is not None
 
 
 def _parse_fuel(text: str) -> tuple[int, int] | None:
@@ -508,7 +492,7 @@ class CardReader:
                 if bad or not pair or not pair[0]:
                     continue
                 local = read_num(card_roi(c.box, 30, 183, 45, 35))
-                if not re.fullmatch(r"\d{1,2}[/／]\d{1,2}", local) or _parse_fuel(local) != pair:
+                if fuel_fraction(local) != pair:
                     continue
                 c = replace(c, fuel=pair[0], capacity=pair[1], playable=True, uncertain=False, reason="ready")
             score, conflict = _read_card_score(ev, c.box, c.max_score, read_num)

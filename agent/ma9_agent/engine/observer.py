@@ -200,6 +200,33 @@ class Observer:
         self._roi_misses = 0
         self._full_only: str | None = None
         self._deferred_probe = False
+        self._confirmation: Sighting | None = None
+
+    def confirm_next_capture(self, seen: Sighting) -> None:
+        """Allow one exact match against fresh evidence, never a chain of reuse."""
+        if (seen.obs.seq == self.seq and seen.complete and not seen.obs.ocr_reused
+                and seen.obs.reused_from is None and seen.obs.ocr_done is not None
+                and seen.spec and not seen.spec.hazard and not seen.spec.modal
+                and seen.raw.level == seen.risk.level == Risk.CLEAR and not seen.read.provisional
+                and self._roi_hint == seen.page and not self._needs_full(seen) and not probe_has_prompt(seen)):
+            self._confirmation = seen
+
+    def _confirmed_capture(self, seen: Sighting, shot: Observation) -> Sighting | None:
+        from ..viewport import action_layout, capture_overlay
+
+        old = seen.obs
+        if (shot.seq != old.seq + 1 or self.seq != shot.seq or not shot.complete or shot.apart(old)
+                or not 0 <= self.clock.monotonic() - old.ocr_done <= .30
+                or self._probe_pages != (seen.page,) or self._full_only is not None
+                or not isinstance(shot.frame, np.ndarray) or not isinstance(old.frame, np.ndarray)
+                or np.shares_memory(old.frame, shot.frame) or capture_overlay(shot.frame) or capture_overlay(old.frame)
+                or not action_layout(shot.frame) or action_layout(shot.frame) != action_layout(old.frame)
+                or not np.array_equal(old.frame, shot.frame)):
+            return None
+        self.ocr_skips += 1
+        self.reading, self.last_pixel_ratio, self.last_roi_mode = 0., 0., "confirmed"
+        return replace(seen, obs=replace(shot, rows=old.rows, ocr_done=old.ocr_done,
+                                         ocr_reused=True, reused_from=old.seq))
 
     def _is_covered(self, page: str) -> bool:
         return page == GENERIC_MENU
@@ -354,6 +381,7 @@ class Observer:
         return seen
 
     def read(self, shot: Observation, *, force_full: bool = False) -> Sighting:
+        confirmation, self._confirmation = self._confirmation, None
         if shot.seq == self._highlight_seq:
             self._highlight_seq = None
             seen = self._read_full(shot)
@@ -370,6 +398,8 @@ class Observer:
         if shot.frame is None:
             return Sighting(shot, note="unknown")
         if not force_full:
+            if confirmation and (verified := self._confirmed_capture(confirmation, shot)):
+                return verified
             if (roi_seen := self._try_roi_read(shot)) is not None:
                 return roi_seen
             if self._roi_hint is None and (probe_seen := self._try_probe_roi_read(shot)) is not None:
@@ -398,7 +428,7 @@ class Observer:
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
-        del force_ocr  # Every look runs fresh OCR (L1 anchor ROI when hinted, L2 full-frame on fallback).
+        del force_ocr  # Always take a fresh capture. Only an explicit one-shot confirmation can avoid OCR.
         return self.read(self.glance(), force_full=force_full)
 
     def identify_after_hud_gap(

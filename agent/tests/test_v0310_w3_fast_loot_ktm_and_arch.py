@@ -68,9 +68,46 @@ def test_first_view_to_verified_start(named):
         rig.close()
 
 
+@pytest.mark.parametrize("change", ["identical", "motion", "price", "stale"])
+def test_loot_zero_handoff_needs_an_independent_current_capture(change):
+    class LiveReplay(Replay):
+        def capture(self):
+            frame = super().capture().copy()
+            if self.stage == "detail" and self.picked:
+                if change == "motion":
+                    frame[0, 0, 0] ^= 1
+                elif change == "price":
+                    frame[635:656, 1094:1108] = (240, 128, 20)
+                elif change == "stale":
+                    self.rig.clock.sleep(.31)
+            return frame
+
+    rig = Rig([])
+    try:
+        game = LiveReplay(rig)
+        game.host = game.loot.host
+        game.host.root, game.host.read_line = ROOT, Mock(return_value=[])
+        game.loot._card_reader.read_visible.return_value = (card(),)
+        out = game.job.run()
+        detail = [mode for page, mode, _ in game.reads if page == "detail"]
+        starts = [seq for stage, seq, *_ in game.taps if stage == "detail"]
+        if change == "price":
+            assert len(detail) >= 2 and not starts and not rig.ledger.entries
+            game.cycle.authorize_loot.assert_not_called()
+        else:
+            assert out.result == "round" and starts == [game.picked.detail_sighting.obs.seq + 1]
+            assert detail == ["roi"] * (1 if change == "identical" else 2)
+            game.cycle.authorize_loot.assert_called_once()
+    finally:
+        rig.close()
+
+
 def test_anonymous_cards_require_consistent_fuel_score_and_unlocked_face():
-    for fuel in ("0/6", "?", "8/6"):
+    for fuel in ("0/6", "?", "1/0", "2026/12/31", "2026/12"):
         assert not read_anonymous(fuel).playable
+    for fuel in ("1/1", "7/7", "8/6", "9/9", "15/15", "65535/7", "65536/7", "100/300"):
+        car = read_anonymous(fuel)
+        assert car.playable and (car.fuel, car.capacity) == tuple(map(int, fuel.split("/")))
     assert not read_anonymous("6/6", [word("解锁", 325, 300)]).playable
     assert not read_anonymous("6/6", [word("0/6", 231, 390, 50)]).playable
     candidate = read_anonymous("6/6")

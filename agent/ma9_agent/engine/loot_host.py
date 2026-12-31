@@ -266,6 +266,13 @@ class LootHost:
                 self._remember_priority(policy, picked, surveyed)
         else:
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
+        # Only the live loot catalog binds the zero badge and local readers to the captured pixels.
+        from .loot_pages import LootDetailCatalog
+        detail = picked.detail_sighting
+        if (picked.status is PickerStatus.READY and detail is not None and detail is self.host.gateway.tracker.last
+                and detail.facts.get("zero_ticket_verified") is True
+                and isinstance(self.host.observer.catalog, LootDetailCatalog)):
+            self.host.observer.confirm_next_capture(detail)
         return picked
 
     def _remember_priority(self, policy: LootCarPolicy, picked: PickerResult, surveyed: list[CarCandidate]) -> None:
@@ -308,8 +315,8 @@ class LootHost:
         hub = now.page == "loot_hub" or (now.page == "menu" and "每日车辆战利品" in now.obs.text)
         if hub and (not after or None in after or not purse.samples):
             lower_blue = False
-            for _ in range(2):
-                previous, now = now, gate.look(force_full=True)
+            for force_full in (now.page != "loot_hub", True):
+                previous, now = now, gate.look(force_ocr=True, force_full=force_full)
                 if (gate.ledger.current is not current or current.facts.get("session") != purse.session
                         or purse.blue_dropped or now.page not in ("loot_hub", "menu")
                         or now.risk.level >= Risk.DIALOG or not now.spec or now.spec.modal or now.spec.hazard):

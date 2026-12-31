@@ -62,36 +62,37 @@ class LootRoundTests(unittest.TestCase):
 
     def test_three_ds_rounds_then_dry_rotate_and_refuel(self):
         self.assertFalse(LootCarPolicy().preferred(self.ds))
-        self.assertEqual(self.choose((replace(self.ds, fuel=3),), (self.dry,), (self.dry,)),
-                         ("ds", ["next", "next", "prev", "prev"]))
-        self.assertTrue({"ktm", "leaf"} <= self.port._absent_priority)
-        self.assertNotIn("ds", self.port._absent_priority)
+        self.assertEqual(self.choose((replace(self.ds, fuel=3),), (self.dry,), (self.dry,)), ("ds", []))
+        self.assertFalse(self.port._absent_priority)
         for fuel in (2, 1):
             self.assertEqual(self.choose((replace(self.ds, fuel=fuel),)), ("ds", []))
         self.assertIn("ds", self.port._drained)
         self.assertEqual(self.choose((replace(self.ds, fuel=0), _cand("zl1", stars=2, x=700))), ("zl1", []))
+        self.port.host.clock.sleep(60 * 60)
         self.assertEqual(self.choose((self.ds, _cand("ktm", score=1560, x=700))), ("ktm", []))
         self.assertNotIn("ktm", self.port._absent_priority)
         self.assertNotIn("ds", self.port._drained)
 
-    def test_unseen_ktm_still_wins_on_second_screen(self):
-        self.assertEqual(self.choose((self.ds,), (_cand("ktm", score=1560),)), ("ktm", ["next"]))
+    def test_ktm_on_second_screen_only_needs_a_swipe_when_first_is_dry(self):
+        second = (_cand("ktm", score=1560),)
+        self.assertEqual(self.choose((self.ds,), second), ("ds", []))
+        self.assertEqual(self.choose((self.dry,), second), ("ktm", ["next"]))
         self.assertEqual(self.port._absent_priority, set())
 
-    def test_rank_bound_survives_rewind_and_lancer_fallback(self):
+    def test_lancer_fallback_needs_no_rewind(self):
         lancer = _cand("lancer", stars=1, score=481)
-        self.assertEqual(self.choose((lancer,), (replace(self.dry, score=2200),)), ("lancer", ["next", "prev"]))
+        self.assertEqual(self.choose((lancer,), (replace(self.dry, score=2200),)), ("lancer", []))
         self.assertEqual(self.choose((lancer,)), ("lancer", []))
 
     def test_uncertain_scan_does_not_teach_absence(self):
         unknown = replace(self.dry, vehicle_id="unknown", title=None, uncertain=True)
-        self.choose((self.ds,), (unknown,), (self.dry,))
+        self.assertEqual(self.choose((unknown,), (self.ds,)), ("ds", ["next"]))
         self.assertFalse(self.port._absent_priority)
 
     def test_rank_only_tail_stops_search_but_never_authorizes_a_tap(self):
-        high = replace(self.dry, vehicle_id=None, title=None, score=2200, max_score=None,
-                       uncertain=True, reason="identity_unknown")
-        self.assertEqual(self.choose((self.ds,), (high,)), ("ds", ["next", "prev"]))
+        high = replace(_cand("dry", fuel=0, playable=False, x=700), vehicle_id=None, title=None,
+                       score=2200, max_score=None, uncertain=True, reason="identity_unknown")
+        self.assertEqual(self.choose((high, self.ds)), ("ds", []))
         self.assertEqual(self.port._absent_priority, {"ktm", "leaf", "zl1"})
         self.assertEqual(self.choose((self.ds,)), ("ds", []))
 

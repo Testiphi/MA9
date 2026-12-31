@@ -235,7 +235,7 @@ class _EngineProgressReporter:
             return self._say(f"本轮未选出可用车辆（{reason}）")
         name = model.upper() if model in ("ktm", "leaf", "ds", "zl1", "lancer") else "车辆"
         info = []
-        if type(fuel) is int and type(capacity) is int and 0 < fuel <= capacity <= 12:
+        if type(fuel) is int and type(capacity) is int and fuel > 0 and capacity > 0:
             info.append(f"油 {fuel}/{capacity}")
         if type(score) is int and 0 < score < 10000:
             info.append(f"评分 {score}")

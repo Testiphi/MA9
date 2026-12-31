@@ -59,7 +59,11 @@ def visible_probe_pages(pages: tuple[str, ...], frame: Any, provider: PageRoiPro
     close = modal_close_evidence(frame, bgr=True)
     if close.point is not None or (close.candidate and close.artwork_center is None):
         return ()
-    if "loot_hub" in pages or RESULT_PAGES.intersection(pages):
+    # A result-only pass before Continue needs no card-reveal footer. A miss still
+    # gets a full read of this capture, with the normal modal and purchase guards.
+    result_only = ("rewards" in pages and "triple_offer" in pages
+                   and "standings" not in pages and RESULT_PAGES.issuperset(pages))
+    if "loot_hub" in pages or (RESULT_PAGES.intersection(pages) and not result_only):
         pages = (*pages, "reveal", "receipt")
     allowed = tuple(p for p in dict.fromkeys(pages) if provider.has_page(p))
     # read_roi_batch masks the overlap only. The recognizer still has to find its

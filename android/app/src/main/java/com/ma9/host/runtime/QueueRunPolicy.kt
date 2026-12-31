@@ -245,7 +245,6 @@ internal class RaceBatches(
         !live -> Int.MAX_VALUE
         singleRound || timed > 0 || rest > 0 -> 1
         ranked -> 5
-        task == "daily_loot" -> 20
         else -> Int.MAX_VALUE
     }
     private val requested = p.optInt("custom_rounds", p.optInt("rounds", if (ranked) p.optInt("run_limit", 1) else 1))

@@ -24,22 +24,29 @@ class QueueRunPolicyTest {
         assertEquals(33, cfg.buildParamsFor("daily_loot").getInt("budget_minutes"))
     }
 
-    @Test fun lootCrossesTwentyOnlyAfterFullSettlement() {
+    @Test fun lootKeepsRequestedRoundsUnlessPaced() {
         val cfg = OverlayConfigStore(OverlayConfigStorePolicyTest.InMemorySharedPreferences())
         cfg.dailyLootMode = "race"
         cfg.dailyLootRounds = 999
         cfg.lootBudgetMinutes = 17
         assertEquals(17, cfg.buildParamsFor("daily_loot").getInt("budget_minutes"))
         cfg.lootBudgetMinutes = 0
-        val task = OverlayConfigStore.QueuedTask("daily_loot", cfg.buildParamsFor("daily_loot"))
-        val batches = RaceBatches(task, 0)
-        assertEquals(20, batches.next().params.getInt("rounds"))
-        assertFalse(RaceBatches(task, 0).more(proof(19)))
-        assertFalse(RaceBatches(task, 0).more(proof(20).put("race_in_flight", true)))
-        repeat(49) { assertTrue(batches.more(proof(20, "batch$it"))) }
-        assertEquals(19, batches.next().params.getInt("rounds"))
-        assertFalse(batches.more(proof(19)))
-        assertEquals(999, batches.completed)
+        for (rounds in listOf(21, 50, 999)) {
+            cfg.dailyLootRounds = rounds
+            val task = OverlayConfigStore.QueuedTask("daily_loot", cfg.buildParamsFor("daily_loot"))
+            val batches = RaceBatches(task, 0)
+            assertFalse(batches.split)
+            assertEquals(rounds, batches.next().params.getInt("rounds"))
+            assertFalse(batches.more(proof(rounds)))
+            assertEquals(rounds, batches.completed)
+            val paced = RaceBatches(task, 1)
+            assertEquals(1, paced.next().params.getInt("rounds"))
+            assertFalse(RaceBatches(task, 1).more(proof(0)))
+            assertFalse(RaceBatches(task, 1).more(proof(1).put("race_in_flight", true)))
+            repeat(rounds - 1) { assertTrue(paced.more(proof(1, "batch$it"))) }
+            assertFalse(paced.more(proof(1)))
+            assertEquals(rounds, paced.completed)
+        }
         val ledger = LootRunLedger(999) { _, _, _ -> }
         assertTrue(ledger.confirmed("test", 999, 5000, 0))
         assertFalse(ledger.confirmed("test", 1000, 5000, 0))

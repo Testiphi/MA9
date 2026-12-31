@@ -196,7 +196,7 @@ internal object DiagnosticEngineJournal {
         if (kind == "choice" && field("choice") == "ready") {
             val fuel = field("fuel") as? Int
             val capacity = field("capacity") as? Int
-            if (capacity != null && capacity in 1..12 && fuel != null && fuel in 1..capacity) {
+            if (capacity != null && capacity > 0 && fuel != null && fuel > 0) {
                 fields += "\"fuel\":$fuel"
                 fields += "\"capacity\":$capacity"
             }

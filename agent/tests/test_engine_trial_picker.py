@@ -300,8 +300,12 @@ class TrialVisionAndLayoutTests(unittest.TestCase):
             ("6｜7", (6, 7)),
         ):
             self.assertEqual(_parse_fuel(raw), expected, raw)
-        for bad in ("714", "912", "112", "010", "999", "1012", "0108", "05108", "1234", "7113"):
+        for bad in ("010", "999", "0108", "05108", "1234", "7113", "2021", "2026/12/31"):
             self.assertIsNone(_parse_fuel(bad), bad)
+        # Overflow is valid, but a digit standing in for the slash still needs visual proof.
+        from ma9_agent.engine.car_picker.card_reader import _parse_fuel_detail
+        for raw, expected in (("714", (7, 4)), ("912", (9, 2)), ("112", (1, 2)), ("1012", (10, 2))):
+            self.assertEqual(_parse_fuel_detail(raw), (expected, True))
 
         # Rendered dark-on-lime pill: slanted '/' passes while upright '1' rejects; low lime rejects; conflict rejects.
         box = (100, 200, 454, 227)

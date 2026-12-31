@@ -336,7 +336,8 @@ def _loot_offer(run, now):
 _LOOT_RESULTS = dict(RESULTS, triple_offer=_loot_offer, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_ALL_MENUS = _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage", "menu")
 _LOOT_PAGES = ("loot_hub", "daily_gallery", "loot_garage", "receipt", "reveal", "home")
-_LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer", "loot_hub", "receipt", "reveal", "loot_garage")
+_LOOT_SETTLE = ("solo_result", "rewards", "triple_offer", "offer")
+_LOOT_RETURN = ("loot_hub", "receipt", "reveal")
 
 
 def solo_transitions(hub, garage):
@@ -349,7 +350,10 @@ def solo_transitions(hub, garage):
 
 
 _LOOT_NEXT = solo_transitions("loot_hub", "loot_garage")
-_LOOT_NEXT["receipt"] = _LOOT_NEXT["reveal"] = _LOOT_PAGES
+_LOOT_NEXT["solo_result"] = _LOOT_SETTLE[1:]
+_LOOT_NEXT["rewards"] = ("triple_offer", "offer", *_LOOT_RETURN)
+for _page in ("triple_offer", "offer", "receipt", "reveal"):
+    _LOOT_NEXT[_page] = _LOOT_RETURN
 
 
 def _loot_approach() -> State:
@@ -412,7 +416,7 @@ LOOT_STATES = {
             probe_pages=_LOOT_SETTLE, next_probes=_LOOT_NEXT,
         ),
         State(
-            "reconcile", probe_pages=_LOOT_SETTLE,
+            "reconcile", probe_pages=(*_LOOT_SETTLE, *_LOOT_RETURN, "loot_garage"),
             on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"), reveal=go("settle"),
                     **{p: go("settle") for p in _LOOT_RESULTS}, **{p: returned for p in _LOOT_RETURN_MENUS}),
             exits=F({"drive", "settle"}), budget=Budget(120), frames=4,

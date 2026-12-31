@@ -153,7 +153,7 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(first.complete and first.facts["zero_ticket_verified"])
         self.assertEqual(first.raw.level, Risk.CLEAR)
         self.assertEqual([r for r in replay.reads if r[0] == "detail"],
-                         [("detail", "full", first.obs.seq), ("detail", "roi", first.obs.seq + 1)])
+                         [("detail", "roi", first.obs.seq), ("detail", "roi", first.obs.seq + 1)])
         starts = [call.args for call in press.call_args_list if call.args[1] is Effect.START_RACE]
         self.assertEqual(len(starts), 1)
         name, _, permit = starts[0]
@@ -170,7 +170,7 @@ class LaunchTests(unittest.TestCase):
                          ["approach", "hub", "choose", "launch", "drive", "settle"])
         self.assertEqual([t[:2] for t in replay.taps], [("hub", 2), ("garage", 4), ("detail", 6),
                                                        ("solo", 7), ("rewards", 8), ("ad", 9)])
-        self.assertEqual([stage for stage, mode, _ in replay.reads if mode == "full"], ["detail"])
+        self.assertEqual([stage for stage, mode, _ in replay.reads if mode == "full"], [])
         self.assertEqual(replay.observer.seq, 10)
         self.assertEqual(replay.observer._probe_pages, ())
 
@@ -314,8 +314,12 @@ class ProbeTests(unittest.TestCase):
                 gateway = Gateway(obs, self.fail, None)
                 seen = gateway.look()
                 self.assert_fallback(obs, full, frame, 1)
-                self.assertTrue(gateway.review("继续", Effect.CONTINUE).dispatched)
-                self.assertEqual(seen.facts["coins_earned"], 2520)
+                if extra[0]["text"] in ("购买", "¥30"):
+                    self.assertEqual(seen.page, "purchase")
+                    self.assertFalse(gateway.review("继续", Effect.CONTINUE).dispatched)
+                else:
+                    self.assertTrue(gateway.review("继续", Effect.CONTINUE).dispatched)
+                    self.assertEqual(seen.facts["coins_earned"], 2520)
 
     def test_pixels_bypass_roi_before_reading_any_text(self):
         frame, rows = triple()
@@ -387,8 +391,8 @@ class ProbeTests(unittest.TestCase):
             self.assertIn(guard.project(layout_of_frame(frame), frame.shape), rects)
         for x, y, r, b in rects:
             self.assertEqual(sum(l <= x and t <= y and u >= r and v >= b for l, t, u, v in rects), 1)
-        self.assertGreater(PROVIDER.pixel_ratio("loot_garage", frame), .65)
-        self.assertEqual(probe_plan_for(("loot_garage",), frame, PROVIDER), ((), ()))
+        self.assertLessEqual(PROVIDER.pixel_ratio("loot_garage", frame), .46)
+        self.assertEqual(probe_plan_for(("loot_garage",), frame, PROVIDER)[0], ("loot_garage",))
         tall, _ = garage()
         allowed, rects = probe_plan_for(HUB.next_probes["loot_hub"], tall, PROVIDER)
         self.assertEqual(allowed, ("loot_garage",))

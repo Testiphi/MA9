@@ -72,12 +72,16 @@ class V036MultiPassFuelQueueTest {
         assertNull(q.poll(now + 90000))
     }
 
-    @Test fun splitLootAndRankedSubtractAllSettledBatches() {
+    @Test fun lootAndRankedSubtractAllSettledRounds() {
         val loot = RaceBatches(task("daily_loot", 25), 0)
-        assertTrue(loot.more(receipt(20, dry = false)))
-        assertFalse(loot.more(receipt(2)))
+        assertEquals(25, loot.next().params.getInt("rounds"))
+        assertFalse(loot.more(receipt(22)))
         assertEquals(22, loot.completed)
         assertEquals(3, loot.retry(0, now)!!.item.params.getInt("rounds"))
+        val paced = RaceBatches(task("daily_loot", 25), 1)
+        repeat(22) { assertTrue(paced.more(receipt(1, dry = false))) }
+        assertFalse(paced.more(receipt(0)))
+        assertEquals(3, paced.retry(0, now)!!.item.params.getInt("rounds"))
         val ranked = RaceBatches(task("gauntlet"), 0)
         ranked.more(receipt(2).put("completed_challenges", 2))
         val params = ranked.retry(0, now)!!.item.params

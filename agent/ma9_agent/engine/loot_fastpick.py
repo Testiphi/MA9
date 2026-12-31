@@ -238,6 +238,8 @@ class _LootPolicy(LootCarPolicy):
             if action == PolicyAction.SCROLL_PREV:
                 return PolicyAction.UNSURE, None, "scan_not_at_end"
             return action, car, reason
+        if self.greedy_after_swipes is not None:
+            return super().decide(visible, summary)
         ready = [c for c in visible if self.is_eligible(c)]
         for key in self.priority_ids:
             for car in ready:

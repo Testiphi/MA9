@@ -42,7 +42,7 @@ class ScriptedLoot:
             return car(self.wallet, *([self.threat] if self.threat else []), buttons=("开始#发车",),
                        price=self.price, zero_ticket_verified=self.price == 0)
         if self.page == "rewards":
-            return Screen("rewards", dict(coins_earned=400, race_time=f"00:3{self.launches}.000"), buttons=("继续",))
+            return Screen("rewards", dict(coins_earned=400, race_time=f"00:3{self.launches % 10}.000"), buttons=("继续",))
         if self.page == "receipt":
             return Screen("receipt", self.first_award, buttons=("继续",))
         raise AssertionError(self.page)
@@ -89,6 +89,25 @@ class LootAccountingPathTests(unittest.TestCase):
         script = ScriptedLoot(wallets, **changes)
         self.addCleanup(script.rig.close)
         return script
+
+    def test_fifty_rounds_reach_the_last_settlement_and_progress_line(self):
+        from ma9_agent.android_host import _EngineProgressReporter
+
+        script = self.script(*[(905, 16000 + 400*n) for n in range(1, 51)])
+        result = script.execute()
+        report = result[-1]
+        self.assertEqual((result[2], script.launches, report["rounds_requested"], report["rounds_settled"]),
+                         ("completed", 50, 50, 50))
+        self.assertEqual([p[1] for p in script.progress], list(range(1, 51)))
+        lines = []
+        log = _EngineProgressReporter(lines.append, report["rounds_requested"])
+        for _, n, *_ in script.progress:
+            log("job", name="daily.loot")
+            self.assertIn(f"第 {n}/50 局", lines[-1])
+            log("choice", choice="ready", model="ktm", fuel=65536, capacity=7)
+            self.assertIn("油 65536/7", lines[-1])
+            log("end", result="round")
+            self.assertIn(f"第 {n}/50 局结算完成", lines[-1])
 
     def test_normal_rounds_stop_at_two_and_income_excludes_extra_gold(self):
         script = self.script((933, 41400), (933, 41800), first_award=dict(passive_blue=28, passive_coins=25000))
@@ -196,10 +215,17 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertEqual(script.rig.ledger.entries[1].facts["after"], [905, 16400])
         self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
 
-    def test_counter_changes_do_not_lock_the_next_start(self):
-        for wallet in ((904, 16400), (905, 15999)):
+    def test_blue_debit_stops_before_the_next_start(self):
+        script = self.script((904, 16400), (905, 16800))
+        result = script.execute()
+        self.assertEqual((script.launches, script.progress), (1, []))
+        self.assertEqual((result[0], result[2]), (False, "safety_stopped"))
+        self.assertTrue(result[-1]["race_in_flight"])
+
+    def test_other_counter_changes_do_not_lock_the_next_start(self):
+        for wallet in ((906, 16400), (905, 15999)):
             with self.subTest(wallet=wallet):
-                script = self.script(wallet, (905, 16800))
+                script = self.script(wallet, (wallet[0], 16800))
                 result = script.execute()
                 self.assertEqual((script.launches, len(script.progress)), (2, 2))
                 self.assertFalse(script.rig.ledger.in_flight)

@@ -154,7 +154,7 @@ class _StatusMirror:
             self.phase = "begin"
         elif ev == "choice" and self.job_name == "daily.loot" and row.get("choice") == "ready":
             fuel, cap = row.get("fuel"), row.get("capacity")
-            if type(fuel) is int and type(cap) is int and 0 < fuel <= cap <= 12:
+            if type(fuel) is int and type(cap) is int and fuel > 0 and cap > 0:
                 name = {"ktm": "KTM", "leaf": "LEAF RC", "ds": "DS", "zl1": "ZL1"}.get(row.get("model"), "车辆")
                 self.log(f"已选 {name}，油量 {fuel}/{cap}，正在核对发车条件")
         elif ev == "recover":
