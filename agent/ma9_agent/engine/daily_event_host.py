@@ -22,7 +22,10 @@ from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
-from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, EventColumnMemory,
+from .custom_tape_runner import event_replay, run_solo_td, solo_options
+from .solo_memo_and_priority import (SoloCards as CardReader, selected_event_key, ordered_policy, observe_pick,
+                                     should_skip_solo_event)
+from .car_picker import (CarPicker, DailyEventCarPolicy, EventColumnMemory,
                          GarageScrollDriver, PickerResult, PickerStatus, ScanSummary, canonical_car_key, parse_car_slot_spec)
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
@@ -151,8 +154,7 @@ class DailyEventHost:
         self._vehicles = self._load_vehicles()
         self._ev_dir = self._resolve_event_image_dir()
         if self.mode_key == "daily.cups":
-            self._sweep.cup_search = True
-            self._sweep.cup_directory = self._ev_dir
+            self._sweep.cup_search, self._sweep.cup_directory = True, self._ev_dir
         self._sweep.direction = 1 if self.mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native") else -1
 
     def _resolve_event_image_dir(self):
@@ -221,8 +223,12 @@ class DailyEventHost:
                 self.hunt_rotation.preview_anchor = None
                 if not isinstance(ctrl, HuntEntry):
                     return None
-                if not self.hunt_rotation.accepts(hunt_key(ctrl.title, obs, gallery=True)):
+                key = hunt_key(ctrl.title, obs, gallery=True)
+                if not self.hunt_rotation.accepts(key) or should_skip_solo_event("hunt", key, port=self):
                     self.hunt_rotation.preview_anchor = ctrl.point[0]
+                    return None
+            elif isinstance(ctrl, HuntEntry) and not self.hunt_session.ranked:
+                if should_skip_solo_event("hunt", hunt_key(ctrl.title, obs, gallery=True), port=self):
                     return None
             return ctrl
         return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
@@ -240,6 +246,8 @@ class DailyEventHost:
         rotation = getattr(self, "hunt_rotation", None)
         if rotation:
             rotation.active_key = hunt_key(again.title, fresh.obs, gallery=True)
+        if self.hunt_session and isinstance(again, HuntEntry):
+            self._solo_hunt_key = hunt_key(again.title, fresh.obs, gallery=True)
         if self.hunt_session and gallery_blueprint_maxed(fresh.obs):
             self.hunt_session.title = ctrl.title
             self.hunt_session.stop("hunt_car_maxed")
@@ -343,6 +351,10 @@ class DailyEventHost:
         self._drained.difference_update(self._column_memory.tracked_keys(key, getattr(self.host, "ledger", None)))
         policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
         policy = events.apply_policy(policy, events.daily(self), self.host)
+        mode = "hunt" if self.hunt_session else self.mode_key.split(".")[-1]
+        grade = str(args[0]) if mode == "cups" and args else ""
+        policy = ordered_policy(policy, mode, self, grade)
+        custom = getattr(policy, "solo", None)
         rejected = getattr(getattr(run, "memo", None), "rejected", ())
         scroller = GarageScrollDriver(self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES)
         picker = CarPicker(
@@ -354,7 +366,7 @@ class DailyEventHost:
             reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
-            column_memory=self._column_memory, event_key=key,
+            column_memory=None if custom else self._column_memory, event_key=key,
         )
         tracker = getattr(self.host.gateway, "tracker", None)
         seen = getattr(tracker, "last", None)
@@ -362,8 +374,11 @@ class DailyEventHost:
                  and seen.risk.level == seen.raw.level == Risk.CLEAR and not navigation_blocked(seen))
         if not clean:
             self.host.observer.invalidate_cache()
-        mode = self.options.get("car_browse_mode", "swipe")
-        picked = self._arrow_pick(picker) if mode is True or mode == "detail_arrow" else picker.pick(run, arrival=seen if clean else None)
+        arrows = self.options.get("car_browse_mode", "swipe") in (True, "detail_arrow")
+        picked = self._arrow_pick(picker) if arrows and not custom else picker.pick(run, arrival=seen if clean else None)
+        observe_pick(self, mode, selected_event_key(self, run, mode, grade), picked, reader)
+        if custom and picked.status is PickerStatus.READY and picked.candidate and picked.summary:
+            self._column_memory.remember(key, picked.candidate, max(0, picked.summary.swipes - picked.summary.rewinds))
         if self.mode_key == "daily.cups":
             self.skipped_cup_cars.update(getattr(picker, "blocked_skipped", ()))
         seen = getattr(tracker, "last", None)
@@ -429,13 +444,14 @@ class DailyEventHost:
         payload = events.route_payload(self.host, events.daily(self), doc, car_title, rating)
         if variant := events.strategy(doc, payload):
             doc, _source = variant, "event_playbook"
-        record_event_route(self.host.journal, doc, _source)
+        replay = event_replay(self, self.mode_key, joining)
+        record_event_route(self.host.journal, replay.plan if replay else doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True, detect_minimap=doc is None)
         flight = getattr(self.host.context, "race_in_flight", None)
         try:
             if callable(flight):
                 flight(True)
-            done = run_td_strategy_race(
+            done = run_solo_td(run_td_strategy_race, replay,
                 self.host.context, doc, hud_reader=reader, smart_drive_fallback=True,
                 join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
                 start_timeout_s=85.0, on_enter=entered, verify_settlement=True, enable_aerial_guard=True, car_score=rating,
@@ -512,6 +528,7 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
         label, ev_arg = "/".join(grades) + "级杯", "cups"
     limit = 1 if ev_arg == "hunt_rank" else limit
     d_opts = daily_task_options(opts, task_id, ev, getattr(session.storage, "data_root", None))
+    d_opts.update(solo_options(opts))
     refiller = d_opts.get("ticket_refiller")
     if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
         skipped.report.update(completed_runs=0, fuel_exhausted=False)
