@@ -17,12 +17,15 @@ from test_event_ticket_panel import panel, IMAGES
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("cost,meter,refused", [
-    (1, "6/10", False), (1, None, False), (1, "?/10", False), (1, "1/10", False),
-    (0, "0/10", False), (1, "0/10", True), (2, "1/10", True), (2, "2/10", False)])
-def test_top_up_panel_is_not_a_refusal_without_matching_shortage(tmp_path, cost, meter, refused):
+@pytest.mark.parametrize("cost,before,meter,refused", [
+    (1, 6, "6/10", False), (1, 6, None, False), (1, 6, "?/10", False), (1, 6, "1/10", False),
+    (0, 0, "0/10", False), (1, 6, "0/10", False), (2, 6, "1/10", False), (2, 6, "2/10", False),
+    (1, 1, "0/10", False), (2, 2, "0/10", False), (2, 3, "1/10", False), (2, 1, "0/10", False),
+    (1, None, "0/10", False), (1, False, "0/10", False), (2, 0, "1/10", False),
+    (1, 0, "0/10", True), (2, 1, "1/10", True)])
+def test_top_up_panel_is_not_a_refusal_without_matching_shortage(tmp_path, cost, before, meter, refused):
     ledger = StartLedger(tmp_path/"starts.jsonl", lambda: 1.)
-    permit = ledger.reserve("daily.hunt", price=cost, tickets=6)
+    permit = ledger.reserve("daily.hunt", price=cost, tickets=before)
     permit.price = cost
     ledger.arm(permit)
     ledger.advance(PRESSED)
@@ -44,6 +47,7 @@ def test_top_up_panel_is_not_a_refusal_without_matching_shortage(tmp_path, cost,
     else:
         assert close.then is None and permit.entry.phase == PRESSED
         for locked in (ledger, StartLedger(tmp_path/"starts.jsonl", lambda: 3.)):
+            assert locked.current.phase == PRESSED
             with pytest.raises(StartBlocked):
                 locked.reserve("daily.hunt")
 

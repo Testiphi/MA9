@@ -88,17 +88,23 @@ class ReturnTests(unittest.TestCase):
                 self.assertTrue(h.ledger.in_flight)
                 h.tap.assert_not_called()
 
-    def test_optional_meter_never_changes_a_verified_ticket_button(self):
-        from ma9_agent.engine.evidence import Car
+    def test_verified_ticket_button_still_requires_sufficient_stock(self):
+        from ma9_agent.engine.evidence import Car, Observation, PageRead, Sighting
         from ma9_agent.engine.gateway import Effect
 
-        memo = HuntRound(NS(), hub_seen=True, event_identity="Objective", tickets_before=8)
+        memo = HuntRound(NS(), hub_seen=True, event_identity="Objective", tickets_before=8, ticket_cost=2)
         memo.selection = NS(car=Car(None, 3100, 4, 3), facts={})
         run = NS(memo=memo, purse=Mock())
-        for meter in (None, 3, 0, 10):
+        for meter in (None, 3, 0, 1, 2, 10):
             facts = dict(tickets=meter, price=2, touchdrive=True, playable=True, score=3100, tank=4, fuel=3)
-            observed = NS(facts=facts, read=NS(controls={"票券发车": object()}))
+            observed = Sighting(Observation(1, 0., None, ()), "detail",
+                                PageRead(facts=facts, controls={"票券发车": object()}))
             decision = _at_ticketed_detail(run, observed)
-            self.assertEqual((decision.effect, decision.facts["price"]), (Effect.START_RACE, 2))
+            if meter is None:
+                self.assertEqual(decision.reason, "ticket_count_unconfirmed")
+            elif meter < 2:
+                self.assertEqual(decision.facts["reason"], "tickets_exhausted")
+            else:
+                self.assertEqual((decision.effect, decision.facts["price"]), (Effect.START_RACE, 2))
             facts["price"] = 3
             self.assertEqual(_at_ticketed_detail(run, observed).reason, "unexpected_ticket_cost")

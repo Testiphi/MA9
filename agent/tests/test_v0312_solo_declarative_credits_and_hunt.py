@@ -329,7 +329,7 @@ def test_wide_entry_survives_gateway_recheck():
 def test_ticket_prompt_resolves_only_current_unaccepted_launch():
     from ma9_agent.engine.ledger import PRESSED, REJECTED, ENTERED
 
-    entry = NS(id=5, phase=PRESSED, facts={"price": 1})
+    entry = NS(id=5, phase=PRESSED, facts={"price": 1, "tickets": 0})
     run = NS(race=entry, start=5, idle_until=0., permit=NS(entry=entry, used=True, price=1), saw=Mock())
     prompt = Sighting(replace(wide_gallery(), at=1.), "purchase", PageRead(
         facts=dict(reason="event_tickets_empty", ticket_panel_verified=True, tickets=0), controls={"X": object()}))

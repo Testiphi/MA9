@@ -73,7 +73,7 @@ def purchase_visual(frame) -> bool:
 
 
 def _receipt_offer(full):
-    if re.search("继续|恭喜|获得了这些奖励|礼物|赠礼|专属好礼|来信|活动说明|活动引导", full):
+    if re.search("继续(?!比赛|游戏|游玩)|恭喜|获得了这些奖励|礼物|赠礼|专属好礼|来信|活动说明|活动引导", full):
         return RECEIPT_OFFER.search(full)
 
 
@@ -87,7 +87,7 @@ def assess_risk(rows, frame=None, *, explained=(), visual=None) -> RiskReport:
     level, words = (Risk.DIALOG, ["system_shade_overlay"]) if shade else (Risk.CLEAR, [])
     if offer:
         level = max(level, Risk.OFFER)
-        words.append(offer.group())
+        words.append(offer.group() or "promotional_price")
     cues = spend_text(rows, frame=frame)
     for hit in SPEND.finditer(cues):
         word = hit.group()
@@ -309,12 +309,14 @@ class PageCatalog:
             self._settlement.reset()
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
             return Sighting(obs, risk=risk, raw=risk, note="system_shade_overlay")
-        # Do not let an unknown/conflicting page erase a full-frame receipt veto.
+        seen = self._classify(obs)
+        # Keep a recognized purchase on its hazard page, but expose no control on a vetoed receipt.
         if _receipt_offer(obs.text):
             self._settlement.reset()
             risk = assess_risk(obs.rows, obs.frame, visual=self.visual)
+            if seen.page == "purchase" and seen.spec and seen.spec.hazard:
+                return replace(seen, read=replace(seen.read, controls={}), risk=risk, raw=risk)
             return Sighting(obs, risk=risk, raw=risk, note="receipt_spend_veto")
-        seen = self._classify(obs)
         if (seen.spec and seen.spec.vote_earnings and not seen.spec.rotating
                 and "coins_earned" in seen.facts and obs.seq > 0 and obs.ocr_done is not None):
             return self._settlement.observe(seen)

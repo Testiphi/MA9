@@ -4,13 +4,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from .receipt_ocr_risk import RECEIPT_OFFER
 from .screen_evidence import Evidence, center, compact, confidence, merged, only
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
 PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
-RECEIPT_OFFER = re.compile(
-    r"订购|购买|充值|直购|订阅|支付|付款|特惠礼包[:：]?\d|(?:CNY|RMB|USD|HKD|[¥$])[:：]?\d|\d(?:CNY|RMB|USD|HKD|[¥$]|元(?!旦|宵))"
-)
 BUY_WORD = re.compile(r"(?<![A-Za-z])BUY(?![A-Za-z])", re.I)
 SPEND = re.compile(
     r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"

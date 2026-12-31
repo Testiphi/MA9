@@ -88,6 +88,8 @@ class Scenario:
     def tap(self, x, y):
         if self.page == "ticket_panel":
             self.page = self.hub
+        elif self.page == self.hub and self.rig.taps[-1] == "返回":
+            self.page = "daily_gallery"
         elif self.page == self.hub:
             # The optional top-bar number cannot end the next round on its own.
             self.page = "ticket_panel" if self.result == "unsettled" and self.launches else "daily_event_garage"
@@ -207,7 +209,9 @@ class Scenario:
             paid = self.result in ("paid", "no_receipt")
             params["ticket_refill"] = dict(event=self.event, mode="blue" if paid else "free", limit=int(paid))
         params.update(opts)
-        with patch("ma9_agent.engine.bridge.Host", return_value=self.rig), \
+        # One independent account per scenario. A prior maxed hunt must not short-circuit this refill.
+        with patch.dict("os.environ", MA9_ACCOUNT_MEMO_PATH=str(self.rig.folder/"state/account_memo.json")), \
+                patch("ma9_agent.engine.bridge.Host", return_value=self.rig), \
                 patch("ma9_agent.engine.hunt_session.read_hunt_board", side_effect=self.read_board), \
                 patch("ma9_agent.runtime_config.load_resolved_strategies", return_value={}), \
                 patch.object(DailyEventHost, "choose", self.choose), patch.object(DailyEventHost, "drive", self.drive), \
@@ -287,7 +291,11 @@ class DailyTicketRefillTests(unittest.TestCase):
                 s.hub_overrides = updates
                 s.execute()
                 s.refill.assert_not_called()
-                self.assertEqual((s.launches, s.rig.taps), (0, []))
+                # Rotation leaves a confirmed maxed or pass-only hunt, never an ambiguous one.
+                exit_hunt = event == "hunt" and updates in ({"pending_count": 0}, {"pass_locked": True})
+                self.assertEqual((s.launches, s.rig.taps), (0, ["返回"] if exit_hunt else []))
+                self.assertFalse(s.rig.ledger.entries)
+                s.button.assert_not_called()
 
     def test_changed_or_blocked_car_detail_never_calls_the_service(self):
         for bad in (dict(fuel=0), dict(figures=("other",)), dict(price=2), dict(touchdrive=False),

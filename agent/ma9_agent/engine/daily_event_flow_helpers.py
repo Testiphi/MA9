@@ -166,7 +166,7 @@ def _seek_gallery(run: Run) -> Any:
     return Go("approach")
 
 def confirmed_ticket_refusal(run, now, entry):
-    """Only a new, physically verified modal with insufficient stock can release this start."""
+    """Only a verified refusal with unchanged, already insufficient stock can release this start."""
     from .ledger import ARMED, PRESSED
     permit = run.permit
     if (entry.phase not in (ARMED, PRESSED) or entry.id != run.start
@@ -174,10 +174,13 @@ def confirmed_ticket_refusal(run, now, entry):
             or now.facts.get("ticket_panel_verified") is not True or now.page != "purchase"
             or not fresh_read(now) or now.obs.at <= run.idle_until or "X" not in now.read.controls):
         return False
+    # Use the armed detail snapshot, not the earlier hub meter. The game can
+    # debit the last ticket before loading appears. Never retry that launch.
+    before = entry.facts.get("tickets")
     cost, left = entry.facts.get("price"), now.facts.get("tickets")
     return (type(cost) is int and cost in (1, 2) and type(permit.price) is int and permit.price == cost
             and not entry.facts.get("cost_unconfirmed") and not entry.facts.get("zero_ticket_verified")
-            and type(left) is int and 0 <= left < cost)
+            and type(before) is int and type(left) is int and 0 <= before == left < cost)
 
 
 def ticket_shortage(run, now, field="ticket_cost"):

@@ -41,7 +41,9 @@ def test_onnx_verified_garage_contacts():
     ocr = AndroidReplayOcr(Path(os.getenv("MA9_OCR_MODELS", ROOT / "assets/resource/model/ocr")))
     obs = Observation(1, 0., frame, tuple(ocr(frame)))
     seen = CATALOG.read(obs)
-    assert seen.page == "loot_garage" and seen.risk.level == Risk.CLEAR
+    # The event ticket icon above this grid is independent of the noisy meter digits.
+    assert seen.page == "daily_event_garage" and seen.risk.level == Risk.CLEAR
+    assert seen.facts["nav_node"] == "daily.event_garage" and "票券发车" not in seen.read.controls
 
     def reread(roi):
         # A tighter model crop separates the R1 suffix from adjacent artwork.
