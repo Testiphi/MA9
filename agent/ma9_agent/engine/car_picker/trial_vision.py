@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any, Callable, Literal, Sequence
 
 import cv2
@@ -510,6 +511,13 @@ class TrialCardReader(CardReader):
         labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
         regulated = is_regulated_ribbon(frame, box, labels)
         fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
+        if fuel_bad:
+            # The shared reader caps ordinary card tanks at 12. Require an explicit, isolated fraction above it.
+            word = only(w for w in ev.region(card_region(box, 6, 177, 97, 224), 0) if re.search(r"\d", w.text))
+            if word and word.score >= .90 and re.fullmatch(r"\d{1,2}[/／]1[3-5]", word.text):
+                cur, cap = map(int, re.split("[/／]", word.text))
+                if cur <= cap:
+                    fuel_pair, fuel_bad = (cur, cap), False
         if _locked(ev, frame, box, labels, fuel_pair) or (not regulated and _card_warning_ribbon(frame, box)):
             return CarCandidate(
                 vid, title, None, max_score, 0, None, None, max_stars, tap_pt, box,

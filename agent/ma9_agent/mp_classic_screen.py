@@ -558,10 +558,10 @@ def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:
 def _parse_fuel_pair(ocr_words: Iterable[Mapping[str, Any]]) -> tuple[int | None, int | None]:
     for item in ocr_words:
         txt = str(item.get("text", ""))
-        m = re.search(r"(\d+)\s*[/／]\s*(\d+)", txt)
+        m = re.fullmatch(r"\s*(\d{1,2})\s*[/／]\s*([1-9]\d?)\s*", txt)
         if m:
             cur, mx = int(m.group(1)), int(m.group(2))
-            if 0 <= cur <= mx and 1 <= mx <= 12:
+            if 0 <= cur <= mx <= 15:
                 return cur, mx
     return None, None
 

@@ -83,7 +83,6 @@ class Goal:
                 and (self.rating is None or facts.get("rating") is not None)
                 and (self.rank is None or facts.get("rank") is not None))
 
-
 def _standing(kind: str, raw: Mapping) -> dict[str, Any] | None:
     from ..models import League
     from ..mp_event_screen import TRIAL_TIERS
@@ -93,7 +92,6 @@ def _standing(kind: str, raw: Mapping) -> dict[str, Any] | None:
     if league not in tiers or type(rating) is not int or rating <= 0:
         return None
     return {"league": league, "rating": rating, "title": raw.get("title")}
-
 
 def rating_loss(kind: str, before: Mapping, after: Mapping) -> str | None:
     """Why the series must not go on after this race. A gain never buys a later loss."""
@@ -134,12 +132,11 @@ class Round:
     rejected_trial: dict[str, bool] = field(default_factory=dict)  # Vehicle key -> confirmed dry.
     detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
+    detail_retry: bool = False
     driven: bool = False        # The driver had this race before, so it is already under way.
-
 
 def press(control: str, effect: Effect): return lambda run, now: Press(control, effect)
 def go(state: str): return lambda run, now: Go(state)
-
 
 def at_hub(run, now):
     memo = run.memo
@@ -148,11 +145,9 @@ def at_hub(run, now):
         return Finish("closed")
     return Press(memo.series, Effect.OPEN)  # Held as long as the card is not legible.
 
-
 def at_introduction(run, now):
     run.memo.lobby = {}
     return Go("lobby") if now.facts["series"] == run.memo.series else Press("返回", Effect.BACK)
-
 
 def at_lobby(run, now):
     memo, facts = run.memo, now.facts
@@ -179,7 +174,6 @@ def at_lobby(run, now):
     if now.page == "lobby" and run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
         return Wait("waiting_mp_garage")
     return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
-
 
 def at_lobby_menu(run, now):
     if now.page == "home":
@@ -216,6 +210,12 @@ def choose(run):
     if picked.choice is Choice.EMPTY:
         dry = bool(memo.rejected_trial) and all(memo.rejected_trial.values())
         return Finish("empty", dict(picked.facts, reason=picked.reason, lobby=dict(memo.lobby), retry_dry=dry))
+    retry = {"detail_not_confirmed", "detail_identity_mismatch", "car_not_ready", "garage_unexpected_page",
+             "trial_lobby_unverified", "trial_garage_not_opened"}
+    if (memo.series in (CLASSIC, Event.TRIAL.value) and picked.fault is Fault.TRANSIENT and not memo.detail_retry
+            and not memo.rejected_trial and not run.launched and not run.permit and picked.reason.partition(":")[0] in retry):
+        memo.detail_retry, memo.selection = True, None
+        return Go("approach")
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
@@ -528,7 +528,7 @@ STATES = {s.name: s for s in (
                   detail=press("返回", Effect.BACK), menu=at_lobby_menu, home=at_lobby_menu),
           exits=F({"choose", "approach"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
-    State("choose", run=choose, exits=F({"launch"})),
+    State("choose", run=choose, exits=F({"launch", "approach"})),
     State("launch", on=dict(detail=stable_start(at_detail)), exits=F({"matching"}), effects=F({Effect.START_RACE, Effect.BACK}),
           budget=Budget(25, inputs=1), exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
     State("matching", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"),

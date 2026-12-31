@@ -16,6 +16,30 @@ import unicodedata
 from .slot_ranges import decide_by_slot_order
 from .types import CarCandidate, PolicyAction, ScanSummary
 
+_REASONS = frozenset("""
+    garage_cards_unreadable no_car_with_fuel uncertain_cards_seen scan_not_at_end max_swipes_exceeded
+    detail_identity_mismatch detail_not_confirmed selected_ready fuel_skip_budget fuel_return_unconfirmed
+    pass_close_unconfirmed pass_return_unconfirmed detail_back_failed garage_unexpected_page
+    swipe_opened_detail_recovered d_grade_bound_reached short_list_origin car_not_ready score_below_threshold
+    touchdrive_switch_failed seeking_target seeking_priority scan_next survey_highest trial_survey
+""".split())
+
+
+def picker_diagnostics(reason, counts=None):
+    key, _, suffix = (reason or "").partition(":")
+    fields = dict(ready_count=0, no_fuel_count=0, locked_count=0, higher_league_count=0,
+                  uncertain=0, swipes=0, rewinds=0)
+    fields.update({k: v for k, v in (counts or {}).items() if k in fields})
+    if key == "garage_unexpected_page" and suffix:
+        fields["unexpected_page"] = suffix
+    if key == "event_no_available_car":
+        key = "no_car_with_fuel"
+    if key == "event_no_recommended_car":
+        key = "score_below_threshold"
+    fields["reason"] = key if key in _REASONS else "car_not_ready"
+    return fields
+
+
 DEFAULT_LOOT_PRIORITY: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
 DEFAULT_LOOT_FULL_STAR: frozenset[str] = frozenset(DEFAULT_LOOT_PRIORITY)
 DEFAULT_LOOT_TITLES: Mapping[str, str] = {
@@ -267,6 +291,19 @@ class TrialCarPolicy:
             and 0 < candidate.score <= candidate.max_score
             and self._within_league(candidate)
         )
+
+    @staticmethod
+    def pass_exit(page, text, controls):
+        """Only a named dismissal can distinguish a pass restriction from a purchase action."""
+        if page == "purchase" and "通行证" in text and "X" in controls:
+            return "X"
+        if not re.search(r"购买(?:传奇|赛季|至尊)?通行证|通行证(?:专属|限定|解锁)|(?:需要|解锁|开通)(?:传奇|赛季)?通行证", text):
+            return None
+        if page in ("offer", "notice", "detail") and "X" in controls:
+            return "X"
+        if page in ("detail", "pass") and "返回" in controls:
+            return "返回"
+        return None
 
     def _preferred(self, candidate: CarCandidate) -> bool:
         # A prescribed car in a confirmed league is supplied by the event.
