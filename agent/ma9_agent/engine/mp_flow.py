@@ -110,10 +110,42 @@ def judge(run, facts) -> str | None:
     run.remark(last, guard=loss or "")
     return loss
 
+def _pick_with_rules(run, memo):
+    from .car_picker.priority_selector import LEAGUES, is_blacklisted, match_priority_rank, priority_rule, trial_context
+    from .trial_selection import choose_classic_with_memo, wait_for_selected
+    port, league = memo.port, memo.lobby["league"]
+    host = getattr(port, "host", None)
+    options = getattr(port, "selection_options", None) or getattr(port, "options", None)
+    explicit = options.get("car_priority_overrides") if isinstance(options, Mapping) else None
+    if host and (memo.series == Event.TRIAL.value or
+                 memo.series == CLASSIC and league in LEAGUES and isinstance(getattr(port, "_strategy", None), dict)):
+        trial = memo.series == Event.TRIAL.value
+        rule = priority_rule("mp2_trial" if trial else "mp1", "" if trial else league, explicit,
+                             data_dir=getattr(host, "data_root", None), root=getattr(host, "root", None))
+        if not trial:
+            return choose_classic_with_memo(memo, rule, lambda msg: run.log("choice", message=msg))
+        token = trial_context.set(rule)
+        try:
+            picked = retry_trial(memo) if memo.rejected_trial else pick_car(memo)
+            dry = [k for k, confirmed in memo.rejected_trial.items() if confirmed
+                   and match_priority_rank(k, rule) is not None and not is_blacklisted(k, rule)]
+            if ((picked.reason == "wait_selected" and not picked.facts.get("availability")) or
+                    (dry and rule.empty_fuel_behavior == "wait_selected" and picked.reason == "trial_exhaustion_unverified")):
+                if memo.rejected_trial and not dry:
+                    return Selection(Choice.UNSURE, "trial_exhaustion_unverified")
+                waiting = wait_for_selected(True, dry)
+                port.last_error_facts = dict(waiting.facts)
+                return waiting
+            return picked
+        finally:
+            trial_context.reset(token)
+    return retry_trial(memo) if memo.rejected_trial else pick_car(memo)
+
+
 def choose(run):
     if not (memo := run.memo).lobby.get("league"):
         return Fail(Fault.TRANSIENT, "league_unverified")
-    picked = memo.selection = retry_trial(memo) if memo.rejected_trial else pick_car(memo)
+    picked = memo.selection = _pick_with_rules(run, memo)
     from .car_picker.picker import picker_diagnostics
     run.log("choice", choice=picked.choice.value, **picker_diagnostics(picked.reason, picked.facts.get("picker_counts")), score=picked.score)
     if picked.choice is Choice.READY:
