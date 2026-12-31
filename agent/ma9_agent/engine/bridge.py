@@ -29,7 +29,7 @@ from .cycle_bridge import (
 from .daily_event_host import build_bridged_daily_event_job, resolve_daily_event_route, run_android_daily_event_task
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
-from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_android_loot_task
+from .loot_cycle_bridge import RoundBoundary, build_bridged_loot_job, journal_loot_result, run_android_loot_task
 from .live_events import skip_closed
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
@@ -52,22 +52,22 @@ _STATE_PHASE = {
 
 def _task_options(mode, source):
     """Allow only typed, mode-specific host overrides. A named hunt always wins."""
-    get = source.get if isinstance(source, Mapping) else lambda key: getattr(source, key, None)
+    get = source.get if isinstance(source, Mapping) else lambda key, default=None: getattr(source, key, default)
+    def positive(value):
+        return value if type(value) in (int, float) and 0 < value < math.inf else 0
+
     minutes = get("task_slice_minutes") if mode in (
-        "daily.loot", "daily_loot", "daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition",
+        "daily.loot", "daily_loot", "loot", "daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition",
         "classic", "series.classic", "series.trial", "gauntlet") else 0
-    options = {"task_slice_minutes": minutes if type(minutes) is int and minutes > 0 else 0}
-    if mode in ("daily.loot", "daily_loot"):
-        epoch = get("preempt_at_epoch")
-        valid = type(epoch) is int or (type(epoch) is float and math.isfinite(epoch))
-        options.update(credit_sink_mode=get("credit_sink_mode") is True,
-                       preempt_at_epoch=epoch if valid and epoch > 0 else 0)
+    options = {"task_slice_minutes": positive(minutes)}
+    if mode in ("daily.loot", "daily_loot", "loot"):
+        options.update(credit_sink_mode=get("credit_sink_mode") is True, preempt_at_epoch=positive(get("preempt_at_epoch")))
     elif mode in ("daily.hunt", "daily.hunt_native"):
-        car = next((value.strip() for value in (get("hunt_car"), get("car"), get("car_name"))
+        car = next((value.strip() for value in (get("target_car"), get("hunt_car"), get("car"), get("car_name"))
                     if isinstance(value, str) and value.strip()), None)
         if car:
             options["car"] = car
-        options["hunt_all_open"] = not car and get("hunt_all_open") is True
+        options["hunt_all_open"] = not car and get("hunt_all_open", True) is True
     return options
 
 
@@ -205,7 +205,7 @@ class _BoundedJob:
 
     def __init__(self, inner: Any, ledger, *, max_rounds: int | None, wait_when_parked: bool,
                  mirror: _StatusMirror, strict_rounds: bool = False, stats_root: Path | None = None,
-                 task_slice_minutes: int = 0, preempt_at_epoch: float | int = 0):
+                 task_slice_minutes: float = 0, preempt_at_epoch: float = 0):
         self.slice_start, self.slice_seconds = time.monotonic(), 60 * task_slice_minutes
         self.preempt_at_epoch = preempt_at_epoch
         self.stats_root = stats_root
@@ -237,7 +237,9 @@ class _BoundedJob:
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = self.terminal_result or "round_limit"
             return Outcome("finished", "goal", "done", facts=dict(self.terminal_facts))
-        timed = self.slice_seconds > 0 or self.preempt_at_epoch > 0
+        # Native jobs own their clock and return a goal with the precise reason before the next start.
+        timed = (self.slice_seconds > 0 or self.preempt_at_epoch > 0) and not (
+            isinstance(getattr(self.inner, "boundary", None), RoundBoundary) or isinstance(self.inner, MultiplayerJob))
         settled = self.played_rounds if timed else 0
         start, last = time.monotonic(), max(self._ledger.entries, default=0)
         try:
@@ -311,10 +313,8 @@ def _build_mode_job(
     allow_weak: bool, cycle: Any, require_post_lobby: bool, on_loot_progress: Callable[..., Any] | None,
 ) -> tuple[Any, Any, dict[str, Any]]:
     before_launch = None
-    loot_meta: dict[str, Any] = {}
     if cycle is not None and not preview and (mode_key == "classic" or mode_key.startswith("series.")):
-        ev_key = "classic" if mode_key == "classic" else mode_key.split(".", 1)[1]
-        before_launch, _ = make_cycle_hooks(cycle, host, ev_key)
+        before_launch, _ = make_cycle_hooks(cycle, host, mode_key.removeprefix("series."))
         require_post_lobby = True
     if mode_key == "classic":
         port: Any = ClassicHost(host, strategies, strategy=strategy_override,
@@ -333,24 +333,21 @@ def _build_mode_job(
                                  preview=preview, protect=protect_rating, before_launch=before_launch,
                                  require_post_lobby=require_post_lobby, journal=host.journal)
     elif mode_key == "daily.loot":
-        port, raw_job, loot_meta = build_bridged_loot_job(
-            host, strategies, daily_options=daily_options, preview=preview,
-            cycle=cycle, on_progress=on_loot_progress,
-        )
+        return build_bridged_loot_job(host, strategies, daily_options=daily_options, preview=preview,
+                                      cycle=cycle, on_progress=on_loot_progress)
     elif mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition"):
-        port, raw_job, loot_meta = build_bridged_daily_event_job(
-            host, strategies, mode_key=mode_key, daily_options=daily_options,
-            daily_event_arg=daily_event_arg, preview=preview,
-        )
+        return build_bridged_daily_event_job(host, strategies, mode_key=mode_key, daily_options=daily_options,
+                                             daily_event_arg=daily_event_arg, preview=preview)
     elif mode_key.startswith("daily."):
         ev_name = daily_event_arg or mode_key.split(".", 1)[1]
         port = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)
-        raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
+        return port, DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal), {}
     else:
         raise ValueError(f"unsupported bridged mode: {mode_key}")
-    if mode_key == "classic" or mode_key.startswith("series."):
-        port.options = {"allow_pass_free_refill": not preview and (selection_options or {}).get("allow_pass_free_refill") is True}
-    return port, raw_job, loot_meta
+    opts = selection_options or {}
+    port.options = dict(allow_pass_free_refill=not preview and opts.get("allow_pass_free_refill") is True,
+                        task_slice_minutes=opts.get("task_slice_minutes"))
+    return port, raw_job, {}
 
 
 def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str, preview: bool,
@@ -363,7 +360,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         on_loot_progress: Callable[..., Any] | None = None,
                         emit_log: Callable[[str], None] | None = None, strict_rounds: bool = False) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
-    mode_key = {"series.classic": "classic", "daily_loot": "daily.loot"}.get(mode_key, mode_key)
+    mode_key = {"series.classic": "classic", "daily_loot": "daily.loot", "loot": "daily.loot"}.get(mode_key, mode_key)
     timing = _task_options(mode_key, daily_options if mode_key.startswith("daily.") else selection_options)
     if mode_key.startswith("daily."):
         daily_options = {**(daily_options or {}), **timing}
@@ -521,7 +518,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
     """Desktop ``DailyLootAction`` and ``TicketEventAction`` gray handler."""
     from ..mp_runtime import _emit_mp_gui_log
 
-    is_loot = family == "daily_loot"
+    is_loot = family in ("daily_loot", "daily.loot", "loot")
     live = getattr(options, "mode", "preview") == "race"
     raw_rounds = getattr(options, "rounds", 1)
     max_rounds = (None if (is_loot and raw_rounds == -1) else max(1, int(raw_rounds or 1))) if live else 1
@@ -581,19 +578,23 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             use_default_series_goal=use_def_goal, conflict=conflict,
             allow_weak=ev == "trial" and opts.get("allow_weak_fallback", opts.get("allow_weak")) is True,
             selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log)
-        return format_android_mp_result(
-            session, ev, label, live=live, started=started, summary=summary, max_rounds=max_rounds,
-            port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,
-            evidence_fn=selection_evidence, result_cls=result_cls,
-        )
+        result = format_android_mp_result(session, ev, label, live=live, started=started, summary=summary,
+            max_rounds=max_rounds, port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,
+            evidence_fn=selection_evidence, result_cls=result_cls)
+        if (live and summary.facts.get("reason") == "task_slice_reached" and result.ok
+                and result.status == "completed" and not result.stop_reason):
+            result.stop_reason = result.report["reason"] = "task_slice_reached"
+        return result
     def execute(*args, daily_options, **kwargs):
         extra = {k: opts[k] for k in ANDROID_UI_OPTIONS if k in opts}
         if opts.get("mode") != "race":
             extra.pop("allow_pass_free_refill", None)
         if opts.get("event") == "condition" and extra.get("condition_keyword") and not daily_options.get("event_keyword"):
             extra["event_keyword"] = extra["condition_keyword"]
-        extra.update(_task_options(kwargs["mode_key"], opts))
-        return execute_bridged_job(*args, **kwargs, daily_options={**extra, **daily_options})
-    if task_id == "daily_loot":
+        extra.update(daily_options)
+        extra.pop("hunt_all_open", None)  # The shared ticket adapter also copies it for cups and condition.
+        extra.update(_task_options(kwargs["mode_key"], daily_options))
+        return execute_bridged_job(*args, **kwargs, daily_options=extra)
+    if task_id in ("daily_loot", "daily.loot", "loot"):
         return run_android_loot_task(session, opts, started, conflict, execute, result_cls)
     return run_android_daily_event_task(session, task_id, opts, started, conflict, execute, result_cls)

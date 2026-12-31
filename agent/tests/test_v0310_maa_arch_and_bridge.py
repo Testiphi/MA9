@@ -145,7 +145,8 @@ def test_host_defaults_and_explicit_car():
                                                                  task_slice_minutes=0)
     opts = bridge._task_options("daily.hunt", dict(car_name="A", hunt_all_open=True))
     assert opts["car"] == "A" and not opts["hunt_all_open"]
-    assert not bridge._task_options("daily.hunt", {})["hunt_all_open"]
+    assert bridge._task_options("daily.hunt", {})["hunt_all_open"] is True
+    assert bridge._task_options("daily.hunt", {"hunt_all_open": False})["hunt_all_open"] is False
     session = Mock()
     bridge.run_android_bridged_task(session, "gauntlet", {"task_slice_minutes": 8}, 12, Mock())
     session._run_gauntlet.assert_called_once_with({"task_slice_minutes": 8}, 12)
