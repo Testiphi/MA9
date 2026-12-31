@@ -245,7 +245,7 @@ class GameRunStartTest {
 
     @Test fun onlySamePackageLaunchersPrecedeTheExplicitFallback() {
         val entries = BoundGameClient.MAINLAND_CHANNELS
-        assertEquals(14, entries.size)
+        assertEquals(15, entries.size)
         for ((pkg, entry) in entries) {
             val fallback = listOf(entry.launcherComponent)
             assertEquals(fallback, GameRunStart.launchers(pkg, null))

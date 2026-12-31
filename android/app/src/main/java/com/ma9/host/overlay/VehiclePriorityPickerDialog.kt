@@ -27,6 +27,7 @@ internal class VehiclePriorityPickerDialog(
     private val mode: String,
     private var catalog: VehicleCatalogRepository,
     private val close: () -> Unit,
+    private val onSaved: () -> Unit = {},
 ) {
     private var settings = CarPriorityOverrides.decode(JSONObject(config.carPriorityOverridesJson))
     private val groups get() = settings.group(mode)
@@ -128,7 +129,9 @@ internal class VehiclePriorityPickerDialog(
         } catch (e: Exception) {
             settings = CarPriorityOverrides.decode(JSONObject(config.carPriorityOverridesJson))
             Toast.makeText(context, "保存失败，已恢复之前的选车", Toast.LENGTH_SHORT).show()
+            return render(false)
         }
+        onSaved()
         render(false)
     }
 

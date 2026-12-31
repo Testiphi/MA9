@@ -86,10 +86,18 @@ internal class ReorderableTaskList(
     private val actions: OverlayConsoleTabs.TabActions,
     private val parentScroll: ScrollView,
     private val onSelectionOrListChanged: () -> Unit,
+    private val carLabel: (String) -> String?,
+    private val openCars: (String) -> Unit,
     private val onSummaryViewBound: (taskId: String, summaryView: TextView) -> Unit,
 ) {
     var dragActive = false
         private set
+    private val carChips = mutableMapOf<String, TextView>()
+
+    fun refreshCars() {
+        carChips.forEach { (id, chip) -> chip.text = carLabel(id) }
+    }
+
     private val sequenceBadges = mutableMapOf<String, TextView>()
     private var manualExpanded = false
     private var drawerExpanded = false
@@ -97,6 +105,7 @@ internal class ReorderableTaskList(
     private var rendering = false
 
     fun render(listHost: LinearLayout) {
+        carChips.clear()
         sequenceBadges.clear()
         rendering = true
         try {
@@ -304,6 +313,20 @@ internal class ReorderableTaskList(
         }
         onSummaryViewBound(taskId, summaryView)
         col.addView(summaryView)
+        carLabel(taskId)?.let { label ->
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                minimumHeight = OverlayTheme.dp(context, 32f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(OverlayTheme.color(OverlayTheme.ACCENT_SKY))
+                background = OverlayTheme.roundedBg(context, OverlayTheme.ACCENT_SKY_SOFT, 16f)
+                setOnClickListener { openCars(taskId) }
+            }
+            carChips[taskId] = chip
+            col.addView(chip, OverlayWidgets.vMargin(context, topDp = 3f))
+        }
         row.addView(col)
 
         // 3. Live per-task status pill

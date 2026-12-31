@@ -37,6 +37,8 @@ class LootRunLedgerTest {
         val ledger = LootRunLedger(2) { n, _, _ -> count += n }
         val partial = report().put("terminal", "uncredited").put("starts_sent", 1)
             .put("coins_earned", JSONObject.NULL).put("coins_per_hour", JSONObject.NULL)
+        assertFalse(ledger.matchesFinal(partial))
+        partial.remove("terminal")
         assertTrue(ledger.matchesFinal(partial))
         assertEquals(2, count)
         assertFalse(ledger.confirmed("other", 2, 100, 0))

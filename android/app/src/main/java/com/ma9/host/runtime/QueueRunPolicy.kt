@@ -72,6 +72,7 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             val allowed = setOf("", TICKETS_EMPTY, status, "selection_failed:no_playable_car_found")
             val terminals = setOf("empty", TICKETS_EMPTY, "round_limit", "finished", "halted", status)
             val clean = (normal || legacy) && result.opt("task_id") == task &&
+                QueueResultProof.violation(task, params, result) == null &&
                 (report.isNull("terminal") || report.opt("terminal") in terminals) &&
                 (codes + reasons).all { it == null || it === JSONObject.NULL || it in allowed } &&
                 listOfNotNull(result, report, facts).all { node ->
@@ -102,7 +103,8 @@ internal class QueueRunPolicy(private val window: ConflictWindow = processWindow
             isRotation: Boolean, isDefense: Boolean, isRecovering: Boolean,
         ): Boolean {
             if (remainingTasks <= 0 || isRotation || isDefense || isRecovering || EmergencyStopBus.isStopping()) return false
-            if (report == null || report.opt("race_in_flight") != false) return false
+            if (report == null || report.opt("race_in_flight") != false ||
+                !QueueResultProof.safeWithoutSpend(report)) return false
             if (listOf("suspected_start", "start_attempted", "start_sent").any {
                     report.has(it) && report.opt(it) != false
                 }) return false
@@ -413,7 +415,8 @@ internal class LootRunLedger(
         observe(id, settled, earned, perHour)
 
     fun matchesFinal(report: JSONObject?): Boolean {
-        if (!OverlayConfigStore.validRounds(requested) || report == null || report.opt("engine") != "state_machine" || report.opt("mode") != "race" ||
+        if (!OverlayConfigStore.validRounds(requested) || report == null || QueueResultProof.pendingLedger(report) ||
+            report.opt("engine") != "state_machine" || report.opt("mode") != "race" ||
             report.opt("rounds_requested") != requested || report.opt("race_in_flight") != false ||
             report.opt("suspected_start") == true) return false
         val id = report.opt("session") as? String ?: return false

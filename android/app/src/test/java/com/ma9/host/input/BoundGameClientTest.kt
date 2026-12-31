@@ -56,11 +56,11 @@ class BoundGameClientTest {
         assertEquals(game, client.inspect(user))
     }
 
-    @Test fun supportAllFourteenMainlandPackagesAndRejectInternational() {
-        assertEquals(14, BoundGameClient.MAINLAND_CHANNELS.size)
+    @Test fun supportAllFifteenMainlandPackagesAndRejectInternational() {
+        assertEquals(15, BoundGameClient.MAINLAND_CHANNELS.size)
         val base = "com.aligames.kuang.kybc"
         val manifest = java.io.File("src/main/AndroidManifest.xml").readText().substringAfter("<queries>").substringBefore("</queries>")
-        for ((suffix, label) in mapOf("" to "灵犀官服", ".samsung" to "三星", ".aligames" to "灵犀/九游官服")) {
+        for ((suffix, label) in mapOf("" to "灵犀官服", ".samsung" to "三星", ".lenovo" to "联想", ".aligames" to "灵犀/九游官服")) {
             val spec = BoundGameClient.MAINLAND_CHANNELS.getValue(base + suffix)
             assertEquals(label, spec.labelZh)
             assertEquals(".MainActivity", spec.launcherActivity)

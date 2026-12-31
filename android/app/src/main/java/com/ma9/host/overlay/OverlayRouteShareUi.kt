@@ -76,7 +76,7 @@ internal object OverlayRouteShareUi {
             .setPositiveButton("⏹ 完成保存") { _, _ ->
                 val message = runCatching {
                     CustomEventTapeManager(context.filesDir).save(id, steps, store)
-                    "已保存 · $title 已启用本地录制循环"
+                    "已保存并绑定至「$title」，已启用本地录制循环"
                 }.getOrDefault("未能保存，请检查本机存储空间")
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }.create()
@@ -401,7 +401,9 @@ internal object OverlayRouteShareUi {
             body.add(OverlayWidgets.makeSectionHeader(context, "第 1 步 · 实操录制本局"))
             val shell = Ma9Application.shizukuBackend.remoteUid() in setOf(0, 2000)
             body.add(button("● 一键开录本局跑法", true) {
-                if (Ma9Application.shizukuBackend.remoteUid() !in setOf(0, 2000)) feedback(NEED_SHELL)
+                val missing = com.ma9.host.runtime.RecordingSession.missing(Ma9ForegroundService.isProjectionReady,
+                    com.ma9.host.input.Ma9AccessibilityService.isConnected(), Ma9Application.shizukuBackend.remoteUid() in setOf(0, 2000))
+                if (missing != null) feedback(missing)
                 else if (actions != null) {
                     actions.onSetImeFocusable(false)
                     actions.onRunSingleTask("human_record", JSONObject())
@@ -411,7 +413,7 @@ internal object OverlayRouteShareUi {
                 } else feedback("请先开启悬浮窗和画面采集，并让游戏停在发车前")
             })
             body.add(OverlayWidgets.makeNote(context,
-                "① 进任意比赛，尽量在加载前点开录\n② 手动跑完本局并冲线\n③ 自动生成路线码，确认后应用或分享"))
+                "① 在游戏菜单开启录制，再手动进局\n② 冲线或点悬浮球旁的状态条完成录制\n③ 自动生成路线码，确认后应用或分享"))
             body.add(OverlayWidgets.makeNote(context, if (shell) "Shizuku 已连接" else NEED_SHELL,
                 if (shell) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_PAUSED_TEXT))
 

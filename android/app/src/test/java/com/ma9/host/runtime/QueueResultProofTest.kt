@@ -41,7 +41,7 @@ class QueueResultProofTest {
     @Test
     fun ticketStageRequiresTheAuthorizedPriceButAllowsMissingReturnStats() {
         val params = JSONObject().put("event", "hunt").put("mode", "race").put("rounds", 5)
-        val round = JSONObject().put("tickets_before", 8).put("tickets_after", 6)
+        val round = JSONObject().put("verifiedTicketCost", 2).put("tickets_before", 8).put("tickets_after", 6)
             .put("ticket_cost", 2).put("coins", 3500).put("coins_delta", 3500)
             .put("blue_delta", 0).put("ok", true)
         val report = JSONObject().put("event", "hunt").put("mode", "race").put("session", "test")

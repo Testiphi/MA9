@@ -169,6 +169,18 @@ class FloatingOverlayController(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var dockBall: DockBallView? = null
     private var recoveryHint: String? = null
+    private var recordingHint: String? = null
+    private var recordingTap: (() -> Unit)? = null
+    private val ballHint get() = recoveryHint ?: recordingHint
+
+    internal fun recordingStatus(label: String?, tap: (() -> Unit)? = null) {
+        mainHandler.post {
+            recordingHint = label
+            recordingTap = tap
+            renderAllStates()
+        }
+    }
+
     private var recoveryView: TextView? = null
     private var fuelHud: String? = null
     private val banner = ActionBanner()
@@ -657,6 +669,10 @@ class FloatingOverlayController(
                 background = OverlayTheme.roundedBg(themedContext, OverlayTheme.STATE_PAUSED_SOFT, 15f)
                 setTextColor(OverlayTheme.color(OverlayTheme.STATE_PAUSED_TEXT))
                 setOnClickListener {
+                    if (recoveryHint == null && recordingTap != null) {
+                        recordingTap?.invoke()
+                        return@setOnClickListener
+                    }
                     when (recoveryHint) {
                         InputChannelSuspendController.PROJECTION_LOST -> {
                             temporarilyHideForDialog()
@@ -1191,9 +1207,13 @@ class FloatingOverlayController(
         ball.resize(display, rect.width, recoveryHint == null && currentState == HostRunState.WAITING_INPUT &&
             Ma9ForegroundService.continueAvailable())
         recoveryView?.apply {
-            visibility = if (recoveryHint == null) View.GONE else View.VISIBLE
-            text = recoveryHint
-            if (recoveryHint != null) {
+            visibility = if (ballHint == null) View.GONE else View.VISIBLE
+            text = ballHint
+            val recording = recordingHint != null && recoveryHint == null
+            background = OverlayTheme.roundedBg(context,
+                if (recording) OverlayTheme.ACCENT_SKY_SOFT else OverlayTheme.STATE_PAUSED_SOFT, 15f)
+            setTextColor(OverlayTheme.color(if (recording) OverlayTheme.ACCENT_SKY else OverlayTheme.STATE_PAUSED_TEXT))
+            if (ballHint != null) {
                 maxWidth = minOf(dp(300f), display.widthPx - rect.width - display.safeLeft - display.safeRight)
                 minHeight = rect.width
                 measure(0, 0)
@@ -1728,7 +1748,7 @@ class FloatingOverlayController(
         dockBall?.render(currentState, queueIndex, queueTotal)
         val ready = currentState == HostRunState.WAITING_INPUT && Ma9ForegroundService.continueAvailable()
         if (mode == OverlayMode.BALL && (dockBall?.showingContinue != ready ||
-                recoveryView?.text?.toString().orEmpty() != recoveryHint.orEmpty())) {
+                recoveryView?.text?.toString().orEmpty() != ballHint.orEmpty())) {
             val lp = layoutParams ?: return
             applyBallLayout(lp, dockBall ?: return, readDisplayBounds())
             rootFrame?.let { runCatching { windowManager.updateViewLayout(it, lp) } }
