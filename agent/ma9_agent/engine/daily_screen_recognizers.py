@@ -573,3 +573,9 @@ def ticket_prompt_reader(spec, images):
                         {"X": _icon("X", panel.close_point)})
 
     return replace(spec, read=read)
+
+
+def positive_fuel(current, capacity):
+    """The pass can enlarge any tank. Only the known overflow sentinel may exceed it."""
+    return (type(current) is int and type(capacity) is int and capacity > 0
+            and (0 < current <= capacity or current == 65536))

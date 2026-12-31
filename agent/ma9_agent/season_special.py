@@ -181,20 +181,10 @@ def season_start_status(
     det = read_mp_detail_status(canvas, clean, require_verified_fuel=True)
     if det.blocked_reason or not det.play_button_lit or not det.touchdrive_on:
         return cost, det, False
-    if det.fuel_cur is not None and det.fuel_max is not None:
+    if det.fuel_cur is not None or det.fuel_max is not None:
         return cost, det, False
     if unlimited_free_trial_fuel(canvas, rows):
-        unlimited_det = MPDetailStatus(
-            play_button_lit=True,
-            play_button_text="开始",
-            blocked_by_star_up_or_unlock=False,
-            blocked_reason=None,
-            fuel_cur=6,
-            fuel_max=6,
-            touchdrive_on=True,
-            playable=True,
-        )
-        return cost, unlimited_det, True
+        return cost, replace(det, play_button_text="开始", playable=True), True
     return cost, det, False
 
 
@@ -482,6 +472,8 @@ class DynamicSeasonBase(Season):
         if len(matches) != 1 or matches[0].trial != chosen.trial:
             return None
         card, = matches
+        if screen.layout_of_frame(self.frame).is_ultrawide and (not card.title or card.title != chosen.title):
+            return None
         if identify and identify(card.title, self.vehicles) != expected:
             return None
         if not stable_control((before, self.frame), (card.y-20, card.x-42, 84, 40)):
@@ -499,7 +491,12 @@ class DynamicSeasonBase(Season):
                 return None
             self.safe()
             require(self.car_list(), "车辆列表未出现或已变化")
+            layout = screen.layout_of_frame(self.frame)
             cards = screen.fueled_cards(self.frame, self.rows)
+            if layout.is_ultrawide and not cards and not screen.measured_wide_cards(self.frame, self.rows, layout):
+                require(step == 0, "未确认宽屏车辆列表卡片边界")
+                self.read(.3)
+                continue
             self.record("support_car_cards", page=step, visible=[c.title for c in cards])
             if chosen := events.season_card(self, cards):
                 verified = self._recheck_fueled_card(chosen)

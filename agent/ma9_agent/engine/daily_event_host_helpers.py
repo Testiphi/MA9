@@ -82,6 +82,8 @@ class HuntRotation:
     def advance(self, memo, outcome, journal):
         if outcome.kind != "finished" or outcome.result not in ("round", "goal", "empty", "closed"):
             return False
+        if outcome.facts.get("reason") == "tickets_exhausted":
+            return False
         port, key = memo.port, self.active_key
         state = port.hunt_session
         reason = state.stopped or outcome.facts.get("reason")
@@ -167,6 +169,13 @@ def _event_result(summary, payload, task_id, label, live, ev_arg, elapsed, resul
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
     clean = summary.report.status == "finished" and not summary.race_in_flight
+    if term == "empty" and (summary.facts or {}).get("reason") == "tickets_exhausted":
+        clean = (clean and not payload.get("suspected_start") and not payload.get("ticket_refill")
+                 and type(summary.starts_sent) is int and 0 <= summary.starts_sent == played)
+        if clean:
+            payload.update(reason="tickets_exhausted", fuel_exhausted=False, completed_runs=played)
+            return result_cls(True, task_id, "completed" if played else "skipped",
+                              f"{label} · 活动票不足，未开启补票，继续下一项", "tickets_exhausted", elapsed, payload)
     if clean and live and type(summary.starts_sent) is int and summary.starts_sent <= played:
         reason = summary.facts.get("reason")
         if term == "goal" and reason in ("task_slice_reached", "all_open_hunts_finished"):

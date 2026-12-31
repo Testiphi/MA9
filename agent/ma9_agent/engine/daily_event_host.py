@@ -154,7 +154,7 @@ class DailyEventHost:
         if self.options.get("refill"):
             raise ValueError("state engine daily events never buy or refill tickets")
         self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
-        if self.hunt_session and self.options.get("ticket_refill") is False:
+        if self.options.get("ticket_refill") is False:
             self.ticket_refiller = None
         if self.ticket_refiller is not None:
             from .daily_event_refill import matches_daily_scope
@@ -221,15 +221,16 @@ class DailyEventHost:
         return swipe_canvas(self.host, start, end, duration_ms)
 
     def _match_gallery_entry(self, obs: Any) -> Control | None:
+        images = directory.parent if (directory := getattr(self, "_ev_dir", None)) else None
         if self.mode_key == "daily.credits":
-            return match_gallery_daily_entry(obs, mode_key=self.mode_key, read_line=self.host.read_line)
+            return match_gallery_daily_entry(obs, images=images, mode_key=self.mode_key, read_line=self.host.read_line)
         if self.mode_key == "daily.cups":
             excluded = self.cups_rotation.excluded if self.cups_rotation else frozenset(self.completed_cup_grades)
-            return match_gallery_daily_entry(obs, cup_grade=self.cup_grade or "cups",
+            return match_gallery_daily_entry(obs, images=images, cup_grade=self.cup_grade or "cups",
                                              exclude_grades=excluded, vehicles=self._vehicles)
         if self.mode_key in ("daily.hunt", "daily.hunt_native"):
             target = self.hunt_session.title or self.hunt_car
-            ctrl = match_gallery_daily_entry(obs, car_name=target, hunt_any=target is None,
+            ctrl = match_gallery_daily_entry(obs, images=images, car_name=target, hunt_any=target is None,
                                             vehicles=self._vehicles, ranking=self.hunt_session.ranked,
                                             read_line=self.host.read_line, read_part=self.host.read_part)
             if self.hunt_rotation:
@@ -244,14 +245,16 @@ class DailyEventHost:
                 if should_skip_solo_event("hunt", hunt_key(ctrl.title, obs, gallery=True), port=self):
                     return None
             return ctrl
-        return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
+        return match_gallery_daily_entry(obs, images=images, keyword=self.condition_keyword, vehicles=self._vehicles)
 
-    def _tap_confirmed_gallery_entry(self, ctrl: Control) -> bool:
+    def _tap_confirmed_gallery_entry(self, ctrl: Control, previous_seq=0) -> bool:
         if ctrl.label != "进入" or self.hunt_session and not isinstance(ctrl, HuntEntry):
             return False
         self.host.clock.sleep(0.25)
         look = self.host.gateway.look
-        fresh = look(force_ocr=True, force_full=True) if self.hunt_session else look(force_ocr=True)
+        fresh = look(force_ocr=True, force_full=True)
+        if fresh.obs.seq <= previous_seq or not fresh_read(fresh):
+            return False
         if fresh.page != "daily_gallery" or gallery_blocked(fresh) or not fresh.complete or fresh.obs.ocr_reused:
             return False
         again = self._match_gallery_entry(fresh.obs)
@@ -320,7 +323,7 @@ class DailyEventHost:
             if self.mode_key == "daily.credits":
                 return True  # The chart dispatches only after the Gateway independently confirms this entry.
             risky = button_risk(seen.obs, ctrl.point, label=ctrl.label)
-            if not risky and self._tap_confirmed_gallery_entry(ctrl):
+            if not risky and self._tap_confirmed_gallery_entry(ctrl, seen.obs.seq):
                 return True
             # A changed heading or a missed OCR label did not dispatch an input.
             if not self.last_error_facts:
@@ -400,7 +403,7 @@ class DailyEventHost:
         if not clean:
             self.host.observer.invalidate_cache()
         arrows = self.options.get("car_browse_mode", "swipe") in (True, "detail_arrow")
-        picked = self._arrow_pick(picker) if arrows and not custom else picker.pick(run, arrival=seen if clean else None)
+        picked = self._arrow_pick(picker) if arrows and not custom and not policy.slot_order else picker.pick(run, arrival=seen if clean else None)
         event_key = "daily.credits" if mode == "credits" else selected_event_key(self, run, mode, grade)
         observe_pick(self, mode, event_key, picked, reader)
         if custom and picked.status is PickerStatus.READY and picked.candidate and picked.summary:
@@ -557,13 +560,14 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
     if grades and mode_key == "daily.cups":
         label, ev_arg = "/".join(grades) + "级杯", "cups"
     limit = 1 if ev_arg in ("hunt_rank", "credits") else limit
-    source = opts
-    if mode_key == "daily.credits" and opts.get("ticket_refill"):
+    from .loot_cycle_bridge import _TASK_SOURCE
+    source = opts.get(_TASK_SOURCE, opts)
+    grant = opts.get("ticket_refill", source.get("ticket_refill"))
+    if mode_key == "daily.credits" and grant:
         raise ValueError("金币赛仅用现有票油")
-    if mode_key in ("daily.credits", "daily.hunt") and (opts.get("ticket_refill") is None or opts.get("ticket_refill") is False):
+    if grant is None or grant is False:
         # A global pass preference must not manufacture a per-event refill grant.
-        from .loot_cycle_bridge import _TASK_SOURCE
-        source = dict(opts.get(_TASK_SOURCE, opts))
+        source = dict(source)
         source.pop("ticket_refill", None)
         source.pop("allow_pass_free_refill", None)
     d_opts = daily_task_options(source, task_id, ev, getattr(session.storage, "data_root", None))
@@ -581,13 +585,6 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
     elapsed = time.monotonic() - started
     payload = _event_payload(summary, ev, ev_arg, live, refiller)
     payload.update(solo_fuel_report(summary, payload, limit, session.context, live))
-    if (mode_key == "daily.hunt" and live and (summary.facts or {}).get("reason") == "tickets_exhausted"
-            and summary.terminal == "empty" and type(summary.starts_sent) is int
-            and summary.report.status == "finished" and not summary.race_in_flight
-            and summary.starts_sent <= payload["rounds_settled"] and not refiller):
-        payload.update(reason="tickets_exhausted", fuel_exhausted=False)
-        return result_cls(True, task_id, "completed" if payload["rounds_settled"] else "skipped",
-                          f"{label} · 活动票不足，未开启补票，继续下一项", "tickets_exhausted", elapsed, payload)
     return _event_result(summary, payload, task_id, label, live, ev_arg, elapsed, result_cls)
 
 __all__ = [

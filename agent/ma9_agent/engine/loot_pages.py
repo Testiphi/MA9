@@ -508,10 +508,9 @@ def _has_trial_shields(frame) -> bool:
     if fh < 130:
         return False
     centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
-    if any(x < 20 or x + 20 > fw for x in centers):
-        return False
-    shield_view = without_ticket_refill_timer(frame, layout)
-    return all(float((shield_view[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
+    view = without_ticket_refill_timer(frame, layout)
+    top, bottom, pad = (round(view.shape[0]*v/720) for v in (83, 124, 15))
+    return all(pad <= x <= fw-pad and float((view[top:bottom, x-pad:x+pad, 2] > 110).mean()) > 0.06 for x in centers)
 
 
 def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,

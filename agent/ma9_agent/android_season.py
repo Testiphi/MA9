@@ -6,6 +6,7 @@ import sys
 import time
 from types import SimpleNamespace
 
+from .daily_event_screen import positive_fuel
 from .daily_loot import Loot
 from .engine.live_events import RAMPAGE_CLOSED, skip_closed
 from .engine.input_guard import is_input_channel_ready
@@ -102,8 +103,7 @@ class _SeasonTransactions:
                 or type(self.stage_price) is not int or self.stage_price != base.price
                 or type(base.tickets) is not int or not 0 <= base.tickets < base.price
                 or type(ready.tickets) is not int or not base.tickets <= ready.tickets <= base.tickets + 1
-                or not (self.unlimited_fuel is True or type(ready.fuel) is int and type(ready.capacity) is int
-                        and 0 < ready.fuel <= ready.capacity <= 12)
+                or not (self.unlimited_fuel is True or positive_fuel(ready.fuel, ready.capacity))
                 or not self.current_goals or self.percent == 100):
             return False
         goals = available_goals(self.current_goals, self.required_stars, self.car_stars, verified_only=True)

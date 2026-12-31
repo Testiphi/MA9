@@ -21,11 +21,11 @@ from .rank_claim_receipt import rank_claim_receipt
 from .daily_condition_parser import (ConditionCard, condition_header, is_excluded_condition_title,
                                      parse_daily_condition_cards, read_header_text)
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
-from .gallery_semantics import footer_faces
-from .daily_credits_pages import credit_entry, daily_credits_hub
+from .gallery_semantics import footer_faces, bound_footer as _green_entry, gallery_evidence
+from .daily_credits_pages import credit_entry, daily_credits_hub, _side_poster, CreditEntry as EventEntry
 from .gallery_ticket import _TRIAL_INTRO
 from .hunt_objectives import read_hunt_title, visible_badges
-from .hunt_ranking import hunt_gallery_title, hunt_rank_hub
+from .hunt_ranking import hunt_gallery_title, hunt_rank_hub, _blocked, _gallery_name
 from .menu_evidence import button_risk, positive_spend_modal
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
@@ -398,23 +398,18 @@ def _trial_poster_entry(obs, btn, area):
             return False
     return _green_entry(obs, btn)
 
-def _green_entry(obs, btn):
-    faces = footer_faces(obs.frame)
-    if len(faces) != 1:
-        return False
-    x, y, w, h = faces[0]
-    return (x <= btn.point[0] < x+w and y <= btn.point[1] < y+h
-            and not button_risk(obs, btn.point, button_rect=faces[0]))
-
-def match_gallery_daily_entry(obs, *, mode_key=None, keyword=None, car_name=None, hunt_any=False, ranking=False,
+def match_gallery_daily_entry(obs, *, images=None, mode_key=None, keyword=None, car_name=None, hunt_any=False, ranking=False,
                               read_line=None, read_part=None, cup_grade=None, exclude_grades=frozenset(),
                               vehicles=()) -> Control | None:
     if mode_key == "daily.credits":
         return credit_entry(obs, read_line)
-    if (obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text)
-            or _REFILL_OVERLAY_RE.search(obs.text)):
+    if obs.frame is None or not (layout := action_layout(obs.frame)) or _PASS_LOCK_RE.search(obs.text) or _REFILL_OVERLAY_RE.search(obs.text):
         return None
-    layout = layout_of_frame(obs.frame)
+    if side := _side_poster(obs, layout):
+        obs = replace(obs, rows=tuple(r for r in obs.rows if r not in side))
+    if not gallery_evidence(obs, images):
+        return None
+    featured = obs.word("精选奖励", (978, 138, 1265, 295), anchor="right", v_anchor="center")
     hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
     if not ranking and any(p in obs.text for p in ("寻车竞赛", "巅峰赛", "专属排名赛事")):
         return None
@@ -434,8 +429,11 @@ def match_gallery_daily_entry(obs, *, mode_key=None, keyword=None, car_name=None
                 return None
             evidence = replace(obs, rows=tuple(r for r in obs.rows if r is not status))
         reader = read_heading if callable(read_part) and layout.is_ultrawide and not ranking else read_part
-        title = hunt_gallery_title(evidence, ranking=ranking, car_name=car_name, vehicles=vehicles,
-                                   read_line=read_line, read_part=reader)
+        if featured:
+            title = hunt_gallery_title(evidence, ranking=ranking, car_name=car_name, vehicles=vehicles,
+                                       read_line=read_line, read_part=reader)
+        elif not _blocked(evidence.frame, evidence.rows) and "排名奖励" not in evidence.text:
+            title = _gallery_name(evidence.rows, evidence.frame, ranking, vehicles, car_name)
         if not title:
             return None
     elif cup_grade is not None:
@@ -455,10 +453,12 @@ def match_gallery_daily_entry(obs, *, mode_key=None, keyword=None, car_name=None
         if desc.endswith("试驾赛事" + _TRIAL_INTRO):
             trial_area = area
             desc = desc.removesuffix(_TRIAL_INTRO)
-        if is_excluded_condition_title(hdr, desc) or (keyword is not None and screen.compact(keyword) not in hdr):
+        if not hdr or is_excluded_condition_title(hdr, desc) or (keyword is not None and screen.compact(keyword) not in hdr):
             return None
     btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
-    if not btn or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
+    if not btn or (not featured and not _green_entry(obs, btn)) or (trial_area and not _trial_poster_entry(obs, btn, trial_area)):
+        return None
+    if not trial_area and assess_risk(obs.rows, obs.frame).level >= Risk.OFFER:
         return None
     if cup_grade:
         # The server leaves a grey Enter in the selected slot after settlement.
@@ -473,7 +473,7 @@ def match_gallery_daily_entry(obs, *, mode_key=None, keyword=None, car_name=None
         if button_risk(obs, btn.point, label=btn.label):
             return None
         return HuntEntry("进入", btn.point, btn.size, title=title, ranked=ranking)
-    return Control("进入", btn.point, btn.size)
+    return EventEntry("进入", btn.point, btn.size, title=hdr)
 
 def gallery_claim(obs, read_line=None, *, images=None, preview=False):
     from ..currency_guard import has_blue_token_pixels

@@ -292,7 +292,10 @@ def find_sidebar_card(
     # A cutout shifts the title gutter, not the safe tap and drag axis.
     tap_x = (left + right) // 2
     if layout.safe_inset_left:
-        left = min(left, max(layout.active_left, layout.safe_inset_left) + 8)
+        safe = layout.active_left + layout.safe_inset_left
+        left = max(safe, min(left, safe + 8))
+        if not left <= tap_x < min(right, layout.active_right - layout.safe_inset_right):
+            return None
     sub_hits: list[float] = []
     for r in rows:
         if r.get("confidence", 0.0) < 0.78:

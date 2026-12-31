@@ -27,14 +27,14 @@ from .engine.event_runtime import (
 from .engine.gallery_semantics import (
     GRADES, _template, _tall_scales, _scaled_template, template_peak,
     match, image_folder, selected_loot, _live_loot_clock,
-    selected_claim_tile, gallery_ticket, gallery_reward_caption, gallery,
+    selected_claim_tile, ticket_icon_roi, gallery_ticket, gallery_reward_caption, gallery,
     timed_centers, gallery_cards as _cards,
 )
 from .engine.daily_screen_recognizers import (
     _numerator_conflict, _unique_template_match, _ZERO_TICKET_FORBIDDEN_CHARS, is_zero_ticket_badge_text, _single_zero,
     _MARGIN_DIGEST, _card_margin, _printed_margin, _notification_above_zero,
     _short_loot_timer, _short_badge_review, ticket_edge_label, _ticket_pair,
-    _ticket_edge, read_loot_zero, loot_badge_ocr_frame,
+    _ticket_edge, read_loot_zero, loot_badge_ocr_frame, positive_fuel,
     loot_zero_review as _review, locate_loot_tile_points as _locate,
 )
 
@@ -742,7 +742,7 @@ def clipped_gallery_meter_box(frame, rows, directory, read_line):
     fraction or a box covering the leading stroke cannot pass.
     """
     layout = layout_of_frame(frame)
-    area = layout.bounds_ltrb_to_canvas((1020, 68, 1155, 152), "right", v_anchor="top")
+    area = ticket_icon_roi(layout)
     icon = match(frame, directory, "tickets", area, .96)
     return _clipped_full_meter_box(frame, rows, icon, read_line)
 
@@ -842,6 +842,21 @@ def confirm_full_detail_meter(frame, rows, directory, read_line, *, previous):
     return _clipped_full_meter_box(canvas, rows, peak.center, read_line, detail=True) is not None
 
 
+def season_meter_crop(frame, rows, directory):
+    """Anchor the enlarged season fraction on the icon without overriding a native read."""
+    layout = layout_of_frame(frame)
+    icon = match(frame, directory, "tickets", ticket_icon_roi(layout, 1030, 1153, 146))
+    if not icon:
+        return None
+    wide = layout.is_ultrawide
+    guard = layout.bounds_ltrb_to_canvas((1100, 82, 1245, 166 if wide else 135), "right", v_anchor="top")
+    if any(re.search(r"\d+/\d+", t) for _, _, t in region(rows, guard, .65)):
+        return None
+    box = (1112, 77, 1239, 166 if wide else 141)
+    x, y, r, b = layout.bounds_ltrb_to_canvas(box, "right", v_anchor="top")
+    return frame[y:b, x:r], icon[1]-y if wide else 33
+
+
 def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None):
     """Shared activity meter. No branch can override a competing number."""
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
@@ -857,8 +872,8 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
         rect = bounds((1075, 154, 1203, 207))
         guard = bounds((1035, 154, 1210, 207))
     else:
-        template, search = "tickets", bounds((1005 if layout.is_ultrawide else 1030, 68, 1153, 164 if layout.is_ultrawide else 152))
-        rect = guard = bounds((1085 if layout.is_ultrawide else 1100, 82, 1245, 158 if layout.is_ultrawide else 142))
+        template, search = "tickets", ticket_icon_roi(layout, 1005 if layout.is_ultrawide else 1030, 1153)
+        rect = guard = bounds((1085 if layout.is_ultrawide else 1100, 82, 1245, 166 if layout.is_ultrawide else 142))
     icon = match(canvas, directory, template, search, .85)
     if not icon:
         return None
@@ -1426,15 +1441,29 @@ class Card:
     trial: bool
 
 
+def measured_wide_cards(canvas, rows, layout):
+    left = max(0, layout.active_left + layout.safe_inset_left)
+    right = min(layout.canvas_width, layout.active_right - layout.safe_inset_right)
+    boxes = visible_card_boxes(canvas) or event_card_boxes(canvas, rows)
+    return [(x, y, w, h) for x, y, w, h, *full in boxes
+            if all(full) and left <= x < x+w <= right and 0 <= y < y+h <= layout.canvas_height]
+
+
 def fueled_cards(frame, rows):
     """The daily list has a different pitch from multiplayer. Anchor on fuel badges."""
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return []
     (canvas_h, canvas_w), cards = canvas.shape[:2], []
-    boxes = (visible_card_boxes(canvas, partial=True) or event_card_boxes(canvas, rows)) if layout.extra_height else ()
-    bands = [(l, l+w, t+round((194 if t < canvas_h/2 else 200)*h/227), h) for l, t, w, h, *_ in boxes if h > 227]
-    for left, right, y, h in bands or [(0, canvas_w, round(layout.y_to_canvas(v, "center")), 227) for v in (389, 632)]:
+    if layout.is_ultrawide:
+        boxes = measured_wide_cards(canvas, rows, layout)
+    else:
+        boxes = (visible_card_boxes(canvas, partial=True) or event_card_boxes(canvas, rows)) if layout.extra_height else ()
+    bands = [(l, l+w, t+round((194 if t < canvas_h/2 else 200)*h/227), h)
+             for l, t, w, h, *_ in boxes if layout.is_ultrawide or h > 227]
+    if not layout.is_ultrawide and not bands:
+        bands = [(0, canvas_w, round(layout.y_to_canvas(v, "center")), 227) for v in (389, 632)]
+    for left, right, y, h in bands:
         scale = h / 227.0
         if y < 0 or y + round(25*scale) > canvas_h:
             continue
@@ -1444,7 +1473,12 @@ def fueled_cards(frame, rows):
             x = left + int(x)
             if not (round(45*scale) <= width <= round(77*scale) and pixels > 260*scale**2 and x < canvas_w - 170*scale):
                 continue
-            name = text_in(rows, card_region((x, y, 0, h), 300, -64, 460, -15), .46)
+            if layout.is_ultrawide and x-left > round(100*scale):
+                continue
+            label = card_region((x, y, 0, h), 300, -64, 460, -15)
+            if layout.is_ultrawide:
+                label = (*label[:2], min(right, label[2]), label[3])
+            name = text_in(rows, label, .46)
             trial = "免费试驾" in text_in(rows, card_region((x, y, 0, h), 0, -203, 235, -147))
             cards.append(Card(x+round(130*scale), y-round(75*scale), name, trial))
     return sorted(cards, key=lambda c: (-c.x, c.y))

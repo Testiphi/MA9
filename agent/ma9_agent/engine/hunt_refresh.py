@@ -106,8 +106,10 @@ def _check_receipt(port, title, previous, board):
 
 def _wide_plan(seen, view, layout, direction):
     """Join the dark lanes on two adjacent panels, keeping a non-locked overlap in the viewport."""
-    left = max(layout.active_left, layout.safe_inset_left)
-    right = min(layout.active_right, layout.canvas_width-layout.safe_inset_right)
+    left = layout.active_left + layout.safe_inset_left
+    right = layout.active_right - layout.safe_inset_right
+    if left >= right:
+        raise _Incomplete("unsafe_viewport")
     active = [c for c in view.cards if not c.locked]
     if not active:
         raise _Incomplete("no_active_anchor")
@@ -131,7 +133,10 @@ def _wide_plan(seen, view, layout, direction):
             if _clear_lane(seen, lo, hi, cy, pad):
                 points = ((hi, cy), (lo, cy))
                 return points if direction == 1 else points[::-1]
-    return _plan(seen, view, layout, direction)
+    fallback = _plan(seen, view, layout, direction)
+    if not all(left <= x < right and 0 <= y < layout.canvas_height for x, y in fallback):
+        raise _Incomplete("unsafe_viewport")
+    return fallback
 
 
 class _Refresh(_Sweep):

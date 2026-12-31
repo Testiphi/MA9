@@ -190,7 +190,7 @@ def unlabelled_carousel(obs, slots, images):
                 and re.fullmatch(r"\d{1,2}/10[+十]?", compact(w.text)) for w in obs.evidence.words)
     if not (meter or images and gallery_ticket(frame, images / "daily_events")):
         return False
-    if len(slots) >= 2:
+    if len(slots) >= 2 or obs.word("每日赛事", (20, 60, 650, 180), anchor="stretch", threshold=.85):
         return True
     # Completed cards can lose every clock. Look for three tall gutters at card pitch.
     band = frame[round(.72*h):round(.94*h), :right]
@@ -486,12 +486,15 @@ def selected_claim_tile(frame, words, directory, point, badge, *, button_rect=No
     return (*samples, (by-18,bx-30,60,36))
 
 
+def ticket_icon_roi(layout, left=1020, right=1155, bottom=152):
+    return layout.bounds_ltrb_to_canvas(
+        (left, 68, right, 166 if layout.is_ultrawide else bottom), "right", v_anchor="top",
+        expand_right_for_inset=layout.safe_inset_right if layout.is_ultrawide else 0)
+
+
 def gallery_ticket(frame, directory):
     layout = layout_of_frame(frame)
-    rect = layout.bounds_ltrb_to_canvas(
-        (1020, 68, 1155, 166 if layout.is_ultrawide else 152), "right",
-        expand_right_for_inset=layout.safe_inset_right if layout.is_ultrawide else 0,
-    )
+    rect = ticket_icon_roi(layout)
     return match(frame, directory, "tickets", rect, .85)
 
 
@@ -568,3 +571,29 @@ def gallery_cards(frame, directory, kind, *, timers=timed_centers):
         if found:
             points.append((x, 575 + dy))
     return sorted(points, reverse=True)
+
+
+def gallery_evidence(obs, images=None):
+    """A page marker or a lit bar, ticket meter and carousel can prove browsing context."""
+    from .menu_evidence import navigation_modal
+    if (obs.frame is None or not action_layout(obs.frame) or not obs.complete or obs.ocr_reused
+            or obs.reused_from is not None or obs.once(navigation_modal)):
+        return False
+    if obs.word("精选奖励", (920, 105, 1278, 295), anchor="right", v_anchor="center", threshold=.8):
+        return True
+    slots = obs.once(carousel_slots)
+    return gallery_context(obs, False, slots) or unlabelled_carousel(obs, slots, images)
+
+
+def bound_footer(obs, btn):
+    from .menu_evidence import button_risk
+    faces = footer_faces(obs.frame)
+    if len(faces) != 1:
+        return False
+    x, y, w, h = faces[0]
+    layout = action_layout(obs.frame)
+    return (layout and layout.active_left+layout.safe_inset_left <= x and x+w <= layout.active_right-layout.safe_inset_right
+            and x <= btn.point[0] < x+w and y <= btn.point[1] < y+h
+            and not _covered(obs.frame, *btn.point, w/2, h/2)
+            and not any(abs(cx-btn.point[0]) < w*.42 for cx, _ in obs.once(carousel_slots))
+            and not button_risk(obs, btn.point, button_rect=faces[0]))

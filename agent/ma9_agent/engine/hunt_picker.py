@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterable, Sequence
 
 from .car_picker.picker import CarPicker
+from .car_picker.slot_ranges import decide_by_slot_order
 from .car_picker.policy import DailyEventCarPolicy, candidate_keys, canonical_car_key
 from .car_picker.types import CarCandidate, PolicyAction, ScanSummary
 from .evidence import Car
@@ -47,6 +48,36 @@ def _seek(summary: ScanSummary, target: str = ""):
 @dataclass(frozen=True)
 class _HuntPolicy(DailyEventCarPolicy):
     plan: HuntPlan = field(kw_only=True)
+    _anchors: dict = field(default_factory=dict, init=False, compare=False, repr=False)
+
+    def _slot_choice(self, visible, summary):
+        # SlotIndexTracker may number an unanchored window. Require an origin or
+        # a matching, unique overlap with a window already traced to that origin.
+        if summary.at_left_edge:
+            self._anchors.clear()
+        current, slots = {}, set()
+        for card in visible:
+            if type(card.slot) is not int or card.slot < 1 or card.slot in slots:
+                return PolicyAction.UNSURE, None, "hunt_slot_unconfirmed"
+            slots.add(card.slot)
+            if card.vehicle_id and card.title and not card.uncertain:
+                current[card.slot] = (card.vehicle_id, canonical_car_key(card.title))
+        if not summary.at_left_edge:
+            overlap = self._anchors.keys() & current.keys()
+            if not overlap or any(self._anchors[k] != current[k] for k in overlap):
+                return PolicyAction.UNSURE, None, "hunt_slot_unanchored"
+        if len(set(current.values())) != len(current):
+            return PolicyAction.UNSURE, None, "hunt_slot_ambiguous"
+        if slots.intersection(self.slot_order) - current.keys():
+            return PolicyAction.UNSURE, None, "hunt_slot_unconfirmed"
+        self._anchors.update(current)
+
+        def eligible(card):
+            return (self._anchors.get(card.slot) == (card.vehicle_id, canonical_car_key(card.title))
+                    and self.is_eligible(card))
+
+        return decide_by_slot_order(self.slot_order, visible, summary, is_eligible=eligible)
+
 
     def is_eligible(self, candidate: CarCandidate) -> bool:
         return (super().is_eligible(candidate)
@@ -63,13 +94,16 @@ class _HuntPolicy(DailyEventCarPolicy):
     def detail_facts(self, chosen: CarCandidate, car: Car) -> dict[str, bool] | None:
         if (not self.is_eligible(chosen) or not self.plan.accepts(chosen.title, car.score)
                 or car.score != chosen.score or car.tank != chosen.capacity
-                or type(car.fuel) is not int or car.fuel < chosen.fuel):
+                or type(car.fuel) is not int or type(chosen.capacity) is not int
+                or car.fuel < min(chosen.fuel, chosen.capacity)):
             return None
         return {"hunt_fallback": canonical_car_key(chosen.title) not in self._ordered_targets()}
 
     def decide(self, visible: Sequence[CarCandidate], summary: ScanSummary):
         if self.plan.stop:
             return PolicyAction.UNSURE, None, self.plan.reason or "hunt_stopped"
+        if self.slot_order:
+            return self._slot_choice(visible, summary)
         eligible = [c for c in visible if self.is_eligible(c)]
         on_screen = {canonical_car_key(c.title): c for c in eligible}
         seen = {canonical_car_key(key) for key in summary.seen_ids}

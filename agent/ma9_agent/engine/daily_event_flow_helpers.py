@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
-from .car_picker import PickerResult
-from ..screen_probe import detail_vehicle
+from .car_picker import PickerResult, PickerStatus, canonical_car_key
+from .purse import balance_of
+from .daily_screen_recognizers import positive_fuel
+from ..screen_probe import detail_vehicle, fresh_read
 from .menu_evidence import navigation_blocked
 from .chart import Fail, Finish, Go, Press, Run, Wait
 from .daily_condition_parser import CarTimedStopLoss, ConditionCard, ConditionPlan
@@ -49,6 +51,7 @@ class _DailyRoundBase:
     preview: bool = False
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     hub_seen: bool = False
+    direct_origin: tuple | None = None
     gallery_sweeps: int = 0
     gallery_frame: Sighting | None = None
     recovery: GalleryRecovery = field(default_factory=GalleryRecovery)
@@ -71,6 +74,7 @@ class _DailyRoundBase:
     def reset_approach(self):
         self.rejection_sample = None
         self.hub_seen = False
+        self.direct_origin = None
         self.event_identity = self.tickets_before = self.selection = self.refill_request = None
         self.gallery_frame = None
         if isinstance(self, ConditionRound):
@@ -161,8 +165,53 @@ def _seek_gallery(run: Run) -> Any:
         return Finish("closed", dict(reason="daily_event_unavailable"))
     return Go("approach")
 
+def ticket_shortage(run, now, field="ticket_cost"):
+    memo, cost, left = run.memo, now.facts.get(field), now.facts.get("tickets")
+    if (getattr(memo.port, "ticket_refiller", None) is not None
+            or memo.refill_attempted or type(cost) is not int or cost not in (1, 2)
+            or type(left) is not int or not 0 <= left < cost or not getattr(now, "complete", False)
+            or not fresh_read(now) or now.facts.get("pulse") or now.facts.get("spend_prompt")
+            or now.risk.level > Risk.GLYPH or navigation_blocked(now) or now.facts.get("cost_unconfirmed")
+            or now.facts.get("zero_ticket_verified") or getattr(run, "launched", False)
+            or getattr(run, "race", None) or getattr(run, "permit", None)):
+        return None
+    if now.facts.get("pass_locked") or isinstance(memo, CupsRound) and cost != 1:
+        return None
+    if field == "ticket_cost" and isinstance(memo, HuntRound) and not now.facts.get("car_title"):
+        return None
+    if field == "price" and (cost != memo.ticket_cost or not memo.hub_seen):
+        return None
+    run.purse.monitor(now.facts)
+    return Finish("empty", dict(reason="tickets_exhausted", tickets=left, ticket_cost=cost))
+
+
+def picker_shortage(run, picked):
+    """Recognize a modal during delegated car selection. Only its physical close is permitted."""
+    from .gateway import Verdict
+
+    if (picked.status is PickerStatus.READY or getattr(run.memo.port, "ticket_refiller", None) is not None
+            or run.memo.refill_attempted or not run.memo.hub_seen or run.launched or run.race or run.permit):
+        return None
+    gate = getattr(getattr(run.memo.port, "host", None), "gateway", None)
+    last = getattr(getattr(gate, "tracker", None), "last", None)
+    if not last or last.page not in ("purchase", "detail") or not fresh_read(last) or last.obs.at <= run.last_input_at:
+        return None
+    if last.page == "detail":
+        return ticket_shortage(run, last, "price")
+    if last.facts.get("reason") != "event_tickets_empty" or "X" not in last.read.controls:
+        return None
+    check = gate.look(force_ocr=True, force_full=True)
+    if (check.page == "purchase" and fresh_read(check) and check.obs.seq > last.obs.seq
+            and check.facts.get("reason") == "event_tickets_empty"
+            and last.read.controls["X"].same(check.read.controls.get("X"))
+            and gate.press("X", Effect.DISMISS).verdict is Verdict.SENT):
+        return Finish("empty", dict(reason="tickets_exhausted"))
+
+
 def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
     memo, facts = run.memo, now.facts
+    if empty := ticket_shortage(run, now, "price"):
+        return empty
     if not memo.hub_seen or not memo.event_identity:
         return Fail(Fault.LOST, "event_identity_unconfirmed")
     picked = memo.selection
@@ -206,6 +255,11 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if isinstance(memo, HuntRound) and getattr(memo.port, "hunt_session", None) and price != memo.ticket_cost:
         return Fail(Fault.SPENDING, "hunt_ticket_cost_changed")
+    if isinstance(memo, ConditionRound) and memo.ticket_cost is not None and price != memo.ticket_cost:
+        return Fail(Fault.SPENDING, "condition_ticket_cost_changed")
+    if (facts.get("zero_ticket_verified") or (tickets is not None or not isinstance(memo, ConditionRound))
+            and (type(tickets) is not int or not price <= tickets <= 10)):
+        return Wait("ticket_count_unconfirmed")
     # Launch can seed the streak, so the first start poll may already be frame two.
     # Wait for fresh fuel evidence without borrowing the picker's earlier reading.
     if (fuel is None and facts.get("touchdrive") is True
@@ -226,6 +280,8 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
         return Wait(doubt)
     memo.detail = dict(facts)
     sel_facts = dict(picked.facts) if picked is not None else {}
+    if sel_facts.get("direct_detail") and not direct_matches(run, now, sel_facts):
+        return Wait("direct_identity_unconfirmed")
     if "arrow_steps" in sel_facts:
         info = detail_vehicle(now.obs, memo.port._arrow_catalog)
         if not info or info["title"] != sel_facts["vehicle_title"] or car.score != chosen.score:
@@ -237,3 +293,84 @@ def _at_ticketed_detail(run: Run, now: Any, *, allow_back=True) -> Any:
     return Press("票券发车", Effect.START_RACE, then="drive", facts=dict(
         before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
         vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity, ticket_button_verified=True))
+
+
+def _open_garage(run, controls):
+    if "选车" not in controls or run.inputs > 0 and run.watched < 2.2:
+        return Wait("event_hub_unready" if "选车" not in controls else "waiting_cups_garage")
+    if isinstance(run.memo, CupsRound):
+        return open_bound_garage(run.memo)
+    run.memo.hub_seen = True
+    return Press("选车", Effect.OPEN)
+
+
+def open_bound_garage(memo):
+    """Only a dispatched, rechecked hub action can introduce a direct detail."""
+    memo.direct_origin = None
+    memo.hub_seen = True
+    def dispatched(facts, sent):
+        identity = facts.get("grade" if isinstance(memo, CupsRound) else "car_title")
+        cost, left = facts.get("ticket_cost"), facts.get("tickets")
+        if (sent and identity and identity == memo.event_identity and type(cost) is int
+                and cost == memo.ticket_cost and type(left) is int and left == memo.tickets_before
+                and cost <= left <= 10 and not facts.get("pass_locked") and not memo.refill_request):
+            memo.direct_origin = identity, cost, left, balance_of(facts)
+    return Press("选车", Effect.OPEN, on_dispatch=dispatched)
+
+
+def direct_matches(run, now, previous=None):
+    memo, facts = run.memo, now.facts
+    if not memo.direct_origin or not memo.hub_seen or not now.read or not fresh_read(now):
+        return None
+    identity, cost, before, wallet = memo.direct_origin
+    car, price, tickets = Car.of(facts), facts.get("price"), facts.get("tickets")
+    if (run.launched or run.permit or run.race or now.page != "detail" or navigation_blocked(now)
+            or now.obs.at <= run.last_input_at or facts.get("pulse") or now.spec and (now.spec.hazard or now.spec.modal)
+            or now.raw.level != Risk.CLEAR or now.risk.level != Risk.CLEAR
+            or identity != memo.event_identity or type(price) is not int or price != cost
+            or type(tickets) is not int or not before <= tickets <= min(10, before+1)
+            or wallet and balance_of(facts) != wallet or facts.get("zero_ticket_verified")
+            or facts.get("spend_prompt") or facts.get("cost_unconfirmed") or facts.get("blocked")
+            or not facts.get("playable") or facts.get("touchdrive") is not True
+            or "票券发车" not in now.read.controls or type(car.score) is not int or car.score <= 0
+            or not positive_fuel(car.fuel, car.tank)):
+        return None
+    opts = getattr(memo.port, "options", {}) or {}
+    if opts.get("car_order") or opts.get("car_slot_spec"):
+        return None
+    info = detail_vehicle(now.obs, dict(enumerate(getattr(memo.port, "_vehicles", ()))))
+    if not info or not info.get("id") or not info.get("title"):
+        return None
+    title = info["title"]
+    if (title in memo.rejected or canonical_car_key(title) in getattr(memo.port, "_drained", ())
+            or facts.get("vehicle_id", info["id"]) != info["id"] or facts.get("vehicle_title", title) != title):
+        return None
+    if isinstance(memo, CupsRound):
+        if (identity != memo.grade or info.get("class") != identity or price != 1
+                or memo.pending_cars != (title,) or title in memo.skipped_cars):
+            return None
+    elif isinstance(memo, HuntRound):
+        state = getattr(memo.port, "hunt_session", None)
+        if (not state or state.ranked or state.title != identity or not state.plan or state.plan.stop
+                or tuple(state.plan.priority_cars) != (title,) or not state.plan.accepts(title, car.score)):
+            return None
+    else:
+        return None
+    proof = dict(vehicle_title=title, vehicle_id=info["id"], score=car.score, direct_detail=True)
+    return proof if previous is None or previous == proof else None
+
+
+def direct_bound_car(run, now):
+    memo = run.memo
+    if empty := ticket_shortage(run, now, "price"):
+        return empty
+    if memo.direct_origin and run.streak < 2:
+        return Wait("direct_detail_settling")
+    if not (proof := direct_matches(run, now)):
+        return Press("返回", Effect.BACK)
+    memo.selection = PickerResult(PickerStatus.READY, "direct_detail", car=Car.of(now.facts), facts=proof)
+    memo.port._last_car_facts = dict(proof)
+    if isinstance(memo, HuntRound):
+        memo.port.hunt_session.after_pick(memo.selection)
+    run.carry_sighting(now)
+    return Go("launch")

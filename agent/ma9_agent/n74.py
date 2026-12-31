@@ -226,8 +226,8 @@ def _card_y(layout, y, scale):
 
 def stage_gate_visible(layout, left):
     """A visible leading digit alone cannot distinguish 2 from a clipped 25."""
-    end = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
-    return (max(layout.active_left, layout.safe_inset_left) <= left and
+    end = layout.active_right - layout.safe_inset_right
+    return (layout.active_left + layout.safe_inset_left <= left and
             left + round(235 * template_scales(layout.canvas_height)[-1]) <= end)
 
 
@@ -1525,14 +1525,10 @@ class Season(DailyEvents):
         """An enlarged fraction can prove existing tickets, never a shortage or a refill."""
         from .screen_risk import risk_words
 
-        if not screen.match(self.frame, self.directory, "tickets", self._bounds((1030, 68, 1153, 146), "right", "top")):
+        field = screen.season_meter_crop(self.frame, self.rows, self.directory)
+        if field is None:
             return None
-        if any(re.search(r"\d+/\d+", t)
-               for _, _, t in screen.region(self.rows, self._bounds((1100, 82, 1245, 135), "right", "top"), .65)):
-            # Do not arbitrate between contradictory native fractions.
-            return None
-        cx0, cy0, cx1, cy1 = self._bounds((1112, 77, 1239, 141), "right", "top")
-        crop = self.frame[cy0:cy1, cx0:cx1]
+        crop, center = field
         count = None
         for scale in (2, 3, 4):
             self.check()
@@ -1545,7 +1541,7 @@ class Season(DailyEvents):
             m = re.fullmatch(r"([2-9])/10\+", screen.compact(words[0]["text"]))
             x, y, w, h = words[0]["box"]
             if (not m or not 86*scale <= w <= 105*scale or not 24*scale <= h <= 33*scale
-                    or abs(x+w/2-69*scale) > 5*scale or abs(y+h/2-33*scale) > 4*scale
+                    or abs(x+w/2-69*scale) > 5*scale or abs(y+h/2-center*scale) > 4*scale
                     or count is not None and int(m[1]) != count):
                 return None
             count = int(m[1])

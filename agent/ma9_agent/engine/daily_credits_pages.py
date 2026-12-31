@@ -20,6 +20,7 @@ from .ledger import BOOKED, FINISHED
 from .loot_wallet import page_wallet
 from .menu_evidence import button_risk, hub_ticket_conflict, navigation_modal
 from .purse import balance_of
+from .daily_screen_recognizers import positive_fuel
 from .recovery import Fault
 from .solo_finish import clock_mark
 from .solo_memo_and_priority import record_event_memo
@@ -147,7 +148,7 @@ def displaced_meter(obs, images, *, detail=False):
     layout = action_layout(obs.frame)
     if not images or not layout or not layout.is_ultrawide or not obs.complete or obs.ocr_reused:
         return None
-    box = (988, 146, 1110, 218) if detail else (1005, 68, 1153, 164)
+    box = (988, 146, 1110, 218) if detail else (1005, 68, 1153, 166)
     x0, top, x1, bottom = layout.bounds_ltrb_to_canvas(box, "right", v_anchor="top")
     left = layout.x_to_canvas(box[0], "center")
     name = "detail_tickets" if detail else "tickets"
@@ -181,22 +182,8 @@ def credit_detail(obs, read, read_line, images):
     return replace(read, facts=facts)
 
 
-@contextmanager
-def credits_controls(port, pages):
-    """Install the same readers for initial observations and independent input rechecks."""
-    gallery, detail = pages["daily_gallery"], pages["detail"]
-    read_line = port.host.read_line
-
-    purchase = pages["purchase"]
-    images = port._ev_dir.parent if getattr(port, "_ev_dir", None) else None
-
-    def selected(obs):
-        if "金币争夺战" in obs.text or "限时充值奖励" in obs.text:
-            return credit_gallery(obs, None, read_line)
-
-    def read_gallery(obs):
-        return obs.once(selected) or gallery.read(obs)
-
+def poster_guard(purchase, selected):
+    """Keep the purchase reader authoritative everywhere except verified passive copy."""
     def read_purchase(obs):
         from .overlay_pages import _modal_white_close_x
         from .evidence import purchase_visual
@@ -213,8 +200,46 @@ def credits_controls(port, pages):
             return overlay
         return purchase.read(replace(obs, rows=remaining))
 
+    return replace(purchase, read=read_purchase)
+
+
+def passive_gallery(obs, images):
+    from .gallery_semantics import gallery_evidence
+
+    if ("限时充值奖励" not in obs.text or not (layout := action_layout(obs.frame))
+            or obs.once(_tabs) >= 3 or obs.once(_result).confirmed or obs.once(navigation_modal)
+            or re.search("车辆选择|TOUCHDRIVE|单人奖励|俱乐部奖励|补充票券", obs.text)):
+        return None
+    slots = obs.once(carousel_slots)
+    side = _side_poster(obs, layout)
+    parts = side or poster_rows(obs, slots, credits=True)
+    if not parts or not obs.complete or obs.ocr_reused or obs.reused_from is not None:
+        return None
+    clean = replace(obs, rows=tuple(r for r in obs.rows if r not in parts))
+    if assess_risk(clean.rows, obs.frame).level > Risk.GLYPH or not gallery_evidence(clean, images):
+        return None
+    return PageRead(("poster",), dict(nav_node="daily.gallery"), _back(obs), parts)
+
+
+@contextmanager
+def credits_controls(port, pages):
+    """Install the same readers for initial observations and independent input rechecks."""
+    gallery, detail = pages["daily_gallery"], pages["detail"]
+    read_line = port.host.read_line
+
+    purchase = pages["purchase"]
+    images = port._ev_dir.parent if getattr(port, "_ev_dir", None) else None
+
+    def selected(obs):
+        if "金币争夺战" in obs.text or "限时充值奖励" in obs.text:
+            return credit_gallery(obs, None, read_line)
+
+    def read_gallery(obs):
+        return obs.once(selected) or gallery.read(obs)
+
+    from .daily_screen_recognizers import ticket_prompt_reader
     try:
-        pages["purchase"] = replace(purchase, read=read_purchase)
+        pages["purchase"] = ticket_prompt_reader(poster_guard(purchase, selected), images)
         pages["daily_gallery"] = replace(gallery, read=read_gallery)
         pages["detail"] = replace(detail, read=lambda obs: credit_detail(obs, detail.read(obs), read_line, images))
         yield
@@ -351,8 +376,8 @@ def credits_start(run, now):
     car = Car.of(facts)
     button = "票券发车" if price else "发车"
     if (facts.get("blocked") or not facts.get("playable") or facts.get("touchdrive") is not True
-            or button not in now.read.controls or type(car.fuel) is not int or type(car.tank) is not int
-            or not 0 < car.fuel <= car.tank or car.doubt(memo.selection.car)
+            or button not in now.read.controls or not positive_fuel(car.fuel, car.tank)
+            or car.doubt(memo.selection.car)
             or type(car.score) is not int or car.score < memo.before_goals[-1].rating
             or not memo.tickets_before <= left <= memo.tickets_before+1
             or run.purse.read(facts) != memo.before):
