@@ -15,7 +15,7 @@ from .evidence import Control, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
 from .menu_evidence import complete_hub_crops, navigation_risk, positive_spend_modal, resolve_menu
 from .solo_finish import CheckedResult
-from .observer import DimScreenPause, Observer as _Observer, Outdated, Stopped
+from .observer import DimScreenPause, Observer as _Observer, Outdated, Stopped, _frame_differs
 from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
 
@@ -203,21 +203,6 @@ class Proof:
 def _no_picture(exc: Exception) -> bool:
     return (isinstance(exc, (RuntimeError, OSError, ValueError)) and not storage_failed(exc)
             and not isinstance(exc, (Stopped, Outdated, LedgerError, StartBlocked, FaultError)))
-
-
-def _frame_differs(before: Any, after: Any) -> bool:
-    """Lightweight thumbnail check used solely by unknown-screen freeze detection in ``chart.py``."""
-    if before is None or after is None or not hasattr(before, "shape") or not hasattr(after, "shape"):
-        return before is not after and before != after
-    if before.shape != after.shape or getattr(before, "ndim", 0) < 2:
-        return True
-    import cv2
-
-    thumb_size = (32, 18)
-    a = cv2.resize(before, thumb_size, interpolation=cv2.INTER_AREA)
-    b = cv2.resize(after, thumb_size, interpolation=cv2.INTER_AREA)
-    diff = cv2.absdiff(a, b)
-    return int(diff.max()) > 12 or float(diff.mean()) > 1.5
 
 
 class _LastCheck(SettlementWindow):
@@ -445,7 +430,18 @@ class Gateway:
 
     def _prove(self, request: Request) -> Proof | Dispatch:
         proof = self._proof(request)
-        return proof if isinstance(proof, Dispatch) else self._current(proof, request)
+        if isinstance(proof, Dispatch):
+            return proof
+        proof = self._current(proof, request)
+        if isinstance(proof, Proof) and self._moving(request, proof):
+            self.observer.check()
+            self.observer.clock.sleep(.15)
+            return self._current(proof, request, wait_freezes=True)
+        return proof
+
+    def _moving(self, request, proof, *, confirming=False):
+        return (request.effect in (Effect.DISMISS, Effect.OPEN) and isinstance(self.observer, _Observer)
+                and self.observer.moving(proof.seen.obs.seq, confirming=confirming) is True)
 
     def _proof(self, request: Request) -> Proof | Dispatch:
         verdict = self._review(request)
@@ -470,7 +466,7 @@ class Gateway:
         ocr_time = max(0.0, (obs.ocr_done or cap_done) - cap_done)
         return obs.at, ocr_time
 
-    def _current(self, proof: Proof, request: Request, *, stalled=False) -> Proof | Dispatch:
+    def _current(self, proof: Proof, request: Request, *, stalled=False, wait_freezes=False) -> Proof | Dispatch:
         """0-blocking semantic freshness check: accept fresh proof directly or run 1 semantic re-read."""
         if self._dim_blocked(proof.seen):
             return Dispatch(Verdict.HOLD, "dim_screen")
@@ -489,15 +485,19 @@ class Gateway:
         # An actual purchase-sensitive launch needs a newer full observation than navigation.
         if request.permit is not None and (obs.rows or proof.seen.facts):
             freshness = min(freshness, .30)
-        if not stalled and now - proof.at <= freshness and cap_end - obs.at <= self.STALE:
+        if not (stalled or wait_freezes) and now - proof.at <= freshness and cap_end - obs.at <= self.STALE:
             return proof
-        for _ in range(2):
-            self.look(force_ocr=True, force_full=request.permit is not None)
+        for _ in range(1 if wait_freezes else 2):
+            self.look(force_ocr=True, force_full=wait_freezes or request.permit is not None)
             fresh = self._proof(request)
             if isinstance(fresh, Dispatch):
                 return fresh
             if fresh.seen.page != proof.seen.page or not fresh.target.same(proof.target):
                 return Dispatch(Verdict.HOLD, "page_changed")
+            if wait_freezes and fresh.seen.key != proof.seen.key:
+                return Dispatch(Verdict.HOLD, "page_changed")
+            if (wait_freezes or stalled) and self._moving(request, fresh, confirming=wait_freezes):
+                return Dispatch(Verdict.HOLD, "keeps_changing")
             f_obs = fresh.seen.obs
             f_cap = (f_obs.done - f_obs.at) if f_obs.done is not None else 0.0
             if f_cap <= self.STALE:

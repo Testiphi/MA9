@@ -6,34 +6,26 @@ effects, transaction ``ActionIntent``, permit, stop signal, deadline, balance, a
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from .chart_spec import (Budget, Chart, ChartError, Decision, Fail, Finish, Go, Handler,
-                         Interrupt, Outcome, Press, State, Wait)
+                         Interrupt, Outcome, Press, State as _State, Wait)
 from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
-from .observer import DimScreenPause
+from .observer import DimScreenPause, _failure_category
 from .purse import Purse, verified_cost
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, midnight_wait_seconds, storage_failed
 from .solo_finish import SoloFinish
 
 
-def _failure_category(exc: Exception) -> str:
-    """Keep bridge exception text local. A failed recheck need not be a capture failure."""
-    message = str(exc)
-    for marker in ("capture_format", "capture_size", "capture_stride", "capture_buffer",
-                   "capture_stale", "capture_blank"):
-        if marker in message:
-            return marker
-    for marker, category in (
-        ("等待录屏新帧超时", "frame_timeout"), ("录屏未就绪", "projection_unavailable"),
-        ("录屏尺寸已变化", "geometry_changed"), ("另一个录屏请求尚未完成", "capture_busy"),
-        ("OCR 未就绪", "ocr_unavailable"), ("capture_callback_not_bound", "capture_unbound"),
-    ):
-        if marker in message:
-            return category
-    return "unclassified"
+@dataclass(frozen=True)
+class State(_State):
+    """Local hints change probe order only. All interrupt and risk rules remain global."""
+    priority_pages: tuple[str, ...] = ()
+    local_interrupts: tuple[str, ...] = ()
 
 
 class Run:
@@ -146,6 +138,7 @@ class Engine:
         self.ledger = StartLedger(None, clock.wall) if preview else gateway.ledger
         self.intent = intent
         self.midnight_silence = midnight_silence
+        self.scoped_hits = 0
         self._name = chart.start
         self._run: Run | None = None
         self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
@@ -176,7 +169,7 @@ class Engine:
     def _round(self, job: str, memo) -> Outcome:
         ledger = self.ledger
         self._interrupted: dict[str, int] = {}
-        self._relocated = 0
+        self.scoped_hits = self._relocated = 0
         self._relocating = False
         self._deadline = self.clock.monotonic() + self.chart.seconds
         self._name = self.chart.start
@@ -231,7 +224,7 @@ class Engine:
 
     def _end(self, outcome: Outcome) -> Outcome:
         obs = self.gateway.observer
-        self.journal("end", kind=outcome.kind, result=outcome.result, state=outcome.state,
+        self.journal("end", kind=outcome.kind, result=outcome.result, state=outcome.state, scoped_hits=self.scoped_hits,
                      fault=outcome.fault.value if outcome.fault else None,
                      ocr_calls=getattr(obs, "ocr_calls", 0), ocr_skips=getattr(obs, "ocr_skips", 0))
         return outcome
@@ -451,7 +444,7 @@ class Engine:
                 self._check_exit(now.page, interrupt, Go(decision.then))
             return Go(decision.then), inputs, held, dismissed_hazard
         if interrupt is None:
-            self._set_probes(state.next_probes.get(now.page, state.probe_pages))
+            self._set_probes((*self._scope, *state.next_probes.get(now.page, state.probe_pages)))
         delay = .50 if decision.effect is Effect.BACK else 1.2
         self.clock.sleep(self.COOLDOWN if decision.effect in (Effect.OPEN, Effect.CONTINUE, Effect.DISMISS) else delay)
         return None, inputs, held, dismissed_hazard
@@ -482,17 +475,21 @@ class Engine:
 
     def _set_probes(self, pages: tuple[str, ...]) -> None:
         if hasattr(self.gateway.observer, "set_probe_pages"):
-            self.gateway.observer.set_probe_pages(pages)
+            self.gateway.observer.set_probe_pages(tuple(dict.fromkeys(pages)))
 
     def _stay(self, run: Run, state: State):
         """Remain in one state until something decides to leave it."""
         self._relocating = False
-        self._set_probes(state.probe_pages)
+        self._scope = getattr(state, "local_interrupts", ()) + getattr(state, "priority_pages", ())
+        prioritize = getattr(self.gateway.observer, "prioritize", None)
+        self._set_probes((*self._scope, *state.probe_pages))
         try:
-            if state.run is not None:
-                return self._run_delegated(run, state)
-            return self._poll(run, state)
+            with prioritize(self._scope) if self._scope and prioritize else nullcontext():
+                if state.run is not None:
+                    return self._run_delegated(run, state)
+                return self._poll(run, state)
         finally:
+            self._scope = ()
             self._set_probes(())
 
     def _poll(self, run: Run, state: State):
@@ -517,6 +514,8 @@ class Engine:
                 self.clock.sleep(state.poll)
             polls += 1
             now = self.gateway.look(force_ocr=Effect.START_RACE in state.effects)
+            if now.page in self._scope:
+                self.scoped_hits += 1
             streak = self.gateway.tracker.streak
             if streak <= 1:  # Tracker restarts on a new page, an unknown frame or a capture gap.
                 self._hazard_no_control = 0

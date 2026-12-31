@@ -471,7 +471,37 @@ def _imported_targets(tree: ast.AST, pkg_parts: tuple[str, ...]) -> list[tuple[i
     return found
 
 
+def _raw_page_crops(source: str) -> list[int]:
+    """Check spatial axes only, including RGB crops with an explicit channel slice."""
+    def large(bound):
+        return isinstance(bound, ast.Constant) and type(bound.value) is int and bound.value > 32
+
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Subscript) or not isinstance(node.slice, ast.Tuple):
+            continue
+        name = getattr(node.value, "id", None) or getattr(node.value, "attr", None)
+        axes = node.slice.elts[:2]
+        if name in ("frame", "img") and len(axes) == 2 and all(isinstance(a, ast.Slice) for a in axes):
+            if any(large(a.lower) and large(a.upper) for a in axes):
+                lines.append(node.lineno)
+    return lines
+
+
 class ArchitectureGuardTests(unittest.TestCase):
+    def test_page_crops_use_resolution_aware_bounds(self):
+        paths = sorted(ENGINE_DIR.glob("*_pages.py"))
+        self.assertTrue(paths)
+        violations = [f"{path.name}:{line}" for path in paths
+                      for line in _raw_page_crops(path.read_text("utf-8"))]
+        self.assertEqual(violations, [], "Scale spatial crop bounds with the viewport")
+
+    def test_raw_crop_guard_examples(self):
+        self.assertEqual(_raw_page_crops("frame[100:300,400:800]\nimg[:,33:200,:3]"), [1, 2])
+        self.assertEqual(_raw_page_crops(
+            "img[:,:,:3]\nframe[0:1,32:100]\nframe[100*h:300*h,400*w:800*w]\nother[100:200,300:400]"
+        ), [])
+
     def test_engine_unidirectional_dependencies(self):
         violations: list[str] = []
         boundary_files = {"host.py", "bridge.py"}
