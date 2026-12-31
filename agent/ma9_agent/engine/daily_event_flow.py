@@ -11,6 +11,7 @@ from ..screen_probe import DetailProbe, fresh_read
 from .menu_evidence import button_risk, navigation_blocked, navigation_risk
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .cups_rotation import cup_goals, farm_packs
+from .condition_rotation import condition_in_race, condition_open
 from .condition_rotation import direct_condition_car, inspect_condition_board, _gallery_title, event_title
 from .solo_memo_and_priority import (remember_hunt, observe_finish, record_event_memo, remember_reward_notice,
                                      should_skip_solo_event)
@@ -75,6 +76,10 @@ def daily_reward_controls(port, claims):
 def at_condition_hub(run: Run, now: Any) -> Any:
     memo, facts = run.memo, now.facts
     memo.refill_request = None
+    if not memo.hub_seen:
+        memo.opening = None
+    elif getattr(memo, "opening", None):
+        return Wait("condition_transition")
     rotation = getattr(memo.port, "condition_rotation", None)
     if rotation and (leave := rotation.visit(memo, now)):
         return leave
@@ -82,7 +87,7 @@ def at_condition_hub(run: Run, now: Any) -> Any:
         return Finish("closed", dict(reason="pass_required", title=facts.get("title")))
     if not rotation and memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
         return Press("返回", Effect.BACK, then="approach")
-    run.purse.monitor(facts)
+    balance = run.purse.monitor(facts)
     cards: tuple[ConditionCard, ...] = memo.surveyed or tuple(facts.get("cards") or ())
     memo.stop_loss.check_return(cards)
     if rotation and facts.get("event_kind") == "condition":
@@ -115,7 +120,7 @@ def at_condition_hub(run: Run, now: Any) -> Any:
             return Finish("empty", dict(reason="insufficient_tickets"))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
-    return _open_garage(run, now.read.controls if now.read else {})
+    return condition_open(run, facts, _open_garage(run, now.read.controls if now.read else {}), balance)
 
 def _event_back(run, now):
     # A pass banner can make the hub OFFER. Require independent proof for the top bar.
@@ -311,7 +316,9 @@ def _run_drive(run: Run) -> Any:
         options = dict(car_title=title or memo.car_title)
     else:
         options = dict(grade=memo.grade or memo.target_grade or "D", rotation_track=memo.rotation_track)
-    joining, memo.driven = run.permit is None or memo.driven, True
+    joining, memo.driven = run.permit is None or memo.driven or getattr(memo, "join_running", False), True
+    if hasattr(memo, "join_running"):
+        entered(run)
     try:
         outcome = memo.port.drive(lambda: entered(run), joining=joining, **options)
     except TicketPrompt:
@@ -392,19 +399,26 @@ def _solo_gallery(run, now):
 def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, return_handler: Callable = _returned_event) -> Chart:
     hunt, condition, cups = hub_page == "daily_hunt_hub", hub_page == "condition_event_hub", hub_page == "daily_cups_hub"
     detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
-    hub_exits = {"hunt_scan", "launch", "refill_check", "pass_exit"} if hunt else {"launch", "condition_scan"} if condition else set()
+    direct = dict(loading=condition_in_race, race=condition_in_race) if condition else {}
+    hub_exits = {"hunt_scan", "launch", "refill_check", "pass_exit"} if hunt else {"launch", "condition_scan", "drive"} if condition else set()
     pages = (hub_page, "daily_gallery", "daily_event_garage", "loot_garage", "receipt", "reveal", "home")
     transitions = solo_transitions(hub_page, "daily_event_garage")
     transitions["daily_gallery"] += ("ended_daily_reward_hub",)
+    if condition:
+        transitions[hub_page] += ("detail", "loading", "race")
     settle = ("solo_result", "rewards", "triple_offer", "offer", *pages)
     def garage(run, now):
         if not run.memo.hub_seen:
             return Press("返回", Effect.BACK)
+        if condition:
+            run.memo.opening = None
         run.carry_sighting(now)
         return Go("choose")
     rewards = dict.fromkeys(("ended_daily_reward_hub", "reveal", "receipt"), at_ended_reward_hub)
     # Only the final start owns a permit. A preflight may still return to the garage.
-    preflight = State("check_car", on={"detail": _check_car}, exits=F({"choose", "refill_check", "start"}), effects=F({Effect.BACK}))
+    preflight = State("check_car", on={"detail": _check_car, **direct},
+                      exits=F({"choose", "refill_check", "start", "drive"}), effects=F({Effect.BACK}),
+                      budget=Budget(85 if condition else 30))
     states = {s.name: s for s in (
         gallery_approach(replace(make_navigate_state(
             "approach", "daily.gallery", on_target=_solo_gallery,
@@ -419,19 +433,19 @@ def _build_daily_event_chart(name: str, hub_page: str, hub_handler: Callable, re
         State("gallery_seek", run=gallery_search(_seek_gallery, _TARGETS), exits=F({"approach"})),
         State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State("hub", frames=1, poll=.20, single_frame_transition=True, probe_pages=pages, next_probes=transitions,
-            on={**rewards, "daily_gallery": go("approach"),
+            on={**rewards, **direct, "daily_gallery": go("approach"),
                 hub_page: hub_handler, "daily_event_garage": garage, "loot_garage": garage,
                 "detail": detail, "menu": _at_hub_menu, "home": _at_hub_menu},
             exits=F({"choose", "approach"} | hub_exits), effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
-            budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
+            budget=Budget(100 if condition else 85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
         State("choose", run=_choose_event, exits=F({"hub", "check_car", "launch", "refill_check"})),
         preflight, replace(preflight, name="launch", frames=1, single_frame_transition=True),
         State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
               budget=Budget(25), exhausted=Fail(Fault.HOST, "refill_detail_unconfirmed")),
         State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
-        State("start", on=dict(detail=lambda r, n: _at_ticketed_detail(r, n, allow_back=False)), exits=F({"drive"}),
-              effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(25, inputs=1),
+        State("start", on=dict(direct, detail=lambda r, n: _at_ticketed_detail(r, n, allow_back=False)), exits=F({"drive"}),
+              effects=F({Effect.START_RACE, Effect.BACK}), budget=Budget(85 if condition else 25, inputs=1),
               exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
         State("drive", run=_run_drive, exits=F({"settle", "reconcile"})),
         State(

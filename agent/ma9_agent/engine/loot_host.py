@@ -36,6 +36,7 @@ from .car_picker import (
     canonical_car_key,
     parse_car_slot_spec,
 )
+from .custom_tape_runner import event_replay, run_solo_td
 from .solo_memo_and_priority import observe_pick, ordered_policy
 from .loot_fastpick import _LootCards, _CreditSinkPicker, _LootPolicy, LootPicker, dry_keys
 from .chart import Run
@@ -48,15 +49,36 @@ from .mp_flow import Drive
 from .recovery import game_day
 
 
+def _scroll_credits(run, *, reverse=False):
+    start, end = run._pt((957, 344), "center", "center"), run._pt((414, 344), "center", "center")
+    run.swipe(*(end, start) if reverse else (start, end))
+
+
+def rewind_credit_roster(run, balance, read_balances):
+    """Return for a fresh second read, never tap a remembered screen position."""
+    from ..car_slots import daily_head
+    from ..garage_reset import verify_list_risk
+
+    for _ in range(24):
+        run.safe()
+        verify_list_risk(run)
+        if not run.car_list() or read_balances(run.frame, run.rows) != balance:
+            raise RuntimeError("金币赛回看时列表或余额变化")
+        if daily_head(run.frame):
+            return
+        _scroll_credits(run, reverse=True)
+    raise RuntimeError("金币赛未确认车库起点")
+
+
 def advance_credit_roster(run, balance, read_balances):
-    """Only move from a verified dry column, retaining a measurable overlap."""
+    """Move from a verified column, retaining a measurable overlap."""
     from ..car_slots import displacement, stationary
     from ..garage_reset import verify_list_risk
     from ..viewport import snapshot_canvas
 
     verify_list_risk(run)
     before = snapshot_canvas(run.frame)
-    run.swipe(run._pt((957, 344), "center", "center"), run._pt((414, 344), "center", "center"))
+    _scroll_credits(run)
     run.safe()
     verify_list_risk(run)
     if not run.car_list() or read_balances(run.frame, run.rows) != balance:
@@ -233,6 +255,7 @@ class LootHost:
         policy = ordered_policy(policy, "loot", self)
         custom = getattr(policy, "solo", None)
         self._card_reader.unowned_only = None
+        self._card_reader.owned_cards = {}
         scroller = GarageScrollDriver(
             self.host.gateway,
             self.host.clock,
@@ -434,10 +457,13 @@ class LootHost:
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive:
         doc, source = (None, "smart_drive") if joining else self._bind_loading_strategy(entered)
         route = route_for_car(doc, self._last_car_facts, source, self._loot_rules, host=self.host) if doc else None
-        replay = route.replay if route else None
+        custom = event_replay(self, "daily.loot", joining)
+        replay = custom or (route.replay if route else None)
         self.route_info.clear()
         self.route_info.update(route.evidence() if route else dict(kind="smart_drive", actions=0))
         self.route_info["decision"] = source
+        if custom:
+            self.route_info.update(kind="custom_tape", decision="custom_tape", actions=len(custom.gestures))
         plan = replay.plan if replay is not None else route.doc if route else doc
         self.route_info["strategy_sha256_12"] = compute_strategy_fingerprint(plan)
         self.host.journal("route_bound", **self.route_info)
@@ -450,7 +476,7 @@ class LootHost:
         try:
             if callable(flight):
                 flight(True)
-            done = run_td_strategy_race(
+            done = run_solo_td(run_td_strategy_race, replay,
                 self.host.context,
                 doc,
                 hud_reader=reader,

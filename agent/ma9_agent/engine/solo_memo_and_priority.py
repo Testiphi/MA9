@@ -54,7 +54,7 @@ def _store(port=None):
         from ma9_agent.engine.account_memo import get_account_memo_store
     except ImportError:
         host = getattr(port, "host", None)
-        root = getattr(host, "data_root", None) or os.getenv("MA9_DATA_DIR")
+        root = getattr(host, "data_root", None) or getattr(port, "root", None) or os.getenv("MA9_DATA_DIR")
         if root or port is None:
             return _local(root)
         if not hasattr(port, "_solo_local"):
@@ -128,12 +128,33 @@ class SoloCards(CardReader):
     # The shared "locked_or_upgrade" includes upgrade, fuel and payment prompts.
     # Retain stronger evidence separately without changing the tap veto or card facts.
     unowned_only = None
+    owned_cards = None
 
     def _candidates(self, frame, ev, *args):
         cards = super()._candidates(frame, ev, *args)
+        if self.owned_cards is None:
+            self.owned_cards = {}
+        for c in cards:
+            if not c.uncertain and not c.regulated and (c.playable or c.reason == "no_fuel"):
+                self.owned_cards[c.vehicle_id or c.title] = c
         if self.unowned_only is not False:
             self.unowned_only = bool(cards) and all(_unowned(c, ev) for c in cards)
         return cards
+
+
+def record_owned_cards(port, cards, selected=None):
+    """Merge confirmed owned cards from a garage scan without navigating or selecting."""
+    skip = selected and (selected.vehicle_id or selected.title)
+    unique = {}
+    for c in cards:
+        key = c.vehicle_id or c.title
+        if (key and key != skip and not c.uncertain and not c.regulated
+                and (c.playable or c.reason in ("no_fuel", "empty"))
+                and type(c.fuel) is int and type(c.capacity) is int and c.capacity > 0 and 0 <= c.fuel <= c.capacity):
+            unique[key] = c
+    for c in unique.values():
+        observe_vehicle(port, c.vehicle_id, c.title, c.tier, c.stars, c.score, c.capacity)
+    return len(unique)
 
 
 def observe_pick(port, mode, key, picked, reader):
@@ -144,10 +165,8 @@ def observe_pick(port, mode, key, picked, reader):
             and all(not c.playable and not c.uncertain and c.reason == "locked_or_upgrade" for c in cards)):
         record_event_memo(mode, key, "garage_ineligible", port=port)
     selected = picked.candidate if picked.status is PickerStatus.READY else None
-    for c in cards:
-        if (not c.uncertain and not c.regulated and (c.playable or c.reason == "no_fuel")
-                and c != selected and type(c.fuel) is int and c.capacity and 0 <= c.fuel <= c.capacity):
-            observe_vehicle(port, c.vehicle_id, c.title, c.tier, c.stars, c.score, c.capacity)
+    seen = getattr(reader, "owned_cards", None)
+    record_owned_cards(port, (*seen.values(), *cards) if isinstance(seen, dict) else cards, selected)
     if selected and not selected.regulated:
         observe_vehicle(port, selected.vehicle_id, selected.title, selected.tier, selected.stars,
                         getattr(picked.car, "score", None) or selected.score,

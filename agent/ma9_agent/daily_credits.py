@@ -14,6 +14,7 @@ from .daily_loot import Loot, game_date, read_balances, require
 from .mp_control import stopping
 from .viewport import snapshot_canvas
 from .vision import stable_control
+from .engine.solo_memo_and_priority import observe_vehicle, record_event_memo, should_skip_solo_event, solo_priority
 
 JOB = "daily.credits"
 DONE = "今日每日金币赛已完成，无需重复参加"
@@ -169,18 +170,19 @@ class DailyCredits(DailyEvents):
         self.await_list(balance, 1.15)
 
     def select_leader(self):
-        from .engine.loot_host import advance_credit_roster
+        from .engine.loot_host import advance_credit_roster, rewind_credit_roster
 
-        previous = cursor = None
+        priority = solo_priority("credits", vars(self.args), data_dir=self.root, root=getattr(self, "bundle_root", None))
+        previous = cursor = target = None
         shifted = misses = 0
-        for _ in range(48):
+        for _ in range(96 if priority else 48):
             self.read(.37)
             self.safe()
             require(self.car_list() and read_balances(self.frame, self.rows) == self.base.balance,
                     "选车页面或余额有变化")
             leader = credits.highest_owned(self.frame, self.rows, self.vehicles,
                                            lambda roi: self.reader.read(self.ctx, self.frame, roi),
-                                           self.base.goals, cursor=cursor, shifted=shifted)
+                                           self.base.goals, cursor=cursor, shifted=shifted, priority=priority, target=target)
             if not leader:
                 misses += 1
                 if misses >= 8:
@@ -190,18 +192,31 @@ class DailyCredits(DailyEvents):
             x, y = leader.point
             if previous and previous[0] == leader and stable_control(
                     (previous[1], self.frame), (y-77, x-125, 368, 155)):
+                for name, score, _ in leader.observed[len(cursor.observed) if cursor else 0:]:
+                    observe_vehicle(self, title=name, score=score)
                 if isinstance(leader, credits.EmptyRoster):
-                    if leader.done:
-                        return leader
-                    delta = advance_credit_roster(self, self.base.balance, read_balances)
+                    delta = 0 if leader.done else advance_credit_roster(self, self.base.balance, read_balances)
                     if not delta:
-                        return leader
+                        require(not target, "金币赛目标车辆复核失败")
+                        if not priority:
+                            return leader
+                        choice = credits.credit_choice(priority, leader, self.vehicles)
+                        if isinstance(choice, credits.EmptyRoster):
+                            return choice
+                        if priority.key(choice) not in priority.ordered:
+                            self.note("当前奖励档没有可用指定车辆，回退自动选车")
+                        if shifted:
+                            rewind_credit_roster(self, self.base.balance, read_balances)
+                        target, cursor, previous, shifted, misses = choice, None, None, 0, 0
+                        continue
                     misses = 0
                     shifted += delta
                     cursor, previous = leader, None
                     continue
                 self.leader = leader
-                self.record("credits_leader", **asdict(leader))
+                fields = asdict(leader)
+                fields.pop("observed")
+                self.record("credits_leader", **fields)
                 if self.args.evidence:
                     self.save()
                 self.tap(*leader.point, "查看 " + leader.name)
@@ -209,6 +224,7 @@ class DailyCredits(DailyEvents):
                 self._await_score_label(leader.name)
                 require(self.verify_car(leader.name) and self.ready.rating == leader.rating,
                         "所选车辆的列表与详情性能分不一致")
+                observe_vehicle(self, title=leader.name, score=leader.rating, tank=self.ready.capacity)
                 return
             previous = leader, snapshot_canvas(self.frame)
         raise RuntimeError("最高性能分车辆、车序或余油未核实，不降档")
@@ -254,6 +270,10 @@ class DailyCredits(DailyEvents):
             self.record("credits_skip", day=self.day, reason=self.skip_reason)
             self.note(DONE)
             return True
+        if self.racing and should_skip_solo_event("credits", JOB, port=self,
+                                                  journal=lambda _, **kw: self.note(kw["message"])):
+            self.skip_reason = "record_or_reward"
+            return True
         self.read()
         if self.args.mode == "inspect":
             self.save()
@@ -265,6 +285,8 @@ class DailyCredits(DailyEvents):
         if self.args.mode == "find":
             return True
         if not self.empty_record or self.best_time or any(g.done for g in self.base.goals):
+            if self.racing and len(self.base.goals) == 4 and all(g.done for g in self.base.goals):
+                record_event_memo("credits", JOB, "reward_exhausted", port=self)
             self.skip_reason = "record_or_reward"
             self.record("credits_skip", day=self.day, reason=self.skip_reason)
             self.note(DONE)
@@ -377,8 +399,64 @@ class DailyCredits(DailyEvents):
         self.record("race_receipt", **receipt)
         self.receipts.append(receipt)
         self.result_verified = True
+        if len(after.goals) == 4 and all(g.done for g in after.goals):
+            record_event_memo("credits", JOB, "reward_exhausted", port=self)
         self.note(f"{self.event} · {self.race_time} · 金币 +{amount} · 剩余 {after.tickets} 票")
         return True
+
+    def _custom_gap(self, frame):
+        from .daily_loot import solo_time
+        from .viewport import full_frame_roi
+
+        self.check()
+        rows = self.reader.read(self.ctx, frame, full_frame_roi(frame))
+        text = "".join(w["text"] for w in rows)
+        if any(k in text for k in ("登录", "断开", "购买", "充值", "网络异常")):
+            return "interrupted"
+        if blocked := self.result_connection.observe(rows, frame):
+            return blocked
+        if "继续" in text and "比赛结果" in text and "用时" in text and (timer := solo_time(text)):
+            return "receipt:daily:" + timer
+
+    def drive(self, strategy):
+        from .engine.custom_tape_runner import CustomTapeRunner, run_solo_td
+        from .device_port import ReceiptOverlay
+        from .settlement_watch import ResultConnection
+        from .td_hud_reader import TDHudReader, resolve_progress_template_path
+        from .td_race_adapter import run_td_strategy_race
+        from .training_tape import TrainingTape
+
+        replay = CustomTapeRunner.load(JOB, vars(self.args), self.root, self.note)
+        if replay is None:
+            return super().drive(strategy)
+        reader = TDHudReader(resolve_progress_template_path(self.bundle_root), detect_icons=True)
+        self.result_connection = ResultConnection()
+        overlay = ReceiptOverlay(self.ctx, time.sleep)
+        self.start_race()
+        self.after_start = True
+        try:
+            self.bind_map(strategy)
+        finally:
+            self.after_start = False
+        self.stage, self.decision = "race", "custom_tape"
+        self.check()
+        self.tape = TrainingTape(replay.plan, keep_images=False, detect_icons=True, wait_for_icons=False)
+        io = self.controls.watch(self.reader.capture, self.tape, {})
+        try:
+            result = run_solo_td(run_td_strategy_race, replay, self.ctx, None, hud_reader=reader,
+                                 verify_settlement=True, start_timeout_s=100, max_duration_s=190,
+                                 training_tape=self.tape, on_hud_gap=lambda frame: overlay.gap(
+                                     frame, lambda: self.reader.capture(self.ctx), self._custom_gap), **io)
+            self.summary = result.to_dict()
+            self.record("drive", status=result.status, reason=result.stop_reason, actions=result.fired_actions)
+            if result.status != "finished_race":
+                self.drive_failure = result.stop_reason
+                return False
+            self.read(.6)
+            self.observe_time(self.text)
+            return True
+        finally:
+            overlay.restore()
 
     def race_once(self):
         started = time.monotonic()

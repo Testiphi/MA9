@@ -178,6 +178,7 @@ class Leader:
     second: int
     point: tuple[int, int]
     threshold: int | None = None
+    observed: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,29 @@ class EmptyRoster:
     next_column: int
     point: tuple[int, int]
     done: bool = False
+    observed: tuple = ()
+
+
+def credit_choice(priority, roster, catalog):
+    """Resolve only after reaching the end of the highest attainable reward band."""
+    ready, dry, fallback = {}, [], None
+    for name, rating, fueled in roster.observed:
+        if fueled and not fallback:
+            fallback = name
+        key = priority.key(name)
+        if key not in priority.ordered:
+            continue
+        if fueled:
+            ready[key] = name
+        else:
+            dry.append(name)
+    for key in priority.ordered:
+        if key in ready:
+            return ready[key]
+    if dry and priority.wait:
+        grade = next((v.get("class") for v in catalog if v["title"] == dry[0]), roster.grade)
+        return replace(roster, grade=grade, done=True)
+    return fallback or roster
 
 
 def _owned_slot(frame, rows, catalog, local, area, evidence, dx, dy):
@@ -230,7 +254,7 @@ def _owned_slot(frame, rows, catalog, local, area, evidence, dx, dy):
         return near, point, False
 
 
-def highest_owned(frame, rows, catalog, reread, goals=(), *, cursor=None, shifted=0):
+def highest_owned(frame, rows, catalog, reread, goals=(), *, cursor=None, shifted=0, priority=None, target=None):
     """Walk verified descending columns only as far as the best attainable reward."""
     from .car_slots import daily_head
     from .vehicle_screen import current_score
@@ -295,12 +319,15 @@ def highest_owned(frame, rows, catalog, reread, goals=(), *, cursor=None, shifte
             if not slot:
                 return None
             name, point, fueled = slot
-            if fueled:
-                return Leader(name, rating, second or rating, point, threshold if goals else None)
+            requested = target == name if target else not priority or priority.key(name) == priority.ordered[0]
+            if fueled and requested:
+                return Leader(name, rating, second or rating, point, threshold if goals else None,
+                              cursor.observed if cursor else ())
+            observed = (cursor.observed if cursor else ()) + ((name, rating, fueled),)
             if cursor is None:
                 grade = next((v.get("class") for v in catalog if v["title"] == name), None)
             last = rating
-            cursor = EmptyRoster(threshold, last, grade, column+1, point)
+            cursor = EmptyRoster(threshold, last, grade, column+1, point, observed=observed)
         column += 1
         dx += 475
     return cursor

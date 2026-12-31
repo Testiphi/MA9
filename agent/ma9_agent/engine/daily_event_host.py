@@ -22,6 +22,7 @@ from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
+from .custom_tape_runner import event_replay, run_solo_td, solo_options
 from .solo_memo_and_priority import (SoloCards as CardReader, selected_event_key, ordered_policy, observe_pick,
                                      should_skip_solo_event)
 from .car_picker import (CarPicker, DailyEventCarPolicy, EventColumnMemory,
@@ -153,8 +154,7 @@ class DailyEventHost:
         self._vehicles = self._load_vehicles()
         self._ev_dir = self._resolve_event_image_dir()
         if self.mode_key == "daily.cups":
-            self._sweep.cup_search = True
-            self._sweep.cup_directory = self._ev_dir
+            self._sweep.cup_search, self._sweep.cup_directory = True, self._ev_dir
         self._sweep.direction = 1 if self.mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native") else -1
 
     def _resolve_event_image_dir(self):
@@ -444,13 +444,14 @@ class DailyEventHost:
         payload = events.route_payload(self.host, events.daily(self), doc, car_title, rating)
         if variant := events.strategy(doc, payload):
             doc, _source = variant, "event_playbook"
-        record_event_route(self.host.journal, doc, _source)
+        replay = event_replay(self, self.mode_key, joining)
+        record_event_route(self.host.journal, replay.plan if replay else doc, _source)
         reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True, detect_minimap=doc is None)
         flight = getattr(self.host.context, "race_in_flight", None)
         try:
             if callable(flight):
                 flight(True)
-            done = run_td_strategy_race(
+            done = run_solo_td(run_td_strategy_race, replay,
                 self.host.context, doc, hud_reader=reader, smart_drive_fallback=True,
                 join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
                 start_timeout_s=85.0, on_enter=entered, verify_settlement=True, enable_aerial_guard=True, car_score=rating,
@@ -527,8 +528,7 @@ def run_android_daily_event_task(session, task_id, opts, started, conflict, exec
         label, ev_arg = "/".join(grades) + "级杯", "cups"
     limit = 1 if ev_arg == "hunt_rank" else limit
     d_opts = daily_task_options(opts, task_id, ev, getattr(session.storage, "data_root", None))
-    if "car_priority_overrides" in opts:
-        d_opts["car_priority_overrides"] = opts["car_priority_overrides"]
+    d_opts.update(solo_options(opts))
     refiller = d_opts.get("ticket_refiller")
     if skipped := skip_closed(session, task_id, opts, started, result_cls, refiller):
         skipped.report.update(completed_runs=0, fuel_exhausted=False)
