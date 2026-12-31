@@ -12,12 +12,16 @@ internal object MaintenanceSchedulePolicy {
     private val end = LocalTime.of(21, 30)
     private fun local(ms: Long) = Instant.ofEpochMilli(ms).atZone(shanghai)
     fun validTime(text: String) = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(text)
-    fun validReconnect(text: String) = validTime(text) && text >= "15:30" && text < "21:30"
+    fun validReconnect(text: String) = validTime(text) && text < "21:30"
     fun clock(ms: Long) = local(ms).toLocalTime().withSecond(0).withNano(0).toString()
-    fun firstProbe(ms: Long, time: String) = local(ms).with(LocalTime.parse(time)).toInstant().toEpochMilli()
+    const val DEFAULT_TARGET = "17:00"
+    val targets = listOf(DEFAULT_TARGET, "18:00", "19:00")
+    fun probeTime(time: String) = if (time in targets) time.take(2) + ":05" else time
+    fun firstProbe(ms: Long, time: String) = local(ms).with(LocalTime.parse(probeTime(time))).toInstant().toEpochMilli()
+    fun cutoff(ms: Long) = local(ms).with(end).toInstant().toEpochMilli()
     fun interval(failures: Int, fixed: Int) = when {
         fixed == 5 || fixed == 10 -> fixed
-        failures <= 3 -> 5
+        failures <= 6 -> 5
         else -> 10
     }
 
@@ -51,6 +55,30 @@ internal object MaintenanceSchedulePolicy {
 
     fun rotate(minutes: Int, taskCount: Int, elapsedMs: Long, raceInFlight: Boolean) =
         !raceInFlight && taskCount > 1 && slice(minutes) > 0 && elapsedMs >= minutes * 60_000L
+
+    fun serverMaintenance(result: JSONObject): Boolean {
+        val report = result.optJSONObject("report")
+        return listOf(result, report).any { node ->
+            listOf("status", "result", "stop_reason", "status_code", "cause", "fault", "reason", "terminal").any {
+                node?.opt(it) == "server_maintenance"
+            }
+        }
+    }
+
+    // Engine notices may precede the first task report. Never replay a start or a purchase.
+    fun safeMaintenanceRetry(taskId: String, result: JSONObject): Boolean {
+        if (result.opt("task_id") != taskId || result.opt("ok") != false) return false
+        val report = result.optJSONObject("report")
+        if (!serverMaintenance(result) && (report?.opt("starts_sent") != 0 ||
+                report.opt("race_in_flight") != false || QueueResultProof.settled(report) != 0)) return false
+        return listOfNotNull(result, report).all { node ->
+            !node.has("ticket_refill") &&
+                listOf("starts_sent", "completed_rounds", "rounds_settled", "completed_runs", "conflict_detections")
+                    .all { !node.has(it) || node.opt(it) == 0 } &&
+                listOf("race_in_flight", "suspected_start", "start_attempted", "start_sent")
+                    .all { !node.has(it) || node.opt(it) == false }
+        }
+    }
 
     // A network retry ladder has already failed. Never replay an ambiguous or paid start.
     fun connectionFailed(taskId: String, result: JSONObject): Boolean {

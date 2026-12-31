@@ -24,6 +24,7 @@ import com.ma9.host.runtime.AccountMemoBridge
 import com.ma9.host.runtime.CarPriorityOverrides
 import com.ma9.host.runtime.CustomEventTapeManager
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.MaintenanceSchedulePolicy
 import com.ma9.host.runtime.VehicleCatalogRepository
 import com.ma9.host.ui.OnboardingGuideHelper
 import org.json.JSONObject
@@ -502,7 +503,7 @@ internal class OverlayConsoleTabs(
             if (status.isNotBlank()) {
                 addView(OverlayWidgets.makeNote(context, status, OverlayTheme.STATE_PAUSED_TEXT))
                 if (!config.maintenanceReconnectConfirmed) addView(makePresetChip(
-                    "点击确认 ${config.maintenanceReconnectTime} 起尝试进服") { confirmMaintenance() })
+                    "点击确认开服后尝试进服") { confirmMaintenance() })
             }
         }
         passControls?.apply {
@@ -1529,12 +1530,12 @@ internal class OverlayConsoleTabs(
         refreshTasksUi()
     }
 
-    private fun confirmMaintenance(time: String = config.maintenanceReconnectTime) {
+    private fun confirmMaintenance(time: String = config.maintenanceTargetOpenHhmm) {
         actions.onSetImeFocusable(false)
         val dialog = android.app.AlertDialog.Builder(context).setTitle("确认维护后尝试进服？")
-            .setMessage("确认后，周四 15:30 主动停机，并从北京时间 ${time} 起尝试进入服务器。若尚未开服，将按 5/10 分钟间隔轮询进入，最晚 21:30 停止。可在设置中关闭。")
+            .setMessage("周四 15:30 预防性停机，其他日期遇维护公告也会停机。确认后将从北京时间 ${MaintenanceSchedulePolicy.probeTime(time)} 起尝试进服，公告延期时顺延。未开服按 5/10 分钟间隔轮询，最晚 21:30 停止。")
             .setNegativeButton("取消", null).setPositiveButton("确认") { _, _ ->
-                config.maintenanceReconnectTime = time
+                config.maintenanceTargetOpenHhmm = time
                 config.maintenanceReconnectConfirmed = true
             }.create()
         dialog.setOnDismissListener { maintenanceChanged() }
@@ -1545,24 +1546,23 @@ internal class OverlayConsoleTabs(
     private fun editReconnectTime() {
         val input = android.widget.EditText(context).apply {
             setSingleLine()
-            setText(config.maintenanceReconnectTime)
+            setText(config.maintenanceTargetOpenHhmm)
             selectAll()
         }
-        val dialog = android.app.AlertDialog.Builder(context).setTitle("北京时间 · 15:30 至 21:29")
+        val dialog = android.app.AlertDialog.Builder(context).setTitle("规定开服时间 · 北京时间")
+            .setMessage("输入 00:00 至 21:29。17、18、19 点整自动延后 5 分钟，其他时刻按原值起探。")
             .setView(input).setNegativeButton("取消", null).setPositiveButton("确定", null).create()
         dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         runCatching { dialog.show() }.onFailure { return }
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val text = input.text.toString()
             if (!com.ma9.host.runtime.MaintenanceSchedulePolicy.validReconnect(text)) {
-                input.error = "请输入 15:30 至 21:29 的 HH:mm"
+                input.error = "请输入 00:00 至 21:29 的 HH:mm"
                 return@setOnClickListener
             }
             dialog.dismiss()
-            if (config.maintenanceReconnectConfirmed) confirmMaintenance(text) else {
-                config.maintenanceReconnectTime = text
-                maintenanceChanged()
-            }
+            config.maintenanceTargetOpenHhmm = text
+            maintenanceChanged()
         }
     }
 
@@ -1643,14 +1643,27 @@ internal class OverlayConsoleTabs(
             OverlayWidgets.vMargin(context, bottomDp = 8f),
         )
 
-        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "周四维护后尝试进服",
-            "北京时间 15:30 主动停机 · 仅确认后恢复，最晚 21:30 结束", config.maintenanceReconnectConfirmed) {
+        guardCard.addView(OverlayWidgets.makeSwitchRow(context, "维护后尝试进服",
+            "周四 15:30 预防停机 · 仅确认后轮询，最晚 21:30 结束", config.maintenanceReconnectConfirmed) {
             if (it) confirmMaintenance() else {
                 config.maintenanceReconnectConfirmed = false
                 maintenanceChanged()
             }
         })
-        guardCard.addView(makePresetChip("首次尝试 · ${config.maintenanceReconnectTime} ▾") { editReconnectTime() })
+        val target = config.maintenanceTargetOpenHhmm
+        guardCard.addView(OverlayWidgets.makeFieldLabel(context, "规定开服时间 · 北京时间"))
+        val times = MaintenanceSchedulePolicy.targets.map {
+            it to if (it == MaintenanceSchedulePolicy.DEFAULT_TARGET) "$it 默认" else it
+        } + ("custom" to if (target in MaintenanceSchedulePolicy.targets) "自定义" else "$target ▾")
+        guardCard.addView(OverlayWidgets.makeSegmentedControl(context, times,
+            if (target in MaintenanceSchedulePolicy.targets) target else "custom") {
+            if (it == "custom") editReconnectTime() else {
+                config.maintenanceTargetOpenHhmm = it
+                maintenanceChanged()
+            }
+        })
+        guardCard.addView(OverlayWidgets.makeNote(context,
+            "首次尝试 ${config.maintenanceReconnectTime}，公告延期则顺延。自适应前 6 次间隔 5 分钟，之后每 10 分钟。"))
         guardCard.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
             "0" to "自适应 5→10 分钟(默认)", "5" to "每 5 分钟", "10" to "每 10 分钟"
         ), config.maintenancePollMinutes.toString()) {

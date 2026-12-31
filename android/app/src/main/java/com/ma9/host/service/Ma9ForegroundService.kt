@@ -371,6 +371,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
     @Volatile private var maintenance: MaintenanceWait? = null
     internal val maintenanceStatus get() = maintenance?.status.orEmpty()
     internal fun maintenanceChanged() { maintenance?.wake() }
+    internal val canStartAfterPreventiveStop get() = maintenance?.canStartManually == true
+    internal fun startAfterPreventiveStop() {
+        if (maintenance?.startManually() != true) return
+        if (EmergencyStopBus.isPaused()) togglePauseOrResume() else overlayController.prepareRun()
+    }
 
     private fun checkRunningFocus() {
         if (maintenance?.sleeping == true) return
@@ -1568,9 +1573,14 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         actionBannerBoundsProvider = overlayController::getActionBannerBoundsInDisplay,
                         overlayDisplayBoundsProvider = overlayController::getOverlayBoundsInDisplay, onLogMessage = {})
                     while (allowed()) {
-                        when (observer.probeMaintenance()) {
-                            "blocked" -> return false
-                            "home" -> return allowed()
+                        val state = observer.probeMaintenance()
+                        when {
+                            state.startsWith("maintenance:") -> {
+                                guard.notice(state.substringAfter(':'))
+                                return false
+                            }
+                            state == "blocked" -> return false
+                            state == "home" -> return allowed()
                         }
                         Thread.sleep(1500)
                     }
@@ -1589,8 +1599,11 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                         runCatching { probe(deadline) }.onFailure { diagnostic(it.javaClass.simpleName) }.getOrDefault(false)
                     }
                     parkedMs += queueClock() - before
-                    if (resumed) {
-                        publishState(HostRunState.RUNNING, "[周四维护] 已进入主页，恢复原队列")
+                    if (resumed && guard.manualRunOverrideForEpoch) {
+                        publishState(HostRunState.RUNNING, "[周四维护] 已手动继续，遇维护公告仍会停机")
+                        check(screenReady()) { QueueRunPolicy.LANDSCAPE }
+                    } else if (resumed) {
+                        publishState(HostRunState.RUNNING, "[维护] 已进入主页，恢复原队列")
                         PythonBridge.syncSeasonRules(applicationContext) { broadcastLog("[维护避让] $it") }
                     }
                     return resumed
@@ -1778,7 +1791,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     for ((index, current) in tasks.withIndex()) {
                         val original = current.task
                         if (rotation != null) {
-                            yield(index to original)
+                            do {
+                                retryAfterMaintenance = false
+                                yield(index to original)
+                            } while (retryAfterMaintenance && !EmergencyStopBus.isStopping())
                             continue
                         }
                         val hq = checkNotNull(hotQueue)
@@ -1906,10 +1922,12 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     val loot = if (live && item.taskId == "daily_loot") {
                         LootRunLedger(params.optInt("rounds", 1), overlayController::recordLootProgress)
                     } else null
+                    var sawRace = false
                     val bridge = PythonBridge(
                         sandbox = sandbox,
                         prioritySource = { store.carPriorityOverridesJson },
-                        maintenanceBoundary = ::maintenanceBoundary,
+                        maintenanceBoundary = { guard.preventiveDue() && maintenanceBoundary() },
+                        maintenanceInterrupted = guard::interruptTask,
                         tapeSource = { store.customTapeEnabledMap },
                         captureManager = captureManager,
                         ocrEngine = engine,
@@ -1928,7 +1946,10 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                                 waitForBoundary { rotation.callAttr("expired").toBoolean() }
                             }
                         },
-                        raceInFlightChanged = ::updateRaceInFlight,
+                        raceInFlightChanged = { racing ->
+                            if (racing) sawRace = true
+                            updateRaceInFlight(racing)
+                        },
                         hudProgress = overlayController::hudProgress,
                         onRaceStart = { city, track ->
                             routeRecorder.start(city, track)
@@ -1958,11 +1979,38 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
                     val result = try {
                         policy.withConflictWait(params) { bridge.runTask(item.taskId, params, rotation) }
+                    } catch (error: Exception) {
+                        // A capture interrupted by the file signal may unwind without a Python receipt.
+                        if (EmergencyStopBus.isStopping() || !guard.interruptTask()) throw error
+                        diagnostic(error.javaClass.simpleName)
+                        JSONObject().put("task_id", item.taskId).put("ok", false).put("status", "stopped")
                     } finally {
                         updateRaceInFlight(false)
                     }
                     val report = result.optJSONObject("report")
                     val status = result.optString("status")
+                    if (!EmergencyStopBus.isStopping() && guard.taskNotice(result)) {
+                        val resumed = maintenanceBoundary()
+                        if (!resumed || EmergencyStopBus.isStopping()) {
+                            rotationEmergency = true
+                            rotationStopReason = EmergencyStopBus.lastReason ?: "server_maintenance"
+                            finalDetail = "维护停机 · ${reasonLabelOf(rotationStopReason)}"
+                            break
+                        }
+                        // A signal can also arrive alongside an already successful receipt.
+                        if (MaintenanceSchedulePolicy.serverMaintenance(result) || result.opt("ok") != true) {
+                            if (!sawRace && !recovering && !defenseStep && !params.has("ticket_refill") &&
+                                MaintenanceSchedulePolicy.safeMaintenanceRetry(item.taskId, result)) {
+                                retryAfterMaintenance = true
+                                continue
+                            }
+                            rotationEmergency = true
+                            rotationStopReason = "server_maintenance"
+                            finalDetail = "维护打断任务，发车或消费状态未核实，请手动检查后继续"
+                            broadcastLog(finalDetail)
+                            break
+                        }
+                    }
                     val receiptMatches = result.opt("task_id") == item.taskId &&
                         TicketRefillPolicy.resultMatches(item.taskId, params, report)
                     val proof = when {

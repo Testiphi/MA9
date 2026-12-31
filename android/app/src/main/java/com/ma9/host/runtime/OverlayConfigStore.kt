@@ -597,13 +597,18 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getBoolean("maintenance_reconnect_confirmed", false)
         set(value) = prefs.edit().putBoolean("maintenance_reconnect_confirmed", value).apply()
 
-    var maintenanceReconnectTime: String
-        get() = prefs.getString("maintenance_reconnect_time", null)
-            ?.takeIf(MaintenanceSchedulePolicy::validReconnect) ?: "17:05"
+    var maintenanceTargetOpenHhmm: String
+        get() = prefs.getString("maintenance_target_open_hhmm", null)
+            ?.takeIf(MaintenanceSchedulePolicy::validReconnect)
+            ?: prefs.getString("maintenance_reconnect_time", null)
+                ?.takeIf(MaintenanceSchedulePolicy::validReconnect)
+            ?: MaintenanceSchedulePolicy.DEFAULT_TARGET
         set(value) {
             require(MaintenanceSchedulePolicy.validReconnect(value))
-            prefs.edit().putString("maintenance_reconnect_time", value).apply()
+            prefs.edit().putString("maintenance_target_open_hhmm", value).apply()
         }
+
+    val maintenanceReconnectTime get() = MaintenanceSchedulePolicy.probeTime(maintenanceTargetOpenHhmm)
 
     var maintenancePollMinutes: Int
         get() = prefs.getInt("maintenance_poll", 0)
